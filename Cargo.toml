@@ -740,6 +740,13 @@ lto = false
 codegen-units = 16
 incremental = true
 
+# The shell alone, for a page's layout and look (`x/daytxt-web.ts --ui`): `wasm-dev` without the debug
+# assertions, which link Dioxus devtools and its hot-reload socket.
+[profile.wasm-ui]
+inherits = "wasm-dev"
+debug = false
+debug-assertions = false
+
 [workspace.lints]
 clippy.clone_on_ref_ptr = "warn"
 clippy.let_underscore_must_use = "warn"

@@ -439,16 +439,17 @@ fn Canvas(selection: Selection, frame: Signal<Frame>, scheme: Signal<CanvasSchem
         .unwrap_or_default();
     rsx! {
         main { "part": "theme-lab-canvas",
-            div { "part": "theme-lab-toolbar", role: "toolbar", "aria-label": "Canvas",
-                span { "part": "theme-lab-label", "Width" }
-                for each in Frame::ALL {
-                    Button {
-                        key: "{each.title()}",
-                        variant: ButtonVariant::Outline,
-                        pressed: Some(frame() == each),
-                        onclick: move |()| frame.set(each),
-                        "{each.title()}"
-                    }
+            div { "part": "theme-lab-toolbars",
+                div { "part": "theme-lab-toolbar", role: "toolbar", "aria-label": "Canvas",
+                    span { "part": "theme-lab-label", "Width" }
+                    for each in Frame::ALL {
+                        Button {
+                            key: "{each.title()}",
+                            variant: ButtonVariant::Outline,
+                            pressed: Some(frame() == each),
+                            onclick: move |()| frame.set(each),
+                            "{each.title()}"
+                        }
                 }
             }
             div { "part": "theme-lab-toolbar", role: "toolbar", "aria-label": "Canvas scheme",
@@ -462,6 +463,7 @@ fn Canvas(selection: Selection, frame: Signal<Frame>, scheme: Signal<CanvasSchem
                         "{each.title()}"
                     }
                 }
+            }
             }
             div {
                 "part": "theme-lab-frame",

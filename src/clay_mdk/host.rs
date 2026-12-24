@@ -13,6 +13,7 @@ pub use crate::native::Resources;
 pub use crate::native::ValueSchemas;
 pub use crate::native::declared_rows;
 pub use crate::native::factory;
+pub use crate::native::is_manifest_scope;
 pub use crate::native::manifest_scope;
 pub use crate::native::runtime_scope;
 #[cfg(feature = "wasmtime")]

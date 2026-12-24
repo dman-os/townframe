@@ -42,9 +42,9 @@ test("the wcmp layout shows only the arranged panels and a disabled provider lea
   });
   await expect(counterPanel).toBeHidden();
   await openLifecycle(page);
-  await expect(page.getByText(/^dayframe\.counter runtime:/)).toHaveText(
-    "dayframe.counter runtime: Idle",
-  );
+  await expect(
+    page.getByRole("status", { name: "dayframe.counter runtime" }),
+  ).toHaveText("ready");
   await page.getByRole("button", { name: "Show Layout" }).click();
 
   // Showing the panels mounts them in place; showing the counter's starts its guest.

@@ -145,7 +145,7 @@ test("a panel that is unavailable still offers the way back or the sidebar", asy
   expect(failures).toEqual([]);
 });
 
-// The drawers of the page's own node (`dayframe.drawers`): a drawer is made, a note written into it
+// The drawers of the page's own node (`dayframe.cabinet`): a drawer is made, a note written into it
 // on a phone-width window, and the same note is read beside its drawer's list on a wide one and
 // again after a reload. What the note says is its source, never markup of the shell's.
 test("a note is written in a drawer, kept, and read again beside the drawer's list", async ({
@@ -160,7 +160,7 @@ test("a note is written in a drawer, kept, and read again beside the drawer's li
   await page.setViewportSize({ width: 420, height: 800 });
   await page.goto("/");
   await expect(connected).toHaveCount(1, { timeout: 120_000 });
-  await page.getByRole("button", { name: "Open Drawers", exact: true }).click();
+  await page.getByRole("button", { name: "Open Cabinet", exact: true }).click();
   await page.getByRole("button", { name: "New drawer", exact: true }).click();
 
   // The new drawer's page opens over the list once the node has made it.
@@ -189,6 +189,11 @@ test("a note is written in a drawer, kept, and read again beside the drawer's li
   await expect(source).toBeVisible();
   await page.goBack();
   await expect(source).toBeHidden();
+  // The page under it is as it was: the press of Back is not also a press of what it uncovers.
+  await expect(page.getByRole("tab", { name: "Notes" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   const note = page.getByRole("button", { name: /^Open note .* · main$/ });
   await expect(note).toHaveCount(1, { timeout: 30_000 });
 
@@ -196,7 +201,7 @@ test("a note is written in a drawer, kept, and read again beside the drawer's li
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.reload();
   await expect(connected).toHaveCount(1, { timeout: 120_000 });
-  await page.getByRole("button", { name: "Show Drawers", exact: true }).click();
+  await page.getByRole("button", { name: "Show Cabinet", exact: true }).click();
   await page
     .getByRole("button", { name: /^Open Drawer / })
     .click({ timeout: 30_000 });

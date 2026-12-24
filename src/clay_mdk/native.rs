@@ -21,6 +21,7 @@ pub use clay_docs::DocumentService;
 pub use clay_host::CollectionRegistry;
 pub use declared::DeclaredRows;
 pub use declared::declared_rows;
+pub use declared::is_manifest_scope;
 pub use declared::manifest_scope;
 pub use declared::runtime_scope;
 

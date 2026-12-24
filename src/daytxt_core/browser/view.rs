@@ -26,6 +26,7 @@ use crate::browser::state::Selection;
 use crate::browser::state::State;
 use crate::browser::state::TILES;
 use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
@@ -56,6 +57,8 @@ use clay_mdk::hooks::Stylesheet;
 use daytxt_views::presentation::Layout;
 use daytxt_views::presentation::RowText;
 use dioxus::prelude::*;
+use micro_shell::Plate;
+use micro_shell::PlateFigure;
 use std::fmt::Display;
 
 const STYLES: &str = include_str!("styles.css");
@@ -149,6 +152,11 @@ fn writable(view: Option<&DrawerView>) -> bool {
     })
 }
 
+/// The plate a drawer is known by.
+fn plate(drawer: &DrawerRef) -> Plate {
+    Plate::standing_for(&drawer.drawer.to_string())
+}
+
 fn slot(key: &DatumKey) -> String {
     let whole = key.to_string();
     whole
@@ -157,10 +165,18 @@ fn slot(key: &DatumKey) -> String {
         .map_or(whole.clone(), str::to_owned)
 }
 
-/// A text every row has without its value being read.
+/// The id of a note as a list shows it.
+fn note_id(row: &NoteRow) -> String {
+    format!("{} · {}", short(&row.doc), slot(&row.key))
+}
+
+/// What a row says of its note: what the note is called, once that is read, and its id until then.
 fn row_text(text: RowText, row: &NoteRow) -> String {
     match text {
-        RowText::Identity => format!("{} · {}", short(&row.doc), slot(&row.key)),
+        RowText::Identity => row
+            .title
+            .as_deref()
+            .map_or_else(|| note_id(row), str::to_owned),
         RowText::Key => row.key.to_string(),
     }
 }
@@ -244,10 +260,13 @@ fn List(browser: Browser) -> Element {
         move |()| browser.dispatch(Event::OpenJoinSheet)
     };
     let pending_total = state.total_pending_requests();
+    // Alone, the list is the cabinet: each drawer by its plate. Beside the drawer that is open it is
+    // the way to another one, and the page has the plate.
+    let index = opened == Opened::Nothing;
     rsx! {
         Shell {
             state: "drawers",
-            title: "Drawers",
+            title: "Cabinet",
             trailing: rsx! {
                 div { "part": "drawers-actions",
                     Button {
@@ -288,12 +307,15 @@ fn List(browser: Browser) -> Element {
                     p { role: "status", "No drawers yet. Create one to keep notes in, or open an invitation someone sent you." }
                 },
                 Load::Ready(drawers) => rsx! {
-                    nav { "part": "drawers-rows", "aria-label": "Drawers",
+                    nav {
+                        "part": if index { "drawers-cabinet" } else { "drawers-rows" },
+                        "aria-label": "Drawers",
                         for view in drawers.iter() {
                             DrawerRow {
                                 key: "{view.drawer.drawer}",
                                 token: browser.token(&Destination::Drawer(view.drawer.clone())),
                                 view: view.clone(),
+                                plate: index.then(|| plate(&view.drawer)),
                                 pending_requests: state.pending_count_for(view.drawer.drawer),
                             }
                         }
@@ -305,7 +327,12 @@ fn List(browser: Browser) -> Element {
 }
 
 #[component]
-fn DrawerRow(token: String, view: DrawerView, pending_requests: usize) -> Element {
+fn DrawerRow(
+    token: String,
+    view: DrawerView,
+    plate: Option<Plate>,
+    pending_requests: usize,
+) -> Element {
     let name = drawer_name(Some(&view), &view.drawer);
     let lapsed = matches!(view.standing, Standing::Lapsed);
     let detail = if lapsed {
@@ -315,43 +342,36 @@ fn DrawerRow(token: String, view: DrawerView, pending_requests: usize) -> Elemen
     };
     rsx! {
         ListRow { id: token, name: "Open {name}",
+            if let Some(plate) = plate {
+                PlateFigure { plate, captioned: false }
+            }
             div { "part": "drawers-row",
-                div { "part": "drawers-row-line",
-                    span { "{name}" }
-                    div { "part": "drawers-actions",
-                        if pending_requests > 0 && !lapsed {
-                            Chip {
-                                label: plural(pending_requests, "request"),
-                                status: Some(Status::Info),
-                            }
-                        }
+                span { "{name}" }
+                div { "part": "drawers-facts-line",
+                    if pending_requests > 0 && !lapsed {
                         Chip {
-                            label: standing_name(view.standing),
-                            status: lapsed.then_some(Status::Warning),
+                            label: plural(pending_requests, "request"),
+                            status: Some(Status::Info),
                         }
                     }
+                    span { "part": "drawers-detail", "{detail}" }
+                    Chip {
+                        label: standing_name(view.standing),
+                        status: lapsed.then_some(Status::Warning),
+                    }
                 }
-                span { "part": "drawers-detail", "{detail}" }
             }
         }
     }
 }
 
-/// What a drawer holds: its notes, or everything it lists.
+/// What a drawer holds: its notes, everything it lists, or its people.
 #[component]
 fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
-    let selection = match state.selection {
-        Selection::Notes => "notes",
-        Selection::Documents => "documents",
-    };
     let select = {
         let browser = browser.clone();
         move |value: String| {
-            browser.dispatch(Event::Select(if value == "documents" {
-                Selection::Documents
-            } else {
-                Selection::Notes
-            }));
+            browser.dispatch(Event::Select(Selection::from_str(&value)));
         }
     };
     // A place whose drawer is not the one the state is on yet is still being opened.
@@ -360,26 +380,36 @@ fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
         .as_ref()
         .filter(|visit| visit.drawer == drawer)
         .map_or(Load::Loading, |visit| visit.board.clone());
+    let pending = state.pending_count_for(drawer.drawer);
     rsx! {
         Tabs {
             label: "What to list",
             items: vec![
                 TabItem::new("notes", "Notes"),
                 TabItem::new("documents", "All documents"),
+                TabItem::new("people", if pending > 0 { format!("People ({pending})") } else { "People".to_owned() }),
             ],
-            value: selection.to_owned(),
+            value: state.selection.as_str().to_owned(),
             on_value_change: select,
             renderer: use_renderer(),
             TabPanel { value: "notes",
                 NotesBoard {
                     browser: browser.clone(),
                     drawer: drawer.clone(),
-                    board,
+                    board: board.clone(),
                     layout: state.layout,
                 }
             }
             TabPanel { value: "documents",
-                Documents { browser, drawer: drawer.clone(), view: state.drawer(&drawer).cloned() }
+                Documents {
+                    browser: browser.clone(),
+                    drawer: drawer.clone(),
+                    view: state.drawer(&drawer).cloned(),
+                    board,
+                }
+            }
+            TabPanel { value: "people",
+                people::PeopleTab { browser, state, drawer }
             }
         }
     }
@@ -413,7 +443,7 @@ fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: L
     };
     let tiles = matches!(layout, Layout::Tiles { .. });
     rsx! {
-        div { "part": "drawers-actions", role: "group", "aria-label": "Layout",
+        div { "part": "drawers-actions drawers-layout", role: "group", "aria-label": "Layout",
             for (name, shows, choice) in [("List", !tiles, LIST), ("Tiles", tiles, TILES)] {
                 Button {
                     key: "{name}",
@@ -437,7 +467,11 @@ fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: L
                         key: row.key.clone(),
                         pin: None,
                     }),
-                    name: "Open note {row_text(RowText::Identity, row)}",
+                    // Two notes can begin alike, so the id is part of the name.
+                    name: match &row.title {
+                        Some(title) => format!("Open note {title}, {}", note_id(row)),
+                        None => format!("Open note {}", note_id(row)),
+                    },
                     div { "part": "drawers-row",
                         span { "{row_text(label, row)}" }
                         if let Some(detail) = detail {
@@ -453,7 +487,18 @@ fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: L
 /// Everything the drawer lists. A document is here because it is listed, whatever is in it and
 /// whether or not it has arrived.
 #[component]
-fn Documents(browser: Browser, drawer: DrawerRef, view: Option<DrawerView>) -> Element {
+fn Documents(
+    browser: Browser,
+    drawer: DrawerRef,
+    view: Option<DrawerView>,
+    board: Load<Board>,
+) -> Element {
+    // A document is called what its first titled note is called.
+    let title = |doc: &DocId| {
+        let rows = &board.ready()?.rows;
+        rows.iter()
+            .find_map(|row| row.title.clone().filter(|_| row.doc == *doc))
+    };
     let Some(view) = view else {
         return rsx! { p { role: "status", "Reading what the drawer lists…" } };
     };
@@ -471,13 +516,14 @@ fn Documents(browser: Browser, drawer: DrawerRef, view: Option<DrawerView>) -> E
                     }),
                     name: "Open document {short(&listed.doc)}",
                     div { "part": "drawers-row",
-                        span { "{short(&listed.doc)}" }
-                        span { "part": "drawers-detail",
-                            match (listed.state, listed.kind) {
-                                (EntryState::Lapsed, _) => "Listed by someone who no longer curates this drawer",
-                                (_, EntryKind::Owned) => "Created in this drawer",
-                                (_, EntryKind::Shared) => "Shared into this drawer",
-                            }
+                        span { {title(&listed.doc).map_or_else(|| short(&listed.doc), |title| title.to_string())} }
+                        // That it was made here goes without saying.
+                        if let Some(detail) = match (listed.state, listed.kind) {
+                            (EntryState::Lapsed, _) => Some("Listed by someone who no longer curates this drawer"),
+                            (_, EntryKind::Owned) => None,
+                            (_, EntryKind::Shared) => Some("Shared into this drawer"),
+                        } {
+                            span { "part": "drawers-detail", "{detail}" }
                         }
                     }
                 }
@@ -494,7 +540,7 @@ fn OpenPage(browser: Browser) -> Element {
         Opened::Nothing => return rsx! {},
         Opened::Unknown => {
             return rsx! {
-                Shell { state: "unknown", title: "Drawers",
+                Shell { state: "unknown", title: "Cabinet",
                     Alert { status: Status::Warning, title: "Nothing is open here",
                         "This place belongs to an earlier session, or was never opened on this device. Pick a drawer to go on."
                     }
@@ -520,13 +566,23 @@ fn OpenPage(browser: Browser) -> Element {
             let lapsed = view
                 .as_ref()
                 .is_some_and(|view| matches!(view.standing, Standing::Lapsed));
-            let pending = state.pending_count_for(drawer.drawer);
             let drawer_id = drawer.drawer;
             rsx! {
                 Shell {
                     state: "drawer",
                     title: drawer_name(view.as_ref(), drawer),
-                    trailing: context,
+                    // Making a note is something to do to the drawer, so it is with its name and
+                    // not in the row of tabs, which say what is listed.
+                    trailing: rsx! {
+                        div { "part": "drawers-actions",
+                            if writable(view.as_ref()) {
+                                NewNote { browser: browser.clone(), drawer: drawer.clone() }
+                            } else if let Some(view) = view.as_ref().filter(|_| !lapsed) {
+                                Chip { label: standing_name(view.standing) }
+                            }
+                            {context}
+                        }
+                    },
                     if lapsed {
                         Alert { status: Status::Warning, title: "Your access to this drawer ended",
                             p { "Its contents are no longer shown on this device." }
@@ -548,27 +604,8 @@ fn OpenPage(browser: Browser) -> Element {
                             }
                         }
                     } else {
-                        div { "part": "drawers-actions",
-                            if writable(view.as_ref()) {
-                                NewNote { browser: browser.clone(), drawer: drawer.clone() }
-                            } else if let Some(view) = &view {
-                                Chip { label: standing_name(view.standing) }
-                            }
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                label: "Open People",
-                                onclick: {
-                                    let browser = browser.clone();
-                                    move |()| browser.dispatch(Event::ShowPeople)
-                                },
-                                if pending > 0 {
-                                    "People ({pending})"
-                                } else {
-                                    "People"
-                                }
-                            }
-                        }
                         Contents { browser, state: state.clone(), drawer: drawer.clone() }
+                        PlateFigure { plate: plate(drawer) }
                     }
                 }
             }
@@ -849,7 +886,7 @@ fn Editor(browser: Browser, id: DraftId, draft: Draft, found: Option<String>) ->
     }
 }
 
-/// The context of the page that is open: its details, what else its document holds, and People.
+/// The context of the page that is open: its details, and what else its document holds.
 #[component]
 fn PageContext(browser: Browser) -> Element {
     let state = use_state(&browser);
@@ -857,32 +894,22 @@ fn PageContext(browser: Browser) -> Element {
         return rsx! { p { role: "status", "Nothing is open." } };
     };
     let holds = matches!(at, Destination::Document { .. } | Destination::Datum { .. });
-    let active_tab = match (holds, state.context_tab) {
-        (false, ContextTab::Contents) => ContextTab::Details,
-        (_, tab) => tab,
-    };
-    let items = if holds {
-        vec![
-            TabItem::new("details", "Details"),
-            TabItem::new("contents", "Contents"),
-            TabItem::new("people", "People"),
-        ]
-    } else {
-        vec![
-            TabItem::new("details", "Details"),
-            TabItem::new("people", "People"),
-        ]
-    };
-    let drawer = at.drawer().clone();
     let details = rsx! { Facts { browser: browser.clone(), state: state.clone(), at: at.clone() } };
+    // A drawer's page already lists what it holds, so there is nothing to choose between here.
+    if !holds {
+        return rsx! { Shell { state: "context", title: "This drawer", {details} } };
+    }
     rsx! {
         Shell {
             state: "context",
-            title: if holds { "This document" } else { "This drawer" },
+            title: "This document",
             Tabs {
                 label: "Context",
-                items,
-                value: active_tab.as_str().to_owned(),
+                items: vec![
+                    TabItem::new("details", "Details"),
+                    TabItem::new("contents", "Contents"),
+                ],
+                value: state.context_tab.as_str().to_owned(),
                 on_value_change: {
                     let browser = browser.clone();
                     move |value: String| {
@@ -891,17 +918,12 @@ fn PageContext(browser: Browser) -> Element {
                 },
                 renderer: use_renderer(),
                 TabPanel { value: "details", {details} }
-                if holds {
-                    TabPanel { value: "contents",
-                        match content(&state, &at) {
-                            Load::Loading => rsx! { p { role: "status", "Reading the document…" } },
-                            Load::Failed(error) => rsx! { Problem { browser: browser.clone(), error } },
-                            Load::Ready(read) => rsx! { Holds { browser: browser.clone(), at: at.clone(), read } },
-                        }
+                TabPanel { value: "contents",
+                    match content(&state, &at) {
+                        Load::Loading => rsx! { p { role: "status", "Reading the document…" } },
+                        Load::Failed(error) => rsx! { Problem { browser, error } },
+                        Load::Ready(read) => rsx! { Holds { browser, at: at.clone(), read } },
                     }
-                }
-                TabPanel { value: "people",
-                    people::PeopleTab { browser, state, drawer }
                 }
             }
         }

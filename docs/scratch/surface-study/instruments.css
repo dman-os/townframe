@@ -1,0 +1,341 @@
+/* The lettering both machines were engraved with: one round cutter, so one weight of line. */
+@font-face { font-family: "Routed Gothic"; src: url("fonts/RoutedGothic.woff2"); }
+@font-face { font-family: "Routed Gothic Wide"; src: url("fonts/RoutedGothic-Wide.woff2"); }
+@font-face { font-family: "Libre Franklin"; src: url("fonts/LibreFranklin.woff2"); }
+@property --la { syntax: "<number>"; inherits: true; initial-value: -40; }
+@property --lx { syntax: "<number>"; inherits: true; initial-value: -0.4; }
+@property --ly { syntax: "<number>"; inherits: true; initial-value: -0.7; }
+
+/* ---- Materials ----
+   No grey here has a colour of its own. Black differs by finish instead: the covering is the
+   deepest, paint is a little lighter with a sheen on it, and a recess is nothing at all. */
+:root {
+  color-scheme: dark; --coat-0: #d58a22; --coat-1: #7a4fd0; --coat-2: #2b8f9c; --coat-3: #b83a78;
+  --cut: #f3f3f2; --muted: #b6b6b7; --recess: #030303; --index: #d2343a; --index-lit: #ec7072;
+  --lit: rgb(255 255 255 / 0.2); --dark: rgb(0 0 0 / 0.65); --sheen: rgb(255 255 255 / 0.2);
+  --nickel: conic-gradient(from calc(var(--la) * 1deg), #fff, #d4d4d5 14deg, #777779 42deg, #a9a9ab 66deg, #4b4b4d 104deg, #8b8b8d 146deg, #dededf 180deg, #858587 214deg, #434345 256deg, #a2a2a4 292deg, #69696b 320deg, #fff);
+  --japan: conic-gradient(from calc(var(--la) * 1deg), #b9b9bb, #6b6b6d 20deg, #2c2c2e 52deg, #3b3b3d 84deg, #1a1a1b 124deg, #39393b 156deg, #6f6f71 180deg, #343436 206deg, #18181a 246deg, #3a3a3c 284deg, #29292b 318deg, #b9b9bb);
+  --grip: var(--japan);
+}
+[data-body="calculator"] { --list: 20.5rem; --body: #1a1a1b; --disc: #111112; --raised: #2e2e30; --act: var(--cut); --page: transparent; }
+/* The Type II, in grey. */
+[data-body="calculator"][data-theme="light"] {
+  --body: #636467; --disc: #525356; --raised: #77787b; --recess: #101011; --cut: #fff; --muted: #e4e4e5;
+  --lit: rgb(255 255 255 / 0.36); --dark: rgb(0 0 0 / 0.45); --index: #c4282e;
+  --grip: conic-gradient(from calc(var(--la) * 1deg), #e2e2e4, #a7a7aa 24deg, #6a6a6d 60deg, #7f7f82 90deg, #4c4c4f 130deg, #77777a 160deg, #a5a5a8 180deg, #717174 206deg, #48484b 246deg, #7b7b7e 284deg, #69696c 318deg, #e2e2e4);
+}
+/* Black paint over brass, which shows where hands have been. */
+[data-body="camera"] {
+  --body: #0d0d0d; --paint: #171718; --plate: #1f1f20; --plate-ink: var(--cut); --act: #e3bd78; --knob: #2b2b2d; --disc: #121213;
+  --page: #1c1c1d; --page-ink: #eeeeed; --page-muted: #b5b5b6; --worn: #a9854e; --grip: var(--nickel);
+  --trim: radial-gradient(circle 46rem at var(--px, 36vw) var(--py, 16vh), #fff, #b9b9bb 22%, #6d6d6f 55%, #4a4a4c);
+}
+[data-body="camera"][data-theme="light"] { --plate: #cdcdce; --plate-ink: #161616; --act: #97191d; --knob: #c4c4c5; --disc: #d5d5d6; --page: #f0f0ef; --page-ink: #161616; --page-muted: #505051; --worn: transparent; }
+[data-device="bench"] { --page: #29292b; --cut: #f1f1f0; --muted: #bcbcbd; --act: #9cc3e6; }
+[data-device="bench"][data-theme="light"] { color-scheme: light; --page: #eeeeed; --cut: #161616; --muted: #515152; --act: #17497a; --index: #c2242a; }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--body); color: var(--cut); font: 1.0625rem/1.35 "Routed Gothic", sans-serif; }
+h1, h2, p, dl, dd { margin: 0; font-weight: 400; }
+h2 { flex: 1; min-width: 0; overflow: hidden; font: 1.25rem/1.2 "Routed Gothic Wide", sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+button { font: inherit; color: inherit; text-align: start; border: 0; background: none; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus, var(--cut)); outline-offset: 2px; }
+small { font-size: 0.9375rem; color: var(--muted); }
+
+.desk {
+  position: relative; isolation: isolate; display: grid;
+  grid-template: minmax(0, 1fr) / 10.5rem minmax(15rem, var(--list, 19rem)) minmax(0, 1fr);
+  height: 100dvh; padding-bottom: var(--dock, 5rem); overflow: hidden; background: var(--body);
+}
+.covering { position: absolute; z-index: -1; inset: 0; width: 100%; height: calc(100% - var(--dock, 5rem)); }
+[data-view="home"] .desk { grid-template-columns: 10.5rem minmax(0, 1fr); }
+[data-view="home"] :is(.list, .page), :root:not([data-view="home"]) .home { display: none; }
+.side, .list, .page { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 1.25rem 1.25rem; }
+.brand { position: relative; z-index: 2; display: flex; flex: none; align-items: center; height: 3.5rem; margin-bottom: 0.75rem; font: 1.375rem/1 "Routed Gothic Wide", sans-serif; }
+.foot { margin-top: auto; }
+header { position: relative; z-index: 2; display: flex; flex: none; align-items: center; gap: 0.25rem; height: 3.5rem; margin-bottom: 0.75rem; }
+.gap { flex: 1; }
+.narrow { display: none; }
+.list > .panel { flex: 1; min-height: 0; overflow: auto; }
+.page { container-type: inline-size; }
+/* What is read on the left, and the drawer's object beside it, so neither moves when the list grows. */
+.body { flex: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(17rem, 25rem) minmax(0, 1fr); gap: inherit; min-height: 0; }
+.sheet { min-height: 0; overflow: auto; }
+.body > .machine { align-self: center; justify-self: center; }
+@container (max-width: 40rem) { .body { grid-template: minmax(11rem, 1fr) auto / minmax(0, 1fr); } }
+.rows { display: flex; flex-direction: column; margin: 0.75rem 0 1rem; }
+
+/* What you press. */
+.word { flex: none; padding: 0.25rem 0.55rem; }
+.word > span, .rows .row > span { background: linear-gradient(currentColor, currentColor) no-repeat 0 100% / 0 1px; transition: background-size 0.2s ease-out; }
+.word:hover > span, .rows .row:hover > span { background-size: 100% 1px; }
+.row { display: flex; padding: 0.3rem 0; color: var(--muted); transition: color 0.15s; }
+.row > span { display: inline-flex; flex: 1; justify-content: space-between; gap: 1rem; align-items: baseline; }
+.rows .row > span { flex: none; }
+.row:hover, .row[aria-current], .row.near, .rows .row { color: var(--cut); }
+.person { display: flex; justify-content: space-between; padding: 0.3rem 0; }
+
+/* ---- A scale: rows, a track, and a mark at the open one ---- */
+.scale { position: relative; display: flex; flex-direction: column; padding-left: 1.75rem; }
+.track { position: absolute; }
+.mark { position: absolute; left: 0; top: 0; translate: 0 calc(var(--at) - 50%); transition: translate 0.28s cubic-bezier(0.3, 1.35, 0.5, 1); cursor: grab; touch-action: none; }
+/* Easier to take hold of than it is to see. */
+.mark::before { content: ""; position: absolute; inset: -12px; }
+.mark.held { transition-duration: 0.06s; cursor: grabbing; }
+.across { flex-direction: row; gap: 1.5rem; padding: 0 0 1.35rem; width: fit-content; }
+.tabs { flex: none; }
+.across .row > span { flex: none; }
+.across .mark { top: auto; bottom: 0; translate: calc(var(--at) - 50%) 0; }
+
+[data-body="calculator"] .track {
+  inset: 0.45rem auto 0.45rem 0.3rem; width: 7px; border-radius: 4px; background: var(--recess);
+  box-shadow: inset 0 2px 3px #000, inset 1px 0 1px #000, 0.5px 1px 0 var(--lit);
+}
+[data-body="calculator"] .across .track { inset: auto 0 0.3rem; width: auto; height: 7px; max-width: 100%; }
+[data-body="calculator"] .mark {
+  left: -0.05rem; width: 1.15rem; height: 0.85rem; border-radius: 3px;
+  background: linear-gradient(transparent 46%, rgb(0 0 0 / 0.45) 46% 54%, rgb(255 255 255 / 0.25) 54% 58%, transparent 58%), linear-gradient(var(--index-lit), var(--index) 35%, color-mix(in srgb, var(--index) 72%, #000));
+  box-shadow: 0 0 0 0.5px #000, 0 2px 4px rgb(0 0 0 / 0.7), inset 0 0.5px 0 rgb(255 255 255 / 0.45);
+}
+[data-body="calculator"] .across .mark { left: 0; width: 0.95rem; height: 1.1rem; bottom: 0; background: linear-gradient(90deg, transparent 45%, rgb(0 0 0 / 0.45) 45% 54%, rgb(255 255 255 / 0.25) 54% 59%, transparent 59%), linear-gradient(var(--index-lit), var(--index) 35%, color-mix(in srgb, var(--index) 72%, #000)); }
+
+/* The camera's are engraved: a line at every item, and a shorter one between. */
+[data-body="camera"] .track { inset: 0 auto 0 0.95rem; width: 1px; background: currentColor; opacity: 0.55; }
+[data-body="camera"] .scale .row { position: relative; }
+[data-body="camera"] .scale .row::before { content: ""; position: absolute; left: -0.8rem; top: calc(50% - 0.5px); width: 0.5rem; height: 1px; background: currentColor; }
+[data-body="camera"] .scale .row:not(:first-child)::after { content: ""; position: absolute; left: -0.8rem; top: 0; width: 0.25rem; height: 1px; background: var(--muted); }
+[data-body="camera"] .mark { left: 0.1rem; width: 0.8rem; height: 0.8rem; background: var(--index); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+[data-body="camera"] .across .track { inset: auto 0 1.1rem 0; width: auto; height: 1px; }
+[data-body="camera"] .across .row::before { left: calc(50% - 0.5px); top: auto; bottom: -0.25rem; width: 1px; height: 0.45rem; }
+[data-body="camera"] .across .row:not(:first-child)::after { left: -0.75rem; top: auto; bottom: -0.25rem; width: 1px; height: 0.25rem; }
+[data-body="camera"] .across .mark { left: 0; bottom: 0.2rem; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+
+/* ---- Home ---- */
+.home { display: flex; flex-direction: column; align-items: center; justify-content: safe center; min-height: 0; padding: 4.25rem 1rem 1rem; overflow: auto; text-align: center; }
+.machine { position: relative; flex: none; width: min(26rem, 88%, 46vh); aspect-ratio: 1; }
+.body > .machine { width: min(26rem, 90%, 60vh); }
+.dial { position: absolute; inset: 0; }
+.dial svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dial [tabindex] { outline: none; }
+.dial [tabindex]:focus-visible { filter: drop-shadow(0 0 2px var(--cut)) drop-shadow(0 0 1px var(--cut)); }
+.weekday { margin-top: 0.75rem; font: clamp(2rem, 4vw, 2.75rem)/1.1 "Routed Gothic Wide", sans-serif; }
+.date { min-height: 1.9rem; color: var(--muted); }
+.date .word { padding-block: 0; color: var(--cut); }
+.places { display: flex; flex-direction: column; align-items: center; margin-top: 0.75rem; font-size: 1.25rem; }
+
+/* Turned metal: the light lies across it in two wedges, towards the lamp and away from it, and
+   stays there while the part turns. */
+.metal { position: absolute; border-radius: 50%; }
+.deck, .hub {
+  background:
+    conic-gradient(from calc(var(--la) * 1deg), var(--sheen), color-mix(in srgb, var(--sheen) 30%, transparent) 17deg, transparent 44deg 128deg, color-mix(in srgb, var(--sheen) 25%, transparent) 158deg, color-mix(in srgb, var(--sheen) 70%, transparent) 180deg, color-mix(in srgb, var(--sheen) 25%, transparent) 204deg, transparent 232deg 318deg, color-mix(in srgb, var(--sheen) 30%, transparent) 344deg, var(--sheen)),
+    var(--disc);
+}
+.hub { box-shadow: 0 0.3rem 0.7rem var(--dark); }
+.grip { background: var(--grip); box-shadow: 0 0.3rem 0.6rem rgb(0 0 0 / 0.55), 0 1rem 2rem -0.3rem rgb(0 0 0 / 0.6); }
+.edge { fill: none; stroke: var(--lit); stroke-width: 0.8; }
+.edge.dark { stroke: var(--dark); stroke-width: 2; }
+.tick { stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.mill-base, .mill-lit, .mill-shade, .mill-ring { fill: none; }
+.mill-base { stroke: var(--raised); }
+/* Taken hold of between the teeth too. */
+.mill-hit { fill: none; stroke: transparent; }
+.mill-lit { stroke: rgb(255 255 255 / 0.3); }
+.mill-shade { stroke: rgb(0 0 0 / 0.82); }
+.mill-ring { stroke: rgb(0 0 0 / 0.8); stroke-width: 2.6; }
+.dial text { fill: currentColor; text-anchor: middle; }
+
+.window { fill: var(--recess); }
+.window-edge { fill: none; stroke: var(--lit); stroke-width: 0.8; }
+.strip { transition: translate 0.32s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.strip text { font-size: 23px; }
+.rail { fill: none; stroke: var(--recess); stroke-width: 4; stroke-linecap: round; }
+.bead { fill: var(--cut); }
+.engraved { fill: var(--cut); }
+.crank { cursor: grab; transition: rotate 0.5s cubic-bezier(0.35, 0, 0.2, 1); filter: drop-shadow(0 7px 6px rgb(0 0 0 / 0.6)); touch-action: none; }
+.crank.held, .days-knob.held { cursor: grabbing; }
+.crank.held { transition: none; }
+.crank-arm { fill: color-mix(in srgb, var(--raised), #fff 12%); stroke: rgb(255 255 255 / 0.42); stroke-width: 1; }
+.crank-hub { fill: color-mix(in srgb, var(--raised), #fff 5%); stroke: rgb(255 255 255 / 0.35); }
+.crank-knob { fill: #0c0d0e; stroke: rgb(255 255 255 / 0.4); stroke-width: 1; }
+.crank-shine { fill: none; stroke: rgb(255 255 255 / 0.55); stroke-width: 2.4; stroke-linecap: round; }
+.screw { fill: color-mix(in srgb, #c8ccca 75%, #333); stroke: #000; stroke-width: 0.8; }
+.slot { stroke: #0a0b0c; stroke-width: 2.6; }
+.lever { cursor: pointer; transition: rotate 0.7s cubic-bezier(0.4, 0, 0.2, 1); }
+.lever-ring { fill: none; stroke: color-mix(in srgb, var(--raised), #fff 14%); stroke-width: 6; filter: drop-shadow(0 0 0.6px var(--lit)) drop-shadow(0 3px 3px var(--dark)); }
+.lever-arm { stroke: var(--raised); stroke-width: 11; }
+.lever-hit { fill: transparent; }
+.lever:hover .lever-ring { stroke: color-mix(in srgb, var(--raised), var(--cut) 30%); }
+
+.base { color: var(--cut); }
+.base .cut { font-size: 20px; }
+.base .big { font: 27px "Routed Gothic Wide", sans-serif; }
+.base .small { font-size: 18px; }
+.star { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+
+.camera-dial { color: var(--plate-ink); }
+.figure { font-size: 19px; }
+.figure.small { font-size: 15.5px; }
+.knob-shadow { fill: var(--dark); filter: blur(5px); }
+.days-knob, .month-index, .light-turn { transition: rotate 0.35s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.days-knob { cursor: grab; touch-action: none; }
+.days-knob .index, .month-index .index { fill: var(--index); }
+.recess { fill: var(--disc); stroke: var(--dark); stroke-width: 1.5; }
+.metal-face { fill: var(--knob); stroke: var(--lit); }
+.light { cursor: pointer; }
+.day-half { fill: #b32127; }
+.lamp-half { fill: #141516; }
+.light-bar { fill: var(--knob); }
+.sign { fill: none; stroke: #f1f2ee; stroke-width: 3.4; stroke-linecap: round; }
+.sign .solid { fill: #f1f2ee; stroke: none; }
+[data-theme="dark"] .light-turn { rotate: 180deg; }
+
+/* ---- A drawer's object ---- */
+.lens { color: #f3f3f2; }
+.lens-black { fill: #0c0c0d; }
+.lens .edge { stroke: rgb(255 255 255 / 0.35); }
+.step { fill: none; stroke: rgb(0 0 0 / 0.6); stroke-width: 1.4; }
+.barrel { fill: none; stroke: rgb(255 255 255 / 0.13); stroke-width: 1; }
+.ring-text { font-size: 19px; letter-spacing: 0.04em; }
+.glass { position: absolute; inset: 25.5%; overflow: hidden; border-radius: 50%; background: radial-gradient(circle, #2a2320, #0c0b0e 62%, #050506); box-shadow: inset 0 0.5rem 1rem #000, 0 0 0 1px rgb(255 255 255 / 0.2); }
+.iris { fill: #0b0c0e; }
+.blade { fill: none; stroke: rgb(255 255 255 / 0.1); stroke-width: 0.8; }
+/* The coating: each glass surface gives back a smaller, dimmer picture of the window. */
+.coat {
+  position: absolute; inset: 0; border-radius: 50%; mix-blend-mode: screen;
+  background:
+    radial-gradient(ellipse 20% 13% at calc(50% + var(--lx) * 22%) calc(50% + var(--ly) * 26%), rgb(255 255 255 / 0.85), transparent 70%),
+    radial-gradient(ellipse 40% 26% at calc(50% + var(--lx) * 24%) calc(50% + var(--ly) * 27%), color-mix(in srgb, var(--coat) 85%, #fff), transparent 72%),
+    radial-gradient(ellipse 26% 17% at calc(50% - var(--lx) * 26%) calc(50% - var(--ly) * 27%), color-mix(in srgb, var(--coat) 75%, #3a59ff), transparent 72%),
+    radial-gradient(ellipse 8% 8% at calc(50% - var(--lx) * 9%) calc(50% - var(--ly) * 9%), color-mix(in srgb, var(--coat) 60%, transparent), transparent),
+    radial-gradient(circle, transparent 52%, color-mix(in srgb, var(--coat) 38%, transparent) 88%, transparent);
+}
+
+/* ---- A note ---- */
+article { max-width: 44rem; font-size: 1.125rem; line-height: 1.62; }
+/* Read at length, so in the grotesque of the manual and not in the lettering of the machine. */
+article p { max-width: 36em; font-family: "Libre Franklin", sans-serif; }
+article h1 { position: relative; margin-bottom: 0.9rem; font: 1.875rem/1.2 "Routed Gothic Wide", sans-serif; text-wrap: balance; }
+article p + p { margin-top: 1lh; }
+
+/* ---- Details ---- */
+.over {
+  position: absolute; z-index: 20; inset: 0 0 var(--dock) auto; width: min(24rem, 92vw); padding: 0 1.5rem 1.5rem;
+  translate: 108% 0; visibility: hidden; transition: translate 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0.32s;
+}
+[data-over="true"] .over { translate: 0; visibility: visible; }
+dt { margin-top: 0.8rem; font-size: 0.9375rem; color: var(--muted); }
+.over dl + div { margin: 1.25rem 0 0 -0.55rem; }
+
+/* ---- The calculator's body ---- */
+/* Rings are turned into it where one part ends. */
+[data-body="calculator"] :is(.list, .page) { box-shadow: -1px 0 0 var(--dark), -2px 0 0 color-mix(in srgb, var(--lit) 45%, transparent); }
+/* Keys, for what is done and not where you are. */
+[data-body="calculator"] :is(header, .over, .sheet) .word {
+  margin-inline: 0.15rem; border-radius: 5px; background: linear-gradient(color-mix(in srgb, var(--raised), #fff 7%), var(--raised));
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.8), inset 0 0.5px 0 var(--lit), 0 1.5px 2px var(--dark); transition: translate 0.08s, box-shadow 0.08s;
+}
+[data-body="calculator"] :is(header, .over, .sheet) .word:active { translate: 0 1px; box-shadow: 0 0 0 0.5px #000, inset 0 1px 2px var(--dark); }
+[data-body="calculator"] .over { background: var(--body); padding-left: 2.5rem; box-shadow: -1.5rem 0 3rem var(--dark); }
+/* Milled where you would take hold of it. */
+[data-body="calculator"] .over::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 1rem;
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / 0.65), transparent 35% 60%, rgb(0 0 0 / 0.6)),
+    repeating-linear-gradient(45deg, transparent 0 1.6px, var(--dark) 1.6px 2.8px), repeating-linear-gradient(-45deg, var(--lit) 0 0.9px, transparent 0.9px 2.8px), var(--raised);
+}
+
+/* ---- The camera's body ---- */
+[data-device="camera"] .desk { column-gap: 0.875rem; padding-inline: 0.875rem; }
+[data-device="camera"] :is(.side, .list, .page) { padding: 0 0 0.875rem; }
+[data-device="camera"] :is(.brand, header) { margin-bottom: 0.875rem; padding-inline: 0.75rem 0; }
+/* The top plate: one piece of metal over every pane, with the names engraved in it. */
+[data-device="camera"] .desk::before {
+  content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: 3.5rem; border-bottom: 1px solid var(--worn);
+  background: linear-gradient(var(--lit), transparent 2px), radial-gradient(ellipse 34rem 12rem at var(--px, 36vw) 0, var(--sheen), transparent) fixed, linear-gradient(transparent 60%, rgb(0 0 0 / 0.12)), var(--plate);
+  box-shadow: 0 1px 0 rgb(0 0 0 / 0.8), 0 4px 9px rgb(0 0 0 / 0.6);
+}
+[data-device="camera"][data-theme="light"] .desk::before { --lit: #fff; --sheen: rgb(255 255 255 / 0.85); }
+[data-device="camera"] .brand, [data-device="camera"] header { color: var(--plate-ink); --focus: var(--plate-ink); }
+[data-body="camera"] :is(header, .sheet, .over) .word { color: var(--act); }
+/* A smooth panel let into the covering, with a line of bare metal around it. Words are only here. */
+[data-device="camera"] .panel {
+  padding: 0.875rem 1rem; border: 2px solid transparent; border-radius: 0.875rem;
+  background: linear-gradient(rgb(255 255 255 / 0.05), transparent 5rem) padding-box, linear-gradient(var(--paint), var(--paint)) padding-box, var(--trim) fixed border-box;
+  box-shadow: 0 0 0 1.5px #000, 0 0 5px 2px rgb(0 0 0 / 0.85), inset 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+[data-device="camera"] .sheet { --paint: var(--page); color: var(--page-ink); --cut: var(--page-ink); --muted: var(--page-muted); }
+[data-device="camera"] .side .panel { padding-inline: 0.625rem; }
+[data-device="camera"] article.sheet { padding: 1.75rem 2rem; }
+[data-device="camera"] .nameplate { width: min(22rem, 100%); margin-top: 1.875rem; padding-block: 0 0.5rem; }
+[data-device="camera"] .places { margin-top: 0.25rem; }
+[data-device="camera"] .home { padding: 5rem 1rem 0.875rem; }
+[data-device="camera"] .home .machine { width: min(24rem, 84%, 41vh); }
+/* The enamel a dial is seated in, with two lines of bare metal inlaid. */
+.seat { display: none; }
+[data-body="camera"] .seat {
+  display: block; box-shadow: 0 0.2rem 0.5rem #000, 0 0.9rem 1.8rem rgb(0 0 0 / 0.8), inset 0 1px 0 rgb(255 255 255 / 0.25);
+  background: radial-gradient(closest-side, transparent 91.2%, rgb(255 255 255 / 0.8) 91.7% 92.5%, transparent 93% 95.6%, rgb(255 255 255 / 0.8) 96.1% 96.9%, transparent 97.4%), linear-gradient(calc(var(--la) * 1deg + 180deg), #3a3a3c, #0c0c0d 45%, #050505);
+}
+[data-device="camera"] .over { background: var(--page); color: var(--page-ink); --cut: var(--page-ink); --muted: var(--page-muted); box-shadow: -1rem 0 2.5rem rgb(0 0 0 / 0.6); }
+[data-device="camera"] .over > header { margin-inline: -1.5rem; padding-inline: 1.5rem; background: linear-gradient(var(--lit), transparent 2px), var(--plate); border-bottom: 1px solid var(--worn); box-shadow: 0 1px 0 rgb(0 0 0 / 0.8), 0 3px 7px rgb(0 0 0 / 0.4); }
+
+/* ---- The camera on the bench ---- */
+[data-device="bench"] .desk { background: var(--page); }
+[data-device="bench"] .machine { width: min(27rem, 88%, 48vh); margin-bottom: 0.75rem; }
+[data-device="bench"] .body > .machine { width: min(28rem, 92%, 62vh); }
+[data-device="bench"] .machine {
+  border-radius: 13%; background: linear-gradient(calc(150deg), #4a4a4c, #161617 12% 70%, #050505);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 0.6rem 0.9rem -0.2rem rgb(0 0 0 / 0.4), 0 2.2rem 3.2rem -0.6rem rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+[data-device="bench"] .hide { position: absolute; inset: 3.2%; overflow: hidden; border: 2px solid transparent; border-radius: 10.5%; background: linear-gradient(var(--body), var(--body)) padding-box, var(--trim) fixed border-box; }
+[data-device="bench"] .covering { z-index: 0; height: 100%; }
+[data-device="bench"] .hide::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #000, inset 0 2px 6px #000; }
+[data-device="bench"] .dial { inset: 9.5%; }
+[data-device="bench"] .over { background: var(--page); box-shadow: -1rem 0 2.5rem rgb(0 0 0 / 0.22); }
+/* Bright lines: the corners of what is in the frame, around the one thing that is read. */
+[data-device="bench"] article { position: relative; padding: 1.5rem 1.75rem; }
+[data-device="bench"] article::after {
+  --w: 1.5px; --l: 1.75rem; --c: color-mix(in srgb, var(--cut) 45%, transparent);
+  content: ""; position: absolute; inset: 0; pointer-events: none; animation: frame 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  background:
+    linear-gradient(var(--c), var(--c)) 0 0 / var(--l) var(--w), linear-gradient(var(--c), var(--c)) 0 0 / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) 100% 0 / var(--l) var(--w), linear-gradient(var(--c), var(--c)) 100% 0 / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) 0 100% / var(--l) var(--w), linear-gradient(var(--c), var(--c)) 0 100% / var(--w) var(--l),
+    linear-gradient(var(--c), var(--c)) 100% 100% / var(--l) var(--w), linear-gradient(var(--c), var(--c)) 100% 100% / var(--w) var(--l);
+  background-repeat: no-repeat;
+}
+@keyframes frame { from { inset: -1rem; opacity: 0; } }
+/* The second picture of a rangefinder, which slides over the first until they are one. */
+[data-body="camera"] article h1::after { content: attr(data-text); position: absolute; inset: 0; color: var(--act); opacity: 0; animation: coincide 0.55s cubic-bezier(0.3, 0, 0.2, 1); }
+@keyframes coincide { from { translate: 0.9rem 0; opacity: 0.6; } 85% { translate: 0; opacity: 0.6; } to { translate: 0; opacity: 0; } }
+
+/* ---- The controls of the study ---- */
+.dock { position: fixed; z-index: 30; inset: auto 0 0; display: grid; gap: 0.15rem; justify-items: center; padding: 0.55rem 1rem 0.7rem; background: #0e0f10; color: #e6e8e5; border-top: 1px solid #34373a; font-size: 0.9375rem; }
+.note { max-width: 75ch; color: #b3b8b6; text-align: center; text-wrap: balance; }
+.choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem 1.25rem; }
+.choices > * { padding: 0.15rem 0.25rem; color: #a9c8d6; text-decoration: none; }
+.choices > :hover { text-decoration: underline 1px; text-underline-offset: 0.3em; }
+.choices > [aria-current] { color: #fff; }
+
+/* ---- One hand wide: one pane at a time ---- */
+@media (max-width: 50rem) {
+  .desk, [data-view="home"] .desk { grid-template-columns: minmax(0, 1fr); }
+  .side, [data-view="cabinet"] .page, :root:not([data-view="cabinet"]) .list { display: none; }
+  .narrow { display: block; }
+  .list, .page { padding-inline: 1rem; }
+  .row, .places .word { min-height: 2.75rem; align-items: center; }
+  .word { min-height: 2.25rem; }
+  .machine, .body > .machine, [data-device="bench"] :is(.machine, .body > .machine) { width: min(20rem, 84%, 42vh); }
+  .note { font-size: 0.8125rem; }
+  h2 { font-size: 1.125rem; }
+  .home { padding-top: 1.5rem; }
+  [data-device="camera"] .desk { padding-inline: 0.625rem; }
+  [data-device="camera"] .home { padding: 5rem 0.5rem 0.875rem; }
+  [data-device="camera"] .home .machine { width: min(17rem, 76%, 38vh); }
+  [data-device="camera"] .body > .machine { width: min(15rem, 70%, 32vh); }
+  [data-device="camera"] .body { row-gap: 1.5rem; }
+  [data-device="camera"] .page { padding-bottom: 1.5rem; }
+  [data-device="camera"] article.sheet { padding: 1.25rem; }
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }

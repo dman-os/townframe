@@ -19,7 +19,10 @@
 //! measures the DOM, `KIT-040`) and the platform back gesture.
 pub use clay_dioxus_kit::Renderer;
 pub use micro_shell_manifest as contract;
+pub use plates::Plate;
+pub use plates::PlateFigure;
 mod navigation;
+mod plates;
 mod view;
 
 use clay_mdk::Collection;

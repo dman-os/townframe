@@ -321,7 +321,8 @@
             fileset = lib.fileset.unions [
               (repoRoot + "/Cargo.lock")
               (repoRoot + "/x/daytxt-site.ts")
-              (repoRoot + "/src/clay_dioxus_kit/assets/tailwind.css")
+              (repoRoot + "/src/clay_dioxus_kit/assets")
+              (repoRoot + "/src/micro_shell/assets")
             ];
           };
         in
@@ -345,7 +346,6 @@
               --node-wasm ${big-node-web-wasm}/big_node_web.wasm \
               --core-nodule ${micros-nodule-guest}/micros_nodule_guest.wasm \
               --packages ${daytxt-packages-dev} \
-              --tailwind ${siteSrc}/src/clay_dioxus_kit/assets/tailwind.css \
               --cargo-lock ${siteSrc}/Cargo.lock \
               --out $out
           '';

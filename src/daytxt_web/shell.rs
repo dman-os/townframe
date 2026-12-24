@@ -873,7 +873,77 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
 pub fn main() {
     console_error_panic_hook::set_once();
     capture_and_scrub_initial_invite();
+    drop_events_of_removed_targets();
     dioxus::launch(App);
+}
+
+/// Keep one press from being answered twice.
+///
+/// Dioxus listens on every shadow root a micro is mounted in and on the page's root, and an event
+/// that starts in a shadow root reaches each root around it too. The innermost listener answers it.
+/// The page renders before the next one runs, and if that took the innermost root away, the next
+/// no longer knows that the event was answered: it looks the pressed element up by an id that has
+/// since been given to another, and presses that. Back on a phone then also picked the second tab
+/// of the page under it.
+///
+/// So an event whose target is no longer in the page has been answered, and goes no further. The
+/// check is on the element that hosts each shadow root, which an event passes after that root and
+/// before the next one, whatever the order the listeners were added in. The interpreter should
+/// remember the events it has answered; this goes when it does.
+fn drop_events_of_removed_targets() {
+    let stop_if_removed = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
+        let target = event.composed_path().get(0);
+        if target
+            .dyn_ref::<web_sys::Node>()
+            .is_some_and(|node| !node.is_connected())
+        {
+            event.stop_propagation();
+        }
+    });
+    // The window sees an event on its way in, before any root does. A host that already has the
+    // check doesn't get it twice: adding the same function again does nothing.
+    let guard_hosts = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
+        for node in event.composed_path().iter() {
+            if let Some(root) = node.dyn_ref::<web_sys::ShadowRoot>() {
+                root.host()
+                    .add_event_listener_with_callback(
+                        &event.type_(),
+                        stop_if_removed.as_ref().unchecked_ref(),
+                    )
+                    .expect("an element takes listeners");
+            }
+        }
+    });
+    let window = web_sys::window().expect("the shell runs in a window");
+    for name in [
+        "click",
+        "dblclick",
+        "contextmenu",
+        "pointerdown",
+        "pointerup",
+        "pointercancel",
+        "mousedown",
+        "mouseup",
+        "touchstart",
+        "touchend",
+        "keydown",
+        "keyup",
+        "input",
+        "change",
+        "submit",
+        "focusin",
+        "focusout",
+    ] {
+        window
+            .add_event_listener_with_callback_and_bool(
+                name,
+                guard_hosts.as_ref().unchecked_ref(),
+                true,
+            )
+            .expect("a window takes listeners");
+    }
+    // It listens for as long as the page is open.
+    guard_hosts.forget();
 }
 
 #[component]
@@ -985,10 +1055,64 @@ fn use_host_inputs() -> HostInputs {
     }
 }
 
+const THEME_STORAGE_KEY: &str = "daytxt.theme";
+
+fn initial_theme_mode() -> ThemeMode {
+    if let Some(query) = page_query().get("theme") {
+        match query.as_str() {
+            "light" => return ThemeMode::Light,
+            "dark" => return ThemeMode::Dark,
+            _ => {}
+        }
+    }
+    let stored = web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(THEME_STORAGE_KEY).ok().flatten());
+    match stored.as_deref() {
+        Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        // Nothing chosen here yet: follow the system.
+        _ => {
+            let dark = web_sys::window()
+                .and_then(|window| {
+                    window
+                        .match_media("(prefers-color-scheme: dark)")
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|query| query.matches());
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            }
+        }
+    }
+}
+
 #[component]
 fn App() -> Element {
     let mut runtime = use_signal(|| None::<CompositionRuntime>);
     let mut failure = use_signal(|| None::<String>);
+    let theme_mode = use_signal(initial_theme_mode);
+    use_context_provider(|| theme_mode);
+    let mut settled = use_hook(|| CopyValue::new(*theme_mode.peek()));
+    use_effect(move || {
+        let mode = theme_mode();
+        // Only a choice is stored. What the page opened with is not one, and storing it would stop
+        // the page following the system.
+        if *settled.peek() == mode {
+            return;
+        }
+        settled.set(mode);
+        if page_query().get("theme").is_none() {
+            if let Some(storage) =
+                web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+            {
+                drop(storage.set_item(THEME_STORAGE_KEY, mode.class_name()));
+            }
+        }
+    });
     use_future(move || async move {
         match web_runtime().await {
             Ok(built) => runtime.set(Some(built)),
@@ -998,7 +1122,7 @@ fn App() -> Element {
     rsx! {
         ThemeRoot {
             family: "material".to_string(),
-            mode: ThemeMode::Dark,
+            mode: theme_mode(),
             main {
                 class: "bg-background font-sans text-foreground",
                 if let Some(error) = failure() {
@@ -1006,7 +1130,7 @@ fn App() -> Element {
                 } else if runtime.read().is_some() {
                     ReadyApp { runtime }
                 } else {
-                    p { role: "status", "Loading daytxt packages…" }
+                    p { "part": "shell-start", role: "status", "Opening daytxt…" }
                 }
             }
         }

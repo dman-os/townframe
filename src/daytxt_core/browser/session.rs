@@ -313,6 +313,15 @@ impl Visit {
         &self.drawer
     }
 
+    /// The handle that reads the notes of this drawer.
+    pub(super) fn capability(&self) -> CapId {
+        self.capability
+    }
+
+    pub(super) fn operator(&self) -> &Operator {
+        self.session.operator()
+    }
+
     /// Leases the rows `query` selects in this visit's drawer and returns their board once the
     /// node has replayed them.
     ///

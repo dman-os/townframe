@@ -1,0 +1,1088 @@
+/* ---- Faces ---- */
+@font-face {
+  font-family: "Newsreader";
+  font-weight: 300 600;
+  src: url("fonts/Newsreader.woff2");
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: italic;
+  font-weight: 300 600;
+  src: url("fonts/Newsreader-Italic.woff2");
+}
+@font-face {
+  font-family: "Goudy 1911";
+  src: url("/app-fonts/goudy-bookletter.woff2");
+}
+@font-face {
+  font-family: "Old Standard";
+  src: url("fonts/OldStandard-Regular.woff2");
+}
+@font-face {
+  font-family: "Old Standard";
+  font-style: italic;
+  src: url("fonts/OldStandard-Italic.woff2");
+}
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("fonts/AlegreyaSans-Regular.woff2");
+}
+@font-face {
+  font-family: "Alegreya Sans";
+  font-weight: 500 700;
+  src: url("fonts/AlegreyaSans-Medium.woff2");
+}
+@font-face {
+  font-family: "Alegreya Sans";
+  font-style: italic;
+  src: url("fonts/AlegreyaSans-Italic.woff2");
+}
+@font-face {
+  font-family: "Ysabeau";
+  font-weight: 1 1000;
+  src: url("fonts/Ysabeau.woff2");
+}
+@font-face {
+  font-family: "Ysabeau";
+  font-style: italic;
+  font-weight: 1 1000;
+  src: url("fonts/Ysabeau-Italic.woff2");
+}
+@font-face {
+  font-family: "Libre Franklin";
+  font-weight: 100 900;
+  src: url("fonts/LibreFranklin.woff2");
+}
+
+/* Registered, so that the light can be eased: an unregistered property changes in one step. */
+@property --lx {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: -0.45;
+}
+@property --ly {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: -0.85;
+}
+
+:root {
+  color-scheme: light;
+  --paper: light-dark(#f7f9f7, #1b1b1d);
+  --ink: light-dark(#1a2123, #eaeaec);
+  --muted: light-dark(#46504c, #bbbbbc);
+  --blue: light-dark(#17506b, #9bc7da);
+  --rule: light-dark(#c4ccc8, #4a4a4c);
+  --shade: light-dark(#1d2b30, #000);
+  --lit: light-dark(#fff, rgb(255 255 255 / 0.17));
+  /* A shadow falls away from the light. Multiply by a height. */
+  --sx: calc(var(--lx) * -1px);
+  --sy: calc(var(--ly) * -1px);
+  --s1: color-mix(in srgb, var(--shade) 12%, transparent);
+  --s2: color-mix(in srgb, var(--shade) 20%, transparent);
+  --s3: color-mix(in srgb, var(--shade) 34%, transparent);
+
+  --read: "Newsreader", Georgia, serif;
+  --press: var(--read);
+  --head: var(--read);
+  --ex: 0.46;
+  --bold: 560;
+  transition:
+    --lx 0.45s ease-out,
+    --ly 0.45s ease-out;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+[data-type="goudy"] {
+  --read: "Goudy 1911", serif;
+  --ex: 0.43;
+  --bold: 400;
+}
+[data-type="standard"] body {
+  word-spacing: 0.05em;
+}
+[data-type="standard"] {
+  --read: "Alegreya Sans", sans-serif;
+  --head: "Old Standard", serif;
+  --press: "Alegreya Sans", sans-serif;
+}
+[data-type="ysabeau"] {
+  --read: "Ysabeau", sans-serif;
+}
+[data-type="franklin"] {
+  --press: "Libre Franklin", sans-serif;
+  --ex: 0.475;
+}
+
+/* ---- The screens, the same for every surface ---- */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem / 1.5 var(--read);
+  /* The faces are drawn to very different sizes; this sets them all to one height of lowercase. */
+  font-size-adjust: var(--ex);
+  font-variant-numeric: oldstyle-nums;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+p,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+h1,
+h2 {
+  font-family: var(--head);
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+h2 {
+  flex: 1;
+  font-size: 1.625rem;
+}
+button {
+  font: inherit;
+  font-size-adjust: inherit;
+  color: inherit;
+  text-align: start;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+small {
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+
+.desk {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: 9.5rem minmax(15rem, 21rem) minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+  grid-template-rows: minmax(0, 1fr);
+  /* The controls are over the page, and how tall they are depends on the words in them. */
+  padding-bottom: var(--dock, 6.5rem);
+}
+[data-view="home"] .desk {
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+}
+[data-view="home"] :is(.list, .page),
+[data-view]:not([data-view="home"]) .home,
+.under {
+  display: none;
+}
+.side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 1.25rem 0.5rem 1rem 1rem;
+}
+.foot {
+  margin-top: auto;
+}
+.list,
+.page {
+  position: relative;
+  min-width: 0;
+  padding: 1.25rem 1.5rem;
+}
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  min-height: 2.5rem;
+}
+.gap {
+  flex: 1;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-inline: -0.5rem;
+}
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+.list .rows {
+  margin-top: 0.75rem;
+}
+
+/* A word you press. The underline is ruled from left to right rather than switched on. */
+.word {
+  padding: 0.2rem 0.5rem;
+  font-family: var(--press);
+  text-transform: lowercase;
+  border-radius: 3px;
+  transition:
+    box-shadow 0.18s,
+    background-color 0.18s,
+    translate 0.18s;
+}
+.word > *,
+.word {
+  text-decoration: none;
+}
+.word {
+  background:
+    linear-gradient(currentColor, currentColor) no-repeat 0.5rem
+    calc(100% - 0.26rem) / 0 1px;
+  transition:
+    background-size 0.22s ease-out,
+    box-shadow 0.18s,
+    translate 0.18s;
+}
+.word:hover,
+.tabs .word[aria-current] {
+  background-size: calc(100% - 1rem) 1px;
+}
+.do {
+  color: var(--blue);
+}
+.side .word[aria-current] {
+  font-weight: var(--bold);
+}
+/* This face has one weight, so the underline says where you are. */
+[data-type="goudy"] .side .word[aria-current] {
+  background-size: calc(100% - 1rem) 1px;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  margin-inline: -0.5rem;
+  padding: 0.28rem 0.5rem;
+  border-radius: 3px;
+  line-height: 1.35;
+  transition:
+    box-shadow 0.18s,
+    background-color 0.18s,
+    translate 0.2s ease-out,
+    padding 0.2s ease-out;
+}
+.row > span {
+  flex: 1;
+}
+.row[aria-current] {
+  font-weight: var(--bold);
+}
+
+.plate {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: auto auto 0;
+}
+/* One size, whatever is listed above it. */
+.plate img {
+  flex: none;
+  height: clamp(14rem, 46vh, 30rem);
+  max-width: 100%;
+  object-fit: contain;
+}
+.day-plate {
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+}
+figcaption {
+  display: flex;
+  gap: 0.6rem;
+  padding-top: 0.5rem;
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+figcaption i {
+  color: var(--ink);
+}
+[data-type="goudy"] figcaption i {
+  font-style: normal;
+}
+[data-theme="dark"] :is(.plate img, .day-plate, .under img) {
+  filter: brightness(1.12) contrast(0.95);
+}
+
+article {
+  max-width: 34em;
+  padding-top: 0.5rem;
+  font-size: 1.1875rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+article h1 {
+  margin-bottom: 0.75rem;
+  font-size: 2.125rem;
+}
+article p + p {
+  margin-top: 1lh;
+}
+
+.home {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 1.5rem;
+  text-align: center;
+}
+.home h1 {
+  margin-top: 1rem;
+  font-size: clamp(2.5rem, 5vw, 3.75rem);
+  font-weight: 300;
+}
+.date {
+  font-size: 1.25rem;
+  font-style: italic;
+  color: var(--muted);
+}
+[data-type="goudy"] .date {
+  font-style: normal;
+}
+.day-plate {
+  flex: 0 1 25rem;
+}
+.places {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 1.25rem;
+}
+.place {
+  padding: 0.2rem 1rem;
+  font-family: var(--press);
+  font-size: 1.375rem;
+  text-align: center;
+  transition:
+    box-shadow 0.2s,
+    translate 0.2s ease-out,
+    scale 0.2s ease-out;
+}
+.place span {
+  background:
+    linear-gradient(currentColor, currentColor) no-repeat 0 92% / 0 1px;
+  transition: background-size 0.22s ease-out;
+}
+.place:hover span {
+  background-size: 100% 1px;
+}
+
+.over {
+  position: absolute;
+  z-index: 20;
+  inset: 0 0 0 auto;
+  width: min(25rem, 90vw);
+  padding: 1.25rem 1.5rem 7rem;
+  background: var(--paper);
+  translate: 105% 0;
+  visibility: hidden;
+  transition:
+    translate 0.32s cubic-bezier(0.2, 0.8, 0.2, 1),
+    rotate 0.32s,
+    visibility 0.32s;
+}
+[data-over="true"] .over {
+  translate: 0;
+  visibility: visible;
+}
+dt {
+  margin-top: 0.75rem;
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+.over .actions {
+  margin-top: 1.25rem;
+}
+
+/* ---- The controls of the study ---- */
+.dock {
+  position: fixed;
+  z-index: 30;
+  inset: auto 0 0;
+  display: grid;
+  gap: 0.1rem;
+  justify-items: center;
+  padding: 0.6rem 1rem 0.7rem;
+  background: var(--paper);
+  border-top: 1px solid var(--rule);
+  font:
+    0.9375rem / 1.4 "Newsreader",
+    serif;
+  font-size-adjust: none;
+}
+.note {
+  max-width: 100%;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: balance;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  white-space: nowrap;
+}
+.choices button {
+  flex: none;
+  padding: 0.15rem 0.6rem;
+  color: var(--blue);
+}
+.choices a { color: var(--blue); text-decoration: none; }
+.choices :is(a, button):hover {
+  text-decoration: underline 1px;
+  text-underline-offset: 0.22em;
+}
+.choices button[aria-current] {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---- 1. flat: what the app has today ---- */
+[data-surface="flat"] .row:hover,
+[data-surface="flat"] .row[aria-current] {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+}
+[data-surface="flat"] .over {
+  box-shadow: 0 0 40px var(--s2);
+}
+
+/* ---- 2. pressed: relief in one thick sheet ----
+ * Every edge is two shadows, one in shade and one lit, on opposite sides of the light. A dent and a
+ * bump differ only in which side is which. */
+[data-surface="pressed"] {
+  --dent:
+    inset calc(var(--sx) * 1.6) calc(var(--sy) * 1.6) 2.5px var(--s3),
+    inset calc(var(--sx) * -1.2) calc(var(--sy) * -1.2) 1.5px var(--lit),
+    calc(var(--sx) * 1) calc(var(--sy) * 1) 0.5px var(--lit);
+  --bump:
+    inset calc(var(--sx) * -1) calc(var(--sy) * -1) 1px var(--s1),
+    inset calc(var(--sx) * 1.2) calc(var(--sy) * 1.2) 1px var(--lit),
+    calc(var(--sx) * 1.6) calc(var(--sy) * 1.6) 3px var(--s2);
+  --paper: light-dark(#f1f4f2, #1d1d1f);
+}
+/* The mark the copper left. It is on the picture, which is the only box as narrow as the picture. */
+[data-surface="pressed"] .plate img {
+  padding: 1.25rem 2rem;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 97%, var(--shade));
+  box-shadow:
+    inset calc(var(--sx) * 2.4) calc(var(--sy) * 2.4) 4px var(--s3),
+    inset calc(var(--sx) * -2) calc(var(--sy) * -2) 2px var(--lit),
+    calc(var(--sx) * 1.5) calc(var(--sy) * 1.5) 1px var(--lit),
+    calc(var(--sx) * -1.5) calc(var(--sy) * -1.5) 2px var(--s1);
+}
+[data-surface="pressed"] :is(h1, h2) {
+  text-shadow: calc(var(--sx) * 0.9) calc(var(--sy) * 0.9) 0 var(--lit);
+}
+[data-surface="pressed"] .row:hover {
+  box-shadow: var(--bump);
+}
+[data-surface="pressed"] .row:active {
+  box-shadow: var(--dent);
+}
+[data-surface="pressed"] .row[aria-current] {
+  box-shadow: var(--dent);
+  background: color-mix(in srgb, var(--paper) 96%, var(--shade));
+}
+[data-surface="pressed"] :is(.page, .over) .word.do {
+  border-radius: 4px;
+  background-size: 0 1px;
+}
+[data-surface="pressed"] :is(.page, .over) .word.do:hover {
+  box-shadow: var(--bump);
+}
+[data-surface="pressed"] :is(.page, .over) .word.do:active {
+  box-shadow: var(--dent);
+  translate: 0 0.5px;
+}
+[data-surface="pressed"] .actions {
+  gap: 0.4rem;
+  margin-inline: 0;
+}
+/* A fold: scored once, so one wall is in shade and the other is lit. */
+[data-surface="pressed"] .page::before {
+  content: "";
+  position: absolute;
+  inset: 1.25rem auto 1.25rem 0;
+  width: 2px;
+  background: linear-gradient(90deg, var(--s2) 50%, var(--lit) 50%);
+}
+[data-surface="pressed"] .place {
+  border-radius: 5px;
+  min-width: 11rem;
+}
+[data-surface="pressed"] .places {
+  gap: 0.25rem;
+}
+[data-surface="pressed"] .place:hover {
+  box-shadow: var(--bump);
+}
+[data-surface="pressed"] .place:active {
+  box-shadow: var(--dent);
+}
+[data-surface="pressed"] .place:hover span {
+  background-size: 0 1px;
+}
+[data-surface="pressed"] .over {
+  box-shadow:
+    inset 1px 0 0 var(--lit),
+    calc(var(--sx) * 4 - 6px) 0 14px var(--s2),
+    0 0 70px var(--s2);
+}
+
+/* ---- 3. sheets: loose paper on a blotter ---- */
+[data-surface="sheets"] {
+  --sheet: light-dark(#fbfcfb, #252527);
+}
+[data-surface="sheets"] .desk {
+  background: light-dark(#cfd8d5, #101011);
+}
+[data-surface="sheets"] .desk::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='f' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9 .7' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .16 0 0 0 0 .17 0 0 0 .5 -.12'/%3E%3C/filter%3E%3Crect width='260' height='260' filter='url(%23f)'/%3E%3C/svg%3E");
+  opacity: 0.5;
+}
+[data-surface="sheets"] :is(.list, .page, .home) {
+  margin: 1rem 0.75rem 1rem 0;
+}
+[data-surface="sheets"] .page {
+  margin: 0.5rem 1.25rem 0.5rem -1.5rem;
+  z-index: 1;
+  padding-inline: 2rem;
+  animation: laid 0.34s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+[data-surface="sheets"] .home {
+  margin: 1.25rem auto;
+  width: min(38rem, calc(100% - 2rem));
+}
+/* The paper is a layer of its own under the words, so that only its edge is torn. */
+[data-surface="sheets"] :is(.list, .page, .home, .over)::before,
+[data-surface="sheets"] :is(.page, .home)::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--sheet);
+  filter: url("#deckle")
+    drop-shadow(calc(var(--sx) * 1) calc(var(--sy) * 1) 0.6px var(--s2))
+    drop-shadow(calc(var(--sx) * 5) calc(var(--sy) * 5) 7px var(--s1))
+    drop-shadow(calc(var(--sx) * 16) calc(var(--sy) * 16) 22px var(--s1));
+}
+[data-surface="sheets"] :is(.list, .page, .home) {
+  isolation: isolate;
+}
+[data-surface="sheets"] :is(.page, .home)::after {
+  z-index: -2;
+  background: color-mix(in srgb, var(--sheet) 93%, var(--shade));
+  rotate: -0.7deg;
+}
+[data-surface="sheets"][data-view="note"] .page::after {
+  rotate: 0.9deg;
+}
+[data-surface="sheets"] .row:hover,
+[data-surface="sheets"] .row[aria-current],
+[data-surface="sheets"] .place:hover {
+  background: var(--sheet);
+  box-shadow:
+    0 0 0 0.5px var(--s1),
+    calc(var(--sx) * 1) calc(var(--sy) * 1) 1px var(--s2),
+    calc(var(--sx) * 4) calc(var(--sy) * 5) 7px var(--s2);
+  border-radius: 1px;
+}
+[data-surface="sheets"] .row:hover,
+[data-surface="sheets"] .place:hover {
+  translate: 0 -2px;
+}
+[data-surface="sheets"] .row:active,
+[data-surface="sheets"] .place:active {
+  translate: 0;
+  box-shadow:
+    0 0 0 0.5px var(--s1),
+    0 1px 1px var(--s2);
+}
+[data-surface="sheets"] .place:hover span {
+  background-size: 0 1px;
+}
+[data-surface="sheets"] .over {
+  background: none;
+  margin: 1rem 1rem 7rem;
+  padding-bottom: 1.5rem;
+  height: fit-content;
+  inset: 3rem 1rem auto auto;
+  margin: 0;
+  rotate: 4deg;
+  isolation: isolate;
+}
+[data-surface="sheets"][data-over="true"] .over {
+  rotate: -0.6deg;
+}
+@keyframes laid {
+  from {
+    translate: 1.5rem 0.5rem;
+    rotate: 0.8deg;
+    opacity: 0.4;
+  }
+}
+
+/* ---- 4. cards: an index with the open card in front ---- */
+[data-surface="cards"] {
+  --card: light-dark(#fbfcfa, #29292c);
+  --back: light-dark(#e3e9e5, #1f1f21);
+  --madder: light-dark(#a8465a, #b0606f);
+  --line: color-mix(in srgb, var(--blue) 17%, transparent);
+}
+[data-surface="cards"] .desk {
+  background: linear-gradient(
+    light-dark(#c3cdc8, #0c0c0d),
+    light-dark(#d3dad6, #131314) 30%
+  );
+}
+[data-surface="cards"] .list {
+  padding-right: 0;
+}
+[data-surface="cards"] .rows {
+  gap: 3px;
+}
+[data-surface="cards"] .page {
+  margin: 0.75rem 1rem 0.75rem 0;
+  z-index: 2;
+  background: var(--card);
+  border-radius: 0 7px 7px 7px;
+  box-shadow:
+    0 0 0 0.5px var(--s2),
+    0 1px 1px var(--s2),
+    0 8px 22px var(--s2),
+    0 -5px 0 -1px var(--back),
+    0 -5.5px 0 -0.5px var(--s2),
+    0 -10px 0 -2px color-mix(in srgb, var(--back) 90%, var(--shade)),
+    0 -10.5px 0 -1.5px var(--s2);
+  padding-top: 1rem;
+}
+[data-surface="cards"] .page {
+  margin-top: 1.25rem;
+}
+/* The rules of an index card: the head is madder, the rest are blue, one to a line of text. */
+[data-surface="cards"] .page > header {
+  border-bottom: 1.5px solid color-mix(in srgb, var(--madder) 60%, transparent);
+  padding-bottom: 0.4rem;
+}
+[data-surface="cards"] .page .rows .row {
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  margin-inline: 0;
+}
+[data-surface="cards"] .page .rows .row:hover {
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+  padding-inline-start: 1rem;
+}
+[data-surface="cards"] article p {
+  background: repeating-linear-gradient(
+    transparent 0 calc(1lh - 1px),
+    var(--line) calc(1lh - 1px) 1lh
+  );
+}
+[data-surface="cards"] article {
+  max-width: 38em;
+}
+[data-surface="cards"] .list .rows {
+  padding-left: 0.5rem;
+}
+[data-surface="cards"] .list header {
+  padding-right: 1rem;
+}
+/* The open card is between its own tab and the others, so the list must not be a layer. */
+[data-surface="cards"] .list .row {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  padding: 0.5rem 1.25rem 0.5rem 0.9rem;
+  background: var(--back);
+  border-radius: 8px 0 0 8px;
+  box-shadow:
+    0 0 0 0.5px var(--s2),
+    -2px 2px 5px var(--s1),
+    inset -14px 0 12px -12px var(--s2);
+}
+/* What slides out keeps its other end behind the open card. */
+[data-surface="cards"] .list .row:not([aria-current])::after {
+  content: "";
+  position: absolute;
+  inset: 0 -12px 0 100%;
+  background: var(--back);
+}
+[data-surface="cards"] .list .row:not([aria-current]):hover {
+  translate: -10px 0;
+  background: color-mix(in srgb, var(--back), var(--card));
+}
+[data-surface="cards"] .list .row[aria-current] {
+  z-index: 3;
+  margin-right: -2px;
+  background: var(--card);
+  box-shadow:
+    -0.5px 0 0 0.5px var(--s2),
+    -3px 3px 7px var(--s1);
+  clip-path: inset(-12px 0 -12px -12px);
+}
+[data-surface="cards"] .places {
+  gap: 0.3rem;
+  perspective: 700px;
+}
+/* Home is the front of the cabinet: each place is a drawer with its label. */
+[data-surface="cards"] .place {
+  width: 17rem;
+  padding: 0.5rem;
+  border-radius: 4px;
+  background: linear-gradient(var(--card), var(--back));
+  box-shadow:
+    0 0 0 0.5px var(--s3),
+    inset 0 1px 0 var(--lit),
+    0 1px 2px var(--s2);
+}
+[data-surface="cards"] .place span {
+  display: block;
+  margin: 0 auto;
+  width: 11rem;
+  padding: 0.05rem;
+  border-radius: 2px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--s2),
+    inset 1px 1px 2px var(--s2);
+}
+[data-surface="cards"] .place:hover {
+  translate: 0 2px;
+  scale: 1.035;
+  box-shadow:
+    0 0 0 0.5px var(--s3),
+    inset 0 1px 0 var(--lit),
+    0 12px 18px -4px var(--s3),
+    0 3px 4px var(--s2);
+  z-index: 1;
+}
+[data-surface="cards"] .day-plate {
+  flex-basis: 20rem;
+}
+[data-surface="cards"] .over {
+  inset: 3.5rem 1.75rem auto auto;
+  padding: 1rem 1.5rem 1.5rem;
+  background: var(--card);
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 0.5px var(--s3),
+    0 3px 5px var(--s2),
+    0 24px 48px var(--s3);
+}
+[data-surface="cards"]:not([data-over="true"]) .over {
+  translate: 0 110vh;
+}
+[data-surface="cards"] .over > header {
+  border-bottom: 1.5px solid color-mix(in srgb, var(--madder) 60%, transparent);
+}
+
+/* ---- 6. bound: the two facing pages of an open book ----
+ * No texture and no edges round things: the list and the page are the same paper, and the only
+ * depth is where they curve down into the binding and where the block of pages ends. */
+[data-surface="bound"] .list {
+  padding-right: 3rem;
+  background: linear-gradient(
+    to left,
+    var(--s1),
+    color-mix(in srgb, var(--s1) 45%, transparent) 0.8rem,
+    transparent 3.5rem
+  );
+}
+[data-surface="bound"] .page {
+  padding-left: 3rem;
+  background: linear-gradient(
+    to right,
+    var(--s2),
+    color-mix(in srgb, var(--s1) 60%, transparent) 0.6rem,
+    transparent 2.25rem
+  );
+}
+[data-surface="bound"] .home {
+  background: linear-gradient(
+    to right,
+    var(--s2),
+    var(--s1) 0.5rem,
+    transparent 2.25rem
+  );
+}
+/* The leaves still to be turned, seen at the outer edge. */
+[data-surface="bound"] :is(.page, .home)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 7px;
+  background: repeating-linear-gradient(
+    to right,
+    var(--s2) 0 0.5px,
+    transparent 0.5px 2px
+  );
+}
+[data-surface="bound"] .row:hover {
+  background: linear-gradient(to right, var(--s1), transparent);
+}
+[data-surface="bound"] .row[aria-current] {
+  background: linear-gradient(to left, var(--s1), transparent 60%);
+}
+/* Details are a leaf folded in from the outer edge, as a large plate is. */
+[data-surface="bound"] .over {
+  translate: 0;
+  transform: perspective(110rem) rotateY(82deg);
+  transform-origin: right;
+  background:
+    linear-gradient(to left, var(--s2), transparent 2rem), var(--paper);
+  box-shadow:
+    -1px 0 0 var(--s1),
+    -10px 0 30px var(--s1);
+  transition:
+    transform 0.42s cubic-bezier(0.2, 0.75, 0.25, 1),
+    visibility 0.42s;
+}
+[data-surface="bound"][data-over="true"] .over {
+  transform: perspective(110rem) rotateY(0deg);
+}
+
+/* ---- 7. mount: windows cut in board ----
+ * A picture mount. The board is what the app is; what you came to read is seen through a window in
+ * it, and the cut is bevelled, so its top edge is in shade and its bottom edge catches the light. */
+[data-surface="mount"] {
+  --board: light-dark(#e7ecea, #262629);
+  --cut: light-dark(#fff, #4b4b50);
+}
+[data-surface="mount"] .desk {
+  background: var(--board);
+}
+[data-surface="mount"] :is(.page, .over, .home) {
+  background: var(--paper);
+  border: 3px solid;
+  border-color: color-mix(in srgb, var(--cut) 72%, var(--shade))
+    color-mix(in srgb, var(--cut) 95%, var(--shade)) var(--cut)
+    color-mix(in srgb, var(--cut) 84%, var(--shade));
+  box-shadow:
+    inset 0 2px 5px var(--s1),
+    0 0 0 0.5px var(--s1);
+}
+[data-surface="mount"] .page {
+  margin: 1.25rem 1.5rem 1.25rem 0;
+}
+/* The frame takes from the height, and the caption has to stay inside the window. */
+[data-surface="mount"] .plate img {
+  height: clamp(13rem, 40vh, 28rem);
+}
+[data-surface="mount"] .home {
+  margin: 1.25rem auto;
+  width: min(40rem, calc(100% - 2rem));
+}
+[data-surface="mount"] .row:hover,
+[data-surface="mount"] .row[aria-current] {
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+}
+/* Details are a second board laid on the first, with a window of its own. */
+[data-surface="mount"] .over {
+  inset: 2.5rem 2.75rem auto auto;
+  padding: 1rem 1.5rem 1.5rem;
+  outline: 1.25rem solid var(--board);
+  box-shadow:
+    inset 0 2px 5px var(--s1),
+    0 0 0 calc(1.25rem + 0.5px) var(--s2),
+    0 6px 26px 1.25rem var(--s2);
+  translate: calc(100% + 5rem) 0;
+}
+[data-surface="mount"][data-over="true"] .over {
+  translate: 0;
+}
+
+/* ---- 5. tissue: the guard over a plate ----
+ * The plate is under the whole page. The tissue over it is clearer where the pointer holds it down. */
+[data-surface="tissue"] .under {
+  position: absolute;
+  z-index: -2;
+  inset: 0 0 var(--dock, 6.5rem) auto;
+  display: flex;
+  width: calc(100% - 9.5rem);
+  justify-content: flex-end;
+  padding: 1rem 2rem;
+}
+[data-surface="tissue"] .under img {
+  max-width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+[data-surface="tissue"] .plate {
+  visibility: hidden;
+}
+[data-surface="tissue"] .plate figcaption {
+  visibility: visible;
+  margin-top: auto;
+}
+[data-surface="tissue"] .day-plate {
+  display: none;
+}
+/* Home is text on the guard with the plate beside it, not behind it. */
+[data-surface="tissue"][data-view="home"] .under {
+  padding-right: 8%;
+}
+[data-surface="tissue"] .home {
+  width: min(26rem, 100%);
+  margin-left: 8%;
+}
+[data-surface="tissue"] .desk::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cfilter id='t' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.006 .11' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.1 -.35'/%3E%3C/filter%3E%3Crect width='600' height='600' filter='url(%23t)'/%3E%3C/svg%3E"),
+    color-mix(in srgb, var(--paper) 74%, transparent);
+  backdrop-filter: blur(2.5px) saturate(0.55);
+  mask-image: radial-gradient(
+    circle 15rem at var(--px, 78%) var(--py, 55%),
+    rgb(0 0 0 / 0.12),
+    rgb(0 0 0 / 0.3) 40%,
+    #000
+  );
+}
+[data-surface="tissue"][data-theme="dark"] .desk::before {
+  background: color-mix(in srgb, var(--paper) 74%, transparent);
+}
+[data-surface="tissue"] :is(.list, .page) .rows,
+[data-surface="tissue"] article {
+  align-self: flex-start;
+}
+[data-surface="tissue"] .page .rows {
+  width: min(24rem, 100%);
+}
+[data-surface="tissue"]
+  :is(
+    .row:hover,
+    .row[aria-current],
+    .place:hover,
+    article,
+    .page .actions .word:hover
+  ) {
+  background-color: color-mix(in srgb, var(--paper) 62%, transparent);
+  box-shadow:
+    0 0 0 0.5px var(--lit),
+    0 0 14px var(--s1);
+  backdrop-filter: blur(5px) saturate(0.6);
+}
+[data-surface="tissue"] article {
+  margin-inline: -1rem;
+  padding: 0.75rem 1rem 1.25rem;
+  max-width: 36em;
+  border-radius: 2px;
+  background-color: color-mix(in srgb, var(--paper) 74%, transparent);
+}
+[data-surface="tissue"] .over {
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+  backdrop-filter: blur(9px) saturate(0.6);
+  box-shadow:
+    inset 1px 0 0 var(--lit),
+    -8px 0 40px var(--s2);
+}
+
+/* ---- One hand wide ---- */
+@media (max-width: 50rem) {
+  .desk,
+  [data-view="home"] .desk {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .side,
+  .list {
+    display: none;
+  }
+  .page {
+    padding: 1rem;
+    overflow-y: auto;
+  }
+  .row,
+  .word,
+  .place {
+    min-height: 2.75rem;
+    align-items: center;
+  }
+  .choices button {
+    min-height: 2.25rem;
+  }
+  .dock {
+    padding-block: 0.4rem;
+  }
+  .note {
+    font-size: 0.8125rem;
+    line-height: 1.3;
+  }
+  [data-surface="sheets"] .page {
+    margin: 0.5rem;
+    padding-inline: 1.25rem;
+  }
+  [data-surface="cards"] .page {
+    margin: 1.25rem 0.5rem 0.5rem;
+    border-radius: 7px;
+  }
+  [data-surface="bound"] .page {
+    padding-left: 1.75rem;
+  }
+  [data-surface="mount"] .page {
+    margin: 0.75rem;
+  }
+  [data-surface="tissue"] .under {
+    width: 100%;
+    padding: 1rem;
+  }
+  /* No room beside the plate, so Home puts it over the words, and nothing hovers to clear the guard. */
+  [data-surface="tissue"][data-view="home"] .under {
+    padding: 1rem;
+  }
+  [data-surface="tissue"][data-view="home"] .under img {
+    width: 100%;
+    height: 52%;
+  }
+  [data-surface="tissue"][data-view="home"] {
+    --px: 50%;
+    --py: 24%;
+  }
+  [data-surface="tissue"]:not([data-view="home"]) {
+    --px: 70%;
+    --py: 66%;
+  }
+  [data-surface="tissue"] .home {
+    width: 100%;
+    margin: 0;
+    justify-content: flex-end;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

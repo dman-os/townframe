@@ -8,6 +8,7 @@ use crate::browser::route::Destination;
 use crate::browser::state::Event;
 use crate::browser::state::InvitesLoad;
 use crate::browser::state::Load;
+use crate::browser::state::Opened;
 use crate::browser::state::PendingRequest;
 use crate::browser::state::PeopleView;
 use crate::browser::state::State;
@@ -41,15 +42,17 @@ pub(super) fn join_sheet(browser: Browser) -> Element {
     rsx! { JoinSheet { browser } }
 }
 
+pub(super) fn invite_sheet(browser: Browser) -> Element {
+    rsx! { InviteSheet { browser } }
+}
+
 pub(super) fn requests_sheet(browser: Browser) -> Element {
     rsx! { RequestsSheet { browser } }
 }
 
-/// The People tab inside the drawer/document context sheet.
+/// The People tab of a drawer's page.
 #[component]
 pub(super) fn PeopleTab(browser: Browser, state: State, drawer: DrawerRef) -> Element {
-    let view = state.drawer(&drawer).cloned();
-    let title = drawer_name(view.as_ref(), &drawer);
     let members = state.members_for(drawer.drawer);
     let invites = state.invites_for(drawer.drawer);
     let can_manage = state.can_manage_drawer(drawer.drawer);
@@ -65,15 +68,6 @@ pub(super) fn PeopleTab(browser: Browser, state: State, drawer: DrawerRef) -> El
                 invites,
                 can_manage,
                 pending,
-            }
-        },
-        PeopleView::ManageInvites => rsx! {
-            ManageInvitesView {
-                browser,
-                state,
-                drawer,
-                drawer_title: title,
-                invites,
             }
         },
         PeopleView::BidDetail {
@@ -154,7 +148,7 @@ fn PeopleOverview(
                         size: ButtonSize::Sm,
                         onclick: {
                             let browser = browser.clone();
-                            move |()| browser.dispatch(Event::PeopleOpenInvites)
+                            move |()| browser.dispatch(Event::OpenInviteSheet)
                         },
                         if open_invite_count > 0 {
                             "Invite links ({open_invite_count})"
@@ -337,7 +331,10 @@ fn MemberRow(browser: Browser, member: MemberEntry) -> Element {
             IdentityGlyph { did: member.identity_did.clone() }
             div { "part": "people-main",
                 span { "part": "people-name", "{name}" }
-                span { "part": "drawers-detail", "{secondary}" }
+                // Someone with no name goes by their key, which is all there is to say of them.
+                if secondary != name {
+                    span { "part": "drawers-detail", "{secondary}" }
+                }
             }
             Chip {
                 label: role,
@@ -347,57 +344,48 @@ fn MemberRow(browser: Browser, member: MemberEntry) -> Element {
     }
 }
 
+/// Adaptive sheet that makes invite links for the drawer that is open and lists the ones it has.
 #[component]
-fn ManageInvitesView(
-    browser: Browser,
-    state: State,
-    drawer: DrawerRef,
-    drawer_title: String,
-    invites: InvitesLoad,
-) -> Element {
+fn InviteSheet(browser: Browser) -> Element {
+    let state = use_state(&browser);
+    let Opened::At(at) = &state.opened else {
+        return rsx! { p { role: "status", "No drawer is open." } };
+    };
+    let drawer = at.drawer().clone();
+    let drawer_title = drawer_name(state.drawer(&drawer), &drawer);
     rsx! {
-        div { "part": "drawers-actions",
-            Button {
-                variant: ButtonVariant::Ghost,
-                size: ButtonSize::Sm,
-                onclick: {
-                    let browser = browser.clone();
-                    move |()| browser.dispatch(Event::PeopleBack)
-                },
-                "Back to People"
+        Shell { state: "invite", title: "Invite someone".to_owned(),
+            if let Some(error) = &state.people.error {
+                Alert { status: Status::Danger, title: "Couldn't update invite links", "{error}" }
             }
-        }
 
-        if let Some(error) = &state.people.error {
-            Alert { status: Status::Danger, title: "Couldn't update invite links", "{error}" }
-        }
-
-        CreateInviteCard {
-            browser: browser.clone(),
-            grant_role: state.people.grant_role,
-            invite_note: state.people.invite_note.clone(),
-            creating_invite: state.people.creating_invite,
-            drawer: drawer.clone(),
-            drawer_title,
-        }
-
-        if let Some(issued) = &state.people.created_invite {
-            IssuedInviteCard {
+            CreateInviteCard {
                 browser: browser.clone(),
-                link: issued
-                    .invite_url
-                    .as_deref()
-                    .unwrap_or(&issued.invite_link)
-                    .to_owned(),
-                copied: state.people.copied_invite,
+                grant_role: state.people.grant_role,
+                invite_note: state.people.invite_note.clone(),
+                creating_invite: state.people.creating_invite,
+                drawer: drawer.clone(),
+                drawer_title,
             }
-        }
 
-        ActiveInviteLinks {
-            browser,
-            drawer,
-            invites,
-            busy: state.people.busy,
+            if let Some(issued) = &state.people.created_invite {
+                IssuedInviteCard {
+                    browser: browser.clone(),
+                    link: issued
+                        .invite_url
+                        .as_deref()
+                        .unwrap_or(&issued.invite_link)
+                        .to_owned(),
+                    copied: state.people.copied_invite,
+                }
+            }
+
+            ActiveInviteLinks {
+                browser,
+                drawer: drawer.clone(),
+                invites: state.invites_for(drawer.drawer),
+                busy: state.people.busy,
+            }
         }
     }
 }
@@ -419,8 +407,9 @@ fn CreateInviteCard(
             }
             div { "part": "drawers-actions", role: "group", "aria-label": "Access level",
                 Button {
-                    variant: if is_edit { ButtonVariant::Primary } else { ButtonVariant::Outline },
+                    variant: ButtonVariant::Outline,
                     size: ButtonSize::Sm,
+                    pressed: Some(is_edit),
                     onclick: {
                         let browser = browser.clone();
                         move |()| browser.dispatch(Event::SetInviteRole(KnownInviteGrantRole::Curator))
@@ -428,8 +417,9 @@ fn CreateInviteCard(
                     "Can edit"
                 }
                 Button {
-                    variant: if !is_edit { ButtonVariant::Primary } else { ButtonVariant::Outline },
+                    variant: ButtonVariant::Outline,
                     size: ButtonSize::Sm,
+                    pressed: Some(!is_edit),
                     onclick: {
                         let browser = browser.clone();
                         move |()| browser.dispatch(Event::SetInviteRole(KnownInviteGrantRole::MemberRead))

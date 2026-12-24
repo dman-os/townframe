@@ -768,6 +768,28 @@ async fn the_replica_id_is_stable_across_boots_and_stamps_rows_with_the_micro_id
     );
 }
 
+// A micro that a later build no longer has (removed, or renamed as Drawers was to Cabinet) takes
+// the rows its manifest declared with it, and one that is still there keeps its own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_micro_that_is_gone_from_the_catalog_leaves_no_declared_rows() {
+    let store = Arc::new(clay_store::MemoryStore::new());
+    let sections = async |micros| {
+        let runtime = CompositionRuntime::new(Arc::clone(&store), micros)
+            .await
+            .unwrap();
+        let rows = runtime.collection(&sections_id()).unwrap().snapshot();
+        runtime.host.close();
+        rows
+    };
+    let before = sections(catalog(stub_counter())).await;
+    assert!(before.contains_key(&cbor_key(COUNTER)));
+    let mut without = catalog(stub_counter());
+    without.retain(|micro| micro.id != id(COUNTER));
+    let after = sections(without).await;
+    assert!(!after.contains_key(&cbor_key(COUNTER)));
+    assert_eq!(after.len(), before.len() - 1, "only its rows went");
+}
+
 // Documents live in the same store as collections but in their own subspace. Boot 1 changes a
 // document and runs the composition until the persister has written it; boot 2 over the same
 // store sees the value, and its seed (which a fresh install would apply) does not overwrite it.

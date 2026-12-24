@@ -12,10 +12,30 @@ pub mod headless;
 mod foundation;
 mod width;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn class_name(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+}
+
 #[cfg(feature = "host")]
 pub use foundation::FoundationStyles;
-#[cfg(feature = "host")]
-pub use foundation::ThemeMode;
 #[cfg(feature = "host")]
 pub use foundation::ThemeRoot;
 #[cfg(feature = "host")]

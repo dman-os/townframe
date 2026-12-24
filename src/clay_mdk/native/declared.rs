@@ -14,9 +14,16 @@ use clay_host::MicroId;
 use crate::manifest::LINK_TYPE;
 use crate::manifest::Sidecar;
 
+const MANIFEST_SCOPE_SUFFIX: &str = "/manifest";
+
 /// The installation scope that holds `micro`'s manifest-declared rows.
 pub fn manifest_scope(micro: &MicroId) -> Vec<u8> {
-    format!("{micro}/manifest").into_bytes()
+    format!("{micro}{MANIFEST_SCOPE_SUFFIX}").into_bytes()
+}
+
+/// Whether an installation scope is some micro's [`manifest_scope`], and not its [`runtime_scope`].
+pub fn is_manifest_scope(scope_key: &[u8]) -> bool {
+    scope_key.ends_with(MANIFEST_SCOPE_SUFFIX.as_bytes())
 }
 
 /// The installation scope for `micro`'s own durable runtime writes, kept apart from

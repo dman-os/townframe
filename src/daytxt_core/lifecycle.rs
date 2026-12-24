@@ -10,6 +10,8 @@
 //! its `HostInputs`.
 use crate::CompositionRuntime;
 use crate::InstalledMicro;
+use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonVariant;
 use clay_host::MicroId as SupervisorId;
 use clay_host::MicroState;
 use clay_mdk::Access;
@@ -138,77 +140,64 @@ fn LifecyclePanel() -> Element {
 
     rsx! {
         div { class: "flex flex-col gap-4",
-            p { "Enablement and configuration are stored in documents on this device. A mock node stands in for sync, so they are not shared with other devices." }
+            p { "What is on here, and how it is set up, is kept on this device and not shared with your others." }
             for error in shell.installation_errors.clone() {
                 p { key: "install-{error}", role: "status", "Package installation failed: {error}" }
             }
             if let Some(problem) = failure() {
                 p { role: "alert", "{problem}" }
             }
-            for micro in shell.micros() {
-                p {
-                    key: "status-{micro}",
-                    role: "status",
-                    {
-                        let state = match shell.state(micro) {
-                            MicroState::Unconfigured(missing) => {
-                                format!("needs configuration ({})", missing.join(", "))
-                            }
-                            state => format!("{state:?}"),
-                        };
-                        if shell.is_locked(micro) {
-                            format!("{} runtime (locked): {state}", micro.name())
-                        } else {
-                            format!("{} runtime: {state}", micro.name())
-                        }
-                    }
-                }
-            }
-            div { class: "flex flex-wrap gap-2",
+            ul { class: "list-none flex flex-col gap-1 -mr-2",
                 for micro in shell.micros().to_vec() {
-                    if !shell.is_locked(&micro) {
-                        {
-                            let state = shell.state(&micro);
-                            let toggle = micro.clone();
-                            let runtime = shell.clone();
-                            // The label follows what the user asked for, not the supervisor's
-                            // state, which lags it while a close is in flight.
-                            let wanted = shell.is_enabled(&micro);
-                            // Labels show the plug name, never the namespace DID.
-                            let name = micro.name().to_owned();
-                            let label = if wanted {
-                                format!("Disable {name} micro")
-                            } else {
-                                format!("Enable {name} micro")
-                            };
-                            let busy = toggling.read().contains(&micro);
-                            let retry = matches!(state, MicroState::Faulted(_)).then(|| {
-                                (Rc::clone(&shell.supervisor), SupervisorId::from(&micro))
-                            });
-                            rsx! {
-                                button {
-                                    key: "toggle-{micro}",
-                                    class: "rounded-md border border-border px-4 py-2 focus-visible:outline",
-                                    "aria-label": "{label}",
-                                    disabled: busy,
-                                    onclick: move |_| {
-                                        let runtime = runtime.clone();
-                                        let micro = toggle.clone();
-                                        toggling.write().insert(micro.clone());
-                                        spawn(async move {
-                                            runtime.set_enabled(&micro, !wanted).await;
-                                            toggling.write().remove(&micro);
-                                        });
-                                    },
-                                    "{label}"
+                    {
+                        let state = shell.state(&micro);
+                        let runtime = shell.clone();
+                        let toggle = micro.clone();
+                        // The button follows what the user asked for, not the supervisor's state,
+                        // which lags it while a close is in flight.
+                        let wanted = shell.is_enabled(&micro);
+                        let locked = shell.is_locked(&micro);
+                        // Labels show the plug name, never the namespace DID.
+                        let name = micro.name().to_owned();
+                        let verb = if wanted { "Disable" } else { "Enable" };
+                        let busy = toggling.read().contains(&micro);
+                        let retry = matches!(state, MicroState::Faulted(_)).then(|| {
+                            (Rc::clone(&shell.supervisor), SupervisorId::from(&micro))
+                        });
+                        rsx! {
+                            li { key: "{micro}", class: "flex items-baseline gap-4",
+                                div { class: "min-w-0 flex-1",
+                                    "{plain_name(&name)} "
+                                    small { class: "break-words text-foreground-muted",
+                                        "{name} · "
+                                        span { role: "status", "aria-label": "{name} runtime", "{state_text(&state)}" }
+                                    }
                                 }
-                                if let Some((supervisor, micro)) = retry {
-                                    button {
-                                        key: "retry-{micro}",
-                                        class: "rounded-md border border-border px-4 py-2 focus-visible:outline",
-                                        "aria-label": "Retry {name} micro",
-                                        onclick: move |_| supervisor.retry(&micro),
-                                        "Retry {name} micro"
+                                if locked {
+                                    small { class: "px-2 text-foreground-muted", "always on" }
+                                } else {
+                                    if let Some((supervisor, micro)) = retry {
+                                        Button {
+                                            variant: ButtonVariant::Ghost,
+                                            label: format!("Retry {name} micro"),
+                                            onclick: move |()| supervisor.retry(&micro),
+                                            "Retry"
+                                        }
+                                    }
+                                    Button {
+                                        variant: ButtonVariant::Ghost,
+                                        label: format!("{verb} {name} micro"),
+                                        disabled: busy,
+                                        onclick: move |()| {
+                                            let runtime = runtime.clone();
+                                            let micro = toggle.clone();
+                                            toggling.write().insert(micro.clone());
+                                            spawn(async move {
+                                                runtime.set_enabled(&micro, !wanted).await;
+                                                toggling.write().remove(&micro);
+                                            });
+                                        },
+                                        "{verb}"
                                     }
                                 }
                             }
@@ -217,5 +206,29 @@ fn LifecyclePanel() -> Element {
                 }
             }
         }
+    }
+}
+
+/// A micro's name as a person says it: `dayframe.theme-lab` is Theme lab. The whole of it stands
+/// beside it wherever two micros could be mistaken for each other.
+pub fn plain_name(micro: &str) -> String {
+    let last = micro.rsplit('.').next().unwrap_or(micro);
+    let words = last.replace(['-', '_'], " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+fn state_text(state: &MicroState) -> String {
+    match state {
+        MicroState::Disabled => "off".into(),
+        MicroState::Idle => "ready".into(),
+        MicroState::Blocked(on) => format!("waiting for {}", on.join(", ")),
+        MicroState::Unconfigured(missing) => format!("needs configuration: {}", missing.join(", ")),
+        MicroState::Initializing => "starting".into(),
+        MicroState::Active => "running".into(),
+        MicroState::Closing => "stopping".into(),
+        MicroState::Faulted(problem) => format!("failed: {problem}"),
     }
 }

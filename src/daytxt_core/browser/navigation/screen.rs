@@ -261,8 +261,10 @@ fn open_drawer(drawer: &DrawerRef) -> String {
     format!("Open Drawer {}", short(drawer.drawer))
 }
 
-fn open_note(doc: &DocId, slot: &str) -> String {
-    format!("Open note {} · {slot}", short(doc))
+/// The row of a note of the fixture, which is called `title` once its text is read.
+fn open_note(doc: &DocId, title: &str) -> String {
+    let slot = title.split(' ').next_back().unwrap();
+    format!("Open note {title}, {} · {slot}", short(doc))
 }
 
 fn asked(rig: &Rig, method: &str) -> usize {
@@ -275,7 +277,8 @@ fn asked(rig: &Rig, method: &str) -> usize {
 }
 
 /// A row of the list beside a page replaces that page; back then returns to where the first was
-/// opened from. No list reads a value: each opened note is one read.
+/// opened from. A list reads each of its notes once, for its title, and each opened note is one read
+/// more.
 #[tokio::test]
 async fn a_row_beside_the_page_previews_and_back_returns_to_the_drawer() {
     let rig = Rig::boot().await;
@@ -283,27 +286,28 @@ async fn a_row_beside_the_page_previews_and_back_returns_to_the_drawer() {
     on_screen(&rig, WIDE, async |screen| {
         screen.press(&open_drawer(&a)).await;
         // The drawer's page lists its notes, and the list beside it is still of drawers.
-        screen.press(&open_note(&x, "main")).await;
-        screen.shows("x main").await;
-        assert_eq!(asked(&rig, "readDatums"), 1);
+        screen.press(&open_note(&x, "x main")).await;
+        screen.shows("x main\n").await;
+        // One read for each of the drawer's two documents, and one for the page.
+        assert_eq!(asked(&rig, "readDatums"), 3);
         // Now the list beside the page is of the drawer's notes.
-        screen.press(&open_note(&y, "draft")).await;
-        screen.shows("y draft").await;
-        screen.lacks("x main").await;
-        assert_eq!(asked(&rig, "readDatums"), 2);
+        screen.press(&open_note(&y, "y draft")).await;
+        screen.shows("y draft\n").await;
+        screen.lacks("x main\n").await;
+        assert_eq!(asked(&rig, "readDatums"), 4);
 
         assert!(screen.back().await);
         screen.shows("New note").await;
-        screen.lacks("y draft").await;
+        screen.lacks("y draft\n").await;
         assert!(screen.back().await);
         screen.lacks("New note").await;
-        screen.shows("Drawers").await;
+        screen.shows("Cabinet").await;
         // The home the shell opened on is the only thing under the browser.
         assert!(screen.back().await);
         assert!(!screen.back().await);
     })
     .await;
-    assert_eq!(asked(&rig, "readDatums"), 2);
+    assert_eq!(asked(&rig, "readDatums"), 4);
     rig.stop().await;
 }
 
@@ -315,13 +319,13 @@ async fn back_dismisses_the_context_before_it_leaves_the_page() {
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, COMPACT, async |screen| {
         screen.press(&open_drawer(&a)).await;
-        screen.press(&open_note(&x, "main")).await;
-        screen.shows("x main").await;
+        screen.press(&open_note(&x, "x main")).await;
+        screen.shows("x main\n").await;
         screen.press("Show context").await;
         screen.shows("Read at").await;
         assert!(screen.back().await);
         screen.lacks("Read at").await;
-        screen.shows("x main").await;
+        screen.shows("x main\n").await;
         assert!(
             !screen
                 .call::<_, bool>(micro_shell_manifest::FORWARD, &())
@@ -332,11 +336,11 @@ async fn back_dismisses_the_context_before_it_leaves_the_page() {
         screen.press("Show context").await;
         screen.press("Contents").await;
         screen.press(&format!("Open {}", note_key("draft"))).await;
-        screen.shows("x draft").await;
+        screen.shows("x draft\n").await;
         screen.lacks("Read at").await;
         assert!(screen.back().await);
-        screen.shows("x main").await;
-        screen.lacks("x draft").await;
+        screen.shows("x main\n").await;
+        screen.lacks("x draft\n").await;
     })
     .await;
     rig.stop().await;
@@ -349,27 +353,32 @@ async fn an_exact_version_stays_while_the_note_moves_on() {
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
         screen.press(&open_drawer(&a)).await;
-        screen.press(&open_note(&x, "main")).await;
-        screen.shows("x main").await;
+        screen.press(&open_note(&x, "x main")).await;
+        screen.shows("x main\n").await;
         screen.press("Show context").await;
         screen.press("Open this exact version").await;
         screen.shows("An exact version").await;
-        screen.shows("x main").await;
-        rig.write(&a, &x, [(note_key("main"), note("x rewritten"))], [])
-            .await;
+        screen.shows("x main\n").await;
+        rig.write(
+            &a,
+            &x,
+            [(note_key("main"), note("x rewritten\nand the rest of it"))],
+            [],
+        )
+        .await;
         // Another place and back: the pinned page is asked for again and answers the same.
         assert!(screen.back().await);
-        screen.shows("x rewritten").await;
+        screen.shows("x rewritten\n").await;
         assert!(
             screen
                 .call::<_, bool>(micro_shell_manifest::FORWARD, &())
                 .await
         );
         screen.shows("An exact version").await;
-        screen.shows("x main").await;
-        screen.lacks("x rewritten").await;
+        screen.shows("x main\n").await;
+        screen.lacks("x rewritten\n").await;
         screen.press("Open the current version").await;
-        screen.shows("x rewritten").await;
+        screen.shows("x rewritten\n").await;
     })
     .await;
     rig.stop().await;
@@ -382,7 +391,7 @@ async fn a_fabricated_row_opens_nothing_and_asks_the_node_for_nothing() {
     let rig = Rig::boot().await;
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
-        screen.shows("Drawers").await;
+        screen.shows("Cabinet").await;
         let before = rig.wire.read().methods.len();
         for forged in [x.to_string(), a.drawer.to_string(), "0".repeat(32)] {
             screen.navigate(Some(&forged)).await;
@@ -410,24 +419,29 @@ async fn a_draft_survives_resizing_and_leaving_and_a_conflict_shows_both_texts()
     let Fixture { a, x, y, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
         screen.press(&open_drawer(&a)).await;
-        screen.press(&open_note(&x, "main")).await;
+        screen.press(&open_note(&x, "x main")).await;
         screen.press("Edit").await;
         screen.type_note("my own words").await;
         screen.resize(COMPACT);
         screen.shows("my own words").await;
         screen.resize(WIDE);
-        screen.press(&open_note(&y, "draft")).await;
-        screen.shows("y draft").await;
-        screen.press(&open_note(&x, "main")).await;
+        screen.press(&open_note(&y, "y draft")).await;
+        screen.shows("y draft\n").await;
+        screen.press(&open_note(&x, "x main")).await;
         screen.shows("my own words").await;
 
-        rig.write(&a, &x, [(note_key("main"), note("someone else's"))], [])
-            .await;
+        rig.write(
+            &a,
+            &x,
+            [(note_key("main"), note("someone else's\nand the rest of it"))],
+            [],
+        )
+        .await;
         screen.press("Save").await;
         screen
             .shows("This note changed while you were editing")
             .await;
-        screen.shows("someone else's").await;
+        screen.shows("someone else's\n").await;
         screen.shows("my own words").await;
         screen.press("Replace it with mine").await;
         screen.lacks("Discard draft").await;
@@ -513,7 +527,7 @@ async fn a_stopped_browser_comes_back_to_its_place_and_its_draft() {
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, COMPACT, async |screen| {
         screen.press(&open_drawer(&a)).await;
-        screen.press(&open_note(&x, "main")).await;
+        screen.press(&open_note(&x, "x main")).await;
         screen.press("Edit").await;
         screen.type_note("half a thought").await;
         for _ in 0..3 {
@@ -538,8 +552,8 @@ async fn a_stopped_browser_comes_back_to_its_place_and_its_draft() {
     rig.stop().await;
 }
 
-/// People opens in the context sheet, lists members live, creates and closes reusable invite links
-/// without any manual refresh control, and Join surfaces invalid links as warnings.
+/// People is a tab of the drawer and lists members live. Inviting is a sheet over it, which creates
+/// and closes reusable invite links without any manual refresh control, and Join surfaces invalid links as warnings.
 #[tokio::test]
 async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() {
     let rig = Rig::boot().await;
@@ -553,7 +567,7 @@ async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() 
         assert!(screen.back().await);
 
         screen.press(&open_drawer(&a)).await;
-        screen.press("Open People").await;
+        screen.press("People").await;
         screen.shows("Members").await;
         screen.shows("Owner").await;
         screen.press("Invite someone").await;
@@ -569,7 +583,7 @@ async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() 
             .press(&format!("Close invite {}", short(invite_drawer)))
             .await;
         screen.shows("Closed links").await;
-        screen.press("Back to People").await;
+        assert!(screen.back().await, "the sheet is over the tab");
         screen.shows("Members").await;
     })
     .await;

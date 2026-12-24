@@ -58,6 +58,7 @@ use clay_mdk::host::DocumentService;
 use clay_mdk::host::Resources;
 use clay_mdk::host::RootRow;
 use clay_mdk::host::declared_rows;
+use clay_mdk::host::is_manifest_scope;
 use clay_mdk::host::manifest_scope;
 use clay_store::BatchOp;
 use clay_store::OrderedStore;
@@ -378,9 +379,15 @@ pub struct CompositionRuntime {
 
 /// A failed store read is a boot-time external error (disk, browser storage) the launcher
 /// reports; a refused declaration is a catalog defect the caller records per micro.
+///
+/// The rows a manifest declares are stored so that they are there before their micro runs, and
+/// nothing removes them when a later build or catalog no longer has the micro. They would list
+/// something that cannot be opened, so the ones of no scope in `installed` are removed here. What
+/// a micro wrote while it ran is its own and stays: the micro may come back.
 async fn declare<St: OrderedStore + Send + Sync + 'static>(
     collections: &CollectionRegistry<BytesRegistrations>,
     store: &Arc<St>,
+    installed: &BTreeSet<Vec<u8>>,
     contract: CollectionContract,
 ) -> Result<Result<(CollectionId, BytesRegistrations), clay_host::DeclareError>, StoreError> {
     let registrations = durable_bytes_registrations(
@@ -390,6 +397,11 @@ async fn declare<St: OrderedStore + Send + Sync + 'static>(
         [0, 0],
     )
     .await?;
+    for scope in registrations.installed_scope_keys() {
+        if is_manifest_scope(&scope) && !installed.contains(&scope) {
+            registrations.uninstall(&scope).await?.dispatch();
+        }
+    }
     Ok(collections
         .declare(contract, registrations.clone())
         .map(|id| (id, registrations)))
@@ -406,10 +418,15 @@ async fn declare_catalog<St: OrderedStore + Send + Sync + 'static>(
     // The host mints each declared collection's id (see `DeclaredCollections`).
     let mut declared_collections = DeclaredCollections::default();
 
+    let manifest_scopes = installed
+        .iter()
+        .map(|micro| manifest_scope(&SupervisorId::from(&micro.id)))
+        .collect();
     let shell_roots = LexRef::literal(SHELL_ROOTS);
     let (shell_roots_id, roots_collection) = declare(
         collections,
         store,
+        &manifest_scopes,
         CollectionContract {
             id: shell_roots.clone(),
             key_schema: LexRef::literal("org.example.clay.shell#rootKey"),
@@ -439,6 +456,7 @@ async fn declare_catalog<St: OrderedStore + Send + Sync + 'static>(
             let declared = declare(
                 collections,
                 store,
+                &manifest_scopes,
                 CollectionContract {
                     id: contract.id.clone(),
                     key_schema: contract.key_schema.clone(),

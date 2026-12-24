@@ -1,3 +1,4 @@
+use crate::ThemeMode;
 use dioxus::prelude::*;
 
 /// Not minified: the Dioxus CLI minifies a bundled stylesheet with lightningcss at the `defaults`
@@ -11,25 +12,25 @@ const TAILWIND_CSS: Asset = asset!(
     AssetOptions::css().with_minify(false)
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ThemeMode {
-    Light,
-    Dark,
-}
-
-impl ThemeMode {
-    pub fn class_name(self) -> &'static str {
-        match self {
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-}
+/// The text face, which the identity sheet's `@font-face` rule names by path: a stylesheet adopted
+/// into a shadow root resolves `url()` against the document, and a hashed name could not be written
+/// there. Preloading it puts it in the bundle and has it ready for the first paint.
+const FACE: Asset = asset!(
+    "/assets/fonts/goudy-bookletter.woff2",
+    AssetOptions::builder().with_hash_suffix(false)
+);
 
 /// Loads the generated Material variables and claytxt's semantic aliases.
 #[component]
 pub fn FoundationStyles() -> Element {
     rsx! {
+        document::Link {
+            rel: "preload",
+            r#as: "font",
+            r#type: "font/woff2",
+            crossorigin: "anonymous",
+            href: FACE,
+        }
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
     }
 }
