@@ -115,8 +115,9 @@ pub(super) fn reduce(mut state: Signal<State>, event: Event) -> Vec<Request> {
                     s.notice = Some("No deck on this node yet: showing the bundled one".into())
                 }
                 Err(error) if error.contains("MissingAuthority") => {
-                    s.notice =
-                        Some("Slides is not granted node access yet: showing the bundled deck".into())
+                    s.notice = Some(
+                        "Slides is not granted node access yet: showing the bundled deck".into(),
+                    )
                 }
                 Err(error) => s.notice = Some(format!("Deck not read: {error}")),
             }

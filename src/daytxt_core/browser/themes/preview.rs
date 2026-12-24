@@ -1,12 +1,12 @@
 //! A theme on a small page of the app, without applying it.
 use super::micro::ID;
-use clay_dioxus_kit::unthemed_css;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Card;
 use clay_dioxus_kit::CardContent;
 use clay_dioxus_kit::CardHeader;
+use clay_dioxus_kit::unthemed_css;
 use clay_mdk::host::MountTemplate;
 use dioxus::prelude::*;
 use std::rc::Rc;

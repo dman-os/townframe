@@ -1,9 +1,9 @@
 use super::Shelf;
 use super::Shelves;
+use crate::browser::BrowseError;
+use crate::browser::tests::Rig;
 use crate::browser::tests::note;
 use crate::browser::tests::note_key;
-use crate::browser::tests::Rig;
-use crate::browser::BrowseError;
 use daytxt_views::location::Location;
 use serde_json::json;
 use std::collections::BTreeSet;

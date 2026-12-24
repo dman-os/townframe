@@ -1,8 +1,10 @@
 //! [`State::next`] alone: every order of answers, with no node and no renderer.
 
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
 use crate::browser::document::main_note;
 use crate::browser::document::note_value;
-use crate::browser::document::DocumentRead;
 use crate::browser::route::Destination;
 use crate::browser::route::Routes;
 use crate::browser::state::Board;
@@ -15,11 +17,13 @@ use crate::browser::state::NoteRow;
 use crate::browser::state::Opened;
 use crate::browser::state::PeopleView;
 use crate::browser::state::State;
-use crate::browser::BrowseError;
-use crate::browser::Coverage;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::DocId;
+use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
@@ -31,7 +35,6 @@ use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteGrantRole;
@@ -40,9 +43,6 @@ use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::DatumReference;
-use big_cabinet_core::DocId;
-use big_cabinet_core::ReferenceDocId;
 use std::rc::Rc;
 
 fn drawer(name: u8) -> DrawerRef {
@@ -226,9 +226,11 @@ fn moving_inside_a_drawer_does_not_visit_it_again() {
             "{effects:?}"
         );
     }
-    assert!(reader
-        .on(Event::Shown(Opened::Nothing))
-        .contains(&Effect::Leave));
+    assert!(
+        reader
+            .on(Event::Shown(Opened::Nothing))
+            .contains(&Effect::Leave)
+    );
 }
 
 /// A token nobody was given is a place that asks nothing of the node on its behalf: all that is

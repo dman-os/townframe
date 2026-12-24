@@ -9,13 +9,15 @@
 //! ([`Event::Shown`]) and never moves the reader itself, except by asking the shell
 //! ([`Effect::Show`]).
 
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
 use crate::browser::document::main_note;
 use crate::browser::document::note_text;
 use crate::browser::document::note_value;
-use crate::browser::document::DocumentRead;
 use crate::browser::route::Destination;
-use crate::browser::BrowseError;
-use crate::browser::Coverage;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
@@ -35,8 +37,6 @@ use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
 use daytxt_views::presentation::Layout;
 use daytxt_views::presentation::RowText;
 use serde_json::Value;

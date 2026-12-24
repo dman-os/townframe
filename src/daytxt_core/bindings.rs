@@ -12,7 +12,6 @@
 //! update that widens a request under the same binding name must be configured again, not
 //! inherit the old consent.
 use clay_docs::FacetRoute;
-use clay_mdk::host::BoundCollection;
 use clay_mdk::Access;
 use clay_mdk::BindingResolution;
 use clay_mdk::CollectionId;
@@ -21,6 +20,7 @@ use clay_mdk::MicroId;
 use clay_mdk::MicroManifest;
 use clay_mdk::Necessity;
 use clay_mdk::Request;
+use clay_mdk::host::BoundCollection;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;

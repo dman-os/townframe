@@ -570,11 +570,7 @@ fn text_of<C: Clone>(tree: &SurfaceTree<C>, root: SurfaceNodeId) -> String {
 
 /// Every element listening for `event` that a person would call `name`: by its
 /// `aria-label`, or by its text when it has none. In document order.
-pub fn listeners_named<C: Clone>(
-    tree: &SurfaceTree<C>,
-    name: &str,
-    event: &str,
-) -> Vec<ElementId> {
+pub fn listeners_named<C: Clone>(tree: &SurfaceTree<C>, name: &str, event: &str) -> Vec<ElementId> {
     let mut found = Vec::new();
     let mut pending = vec![SurfaceNodeId::ROOT];
     while let Some(id) = pending.pop() {

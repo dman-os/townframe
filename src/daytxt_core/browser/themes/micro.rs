@@ -8,11 +8,10 @@
 //! It holds the operator's port, so it is locked and native, and publishes nothing but its view.
 
 use super::view;
+use crate::InstalledMicro;
 use crate::browser::BrowserHost;
 use crate::browser::Session;
-use crate::InstalledMicro;
 use big_cabinet_core::drawer::node::DrawerRef;
-use clay_mdk::host::factory;
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::ComponentDecl;
@@ -23,6 +22,7 @@ use clay_mdk::MicroManifest;
 use clay_mdk::Necessity;
 use clay_mdk::PackageDecl;
 use clay_mdk::Sidecar;
+use clay_mdk::host::factory;
 use clay_node::Operator;
 use micro_shell_manifest as shell;
 use micro_shell_manifest::Panel;

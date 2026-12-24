@@ -87,15 +87,20 @@ let last = [0, 0];
 
 function program(fragment) {
   const linked = gl.createProgram();
-  for (const [type, source] of [[gl.VERTEX_SHADER, everywhere], [gl.FRAGMENT_SHADER, fragment]]) {
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, everywhere],
+    [gl.FRAGMENT_SHADER, fragment],
+  ]) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
+      throw new Error(gl.getShaderInfoLog(shader));
     gl.attachShader(linked, shader);
   }
   gl.linkProgram(linked);
-  if (!gl.getProgramParameter(linked, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(linked));
+  if (!gl.getProgramParameter(linked, gl.LINK_STATUS))
+    throw new Error(gl.getProgramInfoLog(linked));
   return { linked, at: (name) => gl.getUniformLocation(linked, name) };
 }
 
@@ -110,7 +115,17 @@ function make() {
   Object.assign(canvas, { width, height });
   gl.viewport(0, 0, width, height);
   gl.bindTexture(gl.TEXTURE_2D, target.texture);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    width,
+    height,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    null,
+  );
   gl.bindFramebuffer(gl.FRAMEBUFFER, target.frame);
   gl.useProgram(shaping.linked);
   gl.uniform1f(shaping.at("density"), density);
@@ -132,7 +147,10 @@ export function shine(x, y) {
   gl.uniform1f(lit.at("tall"), canvas.height);
   gl.uniform1i(lit.at("pebbled"), finish.pebbled);
   gl.uniform2f(lit.at("lamp"), x - box.left, y - box.top);
-  gl.uniform1f(lit.at("reach"), Math.max(300, Math.hypot(innerWidth, innerHeight) * 0.3));
+  gl.uniform1f(
+    lit.at("reach"),
+    Math.max(300, Math.hypot(innerWidth, innerHeight) * 0.3),
+  );
   gl.uniform3f(lit.at("paint"), ...finish.paint);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
@@ -141,8 +159,12 @@ export function shine(x, y) {
 export function cover(host, { pebbled, colour } = {}) {
   if (!gl) return;
   if (!host) return canvas.remove();
-  const linear = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  finish = { pebbled, paint: colour.match(/\w\w/g).map((c) => linear(parseInt(c, 16) / 255)) };
+  const linear = (c) =>
+    c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  finish = {
+    pebbled,
+    paint: colour.match(/\w\w/g).map((c) => linear(parseInt(c, 16) / 255)),
+  };
   if (canvas.parentElement !== host) host.prepend(canvas);
   shine(...last);
 }
@@ -155,7 +177,13 @@ if (gl) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.bindFramebuffer(gl.FRAMEBUFFER, target.frame);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+  gl.framebufferTexture2D(
+    gl.FRAMEBUFFER,
+    gl.COLOR_ATTACHMENT0,
+    gl.TEXTURE_2D,
+    target.texture,
+    0,
+  );
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   new ResizeObserver(() => shine(...last)).observe(canvas);
 }

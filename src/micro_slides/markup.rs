@@ -441,24 +441,16 @@ mod tests {
                 .iter()
                 .map(|node| match node {
                     Node::Text(text) => text.as_str(),
-                    Node::Element { tag, children, .. } => match (tag.as_str(), children.as_slice()) {
-                        ("strong", [Node::Text(text)]) => text.as_str(),
-                        other => panic!("a strong holding text: {other:?}"),
-                    },
+                    Node::Element { tag, children, .. } =>
+                        match (tag.as_str(), children.as_slice()) {
+                            ("strong", [Node::Text(text)]) => text.as_str(),
+                            other => panic!("a strong holding text: {other:?}"),
+                        },
                 })
                 .collect::<Vec<_>>(),
-            [
-                "Press ",
-                "Edit",
-                " to change it; ",
-                "Save",
-                " writes it"
-            ]
+            ["Press ", "Edit", " to change it; ", "Save", " writes it"]
         );
-        let Node::Element {
-            children: pair, ..
-        } = &children[1]
-        else {
+        let Node::Element { children: pair, .. } = &children[1] else {
             panic!("a paragraph");
         };
         assert!(matches!(

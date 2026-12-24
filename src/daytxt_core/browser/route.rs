@@ -5,10 +5,10 @@
 //! here, and meaning nothing outside this process. A drawer or document named by someone else has
 //! no token, and a token nobody was given resolves to nothing.
 
-use big_cabinet_core::doc::ChangeHash;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
+use big_cabinet_core::doc::ChangeHash;
+use big_cabinet_core::drawer::node::DrawerRef;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;

@@ -9,10 +9,10 @@ use clay_dioxus_kit::ThemeRoot;
 use clay_docs::FacetRoute;
 use clay_guest_session::egress::DispatchEgress;
 use clay_host::Factory;
-use clay_mdk::host::factory;
 use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::Resources;
+use clay_mdk::host::factory;
 use clay_store::OrderedStore;
 #[cfg(any(feature = "blitz", feature = "wry"))]
 use daytxt_core::Application;
@@ -788,8 +788,8 @@ fn use_wry_host_inputs(
     insets_source: Option<InsetsSource>,
     viewport_source: Option<ViewportSource>,
 ) -> HostInputs {
-    use dioxus_desktop::tao::event::Event;
     use dioxus_desktop::WindowEvent;
+    use dioxus_desktop::tao::event::Event;
     let window = dioxus_desktop::use_window();
     let viewport = move || {
         viewport_source.map_or_else(
@@ -965,13 +965,17 @@ mod tests {
             "each lookup uses the full node identity"
         );
         assert!(runtime.micros().iter().any(|micro| micro.as_str() == id));
-        assert!(runtime
-            .micros()
-            .iter()
-            .any(|micro| micro.as_str() == other_id));
-        assert!(!runtime
-            .micros()
-            .contains(&clay_mdk::MicroId::local("fixture")));
+        assert!(
+            runtime
+                .micros()
+                .iter()
+                .any(|micro| micro.as_str() == other_id)
+        );
+        assert!(
+            !runtime
+                .micros()
+                .contains(&clay_mdk::MicroId::local("fixture"))
+        );
     }
 
     /// The shell's query and both of its presentations, written together into one document on the
@@ -979,6 +983,9 @@ mod tests {
     /// query stored beside it.
     #[tokio::test]
     async fn the_node_stores_the_shells_query_and_presentations() {
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::DatumTag;
+        use big_cabinet_core::DocId;
         use big_cabinet_core::authority::Rights;
         use big_cabinet_core::datum::DatumMember;
         use big_cabinet_core::dmeta::Uuid7;
@@ -993,9 +1000,6 @@ mod tests {
         use big_cabinet_core::doc::WriteDatums;
         use big_cabinet_core::doc::WriteMode;
         use big_cabinet_core::drawer::service::CreateDrawer;
-        use big_cabinet_core::DatumKey;
-        use big_cabinet_core::DatumTag;
-        use big_cabinet_core::DocId;
         use daytxt_views::Presentation;
         use daytxt_views::Query;
 
