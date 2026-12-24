@@ -8,7 +8,6 @@ allowed_dependencies = [
     "big_cartridges_core",
     "clay_mdk",
     "method_core",
-    "micro_layout_manifest",
     "micro_shell_manifest",
 ]
 allow_external_api_types = false

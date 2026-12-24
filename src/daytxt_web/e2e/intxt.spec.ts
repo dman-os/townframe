@@ -69,7 +69,7 @@ async function show(page: Page, destination: string) {
   throw new Error(`the shell offers no way to ${destination}`);
 }
 
-/// Opens intxt the way a reader does: Layout, then its panel in the layout's list.
+/// Opens intxt the way a reader does: the Intxts destination in the shell sidebar.
 async function openIntxt(
   page: Page,
   bootTimeoutMs = 180_000,
@@ -78,25 +78,8 @@ async function openIntxt(
     1,
     { timeout: bootTimeoutMs },
   );
-  await show(page, "Show Layout");
-  const panels = page.getByRole("toolbar", { name: "Panels", exact: true });
-  const showIntxt = panels.getByRole("button", {
-    name: "Show Intxt panel",
-    exact: true,
-  });
-  const hideIntxt = panels.getByRole("button", {
-    name: "Hide Intxt panel",
-    exact: true,
-  });
-  // The layout's rows arrive after its frame, and one toggle or the other says the panel is
-  // listed: which one says whether it is already shown.
-  await expect
-    .poll(async () => (await showIntxt.count()) + (await hideIntxt.count()), {
-      timeout: 60_000,
-    })
-    .toBeGreaterThan(0);
-  if (await showIntxt.isVisible()) await showIntxt.click({ timeout: 60_000 });
-  const intxt = page.getByRole("region", { name: "Intxt panel", exact: true });
+  await show(page, "Show Intxts");
+  const intxt = page.getByRole("region", { name: "Intxts", exact: true });
   await expect(intxt).toBeVisible({ timeout: 60_000 });
   return intxt;
 }

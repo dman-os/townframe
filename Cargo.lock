@@ -9346,7 +9346,6 @@ dependencies = [
  "clay_mdk",
  "insta",
  "method_core",
- "micro_layout_manifest",
  "micro_shell_manifest",
  "serde_json",
 ]

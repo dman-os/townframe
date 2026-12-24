@@ -1,8 +1,8 @@
 //! Engine-neutral declarations of the intxt micro: one panel that reads the sessions shared into
 //! intxt drawers, with View source over the accepted records, and browses forge changes. It
 //! publishes its panel presentation and the addressed document presentation, contributes its row
-//! into the `layout.panels` collection and its opener into the shell's `openers` collection, each
-//! lazy so the layout lists the panel and the shell finds the opener without starting the micro.
+//! into the shell's `panels` collection and its opener into the shell's `openers` collection, each
+//! lazy so the sidebar lists the panel and the shell finds the opener without starting the micro.
 //! Node access is declared on the cartridge envelope, not in the sidecar: [`node_access`]
 //! (feature `authoring`) is the envelope's `permbinds` and `micro.uses`, which the shell sets
 //! when it installs the bundled micro on the node. The micro itself holds no `#net` grant or
@@ -16,11 +16,12 @@ use clay_mdk::PackageDecl;
 use clay_mdk::ParameterizedView;
 use clay_mdk::Sidecar;
 use clay_mdk::ValueSchema;
-use micro_layout_manifest::LayoutPanels;
-use micro_layout_manifest::Panel;
 use micro_shell_manifest::OPENERS_BINDING;
 use micro_shell_manifest::Opener;
 use micro_shell_manifest::Openers;
+use micro_shell_manifest::Panel;
+use micro_shell_manifest::ShellPanels;
+use micro_shell_manifest::Socket;
 use serde_json::json;
 
 pub use micro_shell_manifest::OpenedDocument;
@@ -28,7 +29,7 @@ pub use micro_shell_manifest::OpenedDocument;
 pub const ID: &str = "dayframe.intxt";
 /// A host upgrades an installed bundled package only when this changes, so a change to what the
 /// bundled guest shows or declares has to raise it.
-pub const PACKAGE_VERSION: u32 = 3;
+pub const PACKAGE_VERSION: u32 = 4;
 /// The NSID prefix intxt holds. It declares no methods or schemas yet; future intxt records and
 /// composition calls lie under this authority.
 pub const AUTHORITY: &str = "org.example.dayframe.intxt";
@@ -39,7 +40,7 @@ pub const DOCUMENT_VIEW: &str = "document";
 /// The schema NSID of the inputs [`DOCUMENT_VIEW`] takes. Like every NSID intxt declares it lies
 /// under [`AUTHORITY`], as manifest validation requires.
 pub const DOCUMENT_INPUTS: &str = "org.example.dayframe.intxt.documentInputs";
-/// The local binding name under which intxt contributes its layout panel.
+/// The local binding name under which intxt contributes its shell panel.
 pub const PANELS_BINDING: &str = "panels";
 
 /// The forge service's two read procedures, as intxt calls them on the node.
@@ -112,10 +113,13 @@ pub fn manifest() -> MicroManifest {
             }),
             [],
         ))
-        .writes::<LayoutPanels>(PANELS_BINDING, Necessity::Optional)
-        .contributes::<LayoutPanels>("layout-panel", ID, |at| Panel {
-            title: "Intxt".into(),
+        .writes::<ShellPanels>(PANELS_BINDING, Necessity::Required)
+        .contributes::<ShellPanels>("panel", ID, |at| Panel {
+            title: "Intxts".into(),
+            sockets: vec![Socket::List],
             content: at.own::<IntxtView>(),
+            details: None,
+            home: false,
         })
         .writes::<Openers>(OPENERS_BINDING, Necessity::Optional)
         .contributes::<Openers>("opener", RECORD_INTXT, |at| Opener {
@@ -287,6 +291,16 @@ mod tests {
             .find(|contribution| contribution.binding == OPENERS_BINDING)
             .expect("the opener contribution is declared");
         assert_eq!(opener.key, RECORD_INTXT);
+        let panel = sidecar
+            .manifest
+            .contributions
+            .iter()
+            .find(|contribution| contribution.binding == PANELS_BINDING)
+            .expect("the shell panel contribution is declared");
+        assert_eq!(panel.key, ID);
+        let shell_panel: Panel = serde_json::from_value(panel.value.clone()).unwrap();
+        assert_eq!(shell_panel.title, "Intxts");
+        assert_eq!(shell_panel.sockets, [Socket::List]);
     }
 
     #[cfg(feature = "authoring")]

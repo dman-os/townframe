@@ -3,7 +3,7 @@ source: src/micro_intxt_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.intxt
-package_version: 3
+package_version: 4
 authority: org.example.dayframe.intxt
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
@@ -40,22 +40,23 @@ schemas:
 collection_contracts: []
 collection_requests:
   - binding: panels
-    contract: org.example.dayframe.layout.panels
+    contract: org.example.dayframe.shell.panels
     access: write
-    necessity: optional
   - binding: openers
     contract: org.example.dayframe.shell.openers
     access: write
     necessity: optional
 contributions:
-  - id: layout-panel
+  - id: panel
     binding: panels
     key: dayframe.intxt
     value:
       content:
         $type: "org.example.clay.micro.manifestV2#link"
         index: 0
-      title: Intxt
+      sockets:
+        - list
+      title: Intxts
     links:
       - index: 0
         endpoint: view
