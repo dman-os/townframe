@@ -140,69 +140,6 @@ if (!shellOnly) {
   ]);
   await stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
   await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
-  await Deno.writeTextFile(
-    `${site}/node-worker.js`,
-    `import init, { boot, trace_to_console } from "./big_node_web.js";
-const post = (message) => self.postMessage(JSON.stringify(message));
-const params = new URL(self.location.href).searchParams;
-// Queue messages from the first line so a module worker awaiting top-level init never misses
-// the page's initial MessagePort transfer.
-const inbox = [];
-let wake = () => {};
-self.addEventListener("message", (event) => {
-  inbox.push(event.data);
-  wake();
-});
-const next = async () => {
-  while (inbox.length === 0) await new Promise((resolve) => (wake = resolve));
-  return inbox.shift();
-};
-const coreComponentPromise = fetch("./micros_nodule_guest.wasm").then(
-  async (response) => {
-    if (!response.ok) {
-      throw new Error(\`micros_nodule_guest.wasm: \${response.status}\`);
-    }
-    return new Uint8Array(await response.arrayBuffer());
-  },
-);
-const relayUrlPromise = fetch("./fixture.json").then(async (response) => {
-  if (!response.ok) {
-    throw new Error(\`fixture.json: \${response.status}\`);
-  }
-  const fixture = await response.json();
-  return typeof fixture.relay_url === "string" ? fixture.relay_url : undefined;
-});
-try {
-  await init();
-  trace_to_console(params.get("trace") ?? "warn");
-  await new Promise((granted) =>
-    navigator.locks.request("big-node-web", () => {
-      granted();
-      // Held for the life of the worker so two reloads on one origin never collide on OPFS.
-      return new Promise(() => {});
-    })
-  );
-  const ephemeral = params.has("ephemeral");
-  const [coreComponent, relayUrl] = await Promise.all([
-    coreComponentPromise,
-    relayUrlPromise,
-  ]);
-  const node = await boot(ephemeral, coreComponent, relayUrl);
-  const { operatorPort, guestPort } = await next();
-  node.serve_port(operatorPort);
-  node.serve_guest_port(guestPort);
-  post({ ready: true });
-  while (true) {
-    const message = await next();
-    if (message && message.stop) break;
-  }
-  await node.stop();
-  post({ done: true });
-} catch (error) {
-  post({ failed: String(error?.message ?? error) });
-}
-`,
-  );
 }
 
 // One index entry per `<name>.manifest.json` beside its `<name>.component.wasm`, in name order
@@ -407,16 +344,20 @@ if (!shellOnly) {
   );
 }
 
-// The boot module is a file, not an inline script, so a server's CSP can omit `'unsafe-inline'`
-// from `script-src`: that omission is what stops a guest `javascript:` href from running.
-await Deno.writeTextFile(
-  `${site}/boot.js`,
-  `import init from "./daytxt_web.js";
-await init();
-`,
-);
-// The same static head serves Home and invitations, without booting the node or reading a fragment.
+// Fetch streams report decoded bytes, regardless of how the server compressed the files.
+// The same static head serves Home and invitations without reading a fragment.
+const startupBytes = (await Deno.stat(`${site}/daytxt_web_bg.wasm`)).size +
+  (await Deno.stat(`${site}/big_node_web_bg.wasm`)).size;
 const publicDir = new URL("../src/daytxt_web/public/", import.meta.url);
 for await (const { name } of Deno.readDir(publicDir)) {
-  await Deno.copyFile(new URL(name, publicDir), `${site}/${name}`);
+  const source = new URL(name, publicDir);
+  if (name === "index.html") {
+    const html = await Deno.readTextFile(source);
+    await Deno.writeTextFile(
+      `${site}/${name}`,
+      html.replace("{{startupBytes}}", String(startupBytes)),
+    );
+  } else {
+    await Deno.copyFile(source, `${site}/${name}`);
+  }
 }

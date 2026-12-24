@@ -728,6 +728,9 @@ test("a second same-origin tab waits on the big-node-web leader lock until the f
     )
     .toEqual({ held: 1, pending: 1 });
   await expect(secondTab.locator("html[data-daytxt-ready]")).toHaveCount(0);
+  await expect(secondTab.locator("#opening [role=status]")).toContainText(
+    "Close the other tab",
+  );
 
   // Closing the first tab terminates its worker and releases `"big-node-web"`.
   await page.close();

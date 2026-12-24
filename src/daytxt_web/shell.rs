@@ -559,67 +559,35 @@ impl Drop for NodeWorker {
     }
 }
 
-/// Starts the node worker, transfers it a fresh operator port and guest port, and waits until it
-/// answers that the node is booted and serving both.
+// The page starts the worker alongside the shell download. Import the same module, not a
+// second worker: only the shell supplies the operator and guest ports, once storage is open.
+#[wasm_bindgen::prelude::wasm_bindgen(raw_module = "./boot.js")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(catch, js_name = connectNode)]
+    async fn connect_worker(
+        operator: web_sys::MessagePort,
+        guest: web_sys::MessagePort,
+    ) -> Result<web_sys::Worker, wasm_bindgen::JsValue>;
+
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = finishOpening)]
+    fn finish_opening();
+
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = storageFailed)]
+    fn storage_failed(reason: &str);
+}
+
 async fn connect_node() -> Result<NodeWorker, String> {
-    let options = web_sys::WorkerOptions::new();
-    options.set_type(web_sys::WorkerType::Module);
-    let worker = web_sys::Worker::new_with_options("./node-worker.js", &options)
-        .map_err(|error| format!("starting the node worker: {error:?}"))?;
     let operator = web_sys::MessageChannel::new()
         .map_err(|error| format!("opening the operator port: {error:?}"))?;
     let guest = web_sys::MessageChannel::new()
         .map_err(|error| format!("opening the guest port: {error:?}"))?;
-    let ports = js_sys::Object::new();
-    let transferred = js_sys::Array::new();
-    for (name, channel) in [("operatorPort", &operator), ("guestPort", &guest)] {
-        let port = channel.port1();
-        js_sys::Reflect::set(
-            &ports,
-            &wasm_bindgen::JsValue::from_str(name),
-            port.as_ref(),
-        )
-        .map_err(|error| format!("naming the {name}: {error:?}"))?;
-        transferred.push(&port);
-    }
-    worker
-        .post_message_with_transfer(ports.as_ref(), transferred.as_ref())
-        .map_err(|error| format!("handing the node worker its ports: {error:?}"))?;
-    let operator = port_client(operator.port2());
-    let guest = port_client(guest.port2());
-
-    // The worker reports in JSON text: `{ ready: true }` once it serves both ports, or
-    // `{ failed }` when the node could not boot.
-    let (ready, answered) = futures::channel::oneshot::channel();
-    let mut ready = Some(ready);
-    let on_message =
-        Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-            let message = event
-                .data()
-                .as_string()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-            let Some(message) = message else {
-                return;
-            };
-            // The answer is taken once; any later message finds nothing to send to.
-            let Some(ready) = ready.take() else {
-                return;
-            };
-            if message["ready"].as_bool() == Some(true) {
-                drop(ready.send(Ok(())));
-            } else if let Some(failed) = message["failed"].as_str() {
-                drop(ready.send(Err(failed.to_owned())));
-            }
-        });
-    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    let composition = clay_node::RemoteComposition::open(operator, guest);
-    let booted = answered
+    let worker = connect_worker(operator.port1(), guest.port1())
         .await
-        .map_err(|_| "the node worker stopped before it booted the node".to_owned());
-    // The page reads nothing else from the worker: a micro's requests go through its egress.
-    worker.set_onmessage(None);
-    drop(on_message);
-    booted??;
+        .map_err(|error| format!("starting the node worker: {error:?}"))?;
+    let composition = clay_node::RemoteComposition::open(
+        port_client(operator.port2()),
+        port_client(guest.port2()),
+    );
     Ok(NodeWorker {
         worker,
         composition,
@@ -945,6 +913,8 @@ fn ReadyApp(runtime: Signal<Option<CompositionRuntime>>) -> Element {
             .set_attribute("data-daytxt-ready", "")
             .expect("the root element takes attributes");
     });
+    // Hand over only after Dioxus has committed the shell, not on worker readiness.
+    use_effect(finish_opening);
     rsx! { daytxt_core::Application { runtime, host } }
 }
 
@@ -1048,7 +1018,6 @@ fn initial_theme_mode() -> ThemeMode {
 #[component]
 fn App() -> Element {
     let mut runtime = use_signal(|| None::<CompositionRuntime>);
-    let mut failure = use_signal(|| None::<String>);
     let theme_mode = use_signal(initial_theme_mode);
     use_context_provider(|| theme_mode);
     let mut settled = use_hook(|| CopyValue::new(*theme_mode.peek()));
@@ -1071,7 +1040,7 @@ fn App() -> Element {
     use_future(move || async move {
         match web_runtime().await {
             Ok(built) => runtime.set(Some(built)),
-            Err(error) => failure.set(Some(error)),
+            Err(error) => storage_failed(&error),
         }
     });
     rsx! {
@@ -1080,12 +1049,8 @@ fn App() -> Element {
             mode: theme_mode(),
             main {
                 class: "bg-background font-sans text-foreground",
-                if let Some(error) = failure() {
-                    p { role: "alert", "daytxt cannot start: {error}" }
-                } else if runtime.read().is_some() {
+                if runtime.read().is_some() {
                     ReadyApp { runtime }
-                } else {
-                    p { "part": "shell-start", role: "status", "Opening daytxt…" }
                 }
             }
         }

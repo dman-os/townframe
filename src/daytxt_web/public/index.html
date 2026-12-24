@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>daytxt</title>
+    <link rel="stylesheet" href="/opening.css" />
+    <link rel="modulepreload" href="/boot.js" />
     <meta name="application-name" content="daytxt" />
     <meta name="description" content="Write notes on your device, organize them in drawers, and share a drawer with people you choose." />
     <meta name="color-scheme" content="light dark" />
@@ -26,6 +28,17 @@
     <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
+    <section id="opening" aria-labelledby="opening-title">
+      <div>
+        <img src="/pansy.webp" alt="" width="186" height="206" />
+        <h1 id="opening-title">daytxt</h1>
+        <progress aria-label="Downloading daytxt" max="{{startupBytes}}"></progress>
+        <p><span role="status">Opening daytxt…</span><span aria-hidden="true"></span></p>
+        <noscript>Turn on JavaScript to open daytxt.</noscript>
+        <div role="alert"></div>
+        <button type="button" hidden>Try again</button>
+      </div>
+    </section>
     <div id="main"></div>
     <script type="module" src="./boot.js"></script>
   </body>
