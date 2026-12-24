@@ -39,7 +39,7 @@ impl Notice {
         }
     }
 
-    /// Intxt declares this read and the operator has not granted it. It is not a denial:
+    /// Intxt declares this forge read and the operator has not granted it. It is not a denial:
     /// granting it is all that is missing.
     pub(crate) const NOT_GRANTED: Self = Self::new(
         Status::Warning,
@@ -103,6 +103,15 @@ impl Notice {
         "That did not work",
         "The read could not be completed. Refresh to try again.",
     );
+    /// A Cabinet read the session reader needs is not granted, or no drawer is: the node answers
+    /// both as missing authority. Most readers see this first, because following an invitation
+    /// joins the drawer and grants intxt nothing. It names what Node access lists for reading
+    /// sessions, and nothing of the forge, whose grants this does not need.
+    pub(crate) const READER_NOT_GRANTED: Self = Self::new(
+        Status::Warning,
+        "Not granted yet",
+        "Open Settings, then Node access. Under dayframe.intxt, grant the three intxt reads and the one drawer you joined. Then come back and refresh.",
+    );
     /// The node refused a Cabinet read this device holds no right to make.
     pub(crate) const DENIED: Self = Self::new(
         Status::Danger,
@@ -158,7 +167,7 @@ impl From<ClientError<DrawersError>> for Notice {
             ClientError::Transport { .. } => Self::READER_UNAVAILABLE,
             ClientError::Method(DrawersError::Context(ContextError::MissingAuthority {
                 ..
-            })) => Self::NOT_GRANTED,
+            })) => Self::READER_NOT_GRANTED,
             ClientError::Method(DrawersError::Denied) => Self::DENIED,
             ClientError::Method(DrawersError::UnknownDrawer(_)) => Self::NOT_HERE_YET,
             ClientError::Method(_) => Self::FAILED,
@@ -171,7 +180,7 @@ impl From<ClientError<DocsError>> for Notice {
         match error {
             ClientError::Transport { .. } => Self::READER_UNAVAILABLE,
             ClientError::Method(DocsError::Context(ContextError::MissingAuthority { .. })) => {
-                Self::NOT_GRANTED
+                Self::READER_NOT_GRANTED
             }
             ClientError::Method(DocsError::Denied) => Self::DENIED,
             ClientError::Method(DocsError::DocNotFound { .. } | DocsError::UnknownHeads { .. }) => {

@@ -59,8 +59,8 @@ pub(super) fn list_page(state: &ReaderState, send: Callback<Event>) -> Element {
             Some(Ok(items)) if items.is_empty() => rsx! {
                 Card { CardContent {
                     div { class: "ct-intxt-tight",
-                        h3 { class: "ct-intxt-heading", "No intxts shared with Intxt yet" }
-                        p { class: "ct-intxt-note", "Grant a drawer in Settings, under Node access, or share an intxt with this node, then refresh." }
+                        h3 { class: "ct-intxt-heading", "No shared intxts here yet" }
+                        p { class: "ct-intxt-note", "Open Settings, then Node access. Under dayframe.intxt, check that the three intxt reads and the one drawer you joined are granted. If they are, its intxts may still be on their way: refresh in a moment." }
                     }
                 } }
             },
@@ -405,9 +405,9 @@ fn turn_card(turn: &TurnView, state: &ReaderState, send: Callback<Event>) -> Ele
             div { class: "ct-intxt-tight",
                 div { class: "ct-intxt-spread",
                     div { class: "ct-intxt-row",
-                        h4 { class: "ct-intxt-heading", "Turn {turn.seq}" }
-                        span { class: "ct-intxt-mono ct-intxt-note", "{turn.id}" }
-                        if let Some(stop) = &turn.stop_reason {
+                        h4 { class: "ct-intxt-heading", "Turn {turn.seq + 1}" }
+                        // `end_turn` is how a turn ends when nothing went wrong.
+                        if let Some(stop) = turn.stop_reason.as_ref().filter(|stop| *stop != "end_turn") {
                             if let Some(status) = stop_status(stop) {
                                 Chip { label: stop.clone(), status: Some(status) }
                             } else {

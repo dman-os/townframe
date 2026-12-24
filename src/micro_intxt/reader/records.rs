@@ -9,6 +9,7 @@ use crate::reader_state::TurnItem;
 use crate::reader_state::TurnView;
 use crate::reader_state::input_fields;
 use crate::reader_state::took;
+use crate::reader_state::when;
 use big_cabinet_core::DatumReference;
 use serde::Deserialize;
 
@@ -114,7 +115,7 @@ impl PromptTurnRecord {
             id,
             seq: self.seq,
             took: took(Some(&self.at), self.ended_at.as_deref()),
-            at: self.at,
+            at: when(&self.at),
             parent_turn: self.parent_turn,
             stop_reason: self.stop_reason,
             models: self.models.iter().map(ModelUseRecord::label).collect(),

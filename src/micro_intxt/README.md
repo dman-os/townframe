@@ -1,11 +1,17 @@
 # intxt, the first application
 
-One panel that browses the open changes of a repository on a forge and reads the sessions
-shared with intxt, with View source over the accepted public records. Browsing changes is
-delivery step 1 of [`docs/scratch/intxt-forge-mvp.md`](../../docs/scratch/intxt-forge-mvp.md):
-browse, without any intxt existing first. Looking at a change records nothing: no intxt, no
-Cabinet copy, no link back to the forge. The Sessions view is a separate read-only reader for
-the Thursday session review ([the MVP ledger](../../docs/scratch/intxt-mvp-ledger.md)).
+One panel that opens on the sessions shared with intxt, with View source over the accepted
+public records, and can also browse the open changes of a repository on a forge. The Sessions
+view is a read-only reader for the Thursday session review
+([the MVP ledger](../../docs/scratch/intxt-mvp-ledger.md)). **Pull requests** in the panel's bar
+opens the forge browser and **Sessions** returns. The browser is not mounted, and reads nothing
+from the forge, until it is first opened; after that both views stay mounted and keep their
+place. A list of one intxt stays a list: nothing opens by itself.
+
+Browsing changes is delivery step 1 of
+[`docs/scratch/intxt-forge-mvp.md`](../../docs/scratch/intxt-forge-mvp.md): browse, without any
+intxt existing first. Looking at a change records nothing: no intxt, no Cabinet copy, no link
+back to the forge.
 
 ## How it reaches a forge
 
@@ -28,9 +34,11 @@ The web shell installs two things on this device's node at boot, and grants neit
   (`micro_intxt_manifest::node_access()`);
 - the bundled `forges` service, through its recipe and component (`services/index.json`).
 
-The operator consents in **Settings → Node access**, which is the only bridge: "Grant
-dayframe.intxt everything it declares" (the two reads) and "Grant forges everything it
-declares" (the service's network permbind). intxt needs no drawer and no steward grant.
+The operator consents in **Settings → Node access**, which is the only bridge. Browsing pull
+requests needs intxt's two forge reads and "Grant forges everything it declares" (the service's
+network permbind), and no drawer. Reading shared sessions needs neither (see below). "Grant
+dayframe.intxt everything it declares" grants the forge and Cabinet reads together, but no
+drawer: a drawer is always granted by name. intxt needs no steward grant.
 
 ## Reading shared sessions
 
@@ -61,7 +69,9 @@ A turn is drawn in the order it was recorded, messages and tool calls together:
 
 | State | What is shown |
 |---|---|
-| intxt's own read is not granted | *Not granted yet*: grant it in Settings, under Node access |
+| a Cabinet read or the drawer is not granted | *Not granted yet*: open Settings, then Node access, and grant the three intxt reads and the one drawer joined |
+| the granted drawers hold no intxt yet | *No shared intxts here yet*: check the same grants, and refresh in case it is still arriving |
+| intxt's own forge read is not granted | *Not granted yet*: grant it in Settings, under Node access |
 | the forge service holds no network grant | *Forge access not granted* |
 | the forge would not serve an anonymous read | *Access denied* |
 | the forge cannot be reached, or the node does not answer | *Forge unavailable* / *Node unavailable* |
@@ -76,15 +86,18 @@ body, so neither its `Display` nor its `Debug` form is shown.
 viewport (390×844, touch) in the real webnode shell, with GitHub served by a fixture, and walks
 each state in order:
 
-1. **Denied.** The panel's first listing is refused before anything reaches the forge: *Not granted
-   yet*, and no request left the browser.
-2. **intxt granted, the forge service not.** *Forge access not granted*, and still no request: the
+1. **Sessions, nothing granted.** The panel opens on the shared sessions: *Not granted yet*, with
+   the three intxt reads and the drawer to grant and no mention of the forge. The forge browser is
+   not in the page, and no request left for the forge.
+2. **Pull requests, nothing granted.** The forge browser's first listing is refused before anything
+   reaches the forge: its own *Not granted yet*, and still no request.
+3. **intxt granted, the forge service not.** *Forge access not granted*, and still no request: the
    two are different things to grant, and the panel says which is missing.
-3. **Granted.** The open changes of `dman-os/townframe` arrive, and opening #563 shows its branches
+4. **Granted.** The open changes of `dman-os/townframe` arrive, and opening #563 shows its branches
    at their revisions, `3 commits · 3 files` and its body. The forge was read for the listing, the
    change, its commits and its files, and then the head again by the repository's own id.
-4. **Empty.** A repository with no open change answers *No open changes in dman-os/empty.*
-5. **Unavailable.** A forge that cannot be reached answers *Forge unavailable*, and nothing is shown
+5. **Empty.** A repository with no open change answers *No open changes in dman-os/empty.*
+6. **Unavailable.** A forge that cannot be reached answers *Forge unavailable*, and nothing is shown
    as if it were empty.
 
 No request carried an `authorization`, `cookie` or `x-nodule-capability` header, and the page
@@ -92,4 +105,5 @@ raised no errors.
 
 The site is built with `BIG_NDK_TS_RUNTIME` set, which is what bundles the forge service into it
 (see [the kit's runtime README](../big_ndk_ts/runtime/README.md)). A site built without it ships no
-service at all, so intxt has nothing there to call.
+service at all, so intxt has nothing there to call: **Pull requests** answers *Node unavailable*, and
+the walk stops at step 3.

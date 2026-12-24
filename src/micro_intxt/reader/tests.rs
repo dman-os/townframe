@@ -253,6 +253,67 @@ fn sections_diff_style_file_filter_and_patch_fallback_work() {
     assert!(fallback.contains("Binary files a/img.png and b/img.png differ"));
 }
 
+/// The record's own turn id, count from zero and normal ending are for View source.
+#[test]
+fn a_turn_heads_with_its_place_and_time_and_only_an_unusual_ending() {
+    let ended = |stop: &str| {
+        let mut turn = turn();
+        turn["stopReason"] = json!(stop);
+        html(turn, None)
+    };
+    let page = ended("end_turn");
+    for shown in ["Turn 1", "21 Dec 2026, 10:00 UTC · took 2 min 5 s"] {
+        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    }
+    for hidden in ["Turn 0", ">turn-1<", "end_turn"] {
+        assert!(!page.contains(hidden), "{hidden:?} is in {page}");
+    }
+    assert!(ended("max_tokens").contains("max_tokens"));
+}
+
+#[test]
+fn an_open_intxt_leaves_its_bar_to_the_title() {
+    let mut state = state_with_entries(vec![]);
+    assert!(!render(state.clone()).contains("Show pull requests"));
+    state.open = None;
+    assert!(render(state).contains("Show pull requests"));
+}
+
+/// Someone who followed an invitation arrives here first, with nothing granted.
+#[test]
+fn a_reader_with_no_grants_is_told_what_to_grant_and_nothing_of_the_forge() {
+    let mut state = ReaderState::initial();
+    state.listing = Some(Err(Notice::READER_NOT_GRANTED));
+    let page = render(state);
+    for shown in [
+        "Not granted yet",
+        "Open Settings, then Node access.",
+        "Under dayframe.intxt, grant the three intxt reads and the one drawer you joined.",
+        "Then come back and refresh.",
+    ] {
+        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    }
+    assert!(!page.to_lowercase().contains("forge"), "{page}");
+    assert!(!page.contains("No shared intxts here yet"), "{page}");
+}
+
+#[test]
+fn an_empty_list_says_what_to_check_and_that_intxts_may_still_arrive() {
+    let mut state = ReaderState::initial();
+    state.listing = Some(Ok(vec![]));
+    let page = render(state);
+    for shown in [
+        "No shared intxts here yet",
+        "Open Settings, then Node access.",
+        "check that the three intxt reads and the one drawer you joined are granted.",
+        "its intxts may still be on their way",
+    ] {
+        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    }
+    assert!(!page.to_lowercase().contains("forge"), "{page}");
+    assert!(!page.contains("Not granted yet"), "{page}");
+}
+
 #[test]
 fn stylesheet_is_admitted_by_surface_policy() {
     clay_surface::refuse_fetching_stylesheet(crate::STYLES)

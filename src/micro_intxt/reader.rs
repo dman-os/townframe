@@ -30,6 +30,7 @@ use crate::reader_state::LoadedIntxt;
 use crate::reader_state::ReaderState;
 use crate::reader_state::SessionView;
 use crate::reader_state::SourceRecord;
+use crate::reader_state::when;
 use crate::state::Notice;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
@@ -66,8 +67,8 @@ struct Node {
     context: Context,
 }
 
-/// The session reader panel. `on_changes` switches back to the forge browser; `initially` is the
-/// state it starts in: nothing, except under test.
+/// The session reader panel. `on_changes` switches to the forge's pull requests; `initially` is
+/// the state it starts in: nothing, except under test.
 #[component]
 pub(crate) fn Reader(
     #[props(default)] on_changes: EventHandler<()>,
@@ -89,7 +90,7 @@ pub(crate) fn Reader(
     let busy = state.busy();
     let (title, refresh_label, body) = match &state.open {
         None => (
-            "Intxt sessions".to_owned(),
+            "Intxts".to_owned(),
             "Refresh intxts",
             views::list_page(&state, send),
         ),
@@ -111,11 +112,14 @@ pub(crate) fn Reader(
                     }
                 }),
                 trailing: rsx! {
-                    Button {
-                        variant: ButtonVariant::Secondary,
-                        label: "Show forge changes",
-                        onclick: move |()| on_changes.call(()),
-                        "Changes"
+                    // Offered from the list only: on a phone an open intxt's title needs the room.
+                    if state.open.is_none() {
+                        Button {
+                            variant: ButtonVariant::Secondary,
+                            label: "Show pull requests",
+                            onclick: move |()| on_changes.call(()),
+                            "Pull requests"
+                        }
                     }
                     Button {
                         variant: ButtonVariant::Secondary,
@@ -484,7 +488,9 @@ impl<'a> Loader<'a> {
                                 message: commit.message,
                                 author: format!(
                                     "{} <{}> · {}",
-                                    commit.author.name, commit.author.email, commit.author.at
+                                    commit.author.name,
+                                    commit.author.email,
+                                    when(&commit.author.at),
                                 ),
                                 files: commit
                                     .files

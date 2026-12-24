@@ -145,6 +145,15 @@ pub(crate) fn took(at: Option<&str>, ended_at: Option<&str>) -> Option<String> {
     })
 }
 
+/// A recorded time as a reader is shown it, to the minute and in UTC, since a guest does not know
+/// the reader's own zone. A time that does not read as one is shown as recorded.
+pub(crate) fn when(at: &str) -> String {
+    match at.parse::<jiff::Timestamp>() {
+        Ok(at) => at.strftime("%-d %b %Y, %H:%M UTC").to_string(),
+        Err(_) => at.to_owned(),
+    }
+}
+
 /// A withheld part as a reader is told of it. A part this reader does not know is named as the
 /// record names it.
 pub(crate) fn withheld_part(part: &str) -> &str {
@@ -589,6 +598,7 @@ mod tests {
         assert!(effects.is_empty());
         assert!(!state.busy());
         assert_eq!(state.listing.as_ref().unwrap().as_ref().unwrap().len(), 1);
+        assert_eq!(state.open, None, "a list of one intxt is still a list");
 
         let (state, effects) = state.next(Event::Open(row.index.clone()));
         assert_eq!(
@@ -748,6 +758,17 @@ mod tests {
         );
         assert_eq!(input_fields("[1]"), [field("", "[\n  1\n]")]);
         assert_eq!(input_fields("not json"), [field("", "not json")]);
+    }
+
+    #[test]
+    fn a_time_is_shown_to_the_minute_in_utc() {
+        for (at, shown) in [
+            ("2026-12-23T23:51:36.123456789Z", "23 Dec 2026, 23:51 UTC"),
+            ("2026-12-24T02:52:19+03:00", "23 Dec 2026, 23:52 UTC"),
+            ("yesterday", "yesterday"),
+        ] {
+            assert_eq!(super::when(at), shown);
+        }
     }
 
     #[test]

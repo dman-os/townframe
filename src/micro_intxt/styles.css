@@ -283,6 +283,12 @@
   min-width: 0;
 }
 
+/* The diff element asks for `light dark` on its host, which follows the operating system and not
+ * the shell: a light desktop would draw white diffs in a dark shell. */
+.ct-intxt-diff > * {
+  color-scheme: inherit;
+}
+
 .ct-intxt-list {
   margin: 0;
   padding: 0;
