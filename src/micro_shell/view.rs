@@ -7,8 +7,11 @@ use crate::Shell;
 use crate::State;
 use crate::navigation::Entry;
 use crate::navigation::Overlay;
+use crate::plates::Plate;
+use crate::plates::PlateFigure;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonSize;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Drawer;
 use clay_dioxus_kit::ListDetailsActions;
@@ -22,6 +25,7 @@ use clay_dioxus_kit::Sections;
 use clay_dioxus_kit::Sheet;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Split;
+use clay_dioxus_kit::ThemeMode;
 use clay_dioxus_kit::WidthClass;
 use clay_dioxus_kit::headless::list_details::ListDetailsPanes;
 use clay_dioxus_kit::use_pane_rack;
@@ -660,6 +664,7 @@ fn Sidebar(shell: Shell) -> Element {
     let state = use_state(&shell);
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
+    let theme_mode = try_consume_context::<Signal<ThemeMode>>();
     let current = state
         .navigation
         .frame()
@@ -723,17 +728,41 @@ fn Sidebar(shell: Shell) -> Element {
                 div { key: "sidebar-{row.key}", "part": "shell-slot", {panel_slot(row, row.value.content)} }
             }
             // Forward is the drawer's footer on a compact host; docked, the header holds it.
-            if !wide {
+            // The host's Light/Dark toggle shares the footer when a ThemeRoot provides one.
+            if !wide || theme_mode.is_some() {
                 footer { "part": "shell-footer",
-                    NavButton {
-                        kind: NavButtonKind::Forward,
-                        disabled: !state.navigation.can_forward(),
-                        onclick: {
-                            let shell = shell.clone();
-                            move |()| {
-                                shell.forward();
+                    if !wide {
+                        NavButton {
+                            kind: NavButtonKind::Forward,
+                            disabled: !state.navigation.can_forward(),
+                            onclick: {
+                                let shell = shell.clone();
+                                move |()| {
+                                    shell.forward();
+                                }
+                            },
+                        }
+                    }
+                    if let Some(mut mode) = theme_mode {
+                        {
+                            let current_mode = mode();
+                            let (label, text) = match current_mode {
+                                ThemeMode::Dark => ("Switch to light theme", "Light mode"),
+                                ThemeMode::Light => ("Switch to dark theme", "Dark mode"),
+                            };
+                            rsx! {
+                                Button {
+                                    variant: ButtonVariant::Ghost,
+                                    size: ButtonSize::Sm,
+                                    label: label.to_owned(),
+                                    onclick: move |()| {
+                                        let next = mode().toggle();
+                                        mode.set(next);
+                                    },
+                                    "{text}"
+                                }
                             }
-                        },
+                        }
                     }
                 }
             }
@@ -741,37 +770,47 @@ fn Sidebar(shell: Shell) -> Element {
     }
 }
 
-/// The home panel: a list of entry points, one row per destination other than itself. The
-/// tile grammar replaces the plain rows later (FDR 005).
+/// The home panel, laid out as a title page on one centred axis: the day's plate, the date, and the
+/// places to go, one under another (every destination other than this one, in the order the sidebar
+/// lists them).
 #[component]
 fn Home(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
     use_pane_rack(rsx! { Rack { shell: shell.clone() } });
+    let today = jiff::Zoned::now().date();
     rsx! {
-        // The frame's region already carries the panel's title as its accessible name.
-        PanelPage {
-            app_bar: rsx! { AppBar { title: "Home" } },
-        div { "part": "shell-home",
-            nav { "part": "shell-entries", "aria-label": "Entry points",
-                for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
-                    Button {
-                        key: "{row.key}",
-                        variant: ButtonVariant::Outline,
-                        label: format!("Open {}", row.value.title),
-                        onclick: {
-                            let shell = shell.clone();
-                            let key = row.key.clone();
-                            move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
-                        },
-                        "{row.value.title}"
+        div { class: "ct-home",
+            Stylesheet { css: STYLES }
+            // The frame's region already carries the panel's title as its accessible name.
+            PanelPage {
+                app_bar: rsx! { AppBar { title: "Home" } },
+                div { "part": "home-page",
+                    PlateFigure { plate: Plate::of_day(today.weekday()), captioned: false }
+                    header { "part": "home-date",
+                        p { "part": "home-weekday", {today.strftime("%A").to_string()} }
+                        p { "part": "home-day", {today.strftime("%-d %B %Y").to_string()} }
+                    }
+                    nav { "part": "home-entries", "aria-label": "Entry points",
+                        for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
+                            Button {
+                                key: "{row.key}",
+                                variant: ButtonVariant::Ghost,
+                                label: format!("Open {}", row.value.title),
+                                onclick: {
+                                    let shell = shell.clone();
+                                    let key = row.key.clone();
+                                    move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
+                                },
+                                "{row.value.title}"
+                            }
+                        }
+                        if let Some(problem) = failure() {
+                            p { "part": "shell-problem", role: "alert", "{problem}" }
+                        }
                     }
                 }
             }
-            if let Some(problem) = failure() {
-                p { "part": "shell-problem", role: "alert", "{problem}" }
-            }
-        }
         }
     }
 }

@@ -9,11 +9,26 @@
   gap: var(--ct-dimension-spacing-4);
 }
 
+/* A list of every panel, with what can be done to it at the end of its line. It is as narrow as a
+ * list in a book, so that the eye finds the end of the line. */
 .ct-layout [part~="layout-toggles"] {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--ct-dimension-spacing-2);
+  flex-direction: column;
+  max-width: 26rem;
   margin: 0 var(--ct-dimension-spacing-4);
+  padding: 0;
+  list-style: none;
+}
+
+.ct-layout [part~="layout-panel"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-4);
+}
+
+.ct-layout [part~="layout-name"] {
+  flex: 1;
+  min-width: 0;
 }
 
 .ct-layout [part~="layout-problem"],

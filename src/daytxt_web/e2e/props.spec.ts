@@ -14,10 +14,8 @@ test("a discovered view receives independent inputs and explicitly delegates a s
     await button(`Enable dayframe.${name} micro`).click();
     await expect(button(`Disable dayframe.${name} micro`)).toBeVisible();
   }
-  const status = page.getByRole("status").filter({
-    hasText: "dayframe.cards runtime:",
-  });
-  await expect(status).toHaveText("dayframe.cards runtime: Idle");
+  const status = page.getByRole("status", { name: "dayframe.cards runtime" });
+  await expect(status).toHaveText("ready");
   await button("Open View inputs (fixture) settings").click();
   await expect(
     page.getByText("Discovered: Card", { exact: true }),
@@ -44,7 +42,7 @@ test("a discovered view receives independent inputs and explicitly delegates a s
   await expect(a).toHaveCount(0);
   await expect(button("Fault cards")).toBeVisible();
   await openLifecycle(page);
-  await expect(status).toContainText(/Faulted/);
+  await expect(status).toContainText(/failed/);
   await button("Open Counter (Wasm) settings").click();
   const counter = button("Increment Wasm counter");
   await counter.click();

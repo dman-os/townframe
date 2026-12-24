@@ -154,7 +154,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
   try {
     // 1. Owner opens the built-in Drawers browser, creates a drawer, writes a note, and issues a
     //    Curator ("Can edit") invite URL suffixed with /invite-unstable#u….
-    await ownerPage.goto("/?open=dayframe.drawers");
+    await ownerPage.goto("/?open=dayframe.cabinet");
     await expect(
       ownerPage.locator(
         "html[data-daytxt-node='connected'][data-daytxt-ready]",
@@ -207,27 +207,27 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
       name: /^Open note /,
     });
     await expect(ownerNoteRows).toHaveCount(1, { timeout: 30_000 });
+    // A row is called by its note's first line, once that is read, and then by its id, which is
+    // the same on every device.
     const ownerFirstNoteLabel = (
       (await ownerNoteRows.first().getAttribute("aria-label")) ?? ""
-    ).trim();
-    expect(ownerFirstNoteLabel).toMatch(/^Open note /);
+    ).match(/\S+ · \S+$/)![0];
 
-    await ownerPage
-      .getByRole("button", { name: "Open People", exact: true })
-      .click();
-    const ownerDialog = ownerPage.getByRole("dialog", {
-      name: "Context",
-      exact: true,
-    });
-    await expect(ownerDialog).toBeVisible({ timeout: 30_000 });
-    await expect(ownerDialog.getByText("Owner", { exact: true })).toBeVisible({
+    const peopleTab = ownerPage.getByRole("tab", { name: /^People/ });
+    await peopleTab.click();
+    const people = ownerPage.getByRole("tabpanel", { name: /^People/ });
+    await expect(people.getByText("Owner", { exact: true })).toBeVisible({
       timeout: 30_000,
     });
-    await expect(ownerDialog.getByText(/self-reported/i)).toHaveCount(0);
+    await expect(people.getByText(/self-reported/i)).toHaveCount(0);
 
-    await ownerDialog
+    await people
       .getByRole("button", { name: "Invite someone", exact: true })
       .click();
+    const ownerDialog = ownerPage.getByRole("dialog", {
+      name: "Invite someone",
+      exact: true,
+    });
     await ownerDialog
       .getByRole("button", { name: "Create invite link", exact: true })
       .click();
@@ -244,9 +244,10 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     expect(parsed.hash).toMatch(/^#u/);
     const peerInviteUrl = `${peerServer.origin}${parsed.pathname}${parsed.hash}`;
 
-    await ownerDialog
-      .getByRole("button", { name: "Back to People", exact: true })
+    await ownerPage
+      .getByRole("button", { name: "Dismiss Invite someone", exact: true })
       .click();
+    await expect(ownerDialog).toBeHidden();
     await assertNoBearerLeak(ownerPage);
 
     // 2. Peer opens /invite-unstable#u… directly: URL & history are scrubbed immediately, Join
@@ -285,13 +286,13 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await assertNoBearerLeak(peerPage);
 
     // 3. Owner sees Bob's pending request appear live without any Refresh button, and admits Bob.
-    const admitBob = ownerDialog.getByRole("button", {
+    const admitBob = people.getByRole("button", {
       name: "Admit Bob",
       exact: true,
     });
     await expect(admitBob).toBeVisible({ timeout: 60_000 });
     await admitBob.click();
-    const viewBob = ownerDialog.getByRole("button", {
+    const viewBob = people.getByRole("button", {
       name: "View Bob",
       exact: true,
     });
@@ -312,7 +313,6 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
 
     const peerOwnerNoteRow = peerPage.getByRole("button", {
       name: ownerFirstNoteLabel,
-      exact: true,
     });
     await expect(peerOwnerNoteRow).toBeVisible({ timeout: 60_000 });
     await peerOwnerNoteRow.click();
@@ -336,17 +336,15 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     ).toBeVisible({ timeout: 30_000 });
     await peerPage.getByRole("button", { name: "Back", exact: true }).click();
 
-    // Owner dismisses Context sheet and sees Bob's note appear live on the drawer's Notes board.
-    await ownerPage
-      .getByRole("button", { name: "Dismiss Context", exact: true })
-      .click();
+    // Owner goes back to the notes and sees Bob's appear live among them.
+    await ownerPage.getByRole("tab", { name: "Notes", exact: true }).click();
     await expect(ownerNoteRows).toHaveCount(2, { timeout: 60_000 });
     let bobNoteIndex = -1;
     for (let i = 0; i < 2; i += 1) {
       const label = (
         (await ownerNoteRows.nth(i).getAttribute("aria-label")) ?? ""
       ).trim();
-      if (label !== ownerFirstNoteLabel) {
+      if (!label.endsWith(ownerFirstNoteLabel)) {
         bobNoteIndex = i;
         break;
       }
@@ -359,13 +357,9 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await ownerPage.getByRole("button", { name: "Back", exact: true }).click();
 
     // 5. Owner removes Bob from the drawer; Bob's view transitions to Lapsed and Bob dismisses it.
-    await ownerPage
-      .getByRole("button", { name: "Open People", exact: true })
-      .click();
-    await ownerDialog
-      .getByRole("button", { name: "View Bob", exact: true })
-      .click();
-    await ownerDialog
+    await peopleTab.click();
+    await viewBob.click();
+    await people
       .getByRole("button", { name: "Remove from drawer", exact: true })
       .click();
     await expect(viewBob).toContainText("Removed", { timeout: 30_000 });

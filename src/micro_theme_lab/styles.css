@@ -27,8 +27,8 @@
   min-height: 16rem;
   padding: var(--ct-dimension-spacing-3);
   border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
-  border-radius: var(--ct-dimension-radius-md);
-  background: var(--ct-color-surface-sunken);
+  border-radius: var(--ct-input-radius, var(--ct-dimension-radius-md));
+  background: var(--ct-input-fill, var(--ct-color-surface-sunken));
   color: var(--ct-color-text);
   font-family: var(--ct-font-family-mono);
   font-size: var(--ct-dimension-font-size-sm);
@@ -60,18 +60,34 @@
  */
 .ct-theme-lab [part~="theme-lab-navigator"] {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--ct-dimension-spacing-1);
+}
+
+/* On a phone the navigator is one line that scrolls under the finger, out to both edges, so the
+ * canvas is on the first screen. */
+@media (max-width: 47.99rem) {
+  .ct-theme-lab [part~="theme-lab-navigator"] {
+    align-items: baseline;
+    margin-inline: calc(-1 * var(--ct-dimension-spacing-4));
+    padding-inline: var(--ct-dimension-spacing-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+    white-space: nowrap;
+  }
+
+  .ct-theme-lab [part~="theme-lab-navigator"] > * {
+    flex: none;
+  }
 }
 
 /* Entries read as a list, so they align to the start rather than centring like buttons. */
 .ct-theme-lab [part~="theme-lab-navigator"] .ct-button {
   justify-content: flex-start;
+  margin-inline-start: calc(-1 * var(--ct-dimension-spacing-2));
   text-align: start;
 }
 
 .ct-theme-lab [part~="theme-lab-group"] {
-  flex-basis: 100%;
   margin: var(--ct-dimension-spacing-3) 0 var(--ct-dimension-spacing-1);
   color: var(--ct-color-text-muted);
   font-size: var(--ct-dimension-font-size-sm);
@@ -85,11 +101,16 @@
   min-width: 0;
 }
 
+.ct-theme-lab [part~="theme-lab-toolbars"] {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--ct-dimension-spacing-6);
+}
+
 .ct-theme-lab [part~="theme-lab-toolbar"] {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ct-dimension-spacing-2);
+  align-items: baseline;
 }
 
 /* Scoped to the toolbar's own label: a bare `[part~="theme-lab-label"]` rule also matched the `label`
@@ -105,7 +126,7 @@
   min-width: 0;
   padding: 0 var(--ct-dimension-spacing-4) var(--ct-dimension-spacing-4);
   border: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
-  border-radius: var(--ct-dimension-radius-lg);
+  border-radius: var(--ct-card-radius, var(--ct-dimension-radius-lg));
   background: var(--ct-color-canvas);
   color: var(--ct-color-text);
 }
@@ -137,7 +158,6 @@
 
   .ct-theme-lab [part~="theme-lab-navigator"] {
     flex-direction: column;
-    flex-wrap: nowrap;
     grid-row: span 2;
     position: sticky;
     top: var(--ct-dimension-spacing-4);

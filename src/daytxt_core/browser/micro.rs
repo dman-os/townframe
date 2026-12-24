@@ -30,6 +30,7 @@ use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use clay_cabinet::RowKey;
 use clay_cabinet::Sleep;
 use clay_cabinet::Spawn;
 use clay_mdk::Capability;
@@ -44,9 +45,12 @@ use clay_mdk::Sidecar;
 use clay_mdk::host::factory;
 use clay_node::Operator;
 use daytxt_views::Query;
+use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::AbortHandle;
+use futures::future::Either;
 use futures::future::LocalBoxFuture;
+use futures::future::select;
 use futures::stream::FuturesUnordered;
 use micro_shell_manifest::NavigateRequest;
 use micro_shell_manifest::OpenSheetRequest;
@@ -57,18 +61,22 @@ use serde_json::Value;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
-pub const ID: &str = "dayframe.drawers";
+pub const ID: &str = "dayframe.cabinet";
 /// The panel of the sheet that holds an open page's context.
-const CONTEXT_PANEL: &str = "dayframe.drawers.context";
+const CONTEXT_PANEL: &str = "dayframe.cabinet.context";
 /// The panel of the adaptive sheet for opening an invite link and requesting to join a drawer.
-const JOIN_PANEL: &str = "dayframe.drawers.join";
+const JOIN_PANEL: &str = "dayframe.cabinet.join";
+/// The panel of the adaptive sheet for inviting someone to the drawer that is open.
+const INVITE_PANEL: &str = "dayframe.cabinet.invite";
 /// The panel of the adaptive sheet for reviewing pending join requests across all managed drawers.
-const REQUESTS_PANEL: &str = "dayframe.drawers.requests";
+const REQUESTS_PANEL: &str = "dayframe.cabinet.requests";
 
 /// Writes text to the host clipboard when available.
 pub type CopyText = Arc<dyn Fn(&str) + Send + Sync>;
@@ -106,7 +114,7 @@ struct Drawers;
 impl PackageDecl for Drawers {
     const ID: &'static str = ID;
     const VERSION: u32 = 1;
-    const AUTHORITY: &'static str = "org.example.dayframe.drawers";
+    const AUTHORITY: &'static str = "org.example.dayframe.cabinet";
 }
 
 struct ListView;
@@ -133,6 +141,12 @@ impl ComponentDecl for JoinView {
     const NAME: &'static str = "join";
 }
 
+struct InviteView;
+
+impl ComponentDecl for InviteView {
+    const NAME: &'static str = "invite";
+}
+
 struct RequestsView;
 
 impl ComponentDecl for RequestsView {
@@ -146,6 +160,7 @@ fn manifest() -> MicroManifest {
         .view::<PageView>()
         .view::<ContextView>()
         .view::<JoinView>()
+        .view::<InviteView>()
         .view::<RequestsView>()
         .requires(
             shell::NAVIGATE,
@@ -164,7 +179,7 @@ fn manifest() -> MicroManifest {
         )
         .writes::<ShellPanels>("panels", Necessity::Required)
         .contributes::<ShellPanels>("panel", ID, |at| Panel {
-            title: "Drawers".into(),
+            title: "Cabinet".into(),
             sockets: vec![Socket::List],
             content: at.own::<ListView>(),
             details: Some(at.own::<PageView>()),
@@ -181,6 +196,13 @@ fn manifest() -> MicroManifest {
             title: "Join a drawer".into(),
             sockets: vec![Socket::Sheet],
             content: at.own::<JoinView>(),
+            details: None,
+            home: false,
+        })
+        .contributes::<ShellPanels>("invite", INVITE_PANEL, |at| Panel {
+            title: "Invite someone".into(),
+            sockets: vec![Socket::Sheet],
+            content: at.own::<InviteView>(),
             details: None,
             home: false,
         })
@@ -279,6 +301,10 @@ fn activate(
     context.publish::<JoinView>({
         let browser = browser.clone();
         move || people::join_sheet(browser.clone())
+    })?;
+    context.publish::<InviteView>({
+        let browser = browser.clone();
+        move || people::invite_sheet(browser.clone())
     })?;
     context.publish::<RequestsView>(move || people::requests_sheet(browser.clone()))?;
     Ok(())
@@ -481,6 +507,12 @@ impl Browser {
                 self.0.open_sheet.clone(),
                 OpenSheetRequest {
                     panel: JOIN_PANEL.to_owned(),
+                },
+            )),
+            Effect::ShowInvite => running.push(self.ask_shell(
+                self.0.open_sheet.clone(),
+                OpenSheetRequest {
+                    panel: INVITE_PANEL.to_owned(),
                 },
             )),
             Effect::ShowRequests => running.push(self.ask_shell(
@@ -750,6 +782,10 @@ impl Browser {
             Err(error) => return error,
         };
         let query = Query::notes();
+        let mut titles = Titles::default();
+        // It outlives the board it was asked for, so that notes that keep changing do not keep the
+        // titles of the others from being read.
+        let mut reading = None;
         loop {
             let mut board = match visit.notes(&query).await {
                 Ok(board) => board,
@@ -758,9 +794,27 @@ impl Browser {
             loop {
                 self.dispatch(Event::Board {
                     generation,
-                    board: snapshot(&board),
+                    board: snapshot(&board, &titles),
                 });
-                match board.follow().await {
+                if reading.is_none() {
+                    reading = titles
+                        .ask(&board)
+                        .map(|notes| visit.titles(notes).boxed_local());
+                }
+                let moved = match reading.as_mut() {
+                    None => board.follow().await,
+                    // `follow` changes the board only once it has a page, so one that is dropped
+                    // here for the titles loses nothing.
+                    Some(asked) => match select(pin!(board.follow()), asked).await {
+                        Either::Left((moved, _)) => moved,
+                        Either::Right((read, _)) => {
+                            titles.known.extend(read);
+                            reading = None;
+                            continue;
+                        }
+                    },
+                };
+                match moved {
                     Ok(()) => {}
                     // The board fell behind its feed; the drawer is replayed into a new one.
                     Err(BrowseError::Reset) => break,
@@ -813,14 +867,52 @@ impl Browser {
     }
 }
 
-fn snapshot(board: &BoardRows) -> Board {
+/// The titles a visit has read. The feed carries no values, so each is a read of its own, made
+/// again when the note has a new version; until then the row keeps the title it had.
+#[derive(Default)]
+struct Titles {
+    /// The version each title was asked for at.
+    asked: BTreeMap<RowKey, DatumVersion>,
+    known: BTreeMap<RowKey, Option<Rc<str>>>,
+}
+
+impl Titles {
+    /// How many notes one round reads: few enough that the first titles show at once.
+    const ROUND: usize = 16;
+    /// How many rows of a drawer are given titles. The rest show their ids: reading the text of
+    /// every note of a large drawer to list it is the node's to do, not the shell's.
+    const TITLED: usize = 200;
+
+    /// The next notes whose titles are to be read, if any are left.
+    fn ask(&mut self, board: &BoardRows) -> Option<BTreeMap<DocId, BTreeSet<DatumKey>>> {
+        let mut round = BTreeMap::<DocId, BTreeSet<DatumKey>>::new();
+        let stale = board
+            .rows()
+            .take(Self::TITLED)
+            .filter(|(note, row)| self.asked.get(note) != Some(&row.version))
+            .take(Self::ROUND)
+            .map(|(note, row)| (note.clone(), row.version.clone()))
+            .collect::<Vec<_>>();
+        for (note, version) in stale {
+            round
+                .entry(note.0.clone())
+                .or_default()
+                .insert(note.1.clone());
+            self.asked.insert(note, version);
+        }
+        (!round.is_empty()).then_some(round)
+    }
+}
+
+fn snapshot(board: &BoardRows, titles: &Titles) -> Board {
     Board {
         rows: board
             .rows()
-            .map(|((doc, key), row)| NoteRow {
-                doc: doc.clone(),
-                key: key.clone(),
+            .map(|(note, row)| NoteRow {
+                doc: note.0.clone(),
+                key: note.1.clone(),
                 version: row.version.clone(),
+                title: titles.known.get(note).cloned().flatten(),
             })
             .collect(),
         coverage: board.coverage(),

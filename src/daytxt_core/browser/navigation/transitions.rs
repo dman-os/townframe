@@ -8,7 +8,6 @@ use crate::browser::document::note_value;
 use crate::browser::route::Destination;
 use crate::browser::route::Routes;
 use crate::browser::state::Board;
-use crate::browser::state::ContextTab;
 use crate::browser::state::DraftId;
 use crate::browser::state::Effect;
 use crate::browser::state::Event;
@@ -96,6 +95,7 @@ fn board(rows: &[(u8, u64)]) -> Board {
                 doc: doc(*name),
                 key: main_note(),
                 version: version(*clock),
+                title: None,
             })
             .collect(),
         coverage: Coverage::Replayed,
@@ -574,8 +574,6 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
         InvitesLoad::Ready(_)
     ));
 
-    reader.on(Event::ShowPeople);
-    assert_eq!(reader.state.context_tab, ContextTab::People);
     reader.on(Event::PeopleOpenBid {
         invite_drawer: drawer(9).drawer,
         invite_realm: drawer(11).drawer,

@@ -9451,6 +9451,7 @@ dependencies = [
  "clay_mdk",
  "dioxus",
  "dioxus-ssr",
+ "jiff",
  "micro_shell_manifest",
  "tokio",
 ]

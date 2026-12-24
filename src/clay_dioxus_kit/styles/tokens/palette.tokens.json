@@ -1,386 +1,386 @@
 {
-  "$description": "claytxt palette (ADR 055). Twelve steps per ramp with Radix's jobs: 1-2 backgrounds, 3-5 element backgrounds, 6-8 borders, 9-10 solid fills, 11-12 text. Every value is written for both schemes and emitted as light-dark(light, dark). `contrast` is the text colour readable on step 9. This is the shipped palette: Material's scheme values for the primary, accent (secondary) and danger (error) ramps and the surface ladder, today's green and amber for success and warning, so the roles derived from it match the look Material gave. x/design-tokens.ts checks the pairs at WCAG AA for each scheme and contrast level.",
+  "$description": "claytxt palette (ADR 055). Twelve steps per ramp with Radix's jobs: 1-2 backgrounds, 3-5 element backgrounds, 6-8 borders, 9-10 solid fills, 11-12 text. Every value is written for both schemes and emitted as light-dark(light, dark). `contrast` is the text colour readable on step 9. The hues are a plate printer's, and each has one job: neutral is paper and iron-gall ink with a trace of green by day (never cream) and lamp black by night, with no hue of its own so that the only green is a leaf; primary is Prussian blue, for what can be pressed; accent is graphite, for what is selected; danger is madder, success is leaf green, warning is gamboge and info is indigo grey. x/design-tokens.ts checks the pairs at WCAG AA for each scheme and contrast level.",
   "ramps": {
     "neutral": {
       "1": {
-        "light": "#FBF8FF",
-        "dark": "#131318"
+        "light": "#F7F9F7",
+        "dark": "#1B1B1D"
       },
       "2": {
-        "light": "#F8F5FC",
-        "dark": "#17171C"
+        "light": "#F3F6F3",
+        "dark": "#1F1F21"
       },
       "3": {
-        "light": "#F5F2FA",
-        "dark": "#1B1B21"
+        "light": "#EFF2EF",
+        "dark": "#232325"
       },
       "4": {
-        "light": "#EFEDF4",
-        "dark": "#1F1F25"
+        "light": "#E9EDEA",
+        "dark": "#29292C"
       },
       "5": {
-        "light": "#E9E7EF",
-        "dark": "#29292F"
+        "light": "#E2E7E4",
+        "dark": "#343437"
       },
       "6": {
-        "light": "#C7C5D0",
-        "dark": "#46464F"
+        "light": "#C4CCC8",
+        "dark": "#505053"
       },
       "7": {
-        "light": "#767680",
-        "dark": "#6D6D76"
+        "light": "#77827D",
+        "dark": "#747576"
       },
       "8": {
-        "light": "#6F6F79",
-        "dark": "#90909A"
+        "light": "#6B7671",
+        "dark": "#929394"
       },
       "9": {
-        "light": "#66666F",
-        "dark": "#A2A1AC"
+        "light": "#5E6964",
+        "dark": "#A4A5A6"
       },
       "10": {
-        "light": "#56565F",
-        "dark": "#B4B3BE"
+        "light": "#4F5A55",
+        "dark": "#B5B6B7"
       },
       "11": {
-        "light": "#46464F",
-        "dark": "#C7C5D0"
+        "light": "#46504C",
+        "dark": "#BBBBBC"
       },
       "12": {
-        "light": "#1B1B21",
-        "dark": "#E4E1E9"
+        "light": "#1A2123",
+        "dark": "#EAEAEC"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#131318"
+        "dark": "#1B1B1D"
       },
       "sunken": {
-        "light": "#DBD9E0",
-        "dark": "#131318"
+        "light": "#E9EDEA",
+        "dark": "#151517"
       }
     },
     "primary": {
       "1": {
-        "light": "#F0F1FA",
-        "dark": "#131623"
+        "light": "#EFF5F7",
+        "dark": "#0E171B"
       },
       "2": {
-        "light": "#EAEBFA",
-        "dark": "#1F2339"
+        "light": "#E6EFF3",
+        "dark": "#12232B"
       },
       "3": {
-        "light": "#DEE0FF",
-        "dark": "#3A4379"
+        "light": "#D5E5EC",
+        "dark": "#1B3947"
       },
       "4": {
-        "light": "#C5C8EC",
-        "dark": "#4E578E"
+        "light": "#B9D1DC",
+        "dark": "#264E60"
       },
       "5": {
-        "light": "#ADB1DA",
-        "dark": "#626BA4"
+        "light": "#9CBDCB",
+        "dark": "#35657A"
       },
       "6": {
-        "light": "#969BC8",
-        "dark": "#7781BA"
+        "light": "#7FA7B8",
+        "dark": "#4B8099"
       },
       "7": {
-        "light": "#7E85B6",
-        "dark": "#8D96D1"
+        "light": "#6191A6",
+        "dark": "#6499B2"
       },
       "8": {
-        "light": "#686FA4",
-        "dark": "#A4ACE8"
+        "light": "#3F7690",
+        "dark": "#83B2C8"
       },
       "9": {
-        "light": "#525A92",
-        "dark": "#BBC3FF"
+        "light": "#17506B",
+        "dark": "#9BC7DA"
       },
       "10": {
-        "light": "#424980",
-        "dark": "#CED6FF"
+        "light": "#0F4159",
+        "dark": "#B5D9E8"
       },
       "11": {
-        "light": "#3A4379",
-        "dark": "#DEE0FF"
+        "light": "#12425A",
+        "dark": "#C6E3EF"
       },
       "12": {
-        "light": "#212744",
-        "dark": "#EDEEFF"
+        "light": "#0A2836",
+        "dark": "#E6F3F9"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#232C61"
+        "dark": "#0A2836"
       }
     },
     "accent": {
       "1": {
-        "light": "#F1F1F9",
-        "dark": "#14151A"
+        "light": "#F1F4F2",
+        "dark": "#181819"
       },
       "2": {
-        "light": "#ECECF7",
-        "dark": "#22232B"
+        "light": "#EBEFEC",
+        "dark": "#202022"
       },
       "3": {
-        "light": "#E0E1F9",
-        "dark": "#434559"
+        "light": "#E3E8E5",
+        "dark": "#2B2B2D"
       },
       "4": {
-        "light": "#C8CAE1",
-        "dark": "#57596D"
+        "light": "#CCD4D0",
+        "dark": "#3D3D3F"
       },
       "5": {
-        "light": "#B1B3CA",
-        "dark": "#6B6D83"
+        "light": "#B4BEB9",
+        "dark": "#515153"
       },
       "6": {
-        "light": "#9B9CB3",
-        "dark": "#808298"
+        "light": "#9AA5A0",
+        "dark": "#6D6D6E"
       },
       "7": {
-        "light": "#85879D",
-        "dark": "#9698AF"
+        "light": "#828E88",
+        "dark": "#878788"
       },
       "8": {
-        "light": "#707187",
-        "dark": "#ACAEC6"
+        "light": "#6B7772",
+        "dark": "#A1A1A2"
       },
       "9": {
-        "light": "#5B5D72",
-        "dark": "#C3C5DD"
+        "light": "#4F5B56",
+        "dark": "#B7B8B9"
       },
       "10": {
-        "light": "#4B4C61",
-        "dark": "#D6D8F1"
+        "light": "#414C47",
+        "dark": "#CCCCCD"
       },
       "11": {
-        "light": "#434559",
-        "dark": "#E0E1F9"
+        "light": "#38423E",
+        "dark": "#D5D5D7"
       },
       "12": {
-        "light": "#262732",
-        "dark": "#EEEFFE"
+        "light": "#1B2321",
+        "dark": "#EDEDEE"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#2D2F42"
+        "dark": "#1C1D1E"
       }
     },
     "danger": {
       "1": {
-        "light": "#FBF0EF",
-        "dark": "#2E0F0C"
+        "light": "#FAF0F1",
+        "dark": "#220E12"
       },
       "2": {
-        "light": "#FAE9E7",
-        "dark": "#471512"
+        "light": "#F7E7E9",
+        "dark": "#34131A"
       },
       "3": {
-        "light": "#FFDAD6",
-        "dark": "#3A1D1B"
+        "light": "#F4D9DD",
+        "dark": "#3D1C23"
       },
       "4": {
-        "light": "#F7BDB7",
-        "dark": "#4A2623"
+        "light": "#E9BAC1",
+        "dark": "#50262F"
       },
       "5": {
-        "light": "#EDA199",
-        "dark": "#5C302C"
+        "light": "#DB99A3",
+        "dark": "#65333E"
       },
       "6": {
-        "light": "#E2847B",
-        "dark": "#CB665D"
+        "light": "#CB7784",
+        "dark": "#B4606E"
       },
       "7": {
-        "light": "#D6665D",
-        "dark": "#DD8076"
+        "light": "#B95667",
+        "dark": "#C97987"
       },
       "8": {
-        "light": "#C9463E",
-        "dark": "#EE9A90"
+        "light": "#A93B4E",
+        "dark": "#DD93A0"
       },
       "9": {
-        "light": "#BA1A1A",
-        "dark": "#FFB4AB"
+        "light": "#98253A",
+        "dark": "#F0ADB7"
       },
       "10": {
-        "light": "#A50000",
-        "dark": "#FFC7BE"
+        "light": "#81172B",
+        "dark": "#F7C4CB"
       },
       "11": {
-        "light": "#93000A",
-        "dark": "#FFDAD6"
+        "light": "#74172A",
+        "dark": "#F9D5DA"
       },
       "12": {
-        "light": "#550F0D",
-        "dark": "#FFEBE9"
+        "light": "#420A16",
+        "dark": "#FDEBED"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#690005"
+        "dark": "#4A0B18"
       }
     },
     "success": {
       "1": {
-        "light": "#F0F8F2",
-        "dark": "#051108"
+        "light": "#F0F6F1",
+        "dark": "#0C140F"
       },
       "2": {
-        "light": "#E8F4EB",
-        "dark": "#0C2012"
+        "light": "#E7F1E9",
+        "dark": "#11201A"
       },
       "3": {
-        "light": "#D3EFDB",
-        "dark": "#17301F"
+        "light": "#D8E9DC",
+        "dark": "#1A2F22"
       },
       "4": {
-        "light": "#B6DBC0",
-        "dark": "#1E3B28"
+        "light": "#B9D5C0",
+        "dark": "#233E2D"
       },
       "5": {
-        "light": "#99C7A5",
-        "dark": "#264832"
+        "light": "#9AC0A4",
+        "dark": "#2E4E3A"
       },
       "6": {
-        "light": "#7CB48B",
-        "dark": "#297D48"
+        "light": "#7BAA88",
+        "dark": "#4A7E5B"
       },
       "7": {
-        "light": "#60A071",
-        "dark": "#329053"
+        "light": "#5D946C",
+        "dark": "#5F9771"
       },
       "8": {
-        "light": "#428D57",
-        "dark": "#3BA25F"
+        "light": "#437F54",
+        "dark": "#77AF88"
       },
       "9": {
-        "light": "#1F7A3D",
-        "dark": "#45B56B"
+        "light": "#2C6B3E",
+        "dark": "#8FC59E"
       },
       "10": {
-        "light": "#00682C",
-        "dark": "#5AC87D"
+        "light": "#1F5A31",
+        "dark": "#A9D8B5"
       },
       "11": {
-        "light": "#0C3A1B",
-        "dark": "#C6F1D3"
+        "light": "#1C4F2C",
+        "dark": "#C0E6CA"
       },
       "12": {
-        "light": "#031908",
-        "dark": "#E0F9E7"
+        "light": "#0B2A15",
+        "dark": "#E2F5E7"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#1F1F29"
+        "dark": "#0E2A17"
       }
     },
     "warning": {
       "1": {
-        "light": "#FFF8EC",
-        "dark": "#170F05"
+        "light": "#FBF7E8",
+        "dark": "#161306"
       },
       "2": {
-        "light": "#FEF3E0",
-        "dark": "#281C0A"
+        "light": "#F8F1D6",
+        "dark": "#231D0B"
       },
       "3": {
-        "light": "#FFE7BD",
-        "dark": "#372C14"
+        "light": "#F5E9BC",
+        "dark": "#332B12"
       },
       "4": {
-        "light": "#FDDDA8",
-        "dark": "#45371B"
+        "light": "#EFDD98",
+        "dark": "#41371A"
       },
       "5": {
-        "light": "#FBD392",
-        "dark": "#554324"
+        "light": "#E8CF73",
+        "dark": "#524623"
       },
       "6": {
-        "light": "#F9C87C",
-        "dark": "#A46E0F"
+        "light": "#DFC04F",
+        "dark": "#8F7424"
       },
       "7": {
-        "light": "#F8BD64",
-        "dark": "#BE8016"
+        "light": "#D4AE2C",
+        "dark": "#A98A2C"
       },
       "8": {
-        "light": "#F6B249",
-        "dark": "#D9931D"
+        "light": "#CDA31C",
+        "dark": "#C2A038"
       },
       "9": {
-        "light": "#F5A624",
-        "dark": "#F5A624"
+        "light": "#C49812",
+        "dark": "#DCB74A"
       },
       "10": {
-        "light": "#E19300",
-        "dark": "#FFB941"
+        "light": "#AD8405",
+        "dark": "#EAC964"
       },
       "11": {
-        "light": "#4D3000",
-        "dark": "#FFE2A8"
+        "light": "#4D3B00",
+        "dark": "#F4E1A6"
       },
       "12": {
-        "light": "#261602",
-        "dark": "#FFF1CF"
+        "light": "#281E00",
+        "dark": "#FAF1D4"
       },
       "contrast": {
-        "light": "#1F1F29",
-        "dark": "#1F1F29"
+        "light": "#1A2123",
+        "dark": "#1A2123"
       }
     },
     "info": {
       "1": {
-        "light": "#F1F1F9",
-        "dark": "#14151A"
+        "light": "#F1F5F6",
+        "dark": "#101719"
       },
       "2": {
-        "light": "#ECECF7",
-        "dark": "#22232B"
+        "light": "#E8EFF1",
+        "dark": "#172225"
       },
       "3": {
-        "light": "#E0E1F9",
-        "dark": "#1E2B3F"
+        "light": "#DCE7EB",
+        "dark": "#21313A"
       },
       "4": {
-        "light": "#C8CAE1",
-        "dark": "#25364E"
+        "light": "#C1D2D9",
+        "dark": "#2C4049"
       },
       "5": {
-        "light": "#B1B3CA",
-        "dark": "#2D425F"
+        "light": "#A5BBC5",
+        "dark": "#3A515C"
       },
       "6": {
-        "light": "#9B9CB3",
-        "dark": "#808298"
+        "light": "#88A3AF",
+        "dark": "#5B7683"
       },
       "7": {
-        "light": "#85879D",
-        "dark": "#9698AF"
+        "light": "#6C8B99",
+        "dark": "#748F9C"
       },
       "8": {
-        "light": "#707187",
-        "dark": "#ACAEC6"
+        "light": "#527482",
+        "dark": "#8EA8B4"
       },
       "9": {
-        "light": "#5B5D72",
-        "dark": "#C3C5DD"
+        "light": "#3B5F6E",
+        "dark": "#A8C0CB"
       },
       "10": {
-        "light": "#4B4C61",
-        "dark": "#D6D8F1"
+        "light": "#2D4E5C",
+        "dark": "#C0D4DD"
       },
       "11": {
-        "light": "#434559",
-        "dark": "#E0E1F9"
+        "light": "#2B4A57",
+        "dark": "#CFE0E7"
       },
       "12": {
-        "light": "#262732",
-        "dark": "#EEEFFE"
+        "light": "#142A33",
+        "dark": "#E8F1F5"
       },
       "contrast": {
         "light": "#FFFFFF",
-        "dark": "#2D2F42"
+        "dark": "#13262E"
       }
     }
   }

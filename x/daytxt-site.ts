@@ -10,8 +10,9 @@
 //
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
-//                    --tailwind <tailwind.css> --out <site dir> [--cargo-lock <Cargo.lock>]
+//                    --out <site dir> [--cargo-lock <Cargo.lock>]
 //                    [--service-manifest <recipe.json> --service-wasm <component.wasm>]
+//   daytxt-site.ts --shell-only --wasm <cargo daytxt_web.wasm> [--packages <dir>] --out <site dir>
 //
 // `--cargo-lock` asserts that the `wasm-bindgen` CLI matches the lock's `wasm-bindgen` crate.
 // The caller owns the output directory's emptiness: `--out` must not exist or be empty.
@@ -83,10 +84,12 @@ function base58btc(hex: string): string {
 }
 
 const wasmInput = arg("--wasm")!;
-const nodeWasmInput = arg("--node-wasm")!;
-const coreNoduleInput = arg("--core-nodule")!;
-const packageDirectory = arg("--packages")!;
-const tailwind = arg("--tailwind")!;
+// Replaces the shell, its assets and any `--packages` in a site an earlier full run assembled, and
+// leaves the node.
+const shellOnly = Deno.args.includes("--shell-only");
+const nodeWasmInput = arg("--node-wasm", !shellOnly)!;
+const coreNoduleInput = arg("--core-nodule", !shellOnly)!;
+const packageDirectory = arg("--packages", !shellOnly);
 const site = arg("--out")!;
 const cargoLock = arg("--cargo-lock", false);
 const serviceManifest = arg("--service-manifest", false);
@@ -109,6 +112,9 @@ if (cargoLock !== undefined) {
   }
 }
 
+if (shellOnly && !(await Deno.stat(`${site}/big_node_web_bg.wasm`)).isFile) {
+  throw new Error(`${site} has no node: build the whole site first`);
+}
 await Deno.mkdir(`${site}/packages`, { recursive: true });
 await run("wasm-bindgen", [
   "--target",
@@ -120,21 +126,23 @@ await run("wasm-bindgen", [
   "daytxt_web",
   wasmInput,
 ]);
-await run("wasm-bindgen", [
-  "--target",
-  "web",
-  "--no-typescript",
-  "--out-dir",
-  site,
-  "--out-name",
-  "big_node_web",
-  nodeWasmInput,
-]);
-await stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
-await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
-await Deno.writeTextFile(
-  `${site}/node-worker.js`,
-  `import init, { boot, trace_to_console } from "./big_node_web.js";
+let guestBytes = 0;
+if (!shellOnly) {
+  await run("wasm-bindgen", [
+    "--target",
+    "web",
+    "--no-typescript",
+    "--out-dir",
+    site,
+    "--out-name",
+    "big_node_web",
+    nodeWasmInput,
+  ]);
+  await stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
+  await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
+  await Deno.writeTextFile(
+    `${site}/node-worker.js`,
+    `import init, { boot, trace_to_console } from "./big_node_web.js";
 const post = (message) => self.postMessage(JSON.stringify(message));
 const params = new URL(self.location.href).searchParams;
 // Queue messages from the first line so a module worker awaiting top-level init never misses
@@ -194,84 +202,88 @@ try {
   post({ failed: String(error?.message ?? error) });
 }
 `,
-);
+  );
+}
 
 // One index entry per `<name>.manifest.json` beside its `<name>.component.wasm`, in name order
 // (the order the desktop shell scans them in). The entry is pinned with the BLAKE3 digest of the
 // component bytes, the digest big_blobs uses and `clay_mdk::package::Package::digest` computes;
 // the shell verifies it before `wcmp` compiles the package. Deno's WebCrypto lacks BLAKE3, so
 // `b3sum` computes it.
-const packageNames = [...Deno.readDirSync(packageDirectory)]
-  .flatMap((entry) => entry.name.match(/^(.+)\.manifest\.json$/)?.[1] ?? [])
-  .sort();
-let guestBytes = 0;
-{
-  const index = [];
-  for (const name of packageNames) {
-    const source = `${packageDirectory}/${name}.component.wasm`;
-    const target = `${site}/packages/${name}.component.wasm`;
-    await stripDebug(source, target);
-    const bytes = await Deno.readFile(target);
-    guestBytes += bytes.length;
-    index.push({
-      location: `packages/${name}.component.wasm`,
-      digest: (await run("b3sum", ["--no-names", target])).trim(),
-      sidecar: JSON.parse(
-        await Deno.readTextFile(`${packageDirectory}/${name}.manifest.json`),
-      ),
+if (packageDirectory !== undefined) {
+  const packageNames = [...Deno.readDirSync(packageDirectory)]
+    .flatMap((entry) => entry.name.match(/^(.+)\.manifest\.json$/)?.[1] ?? [])
+    .sort();
+  {
+    const index = [];
+    for (const name of packageNames) {
+      const source = `${packageDirectory}/${name}.component.wasm`;
+      const target = `${site}/packages/${name}.component.wasm`;
+      await stripDebug(source, target);
+      const bytes = await Deno.readFile(target);
+      guestBytes += bytes.length;
+      index.push({
+        location: `packages/${name}.component.wasm`,
+        digest: (await run("b3sum", ["--no-names", target])).trim(),
+        sidecar: JSON.parse(
+          await Deno.readTextFile(`${packageDirectory}/${name}.manifest.json`),
+        ),
+      });
+    }
+    await Deno.writeTextFile(
+      `${site}/packages/index.json`,
+      JSON.stringify(index),
+    );
+  }
+}
+
+if (!shellOnly) {
+  // Service cartridges the shell installs on its node at boot through the operator port. A recipe
+  // names a nodule component and its permbinds; the component bytes are verified by the node's
+  // registry, not by a package index, because the shell installs the pair as a service rather than
+  // loading a micro.
+  await Deno.mkdir(`${site}/services`, { recursive: true });
+  const services = [];
+  if (serviceManifest !== undefined && serviceWasm !== undefined) {
+    const manifestName = serviceManifest.split("/").pop()!;
+    const wasmName = serviceWasm.split("/").pop()!;
+    const target = `${site}/services/${wasmName}`;
+    await stripDebug(serviceWasm, target);
+    const before = await Deno.readFile(serviceWasm);
+    const after = await Deno.readFile(target);
+    const unchanged = before.length === after.length &&
+      before.every((byte, i) => byte === after[i]);
+    if (unchanged) {
+      await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
+    } else {
+      // The recipe pins the component digest and size; a node rejects a service whose bytes
+      // disagree with the recipe it was installed from. Rewrite the pins when stripping changed
+      // the component.
+      const recipe = JSON.parse(await Deno.readTextFile(serviceManifest));
+      if (!recipe.handler || typeof recipe.handler.digest !== "string") {
+        throw new Error(
+          `${serviceManifest}: stripped service bytes changed but the recipe has no handler pin`,
+        );
+      }
+      recipe.handler.digest = base58btc(
+        (await run("b3sum", ["--no-names", target])).trim(),
+      );
+      recipe.handler.size = after.length;
+      await Deno.writeTextFile(
+        `${site}/services/${manifestName}`,
+        `${JSON.stringify(recipe, null, 2)}\n`,
+      );
+    }
+    services.push({
+      manifest: `services/${manifestName}`,
+      wasm: `services/${wasmName}`,
     });
   }
   await Deno.writeTextFile(
-    `${site}/packages/index.json`,
-    JSON.stringify(index),
+    `${site}/services/index.json`,
+    JSON.stringify(services),
   );
 }
-
-// Service cartridges the shell installs on its node at boot through the operator port. A recipe
-// names a nodule component and its permbinds; the component bytes are verified by the node's
-// registry, not by a package index, because the shell installs the pair as a service rather than
-// loading a micro.
-await Deno.mkdir(`${site}/services`, { recursive: true });
-const services = [];
-if (serviceManifest !== undefined && serviceWasm !== undefined) {
-  const manifestName = serviceManifest.split("/").pop()!;
-  const wasmName = serviceWasm.split("/").pop()!;
-  const target = `${site}/services/${wasmName}`;
-  await stripDebug(serviceWasm, target);
-  const before = await Deno.readFile(serviceWasm);
-  const after = await Deno.readFile(target);
-  const unchanged = before.length === after.length &&
-    before.every((byte, i) => byte === after[i]);
-  if (unchanged) {
-    await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
-  } else {
-    // The recipe pins the component digest and size; a node rejects a service whose bytes
-    // disagree with the recipe it was installed from. Rewrite the pins when stripping changed
-    // the component.
-    const recipe = JSON.parse(await Deno.readTextFile(serviceManifest));
-    if (!recipe.handler || typeof recipe.handler.digest !== "string") {
-      throw new Error(
-        `${serviceManifest}: stripped service bytes changed but the recipe has no handler pin`,
-      );
-    }
-    recipe.handler.digest = base58btc(
-      (await run("b3sum", ["--no-names", target])).trim(),
-    );
-    recipe.handler.size = after.length;
-    await Deno.writeTextFile(
-      `${site}/services/${manifestName}`,
-      `${JSON.stringify(recipe, null, 2)}\n`,
-    );
-  }
-  services.push({
-    manifest: `services/${manifestName}`,
-    wasm: `services/${wasmName}`,
-  });
-}
-await Deno.writeTextFile(
-  `${site}/services/index.json`,
-  JSON.stringify(services),
-);
 
 function matchesAt(
   buf: Uint8Array,
@@ -285,14 +297,19 @@ function matchesAt(
   return true;
 }
 
-// `clay_dioxus_kit::ThemeRoot` loads `asset!("/assets/tailwind.css")`. Without `dx` the manganis
-// `bundled_path` stays `BundledAsset::PLACEHOLDER_HASH`, so `Asset::resolve()` asks for
-// `/assets/This should be replaced by dx…` (404 + console error → e2e fail). Rewrite the
-// fixed-width `__ASSETS__` CBOR blob in place: patch bundled_path to `tailwind.css` and
-// zero-pad the rest of the 4096-byte section so the wasm file size is unchanged.
+// Each `asset!` in the shell (the kit's stylesheet and fonts, the home panel's plates) is a manganis
+// record in the wasm. Without `dx` its `bundled_path` stays `BundledAsset::PLACEHOLDER_HASH`, so
+// `Asset::resolve()` asks for `/assets/This should be replaced by dx…` (404 + console error → e2e
+// fail). Rewrite each fixed-width `__ASSETS__` CBOR blob in place, setting `bundled_path` to the
+// file's own name and zero-padding the rest of the 4096-byte section so the wasm file size is
+// unchanged, and copy the file to the name the shell now asks for.
+//
+// The record's source path is absolute on the machine that compiled the wasm (a Nix build's sandbox,
+// for one), so the file is found by its path under `src/` in the tree this script is in.
 const PLACEHOLDER =
   "This should be replaced by dx as part of the build process. If you see this error, make sure you are using a matching version of dx and dioxus and you are not stripping symbols from your binary.";
 const MANGANIS_SECTION_SIZE = 4096;
+await Deno.mkdir(`${site}/assets`, { recursive: true });
 {
   const hostWasmPath = `${site}/daytxt_web_bg.wasm`;
   const wasm = await Deno.readFile(hostWasmPath);
@@ -303,56 +320,82 @@ const MANGANIS_SECTION_SIZE = 4096;
   needle[key.length] = 0x58; // CBOR bytes, 1-byte length follows
   needle[key.length + 1] = ph.length;
   needle.set(ph, key.length + 2);
-  let at = -1;
-  for (let i = 0; i + needle.length <= wasm.length; i++) {
-    if (matchesAt(wasm, i, needle)) {
-      at = i;
-      break;
-    }
-  }
-  if (at < 0) {
-    throw new Error(
-      "daytxt_web_bg.wasm: manganis PLACEHOLDER_HASH not found (already patched, or dioxus changed the blob format)",
-    );
-  }
-  // Map header `a3` sits 2 bytes before `74 absolute_source_path`; walk back from the key.
+  // Map header `a3` sits right before `74 absolute_source_path`; walk back from the key.
   const srcKey = new TextEncoder().encode("absolute_source_path");
-  let mapStart = -1;
-  for (let i = at; i >= 3; i--) {
-    if (
-      wasm[i] === 0xa3 && wasm[i + 1] === 0x74 &&
-      matchesAt(wasm, i + 2, srcKey)
-    ) {
-      mapStart = i;
-      break;
+  const copied = new Map<string, string>();
+  for (let at = 0; at + needle.length <= wasm.length; at++) {
+    if (!matchesAt(wasm, at, needle)) continue;
+    let mapStart = -1;
+    for (let i = at; i >= 3; i--) {
+      if (
+        wasm[i] === 0xa3 && wasm[i + 1] === 0x74 &&
+        matchesAt(wasm, i + 2, srcKey)
+      ) {
+        mapStart = i;
+        break;
+      }
     }
+    if (mapStart < 0) {
+      throw new Error(
+        "daytxt_web_bg.wasm: BundledAsset map header (a3) not found",
+      );
+    }
+    // The path is CBOR bytes (major 2) with the length in one or two bytes after the header.
+    let pathAt = mapStart + 2 + srcKey.length;
+    const header = wasm[pathAt++];
+    if (header !== 0x58 && header !== 0x59) {
+      throw new Error(
+        `daytxt_web_bg.wasm: unexpected header ${header} on absolute_source_path`,
+      );
+    }
+    let pathLength = wasm[pathAt++];
+    if (header === 0x59) pathLength = pathLength << 8 | wasm[pathAt++];
+    const sourcePath = new TextDecoder().decode(
+      wasm.subarray(pathAt, pathAt + pathLength),
+    );
+    const relative = sourcePath.match(/\/(src\/[^/]+\/assets\/.+)$/)?.[1];
+    if (relative === undefined) {
+      throw new Error(`daytxt_web_bg.wasm: no asset path in ${sourcePath}`);
+    }
+    const name = relative.slice(relative.lastIndexOf("/") + 1);
+    if ((copied.get(name) ?? relative) !== relative) {
+      throw new Error(
+        `two assets are named ${name}: ${copied.get(name)}, ${relative}`,
+      );
+    }
+    copied.set(name, relative);
+    await Deno.copyFile(
+      new URL(`../${relative}`, import.meta.url),
+      `${site}/assets/${name}`,
+    );
+    const newPathBytes = new TextEncoder().encode(name);
+    if (newPathBytes.length > 23) {
+      // CBOR's short form (major 2 | length) holds a length below 24.
+      throw new Error(`asset name is longer than 23 bytes: ${name}`);
+    }
+    const newValLen = 1 + newPathBytes.length;
+    const oldValLen = 2 + ph.length;
+    const delta = oldValLen - newValLen;
+    const regionEnd = mapStart + MANGANIS_SECTION_SIZE;
+    // Shift everything after the value left by `delta`, then zero-pad the tail of the
+    // fixed-width section so the wasm file length stays identical.
+    const after = at + needle.length;
+    wasm.copyWithin(after - delta, after, regionEnd);
+    wasm[at + key.length] = 0x40 | newPathBytes.length;
+    wasm.set(newPathBytes, at + key.length + 1);
+    wasm.fill(0, regionEnd - delta, regionEnd);
   }
-  if (mapStart < 0) {
+  if (!copied.has("tailwind.css")) {
     throw new Error(
-      "daytxt_web_bg.wasm: BundledAsset map header (a3) not found",
+      "daytxt_web_bg.wasm: the kit's stylesheet has no unpatched record (already patched, or dioxus changed the blob format)",
     );
   }
-  const newPathBytes = new TextEncoder().encode("tailwind.css");
-  // bytes short form: major 2 | length (length < 24) → 0x40 | len
-  const newValLen = 1 + newPathBytes.length;
-  const oldValLen = 2 + ph.length;
-  const delta = oldValLen - newValLen;
-  const regionEnd = mapStart + MANGANIS_SECTION_SIZE;
-  // Shift everything after the value left by `delta`, then zero-pad the tail of the
-  // fixed-width section so the wasm file length stays identical.
-  const after = at + needle.length;
-  wasm.copyWithin(after - delta, after, regionEnd);
-  wasm[at + key.length] = 0x40 | newPathBytes.length;
-  wasm.set(newPathBytes, at + key.length + 1);
-  wasm.fill(0, regionEnd - delta, regionEnd);
   await Deno.writeFile(hostWasmPath, wasm);
 }
-await Deno.mkdir(`${site}/assets`, { recursive: true });
-await Deno.copyFile(tailwind, `${site}/assets/tailwind.css`);
 
 // Bundle-size tracking (ADR 018 §7): the host module carries `wasmtime-environ` and a second
 // `wasmparser` next to the Dioxus web runtime. Print raw + gzip so regressions are visible.
-{
+if (!shellOnly) {
   const hostWasm = `${site}/daytxt_web_bg.wasm`;
   const hostBytes = (await Deno.stat(hostWasm)).size;
   const gzipped = (await new Deno.Command("gzip", {

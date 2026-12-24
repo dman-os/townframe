@@ -83,34 +83,31 @@ fn view(
         FacetState::Present(arrangement) => arrangement,
     };
     framed(rsx! {
-        div { "part": "layout-toggles", role: "toolbar", "aria-label": "Panels",
+        ul { "part": "layout-toggles", "aria-label": "Panels",
             for row in rows.iter() {
                 {
                     let shown = arrangement.visible.contains(&row.key);
-                    let label = if shown {
-                        format!("Hide {} panel", row.value.title)
-                    } else {
-                        format!("Show {} panel", row.value.title)
-                    };
+                    let verb = if shown { "Hide" } else { "Show" };
                     let key = row.key.clone();
                     let arrangement = arrangement.clone();
                     let config = config.clone();
                     rsx! {
-                        Button {
-                            key: "toggle-{row.key}",
-                            variant: ButtonVariant::Outline,
-                            label: label.clone(),
-                            pressed: Some(shown),
-                            onclick: move |()| {
-                                let mut next = arrangement.clone();
-                                if shown {
-                                    next.visible.retain(|id| *id != key);
-                                } else {
-                                    next.visible.push(key.clone());
-                                }
-                                failure.set(config.write(next).err().map(|error| format!("Write failed: {error}")));
-                            },
-                            "{label}"
+                        li { key: "toggle-{row.key}", "part": "layout-panel",
+                            span { "part": "layout-name", "{row.value.title}" }
+                            Button {
+                                variant: ButtonVariant::Ghost,
+                                label: format!("{verb} {} panel", row.value.title),
+                                onclick: move |()| {
+                                    let mut next = arrangement.clone();
+                                    if shown {
+                                        next.visible.retain(|id| *id != key);
+                                    } else {
+                                        next.visible.push(key.clone());
+                                    }
+                                    failure.set(config.write(next).err().map(|error| format!("Write failed: {error}")));
+                                },
+                                "{verb}"
+                            }
                         }
                     }
                 }

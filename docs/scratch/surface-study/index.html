@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-surface="flat" data-type="goudy" data-view="drawer">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>daytxt surface study</title>
+<link rel="stylesheet" href="study.css">
+</head>
+<body>
+<!-- The filters the surfaces use. `deckle` tears the edge of whatever it is put on. -->
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <filter id="deckle" x="-3%" y="-3%" width="106%" height="106%">
+    <feTurbulence type="fractalNoise" baseFrequency=".045 .06" numOctaves="5" seed="7" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<div class="desk">
+  <div class="under" aria-hidden="true"><img alt=""></div>
+  <nav class="side" aria-label="Places"></nav>
+  <section class="home" aria-label="Home"></section>
+  <section class="list" aria-label="List"></section>
+  <main class="page"></main>
+  <aside class="over" aria-label="Details" inert></aside>
+</div>
+
+<div class="dock" role="region" aria-label="Study controls">
+  <p class="note" aria-live="polite"></p>
+  <div class="choices" role="group" aria-label="Surface" data-key="surface"></div>
+  <div class="choices" role="group" aria-label="Typeface" data-key="type"></div>
+</div>
+<script type="module" src="study.js"></script>
+</body>
+</html>

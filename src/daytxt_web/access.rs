@@ -14,6 +14,8 @@ use big_cartridges_core::Permbind;
 use big_cartridges_core::config::GrantBody;
 use big_cartridges_core::config::GrantKey;
 use big_cartridges_core::protocol::SetCartridgeGrant;
+use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonVariant;
 use clay_mdk::Access;
 use clay_mdk::BindingResolution;
 use clay_mdk::ComponentDecl;
@@ -31,6 +33,7 @@ use clay_mdk::host::factory;
 use clay_node::CartridgeAccess;
 use clay_node::Operator;
 use daytxt_core::InstalledMicro;
+use daytxt_core::lifecycle::plain_name;
 use dioxus::prelude::*;
 
 const ID: &str = "dayframe.access";
@@ -139,7 +142,10 @@ async fn list(operator: &Operator) -> Result<Listed, String> {
 
 /// One thing the operator can grant a cartridge or withdraw from it.
 struct Consent {
+    /// What it is, in full: the name of its control.
     title: String,
+    /// The same as a person compares it at a glance.
+    shown: String,
     detail: String,
     grant: GrantKey,
     /// What granting writes.
@@ -152,6 +158,7 @@ struct Consent {
 fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
     let granted = |key: &GrantKey| access.grants.iter().any(|record| &record.grant == key);
     let consent = |title: String, detail: String, grant: GrantKey, value: GrantBody| Consent {
+        shown: title.clone(),
         title,
         detail,
         granted: granted(&grant),
@@ -183,12 +190,20 @@ fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
                 for view in drawers {
                     // A drawer grant names the drawer by its node key as a document id.
                     let drawer = DocId::new(view.drawer.drawer.node().0);
-                    consents.push(consent(
-                        format!("Drawer {}", view.drawer.drawer),
-                        declared.description.clone(),
-                        GrantKey::Drawer(drawer),
-                        GrantBody::access(level.clone()),
-                    ));
+                    let whole = view.drawer.drawer.to_string();
+                    consents.push(Consent {
+                        shown: if view.realm_default {
+                            "Default drawer".into()
+                        } else {
+                            format!("Drawer {}", whole.chars().take(8).collect::<String>())
+                        },
+                        ..consent(
+                            format!("Drawer {whole}"),
+                            declared.description.clone(),
+                            GrantKey::Drawer(drawer),
+                            GrantBody::access(level.clone()),
+                        )
+                    });
                 }
             }
             Permbind::Net(net) => {
@@ -211,8 +226,6 @@ fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
     }
     consents
 }
-
-const BUTTON: &str = "rounded-md border border-border px-4 py-2 focus-visible:outline";
 
 #[component]
 fn AccessPanel() -> Element {
@@ -289,20 +302,24 @@ fn cartridge(
         .collect();
     everything.sort_by_key(|change| change.grant == GrantKey::UnstableDrawerSteward);
     rsx! {
-        section { key: "{access.cartridge_id}", class: "flex flex-col gap-2", "aria-label": "Node access of {name}",
-            h3 { "{name}" }
-            if !everything.is_empty() {
-                button {
-                    class: BUTTON,
-                    "aria-label": "Grant {name} everything it declares",
-                    disabled: busy,
-                    onclick: move |_| change.call(everything.clone()),
-                    "Grant everything it declares"
+        section { key: "{access.cartridge_id}", class: "flex flex-col gap-1 -mr-2", "aria-label": "Node access of {name}",
+            div { class: "flex items-baseline gap-4",
+                h3 { class: "min-w-0 flex-1 text-lg", "{plain_name(&name)} "
+                    small { class: "break-words text-foreground-muted", "{name}" }
+                }
+                if !everything.is_empty() {
+                    Button {
+                        variant: ButtonVariant::Ghost,
+                        label: format!("Grant {name} everything it declares"),
+                        disabled: busy,
+                        onclick: move |()| change.call(everything.clone()),
+                        "Grant all"
+                    }
                 }
             }
-            ul { class: "flex flex-col gap-2 list-none",
+            ul { class: "flex flex-col gap-1 list-none",
                 for consent in consents {
-                    li { key: "{consent.grant:?}", class: "flex items-center gap-2",
+                    li { key: "{consent.grant:?}", class: "flex items-baseline gap-4",
                         {
                             let label = if consent.granted {
                                 format!("Withdraw from {name}: {}", consent.title)
@@ -312,15 +329,20 @@ fn cartridge(
                             // Withdrawing writes no value.
                             let toggle = set(&consent, (!consent.granted).then(|| consent.value.clone()));
                             rsx! {
-                                button {
-                                    class: BUTTON,
-                                    "aria-label": "{label}",
-                                    "aria-pressed": "{consent.granted}",
-                                    disabled: busy,
-                                    onclick: move |_| change.call(vec![toggle.clone()]),
-                                    if consent.granted { "Granted" } else { "Not granted" }
+                                div { class: "min-w-0 flex-1",
+                                    "{consent.shown} "
+                                    small { class: "break-words text-foreground-muted",
+                                        "{consent.detail}"
+                                        if consent.granted { " · granted" }
+                                    }
                                 }
-                                span { "{consent.title} " small { class: "break-all", "{consent.detail}" } }
+                                Button {
+                                    variant: ButtonVariant::Ghost,
+                                    label,
+                                    disabled: busy,
+                                    onclick: move |()| change.call(vec![toggle.clone()]),
+                                    if consent.granted { "Withdraw" } else { "Grant" }
+                                }
                             }
                         }
                     }

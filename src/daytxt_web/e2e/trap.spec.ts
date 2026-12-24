@@ -39,8 +39,8 @@ test("a guest that traps in a sync export faults only its micro", async ({
   // The micro is faulted with the trap as the cause, and the shell lists it.
   await openLifecycle(page);
   await expect(
-    page.getByRole("status").filter({ hasText: "dayframe.trapper runtime:" }),
-  ).toContainText(/Faulted.*unreachable/i, { timeout: 60_000 });
+    page.getByRole("status", { name: "dayframe.trapper runtime" }),
+  ).toContainText(/failed.*unreachable/i, { timeout: 60_000 });
 
   // The shell and the other micros keep working: the counter still mounts and counts.
   await page
@@ -52,8 +52,8 @@ test("a guest that traps in a sync export faults only its micro", async ({
   await expect(counter).toHaveText("1");
   await openLifecycle(page);
   await expect(
-    page.getByRole("status").filter({ hasText: "dayframe.counter runtime:" }),
-  ).not.toContainText("Faulted");
+    page.getByRole("status", { name: "dayframe.counter runtime" }),
+  ).not.toContainText("failed");
 
   expect(failures).toEqual([]);
 });

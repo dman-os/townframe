@@ -3,6 +3,7 @@
 
 use crate::browser::BrowseError;
 use crate::browser::Session;
+use crate::browser::session::Visit;
 use crate::browser::session::node;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
@@ -49,11 +50,13 @@ use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use clay_cabinet::RowKey;
 use daytxt_views::Note;
 use serde_json::Value;
 use service_core_rs::ClientError;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 /// A document at one set of heads: every datum it holds and its version, and the value of the one
 /// that was asked for, if one was.
@@ -89,6 +92,54 @@ pub fn note_text(value: &Value) -> Option<String> {
     serde_json::from_value::<Note>(value.clone())
         .ok()
         .map(|note| note.value)
+}
+
+/// What a list calls a note: the first line of its text that has anything on it.
+fn first_line(value: &Value) -> Option<Rc<str>> {
+    let text = note_text(value)?;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(line.chars().take(TITLE_CHARS).collect::<String>().into())
+}
+
+/// More than a row shows on the widest window, and little enough that a note written as one long
+/// line does not put its whole text in every row.
+const TITLE_CHARS: usize = 120;
+
+impl Visit {
+    /// The titles of `notes`. A note that cannot be read has none: its row shows its id, and
+    /// opening it says what is wrong.
+    pub(super) async fn titles(
+        &self,
+        notes: BTreeMap<DocId, BTreeSet<DatumKey>>,
+    ) -> BTreeMap<RowKey, Option<Rc<str>>> {
+        let reads = notes.into_iter().map(|(doc, keys)| async move {
+            let read = self
+                .operator()
+                .call(ReadDatums {
+                    capability: self.capability(),
+                    doc_id: doc.clone(),
+                    at: At::Current,
+                    datums: Some(keys.clone()),
+                    optimistic: false,
+                })
+                .await;
+            let mut datums = read.map_or_else(|_| BTreeMap::new(), |read| read.datums);
+            keys.into_iter()
+                .map(|key| {
+                    let title = match datums.remove(&key) {
+                        Some(DatumRead::Accepted { value, .. }) => first_line(&value),
+                        _ => None,
+                    };
+                    ((doc.clone(), key), title)
+                })
+                .collect::<Vec<_>>()
+        });
+        futures::future::join_all(reads)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
 }
 
 impl Session {

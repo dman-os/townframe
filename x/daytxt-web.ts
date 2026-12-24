@@ -8,6 +8,7 @@
 //
 //   deno run --allow-all x/daytxt-web.ts               build, then serve on HOST:PORT
 //   deno run --allow-all x/daytxt-web.ts --build       build only
+//   deno run --allow-all x/daytxt-web.ts --ui          rebuild all but the node, for a running server
 //   deno run --allow-all x/daytxt-web.ts --serve-only  serve an already-built site on HOST:PORT
 
 import { prepareDaytxtPackages } from "./daytxt-packages.ts";
@@ -15,6 +16,10 @@ import { $ } from "./utils.ts";
 
 const buildOnly = Deno.args.includes("--build");
 const serveOnly = Deno.args.includes("--serve-only");
+// Rebuilds the shell and the guest packages, the shell in a light profile, into the site a full
+// build made. For work on a page: the node and the relay do not change with it, and they are most of
+// a full build. A running server serves the result on the next load.
+const uiOnly = Deno.args.includes("--ui");
 const root = $.relativeDir("../");
 
 // Web builds resolve features in isolation; workspace unification would pull the desktop
@@ -26,7 +31,16 @@ const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
 const target = $.path(metadata.target_directory);
 const site = target.join("daytxt_web/site");
 
-if (!serveOnly) {
+if (uiOnly) {
+  const packageDirectory =
+    (await prepareDaytxtPackages({ testFixtures: false }))[
+      "DAYTXT_PACKAGE_DIR"
+    ];
+  await $`cargo build --locked ${isolated} -p daytxt_web --bin daytxt_web --target wasm32-unknown-unknown --profile wasm-ui`;
+  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts --shell-only --wasm ${
+    target.join("wasm32-unknown-unknown/wasm-ui/daytxt_web.wasm")
+  } --packages ${packageDirectory} --out ${site}`;
+} else if (!serveOnly) {
   // Only e2e builds include the trapper and the supplier/cards pair. Playwright sets
   // DAYTXT_WEB_TRAPPER=1; a plain serve never packages these test guests.
   const packageDirectory = (await prepareDaytxtPackages({
@@ -74,16 +88,16 @@ if (!serveOnly) {
     );
   }
 
-  // The site (bindgen outputs, core nodule, package index, tailwind, boot module) is assembled by
+  // The site (bindgen outputs, core nodule, package index, assets, boot module) is assembled by
   // `x/daytxt-site.ts`, the same script the `daytxt-web` Nix package runs.
   await $`rm -rf ${site}`;
   await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts --wasm ${
     target.join("wasm32-unknown-unknown/wasm-release/daytxt_web.wasm")
   } --node-wasm ${
     target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
-  } --core-nodule ${coreNodule} --packages ${packageDirectory} --tailwind ${
-    root.join("src/clay_dioxus_kit/assets/tailwind.css")
-  } --cargo-lock ${root.join("Cargo.lock")} --out ${site} ${
+  } --core-nodule ${coreNodule} --packages ${packageDirectory} --cargo-lock ${
+    root.join("Cargo.lock")
+  } --out ${site} ${
     forged
       ? [
         "--service-manifest",
@@ -95,7 +109,7 @@ if (!serveOnly) {
   }`;
 }
 
-if (!buildOnly) {
+if (!buildOnly && !uiOnly) {
   let fixtureText: string;
   const externalRelay = Deno.env.get("RELAY_URL");
   if (externalRelay) {
@@ -159,6 +173,8 @@ if (!buildOnly) {
     ".js": "text/javascript; charset=utf-8",
     ".json": "application/json",
     ".wasm": "application/wasm",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
   };
   const headersFor = (contentType: string) => ({
     "content-type": contentType,

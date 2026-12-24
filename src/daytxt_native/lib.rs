@@ -611,6 +611,8 @@ pub type ReadyView = Callback<Signal<Option<CompositionRuntime>>, Element>;
 pub fn Shell(load: RuntimeLoader, ready: ReadyView) -> Element {
     let mut runtime = use_signal(|| None::<CompositionRuntime>);
     let mut failure = use_signal(|| None::<String>);
+    let theme_mode = use_signal(|| ThemeMode::Dark);
+    use_context_provider(|| theme_mode);
     use_future(move || async move {
         match load.call(()).await {
             Ok(built) => runtime.set(Some(built)),
@@ -620,7 +622,7 @@ pub fn Shell(load: RuntimeLoader, ready: ReadyView) -> Element {
     rsx! {
         ThemeRoot {
             family: "material".to_string(),
-            mode: ThemeMode::Dark,
+            mode: theme_mode(),
             main {
                 class: "bg-background font-sans text-foreground",
                 if let Some(error) = failure() {
@@ -628,7 +630,7 @@ pub fn Shell(load: RuntimeLoader, ready: ReadyView) -> Element {
                 } else if runtime.read().is_some() {
                     {ready.call(runtime)}
                 } else {
-                    p { role: "status", "Loading daytxt…" }
+                    p { "part": "shell-start", role: "status", "Opening daytxt…" }
                 }
             }
         }

@@ -78,13 +78,14 @@ pub enum Opened {
     At(Destination),
 }
 
-/// One note a drawer selects. It names the note and its version; its text is read when it is
-/// opened.
+/// One note a drawer selects. The feed names the note and its version; the title is read after it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteRow {
     pub doc: DocId,
     pub key: DatumKey,
     pub version: DatumVersion,
+    /// The first line of its text. `None` until it is read, and for a note that has no text.
+    pub title: Option<Rc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +121,26 @@ pub enum Selection {
     Notes,
     /// Every document the drawer lists, whether or not this build can show what is in it.
     Documents,
+    /// Who can open the drawer, and who is asking to.
+    People,
+}
+
+impl Selection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Notes => "notes",
+            Self::Documents => "documents",
+            Self::People => "people",
+        }
+    }
+
+    /// The selection a tab's value names.
+    pub fn from_str(value: &str) -> Self {
+        [Self::Notes, Self::Documents, Self::People]
+            .into_iter()
+            .find(|selection| selection.as_str() == value)
+            .expect("a tab's value is one of the selections")
+    }
 }
 
 /// Which note a draft is of.
@@ -153,7 +174,6 @@ pub enum ContextTab {
     #[default]
     Details,
     Contents,
-    People,
 }
 
 impl ContextTab {
@@ -161,14 +181,12 @@ impl ContextTab {
         match self {
             Self::Details => "details",
             Self::Contents => "contents",
-            Self::People => "people",
         }
     }
 
     pub fn from_str(value: &str) -> Self {
         match value {
             "contents" => Self::Contents,
-            "people" => Self::People,
             _ => Self::Details,
         }
     }
@@ -179,7 +197,6 @@ impl ContextTab {
 pub enum PeopleView {
     #[default]
     Overview,
-    ManageInvites,
     BidDetail {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
@@ -259,8 +276,6 @@ pub enum Event {
     Refresh,
     /// Show the context of the page that is open.
     ShowContext,
-    /// Show the context sheet directly on the People tab.
-    ShowPeople,
     SelectContextTab(ContextTab),
     DrawersListed {
         generation: u64,
@@ -304,7 +319,8 @@ pub enum Event {
         result: Result<Vec<InviteView>, BrowseError>,
     },
     PeopleBack,
-    PeopleOpenInvites,
+    /// Open the sheet that makes invite links for the open drawer and lists the ones it has.
+    OpenInviteSheet,
     PeopleOpenBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
@@ -371,6 +387,8 @@ pub enum Effect {
     ShowList,
     /// Ask the shell to open the context sheet.
     ShowContext,
+    /// Ask the shell to open the open drawer's "Invite someone" sheet.
+    ShowInvite,
     /// Ask the shell to open the "Join a drawer" sheet.
     ShowJoin,
     /// Ask the shell to open the cross-drawer "Join requests" sheet.
@@ -447,7 +465,7 @@ pub struct State {
 /// The shell's two arrangements of a drawer's notes, until a stored presentation chooses.
 pub const LIST: Layout = Layout::List {
     label: RowText::Identity,
-    detail: Some(RowText::Key),
+    detail: None,
 };
 pub const TILES: Layout = Layout::Tiles {
     label: RowText::Identity,
@@ -627,11 +645,6 @@ impl State {
                 self.context_tab = ContextTab::Details;
                 effects.push(Effect::ShowContext);
             }
-            Event::ShowPeople => {
-                self.context_tab = ContextTab::People;
-                self.people.error = None;
-                effects.push(Effect::ShowContext);
-            }
             Event::SelectContextTab(tab) => {
                 self.context_tab = tab;
             }
@@ -703,7 +716,7 @@ impl State {
             event @ (Event::MembersUpdated { .. }
             | Event::InvitesUpdated { .. }
             | Event::PeopleBack
-            | Event::PeopleOpenInvites
+            | Event::OpenInviteSheet
             | Event::PeopleOpenBid { .. }
             | Event::PeopleOpenMember(_)
             | Event::SetInviteRole(_)
@@ -756,10 +769,11 @@ impl State {
                 self.people.view = PeopleView::Overview;
                 self.people.error = None;
             }
-            Event::PeopleOpenInvites => {
-                self.people.view = PeopleView::ManageInvites;
+            Event::OpenInviteSheet => {
                 self.people.error = None;
+                self.people.created_invite = None;
                 self.people.copied_invite = false;
+                effects.push(Effect::ShowInvite);
             }
             Event::PeopleOpenBid {
                 invite_drawer,

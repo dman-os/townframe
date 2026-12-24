@@ -239,6 +239,15 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
 
 **Layer 5 platform check (2026-12-13).** In Chromium 156, Firefox 157 and WebKit 27.2, nest `note` inside `frame` inside `workbench`, each with its own shadow root. The frame's stylesheet could always style `note::part(note-detail)` even though that token was never forwarded; the page could not style it through the workbench. Forwarding `tabs-tab:note-tab` then `note-tab:public-tab` enabled the page's `::part(public-tab)`. `::part(public-tab state-active)` matched only after forwarding `state-active` at **both** hops. Changing state removed just that match. Removing the first mapping removed the plain match too. These are computed-style observations on ordinary custom elements, not yet Clay forwarding. WebKit ran with Playwright's Linux media-library preflight disabled; no media APIs were exercised.
 
+**In a browser, the browser's own Back and Forward (operator, 2026-12-24).** Ledgered for this phase; not started. The web shell should have a real router, so that Back and Forward are the browser's and the app bar doesn't draw its own.
+
+- *Today:* `use_host_inputs` in `src/daytxt_web/shell.rs` keeps one spare history entry in front of the user and turns `popstate` into a shell back. The URL never changes as you move, the browser's Forward does nothing, and a reload or a copied address opens `?open=` or Home, not where you were. The rack draws back and forward to make up for it.
+- *Wanted:* every destination has a route and is one browser history entry. The shell's history follows the browser's instead of running beside it: a visit pushes, previewing another row replaces, and `popstate` in either direction takes the shell to the entry it names. Reload and a pasted address open the same destination.
+- *Rules already written:* [FDR 010](../fdrs/010-browsing-and-composing-in-daytxt.md) says what is a visit, that Back closes a temporary pane first and Forward doesn't bring it back, that resizing doesn't navigate, and that credentials, queries and invitation secrets stay out of routes and history. [ADR 035](../adrs/035-references-and-urls.md) keeps a document's portable reference distinct from this shell's web address for it.
+- *Needs a decision:* [ADR 058 §2.1](../adrs/058-the-navigation-rack.md#21-the-rack-replaces-the-button) puts back and forward in the rack on every wide host. Amend it so the rack leaves them out where the host has its own, as a capability the host reports and not a check for "web". Native keeps them, and so does an installed web app shown without browser controls. A phone's details page still needs its way back to the list.
+- *Settle with it:* micro ids become part of public addresses, so renaming one (Drawers became Cabinet, `dayframe.cabinet`, on 2026-12-24) breaks links unless routes have names of their own.
+- *Evidence:* a browser test that opens a drawer, a note and its details, goes back and forward through all of them with the browser's buttons, reloads in the middle and pastes the address into a second tab.
+
 ## Layer 5 — public styling on live Clay mounts
 
 The view endpoint's optional `parts` now travels through both native publication and engine attachment, independently of the presentation grant. The [styling contract](../design-language/styling-contract.md#style-a-nested-micro-from-the-page) describes the wire limits, kit vocabulary and first-hop names. Lab exports its existing `lab-experiment` button, not the `lab-experiments` list. Enclosing mounts count aliases only from their live descendants. The interpreter pin, user sheet and private draft sheet are unchanged.
@@ -566,11 +575,20 @@ Questions still open for the operator:
 - Styling (11-25): N stylesheets in an ordered stack (shipped, installed, the user's own), each its own layer, all
   above a micro's own sheet; no "identity" layer. Colour system (ADR 055): palette ramps, roles derived, scheme and
   contrast settings via `color-scheme`/`light-dark()`; implementation later.
+- Surfaces (12-24, operator): the default stays flat (Goudy Bookletter 1911, ruled lines, no boxes). `sheets` is
+  earmarked but too gaudy for a default; `pressed` is a good idea without its tiled texture. `bound` and `mount` are
+  new proposals. They come back as looks to choose once daytxt can be changed from inside. The study and what was said
+  of each: `docs/scratch/surface-study/README.md`.
 - Process (11-25): no back-compat, shims or migrations for anything not on main; all non-GUI work (builds, clippy,
   nextest, xtask) on the motherships (mothership, mothership-alpha), the laptop for GUI only.
 
 ## Design debt on record
 
+- **The Dioxus fork answers one press twice** (12-24): an event from a shadow root is handled by the innermost root
+  that is still adopted. When the innermost one handles it and is dropped by the render that follows, the next root out
+  takes the event for its own and resolves the removed element's id, which now belongs to another. `daytxt_web` stops
+  such events itself (`drop_events_of_removed_targets`). The fix is for `claims` in `packages/interpreter/src/ts/core.ts`
+  to remember answered events; the desktop webview shares that code and has no guard.
 - **Guest view wakes are opt-in** (11-19): a cross-executor delivery needs a manual `notify_views()`; the
   direction is a render request in the waker. Details below.
 - **Web components: embrace fully, soon** (11-19). Details below.

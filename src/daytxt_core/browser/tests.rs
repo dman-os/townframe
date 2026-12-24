@@ -415,16 +415,26 @@ pub(super) async fn fixture(rig: &Rig) -> Fixture {
         &a,
         &x,
         [
-            (note_key("main"), note("x main")),
-            (note_key("draft"), note("x draft")),
+            (note_key("main"), note("x main\nand the rest of it")),
+            (note_key("draft"), note("x draft\nand the rest of it")),
         ],
         [],
     )
     .await;
-    rig.write(&a, &y, [(note_key("draft"), note("y draft"))], [])
-        .await;
-    rig.write(&b, &z, [(note_key("main"), note("z main"))], [])
-        .await;
+    rig.write(
+        &a,
+        &y,
+        [(note_key("draft"), note("y draft\nand the rest of it"))],
+        [],
+    )
+    .await;
+    rig.write(
+        &b,
+        &z,
+        [(note_key("main"), note("z main\nand the rest of it"))],
+        [],
+    )
+    .await;
     assert_eq!(rig.share(&a, &b, x.clone()).await, x);
     Fixture { a, b, x, y, z }
 }
