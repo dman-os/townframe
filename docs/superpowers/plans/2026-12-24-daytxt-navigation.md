@@ -32,22 +32,22 @@
 
 **Interface:** `daytxt_views::location::Location` open union: `Drawer(DrawerLocation { through: query::FixedDrawer })`, `Document(DocumentLocation { document: DocId, through: Option<FixedDrawer> })`, `Datum(DatumLocation { subject: DatumPin, through: Option<FixedDrawer> })`, `View(ViewLocation { definition: DatumPin, through: Option<FixedDrawer> })`, `Tool(ToolLocation { contract: String })`, `Unknown`. Payloads public with `extra: Extra`, camelCase, default authority `org.example.daytxt`. View definition must address `org.example.daytxt.view` with no fragment. Tool is a no-subject panel entry contract (valid NSID, no provider ID). `Location::fragment(&self) -> Result<String, ...>` and `Location::from_fragment(&str) -> Result<Self, ...>`.
 
-- [ ] Write negative and positive tests using the crate codec_round_trip helper, including unknowns, slash in slot, pinned heads, explicit vs direct, wrong view tag, malformed paths, noncanonical escape, `self` and unsupported members. Run `cargo nextest run -p daytxt_views --all-features location` red.
-- [ ] Implement open records and canonical `#/drawer/<id>/<descriptor>`, `#/doc/<id>`, `#/datum/<escaped dtxt:datum:…>`, `#/view/<escaped dtxt:datum:…>`, `#/tool/<contract>`. Optional suffix `/via/<id>/<descriptor>` only for doc/datum/view. Encode nested references as one path segment (only ASCII unreserved literal, uppercase percent escapes); use existing Cabinet Location/DatumPin for heads. Don't silently drop unsupported extra fields on encoding. No relative or arbitrary URLs. No handwritten base encodings.
-- [ ] Rerun tests and `cargo clippy --all-targets --all-features -p daytxt_views`. Manager handles API snapshots, integration and commit.
+- [x] Write negative and positive tests using the crate codec_round_trip helper, including unknowns, slash in slot, pinned heads, explicit vs direct, wrong view tag, malformed paths, noncanonical escape, `self` and unsupported members. Run `cargo nextest run -p daytxt_views --all-features location` red.
+- [x] Implement open records and canonical `#/drawer/<id>/<descriptor>`, `#/doc/<id>`, `#/datum/<escaped dtxt:datum:…>`, `#/view/<escaped dtxt:datum:…>`, `#/tool/<contract>`. Optional suffix `/via/<id>/<descriptor>` only for doc/datum/view. Encode nested references as one path segment (only ASCII unreserved literal, uppercase percent escapes); use existing Cabinet Location/DatumPin for heads. Don't silently drop unsupported extra fields on encoding. No relative or arbitrary URLs. No handwritten base encodings.
+- [x] Rerun tests and `cargo clippy --all-targets --all-features -p daytxt_views`. Manager handles API snapshots, integration and commit.
 
 ### Task 2: Arrangement and view records
 
 **Files:** `src/daytxt_views/{navigation.rs,lib.rs,tests.rs,tests/navigation.rs}`.
 
-- [ ] Pin exact declaration inventory and codec fixtures for profile, table, navigation, entry, view. Run `cargo nextest run -p daytxt_views --all-features navigation` red.
-- [ ] Implement a profile graph stored at distinct keys in one document. Resolve only correctly typed, current `self` links in the arrangement, in order. Refuse duplicate identities, dangling links and unknown required semantics without destroying unknown entries. Distinguish a view referencing a presentation from a tool contract.
-- [ ] Rerun tests, focused clippy and update API snapshot if tracked.
+- [x] Pin exact declaration inventory and codec fixtures for profile, table, navigation, entry, view. Run `cargo nextest run -p daytxt_views --all-features navigation` red.
+- [x] Implement a profile graph stored at distinct keys in one document. Resolve only correctly typed, current `self` links in the arrangement, in order. Refuse duplicate identities, dangling links and unknown required semantics without destroying unknown entries. Distinguish a view referencing a presentation from a tool contract.
+- [x] Rerun tests, focused clippy and update API snapshot if tracked.
 
 ### Task 3: Real node read and checked edit
 
-**Files:** `src/daytxt_core/browser/{profile.rs,tests.rs}`, `src/daytxt_core/browser.rs`.
+**Files:** `src/daytxt_core/browser/{profile.rs,profile/tests.rs,tests.rs}`, `src/daytxt_core/browser.rs`. Share the drawer validation in `session.rs` and the document error mapping in `document.rs`.
 
-- [ ] Add real-node tests for creation, loading via a fresh session, duplicate targets, edit/reorder/remove, wrong drawer and stale writes. Run `cargo nextest run -p daytxt_core browser::profile` red.
-- [ ] Implement a host-only profile adapter for explicit selection, scoped `CreateDoc`, nonoptimistic `ReadDatums` and `IfDocUnchanged` edits. Return the receipt; reject malformed graphs and partial reads. No implicit create on miss.
-- [ ] Rerun targeted tests and clippy. Update the ledger with evidence and remaining UI, catalog and history boundaries; check patch and commit locally.
+- [x] Add real-node tests for creation, loading via a fresh session, duplicate targets, edit/reorder/remove, wrong drawer and stale writes. Run `cargo nextest run -p daytxt_core browser::profile` red.
+- [x] Implement a host-only profile adapter for explicit selection, scoped `CreateDoc`, nonoptimistic `ReadDatums` and `IfDocUnchanged` edits. Return the receipt; reject malformed graphs and partial reads. No implicit create on miss.
+- [x] Rerun targeted tests and clippy. Update the ledger with evidence and remaining UI, catalog and history boundaries; check patch and commit locally.

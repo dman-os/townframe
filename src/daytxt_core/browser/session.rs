@@ -73,9 +73,15 @@ pub enum BrowseError {
     /// The document is listed and its contents have not arrived on this node. It is not empty.
     #[error("the document has not arrived on this device")]
     NotHere,
-    /// The note changed after it was read, so nothing was written over it.
-    #[error("the note changed since it was read")]
+    /// A checked write lost a race; keep the draft for comparison.
+    #[error("the document changed since it was read")]
     Conflict,
+    #[error("invalid navigation profile: {0}")]
+    InvalidProfile(#[from] daytxt_views::navigation::ArrangementError),
+    #[error("profile record {0} is not accepted on this device")]
+    IncompleteProfile(big_cabinet_core::DatumKey),
+    #[error("the navigation profile has no changes to save")]
+    UnchangedProfile,
     /// The board cannot be completed and must not be shown as one.
     #[error("the notes of the drawer are unavailable: {0}")]
     Unavailable(String),
@@ -228,6 +234,20 @@ impl Session {
         Ok(listed.drawers)
     }
 
+    /// Configuration access also checks the exact descriptor, without starting a visit.
+    pub(super) async fn check_drawer(&self, drawer: &DrawerRef) -> Result<(), BrowseError> {
+        let view = self
+            .drawers()
+            .await?
+            .into_iter()
+            .find(|view| view.drawer == *drawer)
+            .ok_or(BrowseError::UnknownDrawer)?;
+        if matches!(view.standing, Standing::Lapsed) {
+            return Err(BrowseError::Lapsed);
+        }
+        Ok(())
+    }
+
     /// Opens `drawer` as the session's current visit, retiring every visit before it.
     ///
     /// The drawer must be one the node lists for the operator, drawer and descriptor together,
@@ -252,15 +272,9 @@ impl Session {
                 Err(BrowseError::Superseded)
             }
         };
-        let drawers = self.drawers().await;
+        let checked = self.check_drawer(drawer).await;
         still_current()?;
-        let view = drawers?
-            .into_iter()
-            .find(|view| view.drawer == *drawer)
-            .ok_or(BrowseError::UnknownDrawer)?;
-        if matches!(view.standing, Standing::Lapsed) {
-            return Err(BrowseError::Lapsed);
-        }
+        checked?;
         // Reading notes is all a visit does. Anything that changes the node takes another handle,
         // minted where the change is made.
         let reach = DrawerReach {

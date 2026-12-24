@@ -466,7 +466,7 @@ fn fresh_command(prefix: &str) -> CommandId {
 }
 
 /// The docs service's refusals that say something of their own to a reader.
-fn docs(error: ClientError<DocsError>) -> BrowseError {
+pub(super) fn docs(error: ClientError<DocsError>) -> BrowseError {
     match error {
         ClientError::Method(DocsError::Denied) => BrowseError::Denied,
         ClientError::Method(DocsError::DocNotFound { .. }) => BrowseError::NotHere,

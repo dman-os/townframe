@@ -76,7 +76,8 @@ pub struct View {
     pub version: u64,
     pub title: String,
     pub presentation: DatumPin,
-    pub alternatives: Vec<DatumPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternatives: Option<Vec<DatumPin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<FixedDrawer>,
     #[serde(flatten)]

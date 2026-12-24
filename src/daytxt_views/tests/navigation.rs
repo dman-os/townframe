@@ -29,6 +29,10 @@ fn navigation_records_survive_the_cabinet_codec() {
         "location":{"$type":"org.example.future.review", "selection":{"state":"open"}}
     }));
     codec_round_trip::<View>(&json!({
+        "$type":"org.example.daytxt.view", "version":1, "title":"intxts",
+        "presentation":{"ref":"dtxt:datum:self/org.example.intxt.changeList/main"}
+    }));
+    codec_round_trip::<View>(&json!({
         "$type":"org.example.daytxt.view", "version":1, "title":"garden",
         "presentation":{"ref":"dtxt:datum:self/org.example.daytxt.presentation/tiles"},
         "alternatives":[{"ref":"dtxt:datum:self/org.example.daytxt.presentation/list"}],
@@ -76,6 +80,53 @@ fn navigation_follows_keys_not_labels_and_never_follows_a_target_to_list_it() {
     restored.unpin(&a).unwrap();
     assert!(!restored.datums().contains_key(&a));
     assert!(restored.rename(&a, "oops".into()).is_err());
+}
+
+#[test]
+fn only_the_listed_default_is_edited_and_no_entry_is_owned_twice() {
+    let mut records = Arrangement::new("work".into()).datums();
+    let profile = "org.example.daytxt.profile/main".parse().unwrap();
+    let other = json!({"ref":"dtxt:datum:self/org.example.daytxt.table/other"});
+    let root = records.get_mut(&profile).unwrap();
+    root["tables"].as_array_mut().unwrap().push(other.clone());
+    root["defaultTable"] = other;
+    records.insert(
+        "org.example.daytxt.table/other".parse().unwrap(),
+        json!({
+            "$type":"org.example.daytxt.table", "version":1, "title":"other",
+            "navigation":{"ref":"dtxt:datum:self/org.example.daytxt.navigation/second"}
+        }),
+    );
+    let second = "org.example.daytxt.navigation/second".parse().unwrap();
+    records.insert(
+        second,
+        json!({
+            "$type":"org.example.daytxt.navigation", "version":1, "entries":[]
+        }),
+    );
+    let mut draft = Arrangement::read(&records).unwrap();
+    let id = draft
+        .pin(
+            "theme".into(),
+            Location::from_fragment("#/tool/org.example.theme.editor.v1").unwrap(),
+        )
+        .unwrap();
+    let mut saved = draft.datums();
+    let main = "org.example.daytxt.navigation/main".parse().unwrap();
+    assert_eq!(saved[&main], records[&main]);
+    assert_eq!(
+        Arrangement::read(&saved)
+            .unwrap()
+            .entries()
+            .next()
+            .unwrap()
+            .0,
+        &id
+    );
+    saved.get_mut(&main).unwrap()["entries"] = json!([{"ref":format!("dtxt:datum:self/{id}")}]);
+    assert!(
+        matches!(Arrangement::read(&saved), Err(crate::navigation::ArrangementError::Duplicate(key)) if key == id)
+    );
 }
 
 #[test]

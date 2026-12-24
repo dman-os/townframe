@@ -16,6 +16,7 @@ mod document;
 mod feed;
 mod micro;
 mod people;
+pub mod profile;
 mod route;
 mod session;
 mod state;
