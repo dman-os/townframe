@@ -449,7 +449,8 @@ dt {
   padding: 0.15rem 0.6rem;
   color: var(--blue);
 }
-.choices button:hover {
+.choices a { color: var(--blue); text-decoration: none; }
+.choices :is(a, button):hover {
   text-decoration: underline 1px;
   text-underline-offset: 0.22em;
 }

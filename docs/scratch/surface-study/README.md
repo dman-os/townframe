@@ -5,7 +5,7 @@ Owner: Clay / Daytxt
 Scope: Looks for daytxt's surfaces and type, on static copies of its screens.
 Updated: 2026-12-24
 
-Seven ways for daytxt to have depth, and five typefaces, on the same few screens. It is a page to
+Seven ways for daytxt to have depth, five typefaces, and two machines, on the same few screens. It is a page to
 look at, not part of the app. It is kept because most of these are candidates for looks a person can
 choose once daytxt can be changed from inside.
 
@@ -15,7 +15,8 @@ PORT=8123 deno run --allow-net --allow-read --allow-env docs/scratch/surface-stu
 
 The state is in the address after `#`, so a combination can be linked to, for example
 `#surface=bound&type=goudy&view=drawer&theme=dark`. The plates and Goudy Bookletter are read from the
-app. The other faces are in `fonts/`, all under the SIL Open Font License (`fonts/OFL.txt`).
+app. The other faces are in `fonts/`, all under the SIL Open Font License (`fonts/OFL.txt`, and
+`fonts/RoutedGothic-LICENSE.md` for Routed Gothic).
 
 ## Surfaces
 
@@ -28,6 +29,21 @@ app. The other faces are in `fonts/`, all under the SIL Open Font License (`font
 | `sheets` | Loose sheets with torn edges, the last opened on top | Earmarked. Interesting, too gaudy for a default |
 | `cards` | A card index; the open card and its tab are one piece | Not judged |
 | `tissue` | The guard over a plate, held clear by the pointer | Not judged. Blurs the whole page, so it needs measuring before use |
+
+## Instruments
+
+`instruments.html` is the same screens as two machines of the 1950s instead of a book. Neither is
+judged yet. Both are lettered in Routed Gothic, after the round cutter such things were engraved with.
+Nothing on them is only for show, and there is no leather or metal texture, only light on edges.
+
+| | `calculator`: the Curta, or "math grenade" | `camera`: a rangefinder |
+| --- | --- | --- |
+| Where you are | A red knob in a slot, which can be dragged | A red mark on an engraved scale, which can be dragged |
+| What you press | Raised keys | Coloured engraving, as a lens has its second scale |
+| Home | One turn of the crank is one day; the counter shows how many; the side ring clears to today | A milled dial goes to a day; its middle changes light and dark, as daylight and lamp light |
+| A drawer | The engraved base plate: name, count, number | A lens: its coating is the drawer's, its iris is open as far as you are let in |
+| Opening a note | Nothing special | Frame lines close in, and the title's second picture slides over the first |
+| Light and dark | The grey body and the black one | Chrome, and black paint with brass at the edge |
 
 ## What the app took
 
