@@ -19,6 +19,7 @@ use serde_json::json;
 
 mod local_profile;
 mod location;
+mod navigation;
 
 /// The query of ADR 090 §2, as written there.
 fn notes() -> Value {
@@ -152,6 +153,11 @@ fn every_datum_declares_publishes_and_admits() {
             "org.example.daytxt.datumLocation",
             "org.example.daytxt.viewLocation",
             "org.example.daytxt.toolLocation",
+            "org.example.daytxt.profile",
+            "org.example.daytxt.table",
+            "org.example.daytxt.navigation",
+            "org.example.daytxt.entry",
+            "org.example.daytxt.view",
         ]
     );
     for id in ids {

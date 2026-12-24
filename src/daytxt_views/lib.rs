@@ -20,6 +20,7 @@ use serde::Serialize;
 use std::sync::LazyLock;
 
 pub mod location;
+pub mod navigation;
 pub mod presentation;
 pub mod query;
 
@@ -57,6 +58,11 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<location::DatumLocation>().unwrap(),
         Declaration::of::<location::ViewLocation>().unwrap(),
         Declaration::of::<location::ToolLocation>().unwrap(),
+        Declaration::of::<navigation::Profile>().unwrap(),
+        Declaration::of::<navigation::Table>().unwrap(),
+        Declaration::of::<navigation::Navigation>().unwrap(),
+        Declaration::of::<navigation::Entry>().unwrap(),
+        Declaration::of::<navigation::View>().unwrap(),
     ])
 });
 

@@ -88,6 +88,13 @@ fn refuses_relative_ambiguous_and_malformed_routes() {
     let via = format!("via/{}/{}", drawer(1).drawer.node(), doc(2));
     for text in [
         format!("/doc/{id}"),
+        // ObjKey accepts short keys, but Cabinet document IDs are 32 bytes.
+        format!("#/doc/{}", big_cabinet_core::DocId::new([5; 31])),
+        format!("#/drawer/{id}/{}", big_cabinet_core::DocId::new([5; 33])),
+        format!(
+            "#/datum/dtxt%3Adatum%3A{}%2Forg.example.note%2Fmain",
+            big_cabinet_core::DocId::new([5; 31])
+        ),
         format!("https://host/#/doc/{id}"),
         format!("#/doc/{id}/"),
         format!("#/doc/{id}/via/{id}"),

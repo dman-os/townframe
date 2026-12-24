@@ -1,10 +1,12 @@
 //! Portable navigation targets. A fragment names a target, not a grant or a local provider.
 
+use crate::navigation::View;
 use crate::query::FixedDrawer;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DocId;
 use big_cabinet_core::Location as CabinetLocation;
 use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Extra;
 use big_cabinet_core::datum::UnknownMember;
 use big_cabinet_core::datum::is_nsid;
@@ -98,7 +100,7 @@ impl Location {
         let (mut path, through, extra) = match self {
             Self::Drawer(d) => (format!("#/drawer/{}", pair(&d.through)?), None, &d.extra),
             Self::Document(d) => (
-                format!("#/doc/{}", d.document),
+                format!("#/doc/{}", document_id(&d.document)?),
                 d.through.as_ref(),
                 &d.extra,
             ),
@@ -110,7 +112,7 @@ impl Location {
             Self::View(v) => {
                 let definition = v.definition.location();
                 if definition.fragment().is_some()
-                    || definition.reference().key().tag().as_str() != "org.example.daytxt.view"
+                    || definition.reference().key().tag().as_str() != View::ID
                 {
                     return Err(LocationError::View);
                 }
@@ -190,7 +192,17 @@ fn pair(drawer: &FixedDrawer) -> Result<String, LocationError> {
     if !drawer.extra.is_empty() {
         return Err(LocationError::Unsupported);
     }
-    Ok(format!("{}/{}", drawer.drawer, drawer.descriptor))
+    Ok(format!(
+        "{}/{}",
+        drawer.drawer,
+        document_id(&drawer.descriptor)?
+    ))
+}
+
+// Cabinet's ObjKey can carry other widths; a document cannot.
+fn document_id(id: &DocId) -> Result<&DocId, LocationError> {
+    big_cabinet_core::doc::DocsError::ensure_doc_id(id).map_err(|_| LocationError::Invalid)?;
+    Ok(id)
 }
 
 fn parse_pair(id: &str, descriptor: &str) -> Result<FixedDrawer, LocationError> {
@@ -203,9 +215,10 @@ fn parse_pair(id: &str, descriptor: &str) -> Result<FixedDrawer, LocationError> 
 
 fn segment(pin: &DatumPin) -> Result<String, LocationError> {
     let location = pin.location();
-    if matches!(location.reference().document(), ReferenceDocId::SelfDoc) {
+    let ReferenceDocId::Concrete(id) = location.reference().document() else {
         return Err(LocationError::Relative);
-    }
+    };
+    document_id(id)?;
     // A pin keeps its extra fields private; the address alone must account for the whole pin.
     if *pin != DatumPin::new(location.clone()) {
         return Err(LocationError::Unsupported);
