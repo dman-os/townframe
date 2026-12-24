@@ -147,6 +147,7 @@ if (!buildOnly && !uiOnly) {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".json": "application/json",
+    ".png": "image/png",
     ".wasm": "application/wasm",
     ".webp": "image/webp",
     ".woff2": "font/woff2",
@@ -169,9 +170,8 @@ if (!buildOnly && !uiOnly) {
     const name = path === "/" || path === "/invite-unstable"
       ? "index.html"
       : path.slice(1);
-    // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
     if (name === "favicon.ico") {
-      return new Response(null, { status: 204 });
+      return Response.redirect(new URL("/icon-32.png", request.url), 302);
     }
     const file = site.resolve(name);
     if (

@@ -40,6 +40,26 @@ installed it once asks for it again only when the version changes, so without a 
 readers would keep the old one. Raise `package_version` in the micro's sidecar, or `version` in the
 service's recipe. If you know the difference does not matter, pass `--allow-same-version`.
 
+## Handing the image to the cluster operator
+
+`deploy image` also saves the verified linux/amd64 image. From `.releases/daytxt-web/<version>/`
+give the operator `image.oci.tar`, `image-digest` and `release.json`. They need neither Cargo nor
+the checkout. This is an OCI layout in a tar archive, not a Docker save file. On a machine with
+access to the registry, after checking available space:
+
+```sh
+mkdir layout
+tar -xf image.oci.tar -C layout
+repo=registry.fabricacorp.com/prd/daytxt-web
+crane push layout "$repo:$version"
+test "$(crane digest "$repo:$version")" = "$(cat image-digest)"
+```
+
+Use the `version` from `release.json` for `$version`. Only roll out if the digests match; pin
+`$repo@<image-digest>`, not the tag. The container serves HTTP on 8080, with `/healthz` for probes
+and `/release.json` for checking the commit. If not using `deploy apply`, compare package and
+service versions with the current release yourself before rolling out.
+
 ## Going back
 
 ```sh

@@ -47,10 +47,7 @@ http://{$DAYTXT_LISTEN::8080} {
 		respond @relayed `{"relay_url":"https://{$DAYTXT_RELAY_HOST:}"}` 200
 		respond "{}" 200
 	}
-	# Browsers probe this without being told to; an empty answer keeps the console clean.
-	handle /favicon.ico {
-		respond 204
-	}
+	redir /favicon.ico /icon-32.png 302
 	handle {
 		rewrite /invite-unstable /index.html
 		@font path *.woff2

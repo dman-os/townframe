@@ -309,8 +309,17 @@ async function image(located: Located) {
     release: located.release,
     relayHost,
   });
+  // Keep the exact checked image for the cluster operator after the temporary registry exits.
+  // OCI preserves the manifest digest; a Docker tarball can change it on import.
+  const layout = `${work.path}/oci`;
+  await $`crane pull --format=oci ${local} ${layout}`
+    .env({ DOCKER_CONFIG: work.path }).printCommand(false);
+  const archive = located.directory.join("image.oci.tar");
+  await $`tar --create --file=${archive} -C ${layout} oci-layout index.json blobs`;
   await digestFile(located).writeText(digest);
-  console.log(`${located.release.version} is ${REPOSITORY}@${digest}`);
+  console.log(
+    `${located.release.version} is ${REPOSITORY}@${digest}\n${archive}`,
+  );
 }
 
 /** Refuses a push that would leave the host so full that Kubernetes starts evicting its pods. */
@@ -319,7 +328,9 @@ async function requireRoom({ directory }: Located) {
   for await (
     const { path } of walk(directory.toString(), { includeDirs: false })
   ) {
-    size += (await Deno.stat(path)).size;
+    if (path !== directory.join("image.oci.tar").toString()) {
+      size += (await Deno.stat(path)).size;
+    }
   }
   // The registry keeps the layers, the node keeps them again and unpacked too. Most of a release
   // is wasm and Brotli, so this counts the layers at full size: more than it takes, never less.
@@ -640,6 +651,7 @@ const TYPES: Record<string, string> = {
   html: "text/html; charset=utf-8",
   js: "text/javascript; charset=utf-8",
   json: "application/json",
+  png: "image/png",
   wasm: "application/wasm",
   webp: "image/webp",
   woff2: "font/woff2",

@@ -321,6 +321,7 @@
             fileset = lib.fileset.unions [
               (repoRoot + "/Cargo.lock")
               (repoRoot + "/x/daytxt-site.ts")
+              (repoRoot + "/src/daytxt_web/public")
               (repoRoot + "/src/clay_dioxus_kit/assets")
               (repoRoot + "/src/micro_shell/assets")
             ];

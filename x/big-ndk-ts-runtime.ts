@@ -7,7 +7,7 @@
 //   export BIG_NDK_TS_RUNTIME=$(deno run --allow-all x/big-ndk-ts-runtime.ts)
 //
 // When `BIG_NDK_TS_RUNTIME` is already set, that file is checked and its path printed. Otherwise the
-// runtime is kept under Cargo's target directory, in `big_ndk_ts/<sha256>.wasm`. The SHA-256 is
+// runtime is kept in `.releases/big-ndk-ts/<sha256>.wasm`. The SHA-256 is
 // pinned, and any file that does not match it is an error.
 //
 // A build downloads the 195 MB WASI SDK and needs about 2 GB of disk, all of it removed afterwards.
@@ -47,9 +47,8 @@ export async function bigNdkTsRuntime(): Promise<string> {
     return runtime.toString();
   }
 
-  const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-    .json<{ target_directory: string }>();
-  const cache = $.path(metadata.target_directory).join("big_ndk_ts");
+  // Cargo metadata alone doesn't provision mbx's target symlink in a fresh checkout.
+  const cache = root.join(".releases/big-ndk-ts");
   await cache.mkdir({ recursive: true });
   const runtime = cache.join(`${pinned}.wasm`);
 
@@ -66,15 +65,16 @@ export async function bigNdkTsRuntime(): Promise<string> {
     return runtime.toString();
   }
 
-  // A fixed name, so what an interrupted build left behind is found and removed by the next one.
-  const work = cache.join("build");
-  await discard(work);
-  await work.mkdir();
+  // A checkout beneath this repo inherits .cargo/config.toml. The guest linker's
+  // --allow-multiple-definition is not a valid argument to the SDK's clang.
+  const work = $.path(await Deno.makeTempDir({ prefix: "daytxt-qjs-" }));
   try {
     const built = await build(work);
     await verify(built, pinned);
-    // Same directory tree, so the rename is atomic: the cache never holds a partial runtime.
-    await Deno.rename(built.toString(), runtime.toString());
+    // The temporary build can be on a different filesystem. Publish by renaming within the cache.
+    const partial = cache.join(`${pinned}.partial`);
+    await built.copyFile(partial);
+    await partial.rename(runtime);
   } finally {
     await discard(work);
   }
@@ -211,10 +211,7 @@ async function missingLibraries(
 /** Removes a build's directory, and the target directory mbx keeps for its checkout elsewhere. */
 async function discard(work: Path): Promise<void> {
   if (await $.commandExists("mbx")) {
-    // A managed target outlives its checkout. mbx records it under the checkout's real path, and
-    // `work` usually goes through the repository's `target` link.
-    const real = $.path(await Deno.realPath(work.parentOrThrow().toString()));
-    await $`mbx clean --under ${real.join(work.basename())} 1>&2`;
+    await $`mbx clean --under ${await Deno.realPath(work.toString())} 1>&2`;
   }
   if (await work.exists()) await work.remove({ recursive: true });
 }

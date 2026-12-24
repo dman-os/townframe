@@ -415,20 +415,8 @@ await Deno.writeTextFile(
 await init();
 `,
 );
-await Deno.writeTextFile(
-  `${site}/index.html`,
-  `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <!-- A phone lays the page out at its own width; without this it would scale a desktop one. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>daytxt</title>
-  </head>
-  <body>
-    <div id="main"></div>
-    <script type="module" src="./boot.js"></script>
-  </body>
-</html>
-`,
-);
+// The same static head serves Home and invitations, without booting the node or reading a fragment.
+const publicDir = new URL("../src/daytxt_web/public/", import.meta.url);
+for await (const { name } of Deno.readDir(publicDir)) {
+  await Deno.copyFile(new URL(name, publicDir), `${site}/${name}`);
+}

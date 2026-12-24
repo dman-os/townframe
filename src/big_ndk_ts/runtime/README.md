@@ -35,9 +35,9 @@ export BIG_NDK_TS_RUNTIME=$(deno run --allow-all x/big-ndk-ts-runtime.ts)
 
 The [script](../../../x/big-ndk-ts-runtime.ts) prints the path of a runtime with the pinned
 SHA-256. The first run builds it. It fetches the pinned commit and the WASI SDK, checks the SDK
-archive's SHA-256 before unpacking it, and runs `build.sh`. It keeps the runtime in `big_ndk_ts/`
-under Cargo's target directory and deletes everything else. Later runs check the kept file and
-print its path. Each worktree has its own target directory, so each builds once. To share one
+archive's SHA-256 before unpacking it, and runs `build.sh` outside the workspace so the app's
+linker flags don't reach the WASI SDK. It keeps the runtime in `.releases/big-ndk-ts/` and deletes
+everything else. Later runs check the kept file and print its path. To share one
 runtime, set `BIG_NDK_TS_RUNTIME` to it: the script then checks that file and builds nothing. A
 SHA-256 that does not match is always an error.
 
