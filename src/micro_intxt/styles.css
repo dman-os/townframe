@@ -1,16 +1,30 @@
 /*
- * intxt's own stylesheet (feature grammar, ADR 057): prose typography, scannable tool rows,
- * sunken code wells and diff wrappers. Every colour, spacing, radius and font comes from the
+ * intxt's own stylesheet (feature grammar, ADR 057): clear separation between the intxt's
+ * description, its content spine (request, agent replies, committed change), its intent chapters,
+ * its collapsible activity trace, and its provenance metadata.
+ *
+ * The active botanical face (Goudy Bookletter 1911) has one weight and no italic, and the palette
+ * keeps muted ink close to body ink while sharing the same hex for sunken and raised surfaces.
+ * Hierarchy therefore comes from size, color-mix() ink opacity, measure, spacing, indentation, and
+ * hairline rules — never filled grey boxes around every step. Every colour derives from the
  * foundation tokens, so light/dark mode and user themes work without overrides.
  *
  * No nested borders on cards, no shadows in flow, no coloured status stripes, no url() fetches.
  */
 .ct-intxt {
+  --intxt-ink: var(--ct-color-text);
+  --intxt-ink-2: color-mix(in oklab, var(--ct-color-text) 74%, var(--ct-color-canvas));
+  --intxt-ink-quiet: color-mix(in oklab, var(--ct-color-text) 54%, var(--ct-color-canvas));
+  --intxt-rule: color-mix(in oklab, var(--ct-color-text) 14%, transparent);
+  --intxt-rule-strong: color-mix(in oklab, var(--ct-color-text) 30%, transparent);
+  --intxt-well: color-mix(in oklab, var(--ct-color-text) 4.5%, transparent);
+  --intxt-wash: color-mix(in oklab, var(--ct-color-text) 6%, transparent);
+
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  color: var(--ct-color-text);
+  color: var(--intxt-ink);
   font-family: var(--ct-font-family);
 }
 
@@ -20,7 +34,7 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-4);
   width: 100%;
-  max-width: 58rem;
+  max-width: 60rem;
   margin-inline: auto;
   padding: var(--ct-dimension-spacing-4);
 }
@@ -30,20 +44,22 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--ct-dimension-spacing-2);
+  min-width: 0;
 }
 
 .ct-intxt-spread {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: var(--ct-dimension-spacing-2);
+  min-width: 0;
 }
 
 .ct-intxt-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--ct-dimension-spacing-3);
+  gap: var(--ct-dimension-spacing-4);
   min-width: 0;
 }
 
@@ -54,60 +70,161 @@
   min-width: 0;
 }
 
+/* ---- Layer 1: Description (about this intxt) ---- */
+
+.ct-intxt-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  padding-bottom: var(--ct-dimension-spacing-4);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  min-width: 0;
+}
+
 .ct-intxt-title {
   margin: 0;
-  font-size: var(--ct-dimension-font-size-lg);
+  font-size: calc(var(--ct-dimension-font-size-lg) * 1.2);
   font-weight: var(--ct-font-weight-semibold);
-  line-height: 1.3;
+  line-height: 1.22;
+  color: var(--intxt-ink);
   overflow-wrap: anywhere;
 }
 
-.ct-intxt-heading {
-  margin: 0;
+.ct-intxt-summary {
+  max-width: 62ch;
   font-size: var(--ct-dimension-font-size-md);
-  font-weight: var(--ct-font-weight-semibold);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
+  line-height: 1.5;
+  color: var(--intxt-ink-2);
 }
 
-.ct-intxt-kicker {
-  margin: 0;
-  font-size: var(--ct-dimension-font-size-sm);
-  font-weight: var(--ct-font-weight-medium);
-  color: var(--ct-color-text-muted);
-}
+/* ---- Layer 2: Metadata / provenance ---- */
 
 .ct-intxt-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--ct-dimension-spacing-2);
-  font-size: var(--ct-dimension-font-size-sm);
-  color: var(--ct-color-text-muted);
+  gap: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-2);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.875);
+  color: var(--intxt-ink-quiet);
   overflow-wrap: anywhere;
 }
 
 .ct-intxt-note {
   margin: 0;
-  font-size: var(--ct-dimension-font-size-sm);
-  color: var(--ct-color-text-muted);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.9);
+  line-height: 1.45;
+  color: var(--intxt-ink-quiet);
   overflow-wrap: anywhere;
+}
+
+.ct-intxt-kicker {
+  margin: 0;
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.85);
+  color: var(--intxt-ink-quiet);
 }
 
 .ct-intxt-mono {
   font-family: var(--ct-font-family-mono);
-  font-size: var(--ct-dimension-font-size-sm);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.85);
   overflow-wrap: anywhere;
 }
 
-/* User requests sit on a raised/sunken surface step so the prompt stands out from agent prose. */
+.ct-intxt-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4);
+  margin: 0;
+  padding: var(--ct-dimension-spacing-3) 0;
+  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.875);
+}
+
+.ct-intxt-details dt {
+  color: var(--intxt-ink-quiet);
+}
+
+.ct-intxt-details dd {
+  margin: 0;
+  color: var(--intxt-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-3) 0;
+  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  min-width: 0;
+}
+
+/* ---- Layer 3: Structure (turn headings & intent chapters) ---- */
+
+.ct-intxt-heading {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-lg);
+  font-weight: var(--ct-font-weight-semibold);
+  line-height: 1.3;
+  color: var(--intxt-ink);
+  overflow-wrap: anywhere;
+}
+
+.ct-intxt-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-4);
+  min-width: 0;
+}
+
+.ct-intxt-turn + .ct-intxt-turn {
+  padding-top: var(--ct-dimension-spacing-6);
+  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule-strong);
+}
+
+.ct-intxt-turn-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-intxt-turn-title {
+  margin: 0;
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--intxt-ink-quiet);
+}
+
+.ct-intxt-intent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding-top: var(--ct-dimension-spacing-4);
+  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  min-width: 0;
+}
+
+.ct-intxt-intent-title {
+  margin: 0;
+  max-width: 62ch;
+  font-size: var(--ct-dimension-font-size-md);
+  font-weight: var(--ct-font-weight-semibold);
+  line-height: 1.4;
+  color: var(--intxt-ink);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Layer 4: Content (reading spine — no filled boxes) ---- */
+
+/* User requests sit on the open sheet behind a crisp left rule so the question stands out. */
 .ct-intxt-prompt {
   display: flex;
   flex-direction: column;
   gap: var(--ct-dimension-spacing-2);
-  padding: var(--ct-dimension-spacing-3) var(--ct-dimension-spacing-4);
-  border-radius: var(--ct-dimension-radius-md);
-  background: var(--ct-color-surface-sunken);
+  max-width: 64ch;
+  padding-left: var(--ct-dimension-spacing-4);
+  border-left: 2px solid var(--intxt-rule-strong);
+  color: var(--intxt-ink);
   min-width: 0;
 }
 
@@ -115,6 +232,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--ct-dimension-spacing-2);
+  max-width: 64ch;
+  padding-top: var(--ct-dimension-spacing-2);
+  color: var(--intxt-ink);
   min-width: 0;
 }
 
@@ -124,9 +244,14 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-2);
   font-size: var(--ct-dimension-font-size-md);
-  line-height: 1.6;
+  line-height: 1.62;
   overflow-wrap: anywhere;
   min-width: 0;
+}
+
+.ct-intxt-summary .ct-intxt-prose {
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.5;
 }
 
 .ct-intxt-prose p {
@@ -164,28 +289,27 @@
 
 .ct-intxt-prose blockquote {
   margin: 0;
-  padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
-  border-radius: var(--ct-dimension-radius-sm);
-  background: var(--ct-color-surface-sunken);
-  color: var(--ct-color-text-muted);
+  padding-left: var(--ct-dimension-spacing-3);
+  border-left: 2px solid var(--intxt-rule);
+  color: var(--intxt-ink-2);
 }
 
 .ct-intxt-prose code {
-  padding: 0.1rem 0.35rem;
+  padding: 0.08rem 0.3rem;
   border-radius: var(--ct-dimension-radius-sm);
-  background: var(--ct-color-surface-sunken);
+  background: var(--intxt-well);
   font-family: var(--ct-font-family-mono);
-  font-size: 0.875em;
+  font-size: 0.86em;
 }
 
 .ct-intxt-prose pre {
   margin: 0;
   padding: var(--ct-dimension-spacing-3);
-  border-radius: var(--ct-dimension-radius-md);
-  background: var(--ct-color-surface-sunken);
+  border-radius: var(--ct-dimension-radius-sm);
+  background: var(--intxt-well);
   overflow-x: auto;
   font-family: var(--ct-font-family-mono);
-  font-size: var(--ct-dimension-font-size-sm);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.85);
   line-height: 1.5;
 }
 
@@ -204,8 +328,7 @@
 .ct-intxt-prose th,
 .ct-intxt-prose td {
   padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-2);
-  border-bottom: var(--ct-dimension-border-width-hairline) solid
-    var(--ct-color-border);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
   text-align: left;
 }
 
@@ -215,7 +338,7 @@
 
 /* Authored links are rendered inline as inert text, never clickable anchors. */
 .ct-intxt-authored-link {
-  text-decoration: underline dotted var(--ct-color-border-strong);
+  text-decoration: underline dotted var(--intxt-rule-strong);
   text-underline-offset: 0.15em;
 }
 
@@ -224,10 +347,9 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-1);
   padding: var(--ct-dimension-spacing-2) var(--ct-dimension-spacing-3);
-  border-radius: var(--ct-dimension-radius-sm);
-  background: var(--ct-color-surface-sunken);
-  font-size: var(--ct-dimension-font-size-sm);
-  color: var(--ct-color-text-muted);
+  border-left: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.85);
+  color: var(--intxt-ink-quiet);
 }
 
 .ct-intxt-links ul {
@@ -239,48 +361,153 @@
   gap: var(--ct-dimension-spacing-1);
 }
 
-/* Stated intent section. */
-.ct-intxt-intent {
+/* ---- Layer 5: Activity (dense, quiet, indented off the reading spine) ---- */
+
+.ct-intxt-activity {
   display: flex;
   flex-direction: column;
-  gap: var(--ct-dimension-spacing-3);
-  padding-top: var(--ct-dimension-spacing-2);
+  gap: var(--ct-dimension-spacing-1);
+  padding-left: var(--ct-dimension-spacing-3);
+  border-left: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
   min-width: 0;
 }
 
-/* Tool step: compact, scannable row separated by subtle surface fill, no nested border. */
+.ct-intxt-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
 .ct-intxt-tool {
   display: flex;
   flex-direction: column;
   gap: var(--ct-dimension-spacing-2);
-  padding: var(--ct-dimension-spacing-3);
-  border-radius: var(--ct-dimension-radius-md);
-  background: var(--ct-color-surface-raised);
   min-width: 0;
 }
 
-.ct-intxt-tool-title {
-  font-weight: var(--ct-font-weight-medium);
+.ct-intxt-tool-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0.25rem var(--ct-dimension-spacing-2);
+  margin-left: calc(var(--ct-dimension-spacing-2) * -1);
+  border-radius: var(--ct-dimension-radius-sm);
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-2);
+  width: 100%;
+  max-width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.9);
+  line-height: 1.4;
+  color: var(--intxt-ink-2);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ct-intxt-tool-toggle:hover {
+  background: var(--intxt-wash);
+}
+
+.ct-intxt-tool-toggle:focus-visible {
+  background: var(--intxt-wash);
+  outline: 1px solid var(--ct-color-primary);
+  outline-offset: 1px;
+}
+
+.ct-intxt-tool-toggle-static {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-2);
+  padding: 0.2rem 0;
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.9);
+  line-height: 1.4;
+  color: var(--intxt-ink-quiet);
+  min-width: 0;
+}
+
+.ct-intxt-chevron {
+  flex: none;
+  width: 0.85em;
+  color: var(--intxt-ink-quiet);
+  font-family: var(--ct-font-family-mono);
+  font-size: 0.85em;
+}
+
+.ct-intxt-tool-verb {
+  flex: none;
+  color: var(--intxt-ink-quiet);
+}
+
+.ct-intxt-tool-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--intxt-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-intxt-tool-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--intxt-ink-quiet);
   overflow-wrap: anywhere;
 }
 
-/* Sunken code/output/source well inside a card or tool block. */
+.ct-intxt-tool-failed .ct-intxt-tool-label,
+.ct-intxt-tool-flag-failed {
+  color: var(--ct-color-danger);
+}
+
+.ct-intxt-tool-flag {
+  flex: none;
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.82);
+  color: var(--intxt-ink-quiet);
+}
+
+.ct-intxt-tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  padding: var(--ct-dimension-spacing-2) 0 var(--ct-dimension-spacing-3)
+    var(--ct-dimension-spacing-4);
+  min-width: 0;
+}
+
+.ct-intxt-more {
+  padding-top: var(--ct-dimension-spacing-1);
+}
+
+/* Sunken code/output/source well inside an opened tool block or View source. */
 .ct-intxt-well {
   margin: 0;
   padding: var(--ct-dimension-spacing-3);
-  border-radius: var(--ct-dimension-radius-md);
-  background: var(--ct-color-surface-sunken);
+  border-radius: var(--ct-dimension-radius-sm);
+  background: var(--intxt-well);
   overflow-x: auto;
   font-family: var(--ct-font-family-mono);
-  font-size: var(--ct-dimension-font-size-sm);
+  font-size: calc(var(--ct-dimension-font-size-sm) * 0.84);
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
+.ct-intxt-well-bounded {
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.ct-intxt-well-failed {
+  max-height: 36rem;
+  background: var(--ct-color-danger-container);
+}
+
 .ct-intxt-diff {
-  border-radius: var(--ct-dimension-radius-md);
-  overflow: hidden;
+  border-radius: var(--ct-dimension-radius-sm);
+  overflow-x: auto;
   min-width: 0;
 }
 
@@ -290,20 +517,44 @@
   color-scheme: inherit;
 }
 
+/* ---- List & committed change ---- */
+
 .ct-intxt-list {
   margin: 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: var(--ct-dimension-spacing-3);
 }
 
-.ct-intxt-file-nav {
+.ct-intxt-list-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  padding: var(--ct-dimension-spacing-4) 0;
+  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+}
+
+.ct-intxt-list-item:first-child {
+  border-top: 0;
+  padding-top: var(--ct-dimension-spacing-2);
+}
+
+.ct-intxt-commit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding-top: var(--ct-dimension-spacing-6);
+  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule-strong);
+  min-width: 0;
+}
+
+.ct-intxt-commit-meta {
+  display: flex;
+  flex-direction: column;
   gap: var(--ct-dimension-spacing-1);
+  max-width: 64ch;
+  min-width: 0;
 }
 
 .ct-intxt-commit-msg {
@@ -311,6 +562,14 @@
   font-family: var(--ct-font-family);
   font-size: var(--ct-dimension-font-size-md);
   line-height: 1.5;
+  color: var(--intxt-ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.ct-intxt-file-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-1);
 }

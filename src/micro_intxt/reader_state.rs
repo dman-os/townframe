@@ -185,6 +185,9 @@ pub(crate) struct ToolCallView {
     pub(crate) withheld: Vec<String>,
 }
 
+/// How many tool calls an expanded activity run shows at once before offering "Show more".
+pub(crate) const ACTIVITY_PAGE_SIZE: usize = 40;
+
 impl ToolCallView {
     /// What the harness reported nothing for, which nobody withheld.
     pub(crate) fn unreported(&self) -> Vec<&'static str> {
@@ -203,30 +206,173 @@ impl ToolCallView {
         !self.input.is_empty() || self.output.is_some() || !self.diffs.is_empty()
     }
 
-    /// Failures, tool-reported edits, and explicitly selected command evidence start open;
-    /// routine reads and searches stay compact until opened.
-    pub(crate) fn default_open(&self) -> bool {
-        self.status == "failed" || !self.diffs.is_empty() || self.kind == "execute"
+    pub(crate) fn is_failed(&self) -> bool {
+        self.status == "failed"
     }
 
-    /// Short description of the published details inside this call, for the expand button.
-    pub(crate) fn details_summary(&self) -> String {
-        let mut parts = Vec::new();
-        if !self.input.is_empty() {
-            parts.push("input");
-        }
-        if self.output.is_some() {
-            parts.push("output");
-        }
-        if !self.diffs.is_empty() {
-            parts.push(if self.diffs.len() == 1 {
-                "diff"
-            } else {
-                "diffs"
-            });
-        }
-        parts.join(", ")
+    /// Only failed tool calls start open so the reviewer sees what broke without thousands of
+    /// routine reads, edits, and command logs burying the session.
+    pub(crate) fn default_open(&self) -> bool {
+        self.is_failed()
     }
+
+    /// Plain past-tense verb for compact activity rows and run summaries.
+    pub(crate) fn verb(&self) -> &'static str {
+        match self.kind.as_str() {
+            "read" => "Read",
+            "edit" | "create" | "add" => "Edited",
+            "delete" => "Deleted",
+            "search" => "Searched",
+            "execute" => "Ran",
+            "fetch" => "Fetched",
+            "think" => "Thought",
+            _ => "Used",
+        }
+    }
+
+    /// Lowercase noun/verb bucket used in collapsed run summaries (e.g. "3 read, 2 ran").
+    pub(crate) fn summary_verb(&self) -> &'static str {
+        match self.kind.as_str() {
+            "read" => "read",
+            "edit" | "create" | "add" => "edited",
+            "delete" => "deleted",
+            "search" => "searched",
+            "execute" => "ran",
+            "fetch" => "fetched",
+            "think" => "thought",
+            _ => "other",
+        }
+    }
+
+    /// Concise single-line label for a tool row, stripping harness boilerplate like `"File "`.
+    pub(crate) fn compact_label(&self) -> String {
+        let title_withheld = self.withheld.iter().any(|part| part == "title");
+        let raw = if title_withheld {
+            let name_is_redundant = self.name.as_deref().is_some_and(|name| {
+                name.eq_ignore_ascii_case(self.kind.as_str())
+                    || name.eq_ignore_ascii_case(self.verb())
+                    || name.eq_ignore_ascii_case(self.summary_verb())
+            });
+            if let Some(name) = self.name.as_deref().filter(|_| !name_is_redundant) {
+                name
+            } else if let Some(first) = self.locations.first() {
+                first.rsplit('/').next().unwrap_or(first.as_str())
+            } else {
+                "(title withheld)"
+            }
+        } else {
+            self.title
+                .strip_prefix("File ")
+                .unwrap_or(self.title.as_str())
+        };
+        let one_line = raw.lines().next().unwrap_or(raw).trim();
+        if one_line.chars().count() > 88 {
+            let mut clipped: String = one_line.chars().take(87).collect();
+            clipped.push('…');
+            clipped
+        } else {
+            one_line.to_owned()
+        }
+    }
+}
+
+/// One element on the reading spine inside a turn section: either a message or a run of
+/// consecutive tool calls that can collapse into a single summary line.
+#[derive(Debug, PartialEq)]
+pub(crate) enum TurnBlock<'a> {
+    Message(&'a MessageView),
+    Activity {
+        first_seq: u64,
+        items: &'a [TurnItem],
+    },
+}
+
+/// Group consecutive tool calls into [`TurnBlock::Activity`] runs while keeping every message on
+/// the reading spine.
+pub(crate) fn blocks(items: &[TurnItem]) -> Vec<TurnBlock<'_>> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < items.len() {
+        match &items[index] {
+            TurnItem::Message(message) => {
+                out.push(TurnBlock::Message(message));
+                index += 1;
+            }
+            TurnItem::ToolCall(first) => {
+                let start = index;
+                while index < items.len() && matches!(items[index], TurnItem::ToolCall(_)) {
+                    index += 1;
+                }
+                out.push(TurnBlock::Activity {
+                    first_seq: first.seq,
+                    items: &items[start..index],
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Rolled-up counts for a collapsed run of tool calls (or an entire intent section).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ActivitySummary {
+    pub(crate) total: usize,
+    pub(crate) failed: usize,
+    pub(crate) withheld: usize,
+    pub(crate) by_verb: Vec<(&'static str, usize)>,
+    pub(crate) files: Vec<String>,
+}
+
+pub(crate) fn summarize_activity(items: &[TurnItem]) -> ActivitySummary {
+    let mut summary = ActivitySummary::default();
+    let mut counts: Vec<(&'static str, usize)> = Vec::new();
+    for item in items {
+        let TurnItem::ToolCall(call) = item else {
+            continue;
+        };
+        summary.total += 1;
+        if call.is_failed() {
+            summary.failed += 1;
+        }
+        if !call.withheld.is_empty() {
+            summary.withheld += 1;
+        }
+        let verb = call.summary_verb();
+        match counts.iter_mut().find(|(existing, _)| *existing == verb) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((verb, 1)),
+        }
+        for path in &call.locations {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            if !name.is_empty()
+                && summary.files.len() < 3
+                && !summary.files.iter().any(|existing| existing == name)
+            {
+                summary.files.push(name.to_owned());
+            }
+        }
+    }
+    summary.by_verb = counts;
+    summary
+}
+
+/// Total number of author-withheld markers across an intxt's session, turns, and tool calls.
+pub(crate) fn total_withheld(entries: &[EntryView]) -> usize {
+    let mut count = 0usize;
+    for entry in entries {
+        if let EntryView::Session(session) = entry {
+            count += session.withheld.len();
+            for turn in &session.turns {
+                count += turn.withheld.len();
+                for item in &turn.items {
+                    if let TurnItem::ToolCall(call) = item {
+                        count += call.withheld.len();
+                    }
+                }
+            }
+        }
+    }
+    count
 }
 
 /// One item of a turn, in the order the harness recorded it.
@@ -361,30 +507,27 @@ pub(crate) enum Out {
     Open { visit: u64 },
 }
 
-/// Which slice of an open intxt is shown: the full story in body order, just the agent session,
-/// or just the committed changes.
+/// Which slice of an open intxt is shown: the reading story in body order (session + committed
+/// change), or just the committed diff.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ReaderSection {
     #[default]
-    All,
-    Session,
+    Story,
     Changes,
 }
 
 impl ReaderSection {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::All => "all",
-            Self::Session => "session",
+            Self::Story => "story",
             Self::Changes => "changes",
         }
     }
 
     pub(crate) fn from_str(value: &str) -> Self {
         match value {
-            "session" => Self::Session,
             "changes" => Self::Changes,
-            _ => Self::All,
+            _ => Self::Story,
         }
     }
 }
@@ -400,9 +543,14 @@ pub(crate) struct ReaderState {
     pub(crate) section: ReaderSection,
     pub(crate) diff_style: DiffStyle,
     pub(crate) show_source: bool,
+    /// Secondary provenance metadata (drawer, session id, model, tokens, working dir) tucked
+    /// behind a single disclosure so it does not compete with the reading story.
+    pub(crate) show_details: bool,
     /// Collapsible blocks whose open/closed state was flipped from their default, keyed by their
     /// stable location in the open intxt.
     pub(crate) toggled: BTreeSet<String>,
+    /// How many rows an expanded large activity run currently displays.
+    pub(crate) show_more: BTreeMap<String, usize>,
     /// For multi-file committed patches, the file focused by commit tip (`None` = all files).
     pub(crate) selected_file: BTreeMap<String, Option<String>>,
     pub(crate) notice: Option<Notice>,
@@ -415,10 +563,12 @@ impl ReaderState {
             listing: None,
             open: None,
             out: None,
-            section: ReaderSection::All,
+            section: ReaderSection::Story,
             diff_style: DiffStyle::Unified,
             show_source: false,
+            show_details: false,
             toggled: BTreeSet::new(),
+            show_more: BTreeMap::new(),
             selected_file: BTreeMap::new(),
             notice: None,
             visit: 0,
@@ -427,6 +577,13 @@ impl ReaderState {
 
     pub(crate) fn is_expanded(&self, key: &str, default_open: bool) -> bool {
         default_open ^ self.toggled.contains(key)
+    }
+
+    pub(crate) fn activity_limit(&self, key: &str) -> usize {
+        self.show_more
+            .get(key)
+            .copied()
+            .unwrap_or(ACTIVITY_PAGE_SIZE)
     }
 
     pub(crate) fn selected_file(&self, commit_tip: &str) -> Option<&str> {
@@ -478,9 +635,11 @@ impl ReaderState {
                     summary: summary.clone(),
                     loaded: None,
                 });
-                self.section = ReaderSection::All;
+                self.section = ReaderSection::Story;
                 self.show_source = false;
+                self.show_details = false;
                 self.toggled.clear();
+                self.show_more.clear();
                 self.selected_file.clear();
                 self.notice = None;
                 self.visit += 1;
@@ -501,8 +660,10 @@ impl ReaderState {
             }
             Event::Back => {
                 self.open = None;
-                self.section = ReaderSection::All;
+                self.section = ReaderSection::Story;
                 self.show_source = false;
+                self.show_details = false;
+                self.show_more.clear();
                 if matches!(self.out, Some(Out::Open { .. })) {
                     self.out = None;
                 }
@@ -513,10 +674,16 @@ impl ReaderState {
                 self.selected_file.insert(commit, file);
             }
             Event::ToggleSource => self.show_source = !self.show_source,
+            Event::ToggleMetadata => self.show_details = !self.show_details,
             Event::ToggleDetails(key) => {
                 if !self.toggled.remove(&key) {
                     self.toggled.insert(key);
                 }
+            }
+            Event::ShowMore(key) => {
+                let current = self.activity_limit(&key);
+                self.show_more
+                    .insert(key, current.saturating_add(ACTIVITY_PAGE_SIZE));
             }
         }
         (self, effects)
@@ -547,8 +714,12 @@ pub(crate) enum Event {
         file: Option<String>,
     },
     ToggleSource,
-    /// Open or close one tool detail, intent section or patch block by its stable key.
+    /// Open or close the provenance details panel.
+    ToggleMetadata,
+    /// Open or close one tool detail, activity run, intent section or patch block by its stable key.
     ToggleDetails(String),
+    /// Reveal the next slice of rows in a large expanded activity run.
+    ShowMore(String),
 }
 
 /// What a transition asks of the node.
@@ -671,12 +842,82 @@ mod tests {
         assert_eq!(state.section, ReaderSection::Changes);
         assert_eq!(state.diff_style, DiffStyle::Split);
         assert_eq!(state.selected_file("abc"), Some("src/a.rs"));
+        let (state, _) = state.next(Event::ToggleMetadata);
+        assert!(state.show_details);
+        let (state, _) = state.next(Event::ShowMore("activity:t:1".into()));
+        assert_eq!(
+            state.activity_limit("activity:t:1"),
+            ACTIVITY_PAGE_SIZE * 2
+        );
         let (state, _) = state.next(Event::Open(row.index));
         assert!(state.is_expanded("tool:t:1", true));
         assert!(!state.is_expanded("tool:t:2", false));
-        assert_eq!(state.section, ReaderSection::All);
+        assert_eq!(state.section, ReaderSection::Story);
         assert_eq!(state.diff_style, DiffStyle::Split);
         assert_eq!(state.selected_file("abc"), None);
+        assert!(!state.show_details);
+        assert_eq!(state.activity_limit("activity:t:1"), ACTIVITY_PAGE_SIZE);
+    }
+
+    fn tool(seq: u64, kind: &str, status: &str, title: &str, location: Option<&str>) -> TurnItem {
+        TurnItem::ToolCall(Box::new(ToolCallView {
+            seq,
+            title: title.into(),
+            name: Some(kind.into()),
+            kind: kind.into(),
+            status: status.into(),
+            took: None,
+            input: Vec::new(),
+            cwd: None,
+            locations: location.map(|p| vec![p.to_owned()]).unwrap_or_default(),
+            diffs: Vec::new(),
+            output: None,
+            withheld: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn consecutive_tool_calls_group_and_summarize_without_losing_failures() {
+        let items = vec![
+            message(0, "userMessage"),
+            tool(1, "read", "completed", "File src/a.rs", Some("src/a.rs")),
+            tool(2, "read", "completed", "File src/b.rs", Some("src/b.rs")),
+            tool(3, "execute", "failed", "cargo test", None),
+            message(4, "agentMessage"),
+            tool(5, "edit", "completed", "File src/a.rs", Some("src/a.rs")),
+        ];
+        let grouped = blocks(&items);
+        assert_eq!(grouped.len(), 4);
+        assert!(matches!(grouped[0], TurnBlock::Message(_)));
+        let TurnBlock::Activity { first_seq, items } = grouped[1] else {
+            panic!("expected activity block");
+        };
+        assert_eq!(first_seq, 1);
+        assert_eq!(items.len(), 3);
+        let summary = summarize_activity(items);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.withheld, 0);
+        assert_eq!(summary.by_verb, vec![("read", 2), ("ran", 1)]);
+        assert_eq!(summary.files, vec!["a.rs", "b.rs"]);
+
+        let TurnItem::ToolCall(failed) = &items[2] else {
+            panic!("expected tool call");
+        };
+        assert!(failed.default_open());
+        let TurnItem::ToolCall(read) = &items[0] else {
+            panic!("expected tool call");
+        };
+        assert!(!read.default_open());
+        assert_eq!(read.compact_label(), "src/a.rs");
+
+        // When a title is withheld and name only repeats the verb, prefer the public location
+        // basename rather than rendering "Read read".
+        let mut withheld_read = read.as_ref().clone();
+        withheld_read.withheld = vec!["title".into()];
+        assert_eq!(withheld_read.compact_label(), "a.rs");
+        withheld_read.locations.clear();
+        assert_eq!(withheld_read.compact_label(), "(title withheld)");
     }
 
     #[test]

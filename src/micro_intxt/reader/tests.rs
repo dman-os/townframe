@@ -117,22 +117,18 @@ fn turn() -> serde_json::Value {
 }
 
 /// What was withheld and what was never reported are two different lines, for each call.
-/// Failures, tool diffs, and execute calls open by default; routine reads start compact.
+/// Consecutive tool calls collapse into one summary line while only failed calls start open.
 #[test]
 fn a_call_shows_its_command_tells_withheld_from_unreported_and_collapses_routine_reads() {
     let rendered = html(turn(), None);
     for shown in [
-        "Withheld by the author: other turns of this session.",
-        "Withheld by the author: the turn this one follows.",
-        "took 2 min 5 s",
-        "model-1 · 120 tokens in (100 cached) · 8 out",
-        "Called with · command",
+        "Published excerpt (5 parts withheld)",
+        "3 steps — 1 ran, 1 edited, 1 read",
+        "1 failed",
+        "2 withheld",
+        "Input · command",
         "cargo test",
         "Withheld by the author: output.",
-        "Withheld by the author: its title, input.",
-        "The agent's tool reported no output.",
-        "the line numbers are not the file's",
-        "Show input, output",
     ] {
         let escaped = shown.replace('\'', "&#39;");
         assert!(
@@ -140,21 +136,58 @@ fn a_call_shows_its_command_tells_withheld_from_unreported_and_collapses_routine
             "{shown:?} is not in {rendered}"
         );
     }
-    assert_eq!(rendered.matches("reported no").count(), 1, "{rendered}");
-    // Routine read is collapsed by default until the reviewer expands it.
+    // Routine read and completed edit stay folded behind the activity summary until expanded.
     assert!(!rendered.contains("README body text"), "{rendered}");
+    assert!(!rendered.contains("read_file README.md"), "{rendered}");
+    assert!(!rendered.contains("Line numbers are not the file&#39;s."), "{rendered}");
 
-    let expanded_read = html(turn(), Some("tool:turn-1:4"));
+    // Expanding the activity run reveals the completed edit row and the collapsed read row.
+    let mut expanded_run_state = state_with_entries(vec![session_entry(turn())]);
+    expanded_run_state.toggled.insert("activity:turn-1:2".into());
+    let expanded_run = render(expanded_run_state.clone());
+    assert!(expanded_run.contains("read_file README.md"), "{expanded_run}");
+    assert!(!expanded_run.contains("README body text"), "{expanded_run}");
     assert!(
-        expanded_read.contains("README body text"),
-        "{expanded_read}"
+        !expanded_run.contains("Line numbers are not the file&#39;s."),
+        "{expanded_run}"
     );
+
+    // Expanding the edit and read individually shows their payloads and withheld/unreported lines.
+    expanded_run_state.toggled.insert("tool:turn-1:3".into());
+    expanded_run_state.toggled.insert("tool:turn-1:4".into());
+    let expanded_all = render(expanded_run_state);
+    for shown in [
+        "Withheld by the author: its title, input.",
+        "The agent's tool reported no output.",
+        "Line numbers are not the file's.",
+        "README body text",
+    ] {
+        let escaped = shown.replace('\'', "&#39;");
+        assert!(
+            expanded_all.contains(&escaped),
+            "{shown:?} is not in {expanded_all}"
+        );
+    }
+    assert_eq!(expanded_all.matches("reported no").count(), 1, "{expanded_all}");
+
+    // Session/turn provenance lives behind the Details disclosure.
+    let mut details_state = state_with_entries(vec![session_entry(turn())]);
+    details_state.show_details = true;
+    let details = render(details_state);
+    for shown in [
+        "other turns of this session",
+        "withheld: the turn this one follows",
+        "took 2 min 5 s",
+        "model-1 · 120 tokens in (100 cached) · 8 out",
+    ] {
+        assert!(details.contains(shown), "{shown:?} is not in {details}");
+    }
 }
 
 #[test]
 fn a_stated_intent_heads_its_steps_and_closes_over_them() {
     let open = html(turn(), None);
-    assert!(open.contains("Run the tests first.") && open.contains("Hide 3 steps"));
+    assert!(open.contains("Run the tests first.") && open.contains(">Hide<"));
     let closed = html(turn(), Some("intent:turn-1:1"));
     assert!(closed.contains("Run the tests first.") && closed.contains("Show 3 steps"));
     assert!(!closed.contains("cargo test"), "{closed}");
@@ -217,25 +250,20 @@ fn markdown_renders_prose_and_keeps_authored_links_and_images_inert() {
 #[test]
 fn sections_diff_style_file_filter_and_patch_fallback_work() {
     let mut state = state_with_entries(vec![session_entry(turn()), commit_entry()]);
-    let all = render(state.clone());
-    assert!(all.contains("Agent session") && all.contains("Committed change"));
-    assert!(all.contains("Unified") && all.contains("Split"));
-    assert!(all.contains("All files (2)"));
-    assert!(all.contains("new_a") && all.contains("after"));
+    let story = render(state.clone());
+    assert!(story.contains("Fix the test suite.") && story.contains("Committed change"));
+    assert!(story.contains("Unified") && story.contains("Split"));
+    assert!(story.contains("All files (2)"));
+    assert!(story.contains("new_a") && story.contains("after"));
 
-    // Filtering to Changes hides the session card; Session hides the commit card.
+    // Filtering to Changes shows only the committed change.
     state.section = ReaderSection::Changes;
     let changes_only = render(state.clone());
     assert!(changes_only.contains("Committed change"));
-    assert!(!changes_only.contains("Agent session"));
-
-    state.section = ReaderSection::Session;
-    let session_only = render(state.clone());
-    assert!(session_only.contains("Agent session"));
-    assert!(!session_only.contains("Committed change"));
+    assert!(!changes_only.contains("Fix the test suite."));
 
     // File filter narrows the multi-file patch to one file, and Split mode renders cleanly.
-    state.section = ReaderSection::All;
+    state.section = ReaderSection::Story;
     state.diff_style = DiffStyle::Split;
     state
         .selected_file
@@ -253,22 +281,58 @@ fn sections_diff_style_file_filter_and_patch_fallback_work() {
     assert!(fallback.contains("Binary files a/img.png and b/img.png differ"));
 }
 
-/// The record's own turn id, count from zero and normal ending are for View source.
+/// The record's own turn id, count from zero and normal ending are for View source / Details.
 #[test]
 fn a_turn_heads_with_its_place_and_time_and_only_an_unusual_ending() {
     let ended = |stop: &str| {
         let mut turn = turn();
         turn["stopReason"] = json!(stop);
-        html(turn, None)
+        let mut state = state_with_entries(vec![session_entry(turn)]);
+        let spine = render(state.clone());
+        state.show_details = true;
+        let with_details = render(state);
+        (spine, with_details)
     };
-    let page = ended("end_turn");
-    for shown in ["Turn 1", "21 Dec 2026, 10:00 UTC · took 2 min 5 s"] {
-        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    let (spine, with_details) = ended("end_turn");
+    // A single normal turn keeps the reading spine quiet and leaves timing in Details.
+    for hidden in ["Turn 0", "Turn 1", ">turn-1<", "end_turn"] {
+        assert!(!spine.contains(hidden), "{hidden:?} is in {spine}");
     }
-    for hidden in ["Turn 0", ">turn-1<", "end_turn"] {
-        assert!(!page.contains(hidden), "{hidden:?} is in {page}");
+    for shown in ["Turn 1", "21 Dec 2026, 10:00 UTC", "took 2 min 5 s"] {
+        assert!(with_details.contains(shown), "{shown:?} is not in {with_details}");
     }
-    assert!(ended("max_tokens").contains("max_tokens"));
+    let (abnormal_spine, _) = ended("max_tokens");
+    assert!(abnormal_spine.contains("Turn 1") && abnormal_spine.contains("max_tokens"));
+
+    // Multi-turn sessions show each turn marker and UTC timestamp on the spine.
+    let mut second = turn();
+    second["seq"] = json!(1);
+    second["at"] = json!("2026-12-21T10:05:00Z");
+    let multi = EntryView::Session(SessionView {
+        harness: "acp".into(),
+        session_id: "public".into(),
+        title: None,
+        cwd: "repo".into(),
+        additional_directories: vec![],
+        withheld: vec![],
+        turns: vec![
+            serde_json::from_value::<PromptTurnRecord>(turn())
+                .unwrap()
+                .view("turn-1".into()),
+            serde_json::from_value::<PromptTurnRecord>(second)
+                .unwrap()
+                .view("turn-2".into()),
+        ],
+    });
+    let multi_page = render(state_with_entries(vec![multi]));
+    for shown in [
+        "Turn 1",
+        "Turn 2",
+        "21 Dec 2026, 10:00 UTC · took 2 min 5 s",
+        "21 Dec 2026, 10:05 UTC",
+    ] {
+        assert!(multi_page.contains(shown), "{shown:?} is not in {multi_page}");
+    }
 }
 
 #[test]
@@ -319,14 +383,20 @@ fn an_open_intxt_names_its_drawer_shows_its_documents_and_keeps_source_raw() {
     let mut state = state_with_entries(vec![]);
     let page = render(state.clone());
     for shown in [
-        "In drawer",
+        "Published record",
+        "Drawer ",
         "drawer",
-        "Shared with you, read only",
-        "On this device",
-        "1 records",
+        "Read only, on this device",
+        "1 record",
     ] {
         assert!(page.contains(shown), "{shown:?} is not in {page}");
     }
+    state.show_details = true;
+    let details = render(state.clone());
+    assert!(
+        details.contains("Shared with you, read only · offline copy on this device"),
+        "{details}"
+    );
     state.show_source = true;
     let page = render(state);
     for shown in [
@@ -337,6 +407,63 @@ fn an_open_intxt_names_its_drawer_shows_its_documents_and_keeps_source_raw() {
     ] {
         assert!(page.contains(shown), "{shown:?} is not in {page}");
     }
+}
+
+#[test]
+fn a_large_activity_run_folds_and_paginates_with_show_more() {
+    let mut calls = Vec::new();
+    for i in 0..95 {
+        let is_failure = i == 70;
+        calls.push(json!({
+            "seq": i + 1,
+            "title": format!("File src/step_{i:03}.rs"),
+            "name": "read_file",
+            "kind": if is_failure { "execute" } else { "read" },
+            "status": if is_failure { "failed" } else { "completed" },
+            "input": format!("{{\"step\":{i}}}"),
+            "output": if is_failure { "boom" } else { "ok" },
+        }));
+    }
+    let big_turn = json!({
+        "seq": 0,
+        "at": "2026-12-21T10:00:00Z",
+        "messages": [{"seq": 0, "kind": "userMessage", "text": "Audit everything."}],
+        "toolCalls": calls,
+    });
+    let mut state = state_with_entries(vec![session_entry(big_turn)]);
+
+    // Closed by default: summarizes 95 steps and still surfaces the one failed step.
+    let closed = render(state.clone());
+    assert!(closed.contains("95 steps — 94 read, 1 ran"), "{closed}");
+    assert!(closed.contains("1 failed"), "{closed}");
+    assert!(closed.contains("src/step_070.rs"), "{closed}");
+    assert!(closed.contains("boom"), "{closed}");
+    assert!(!closed.contains("src/step_000.rs"), "{closed}");
+
+    // Expanded: shows the first page (40) and offers "Show 55 more".
+    let (next, _) = state.next(Event::ToggleDetails("activity:turn-1:1".into()));
+    state = next;
+    let page1 = render(state.clone());
+    assert!(page1.contains("src/step_000.rs"), "{page1}");
+    assert!(page1.contains("src/step_039.rs"), "{page1}");
+    assert!(!page1.contains("src/step_040.rs"), "{page1}");
+    assert!(page1.contains("Show 55 more"), "{page1}");
+
+    // Show more reveals 40..80 and leaves 15.
+    let (next, _) = state.next(Event::ShowMore("activity:turn-1:1".into()));
+    state = next;
+    let page2 = render(state.clone());
+    assert!(page2.contains("src/step_079.rs"), "{page2}");
+    assert!(!page2.contains("src/step_080.rs"), "{page2}");
+    assert!(page2.contains("Show 15 more"), "{page2}");
+
+    // Show more again reveals the rest and hides the button.
+    let (next, _) = state.next(Event::ShowMore("activity:turn-1:1".into()));
+    state = next;
+    let page3 = render(state);
+    assert!(page3.contains("src/step_094.rs"), "{page3}");
+    assert!(!page3.contains("Show 15 more"), "{page3}");
+    assert!(!page3.contains("Show 0 more"), "{page3}");
 }
 
 #[test]
