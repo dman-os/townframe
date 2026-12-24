@@ -367,8 +367,9 @@ enum Input<O, P, L> {
     Epoch(Vec<DocId>),
     /// The heads scope changed ([`HubHandle::scope_moved`]).
     Scope,
-    /// The registered individuals changed ([`HubHandle::readers_moved`]).
-    Readers,
+    /// An individual that stands over these documents was registered
+    /// ([`HubHandle::readers_moved`]).
+    Readers(Vec<DocId>),
     Availability {
         subject: Subject,
         reply: oneshot::Sender<Availability>,
@@ -872,13 +873,15 @@ impl<O, P, L> HubHandle<O, P, L> {
         self.send(Input::Scope);
     }
 
-    /// The hive's set of registered individuals changed: a document is readable while some
+    /// The hive registered an individual that stands over `docs`: a document is readable while some
     /// registered individual reads it, and registering one that Keyline already lists as a member
-    /// makes documents readable with no epoch move. The loop reads where **every** document
-    /// stands again and gives the Hub an [`EpochMove`] each. Unlike a scope move, nothing is
-    /// retracted from the stores.
-    pub fn readers_moved(&self) {
-        self.send(Input::Readers);
+    /// makes documents readable with no epoch move. The loop reads where each stands again and
+    /// gives the Hub an [`EpochMove`] each. Unlike a scope move, nothing is retracted from the
+    /// stores, and only `docs` can have changed: a key that stands over nothing asks nothing.
+    pub fn readers_moved(&self, docs: Vec<DocId>) {
+        if !docs.is_empty() {
+            self.send(Input::Readers(docs));
+        }
     }
 
     pub fn peering(&self, input: Peering<P, L>) {
@@ -1047,7 +1050,7 @@ impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, 
             Input::Release(subject) => write!(formatter, "Release({subject:?})"),
             Input::Epoch(docs) => write!(formatter, "Epoch({docs:?})"),
             Input::Scope => formatter.write_str("Scope"),
-            Input::Readers => formatter.write_str("Readers"),
+            Input::Readers(docs) => write!(formatter, "Readers({docs:?})"),
             Input::Availability { subject, .. } => write!(formatter, "Availability({subject:?})"),
             Input::DocAvailability { doc, .. } => write!(formatter, "DocAvailability({doc})"),
             Input::Writable { asks, .. } => write!(formatter, "Writable({asks:?})"),
@@ -1444,9 +1447,8 @@ where
                     self.hub.epoch_moved(moved);
                 }
             }
-            Input::Readers => {
+            Input::Readers(docs) => {
                 self.dirty = true;
-                let docs = self.every_doc().await;
                 self.touched.extend(docs.iter().copied());
                 for moved in self.moves_of(docs).await {
                     self.hub.epoch_moved(moved);

@@ -313,8 +313,9 @@ impl<D: SqliteDb> BigHive<D> {
             .lock()
             .expect("never held across a panic")
             .insert(who);
-        if newly && !self.directory.documents().is_empty() {
-            self.hub.readers_moved();
+        if newly {
+            let docs = self.directory.standing_of(&self.keyline, who).await;
+            self.hub.readers_moved(docs);
         }
         Ok(who)
     }
