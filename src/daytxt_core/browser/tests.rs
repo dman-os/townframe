@@ -6,8 +6,6 @@ use super::BrowseError;
 use super::Coverage;
 use super::Session;
 use super::Visit;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
@@ -19,8 +17,6 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeListing;
@@ -34,16 +30,20 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use clay_cabinet::BootstrapCeiling;
 use clay_cabinet::RowKey;
 use clay_node::Operator;
+use daytxt_views::query::QueryError;
 use daytxt_views::Note;
 use daytxt_views::Query;
-use daytxt_views::query::QueryError;
 use futures::future::BoxFuture;
 use futures::future::Either;
-use serde_json::Value;
 use serde_json::json;
+use serde_json::Value;
 use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
@@ -54,62 +54,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::oneshot;
-
-#[tokio::test]
-async fn profile_data_can_be_written_in_cabinet_without_a_panel_installation() {
-    use big_cabinet_core::doc::At;
-    use big_cabinet_core::doc::DatumRead;
-    let rig = Rig::boot().await;
-    let drawer = rig.create_drawer().await;
-    let doc = rig.put(&drawer, None).await;
-    let key: DatumKey = "org.example.daytxt.view/main".parse().unwrap();
-    let view = json!({
-        "$type":"org.example.daytxt.view", "version":1, "title":"intxts",
-        "presentation":{"ref":"dtxt:datum:self/org.example.intxt.changeList/main"},
-        "alternatives":[]
-    });
-    rig.write(&drawer, &doc, [(key.clone(), view.clone())], [])
-        .await;
-    let session = rig.session();
-    let config = rig.create_drawer().await;
-    let fragment = format!(
-        "#/view/dtxt%3Adatum%3A{doc}%2Forg.example.daytxt.view%2Fmain/via/{}/{}",
-        drawer.drawer.node(),
-        drawer.descriptor
-    );
-    let target = daytxt_views::location::Location::from_fragment(&fragment).unwrap();
-    let mut initial = daytxt_views::navigation::Arrangement::new("work".into());
-    let shortcut = initial.pin("my changes".into(), target).unwrap();
-    let command = CommandId::try_from("setup".to_owned()).unwrap();
-    let created = session
-        .create_profile(&config, &command, &initial)
-        .await
-        .unwrap();
-    let selected = super::profile::ProfileRef {
-        drawer: config,
-        document: created.doc_id,
-    };
-    let start = rig.wire.read().methods.len();
-    let mut draft = rig.session().read_profile(&selected).await.unwrap();
-    let (_, entry) = draft.entries().next().unwrap();
-    assert_eq!(entry.location.fragment().unwrap(), fragment);
-    // One profile read, no trip into the view's drawer to discover its label.
-    assert_eq!(
-        rig.wire.read().methods[start..]
-            .iter()
-            .filter(|m| m.ends_with("readDatums"))
-            .count(),
-        1
-    );
-    draft.unpin(&shortcut).unwrap();
-    session.save_profile(&draft).await.unwrap();
-    let read = session
-        .document(&drawer, &doc, Some(&key), At::Current)
-        .await
-        .unwrap();
-    assert!(matches!(read.value, Some(DatumRead::Accepted { value, .. }) if value == view));
-    rig.stop().await;
-}
 
 /// What the operator's port was asked, counted as the answers arrive.
 #[derive(Clone, Default)]

@@ -34,8 +34,8 @@ use clay_docs::FacetRoute;
 use clay_docs::FacetSelection;
 use clay_docs::FacetValue;
 use clay_docs::WatchSelection;
-use clay_guest_session::collections::BytesRegistrations;
 use clay_guest_session::collections::durable_bytes_registrations;
+use clay_guest_session::collections::BytesRegistrations;
 use clay_host::CollectionContract;
 use clay_host::ConfiguredMicro;
 use clay_host::Factory;
@@ -45,22 +45,22 @@ use clay_host::LocalFuture;
 use clay_host::MicroId as SupervisorId;
 use clay_host::MicroState;
 use clay_host::Supervisor;
-use clay_mdk::Collection;
-use clay_mdk::CollectionId;
-use clay_mdk::LexRef;
-use clay_mdk::MicroId;
-use clay_mdk::SHELL_ROOTS;
-use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::use_rows;
+use clay_mdk::hooks::PresentationSlot;
+use clay_mdk::host::declared_rows;
+use clay_mdk::host::is_manifest_scope;
+use clay_mdk::host::manifest_scope;
 use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::CollectionRegistry;
 use clay_mdk::host::DocumentService;
 use clay_mdk::host::Resources;
 use clay_mdk::host::RootRow;
-use clay_mdk::host::declared_rows;
-use clay_mdk::host::is_manifest_scope;
-use clay_mdk::host::manifest_scope;
+use clay_mdk::Collection;
+use clay_mdk::CollectionId;
+use clay_mdk::LexRef;
+use clay_mdk::MicroId;
+use clay_mdk::SHELL_ROOTS;
 use clay_store::BatchOp;
 use clay_store::OrderedStore;
 use clay_store::StoreError;
@@ -77,8 +77,8 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
-use tokio::sync::Notify;
 use tokio::sync::watch;
+use tokio::sync::Notify;
 
 /// One installed micro in the launcher-supplied catalog: its self-describing sidecar (package
 /// identity, authority and manifest), its
@@ -119,12 +119,8 @@ impl InstalledMicro {
     pub fn new(
         id: MicroId,
         sidecar: clay_mdk::Sidecar,
-        factory: impl FnOnce(
-            MicroId,
-            Resources,
-            CollectionBindings,
-        ) -> Rc<dyn Factory<CapabilityPublication>>
-        + 'static,
+        factory: impl FnOnce(MicroId, Resources, CollectionBindings) -> Rc<dyn Factory<CapabilityPublication>>
+            + 'static,
     ) -> Self {
         Self {
             id,
@@ -332,6 +328,14 @@ async fn reconcile_installs(
     }
 }
 
+/// Whether the first boot that admits the discovered package `id` records it as enabled, so it runs
+/// without a click in Settings: any other package stays disabled until a user enables it (see
+/// [`InstalledMicro::enabled_on_admission`]). The theme lab is the app's own editor for the
+/// theme, which a user must be able to reach to repair a theme that made the app unusable.
+pub fn enabled_on_admission(id: &MicroId) -> bool {
+    *id == MicroId::local(micro_theme_lab_manifest::ID)
+}
+
 /// The branch of every configuration document.
 pub const CONFIG_BRANCH: &str = "main";
 
@@ -348,8 +352,6 @@ pub fn config_document(binding: &str) -> String {
 #[derive(Clone)]
 pub struct CompositionRuntime {
     tools: tools::Tools,
-    bootstrap: browser::profile::bootstrap::Bootstrap,
-    navigation: Option<browser::Session>,
     host: Host,
     supervisor: Rc<Supervisor<CapabilityPublication>>,
     components: NativeComponents,
@@ -561,11 +563,6 @@ async fn install_declared_rows(
 }
 
 impl CompositionRuntime {
-    /// A dedicated trusted session: navigating Home must not retire the Cabinet panel's visit.
-    pub fn attach_navigation(&mut self, session: browser::Session) {
-        self.navigation = Some(session);
-    }
-
     /// Build the composition from the launcher's catalog: declare `shell.roots` and every
     /// collection the manifests declare, bind one mock configuration document per manifest
     /// configuration request (`<binding>-config`), mock-install each manifest's declared rows,
@@ -589,7 +586,6 @@ impl CompositionRuntime {
             DocumentService::durable(Arc::new(Arc::clone(&store).subspace("documents")), 16)
                 .await?;
         let replica = load_replica(&Arc::clone(&store).subspace("replica")).await?;
-        let bootstrap = browser::profile::bootstrap::Bootstrap::new(Arc::clone(&store));
         let store = Arc::new(store.subspace("collections"));
         let collections = CollectionRegistry::new(replica);
         let mut errors = Vec::new();
@@ -721,8 +717,6 @@ impl CompositionRuntime {
         );
         Ok(Self {
             tools,
-            bootstrap,
-            navigation: None,
             host,
             supervisor,
             components,
@@ -951,7 +945,7 @@ pub fn Application(runtime: Signal<CompositionRuntime>, host: HostInputs) -> Ele
     let shell = runtime.read().clone();
     use_context_provider(|| shell.components.clone());
     use_context_provider(|| shell.clone());
-    browser::use_locations(&shell);
+    use_context_provider(|| browser::locations(shell.clone()));
     let insets = host.insets;
     let (window_width, window_height) = (host.width, host.height);
     let frame_width = use_memo(move || {

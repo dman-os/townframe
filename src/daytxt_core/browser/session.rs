@@ -10,12 +10,12 @@ use crate::browser::feed::NodeDrawers;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DrawerReach;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::drawer::DrawerAccess;
 use clay_cabinet::Authority;
 use clay_cabinet::BootstrapCeiling;
 use clay_cabinet::CabinetDocs;
@@ -30,8 +30,8 @@ use clay_cabinet::MemberFeeds;
 use clay_cabinet::Sleep;
 use clay_cabinet::Spawn;
 use clay_node::Operator;
-use daytxt_views::Query;
 use daytxt_views::query::QueryError;
+use daytxt_views::Query;
 use service_core_rs::ClientError;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -76,14 +76,8 @@ pub enum BrowseError {
     /// A checked write lost a race; keep the draft for comparison.
     #[error("the document changed since it was read")]
     Conflict,
-    #[error("invalid navigation profile: {0}")]
-    InvalidProfile(#[from] daytxt_views::navigation::ArrangementError),
-    #[error("profile record {0} is not accepted on this device")]
-    IncompleteProfile(big_cabinet_core::DatumKey),
-    #[error("the navigation profile has no changes to save")]
-    UnchangedProfile,
-    #[error("cannot open Themes: {0}")]
-    InvalidThemes(&'static str),
+    #[error("this theme cannot be read on this device: {0}")]
+    InvalidTheme(&'static str),
     /// The board cannot be completed and must not be shown as one.
     #[error("the selected rows are unavailable: {0}")]
     Unavailable(String),

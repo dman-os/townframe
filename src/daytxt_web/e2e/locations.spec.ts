@@ -1,86 +1,101 @@
 import { expect, test } from "@playwright/test";
 import { watchFailures } from "./shell";
 
-test("an arranged tool and a saved view survive reload; reading CSS does not apply it", async ({
+test("a theme is made, saved, applied and reached by its address, each on its own", async ({
   page,
 }) => {
   test.slow();
   const failures = watchFailures(page);
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
-  await page.goto("/?enable=all");
-  await button("Open Cabinet").click({ timeout: 60000 });
-  await button("New drawer").click();
-  await expect(button("New note")).toBeVisible({ timeout: 30000 });
-  await button("Show Home").click();
-  await button("Arrange Home").click();
-  await button("Create profile").last().click();
-  await button("Pin Theme Lab").click();
-  await button("Create and pin Themes").click();
-  await expect(button("Show Themes")).toBeVisible();
-  await button("Done").click();
-  await button("Open Theme Lab").click();
-  await expect(page).toHaveURL(
-    /#\/tool\/org.example.dayframe.themelab.editor.v1$/,
-  );
   const shell = page.locator(".ct-shell");
-  const css = ".ct-shell { --library-test: fern; }";
   const editor = page.locator("#theme-css");
-  await editor.fill(css);
-  await button("Apply theme").click();
-  await expect(button("Apply theme")).toBeDisabled();
-  await expect(shell).toHaveCSS("--library-test", "fern");
-  await expect(shell).toHaveCSS("overflow", "clip");
-  await button("Show Themes").click();
-  await expect(page).toHaveURL(/#\/view\/dtxt%3Adatum%3A/);
+  const title = page.locator("#theme-name");
+  const entry = (name: string) => page.getByRole("article", { name });
+  const fern = ".ct-shell { --library-test: fern; }";
+  const moss = ".ct-shell { --library-test: moss; }";
+
+  // A first visit, with nothing enabled by hand: Themes is on the list, and so is no way to change
+  // the list.
+  await page.goto("/");
+  await button("Show Themes").click({ timeout: 60_000 });
+  await expect(page).toHaveURL(
+    /#\/tool\/org\.example\.dayframe\.themes\.open\.v1$/,
+  );
+  await expect(entry("Default")).toContainText("In use");
+  await expect(button("Arrange Home")).toHaveCount(0);
+
+  // Saving stores the theme at an address of its own, and restyles nothing.
+  await button("New theme").click();
+  await title.fill("Fern", { timeout: 60_000 });
+  await editor.fill(fern);
+  await button("Save as new theme").click();
+  await expect(page).toHaveURL(/#\/datum\/.*\/via\//, { timeout: 30_000 });
   const address = page.url();
-  // Even a view stored alongside the selected profile must get source consent.
-  await expect(button("Read themes")).toBeVisible();
-  await expect(shell).toHaveCSS("overflow", "clip");
-  await expect(button("Save current theme")).toHaveCount(0);
-  await button("Read themes").click();
-  await page.getByRole("textbox", { name: "Theme name" }).fill("Fern");
-  await button("Save current theme").click();
-  await expect(button("Apply Fern")).toBeVisible({ timeout: 15000 });
-  await page.goBack();
-  await expect(editor).toHaveValue(css);
-  await expect(shell).toHaveCSS("overflow", "clip");
-  await editor.fill("");
-  await button("Apply theme").click();
-  await expect(button("Apply theme")).toBeDisabled();
-  await page.goForward();
-  await expect(page).toHaveURL(address);
-  await page.reload();
-  await button("Read themes").click({ timeout: 60_000 });
-  await expect(button("Apply Fern")).toBeVisible();
+  await expect(editor).toHaveValue(fern);
   await expect(shell).toHaveCSS("--library-test", "");
-  await button("Show Theme Lab").click();
-  await expect(editor).toHaveValue("");
-  await page.goBack();
-  await button("Read themes").click();
+
+  // The address alone brings it back after a reload, and a save over it keeps the address.
+  await page.reload();
+  await expect(editor).toHaveValue(fern, { timeout: 60_000 });
+  await expect(title).toHaveValue("Fern");
+  await editor.fill(moss);
+  await button("Save this theme").click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(editor).toHaveValue(moss);
+  await expect(page).toHaveURL(address);
+  await expect(shell).toHaveCSS("--library-test", "");
+
+  // The library shows what was saved. Applying is its own act, and it lasts.
+  await button("Show Themes").click();
   await button("Apply Fern").click();
-  await expect(shell).toHaveCSS("--library-test", "fern");
-  await expect(page.getByText("Theme applied.", { exact: true })).toBeVisible();
-  await page.goForward();
-  await expect(editor).toHaveValue(css);
+  await expect(shell).toHaveCSS("--library-test", "moss");
+  await expect(entry("Fern")).toContainText("In use");
+  await page.reload();
+  await expect(shell).toHaveCSS("--library-test", "moss", { timeout: 60_000 });
+
+  // A look that may fetch is refused with a reason, and what was applied stays.
+  await page.goto(address);
+  await expect(editor).toHaveValue(moss, { timeout: 60_000 });
+  await editor.fill('@import "https://example.org/a.css";');
+  await button("Apply this theme to the app").click();
+  await expect(page.getByRole("alert")).toContainText("Not applied: `@import`");
+  await expect(shell).toHaveCSS("--library-test", "moss");
+
+  await button("Show Themes").click();
+  await button("Apply Default").click();
+  await expect(shell).toHaveCSS("--library-test", "");
+
   await page.evaluate(() => {
     location.hash = "#/tool/not_a_contract";
   });
   await expect(page.getByRole("alert")).toContainText(
     "a tool contract must be an NSID",
   );
-  await expect(editor).toHaveCount(0);
+  expect(failures).toEqual([]);
+});
 
-  // Unpinning must neither delete the view nor grant future reads through its URL.
-  await button("Show Home").click();
-  await button("Arrange Home").click();
-  await button("Unpin").last().click();
-  await expect(button("Show Themes")).toHaveCount(0);
-  await page.goto(address);
-  await expect(button("Read themes")).toBeVisible();
-  await expect(button("Apply Fern")).toHaveCount(0);
-  await button("Read themes").click();
-  await expect(button("Apply Fern")).toBeVisible();
+test("a preview shows a theme without letting it out", async ({ page }) => {
+  const failures = watchFailures(page);
+  await page.goto("/#/tool/org.example.dayframe.themes.open.v1");
+  const canvas = (name: string) =>
+    page
+      .getByRole("article", { name })
+      .locator(".miniature")
+      .evaluate((el) =>
+        getComputedStyle(el).getPropertyValue("--ct-color-canvas").trim(),
+      );
+  const shell = page.locator(".ct-shell");
+  await page.getByRole("article", { name: "Bound" }).waitFor({
+    timeout: 60_000,
+  });
+  const [plain, bound] = [await canvas("Default"), await canvas("Bound")];
+  expect(bound).not.toBe(plain);
+  await expect(shell).toHaveCSS("--ct-color-canvas", plain);
+  // Nor does the applied theme get into the previews of the others.
+  await page.getByRole("button", { name: "Apply Bound", exact: true }).click();
+  await expect(shell).toHaveCSS("--ct-color-canvas", bound);
+  expect(await canvas("Default")).toBe(plain);
   expect(failures).toEqual([]);
 });
 

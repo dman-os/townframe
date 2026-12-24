@@ -4,15 +4,13 @@
 //! thousands of orders can be run: what the node really answers is `screen`'s and
 //! `browser::tests`' to show.
 
+use crate::browser::document::main_note;
+use crate::browser::micro::ID;
+use crate::tests::shell_micro;
 use crate::CompositionRuntime;
 use crate::HostInputs;
 use crate::Insets;
 use crate::Renderer;
-use crate::browser::document::main_note;
-use crate::browser::micro::ID;
-use crate::tests::shell_micro;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumListing;
@@ -22,7 +20,6 @@ use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DatumsRead;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::WriteReceipt;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DrawerViews;
@@ -32,11 +29,14 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use clay_mdk::hooks::PresentationSlot;
 use dioxus::prelude::*;
 use futures::future::BoxFuture;
-use serde_json::Value;
 use serde_json::json;
+use serde_json::Value;
 use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;

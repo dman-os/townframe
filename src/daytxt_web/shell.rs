@@ -667,7 +667,7 @@ fn catalog_micro(
     let sidecar = package.sidecar().clone();
     let bytes = package.bytes().to_vec();
     Ok(InstalledMicro {
-        enabled_on_admission: enable_all,
+        enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(package.id()),
         ..InstalledMicro::new(
             package.id().clone(),
             sidecar.clone(),
@@ -749,7 +749,14 @@ async fn node_catalog(
     browser_host.invite_base_url = invite_base_url();
     browser_host.initial_invite = INITIAL_INVITE.with_borrow_mut(Option::take);
     browser_host.copy_text = Some(Arc::new(copy_to_clipboard));
-    catalog.push(daytxt_core::browser::micro(operator.clone(), browser_host));
+    catalog.push(daytxt_core::browser::micro(
+        operator.clone(),
+        browser_host.clone(),
+    ));
+    catalog.push(daytxt_core::browser::themes_micro(
+        operator.clone(),
+        browser_host,
+    ));
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);
@@ -810,7 +817,7 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
         }
         let sidecar = entry.sidecar.clone();
         installed.push(InstalledMicro {
-            enabled_on_admission: enable_all,
+            enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(&id),
             ..InstalledMicro::new(id, sidecar.clone(), move |id, resources, bindings| {
                 clay_mdk::host::wcmp_factory(
                     resources,
@@ -827,15 +834,6 @@ async fn web_runtime() -> Result<CompositionRuntime, String> {
     let mut runtime = CompositionRuntime::new(std::sync::Arc::new(store), installed)
         .await
         .map_err(|error| format!("cannot load browser storage: {error}"))?;
-    if let Some(operator) =
-        NODE.with_borrow(|slot| slot.as_ref().map(|node| node.composition.operator()))
-    {
-        runtime.attach_navigation(daytxt_core::browser::Session::new(
-            operator,
-            Arc::new(wasm_bindgen_futures::spawn_local),
-            Arc::new(web_sleep),
-        ));
-    }
     runtime.installation_errors.extend(errors);
     micro_sample::seed_mock_defaults(runtime.documents());
     // Demo seed for the counter package `x/daytxt-web.ts` installs: start its config

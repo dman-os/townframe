@@ -24,6 +24,7 @@ clay_store = { workspace = true }
 micro_settings_manifest = { workspace = true }
 micro_shell = { workspace = true }
 micro_shell_manifest = { workspace = true }
+micro_theme_lab_manifest = { workspace = true }
 service_core_rs = { workspace = true }
 
 #

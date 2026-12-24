@@ -1,8 +1,8 @@
 use super::*;
-use crate::CompositionRuntime;
 use crate::tests::served;
 use crate::tests::settle;
 use crate::tests::shell_micro;
+use crate::CompositionRuntime;
 use clay_host::MicroState;
 use clay_mdk::Collection;
 use clay_mdk::CollectionId;
@@ -16,7 +16,6 @@ use micro_shell_manifest::ShellPanels;
 use std::sync::Arc;
 
 const SETTINGS: &str = "org.example.dayframe.settings.open.v1";
-const EDITOR: &str = "org.example.dayframe.themelab.editor.v1";
 const CABINET: &str = "org.example.dayframe.cabinet.open.v1";
 
 fn installed(sidecar: Sidecar) -> InstalledMicro {
@@ -41,7 +40,7 @@ fn panel<P: ComponentDecl>(name: &str) -> InstalledMicro {
         .view::<P>()
         .writes::<ShellPanels>("panels", Necessity::Required)
         .contributes::<ShellPanels>("panel", name, |at| Panel {
-            title: "Settings".into(),
+            title: name.into(),
             sockets: vec![Socket::List],
             content: at.own::<P>(),
             details: None,
@@ -51,58 +50,55 @@ fn panel<P: ComponentDecl>(name: &str) -> InstalledMicro {
     installed(Sidecar::new(name, 1, manifest))
 }
 
-struct Editor;
-impl ComponentDecl for Editor {
-    const NAME: &'static str = "view";
+struct Library;
+impl ComponentDecl for Library {
+    const NAME: &'static str = crate::browser::THEMES_VIEW;
 }
 
 #[test]
 fn only_trusted_installs_offer_contracts_even_with_matching_names_and_claims() {
     let mut foreign = installed(settings::sidecar());
     foreign.id = MicroId::installed("did:example:elsewhere", settings::ID).unwrap();
-    let mut claimant = panel::<Editor>("dayframe.slides");
-    if let Endpoint::View { implements, .. } =
-        claimant.sidecar.manifest.endpoints.get_mut("view").unwrap()
+    let mut claimant = panel::<Library>("dayframe.slides");
+    if let Endpoint::View { implements, .. } = claimant
+        .sidecar
+        .manifest
+        .endpoints
+        .get_mut(crate::browser::THEMES_VIEW)
+        .unwrap()
     {
-        *implements = Some(clay_mdk::Nsid::literal(EDITOR));
+        *implements = Some(clay_mdk::Nsid::literal(THEMES));
     }
     let tools = Tools::new(&[foreign, claimant]);
-    assert!(tools.offers().is_empty());
-    assert!(
-        tools
-            .resolve(SETTINGS, &[])
-            .unwrap_err()
-            .contains("installed")
-    );
-    assert!(
-        tools
-            .resolve(EDITOR, &[])
-            .unwrap_err()
-            .contains("installed")
-    );
+    assert_eq!(tools.address(settings::ID), None);
+    assert_eq!(tools.address("dayframe.slides"), None);
+    assert!(tools
+        .resolve(SETTINGS, &[])
+        .unwrap_err()
+        .contains("installed"));
+    assert!(tools
+        .resolve(THEMES, &[])
+        .unwrap_err()
+        .contains("installed"));
 }
 
 #[test]
 fn missing_ambiguous_or_incompatible_declarations_do_not_offer_a_tool() {
     let settings = || installed(settings::sidecar());
     let duplicate = Tools::new(&[settings(), settings()]);
-    assert!(duplicate.offers().is_empty());
-    assert!(
-        duplicate
-            .resolve(SETTINGS, &[])
-            .unwrap_err()
-            .contains("ambiguous")
-    );
+    assert_eq!(duplicate.address(settings::ID), None);
+    assert!(duplicate
+        .resolve(SETTINGS, &[])
+        .unwrap_err()
+        .contains("ambiguous"));
 
     let incompatible = |micro| {
         let tools = Tools::new(&[micro]);
-        assert!(tools.offers().is_empty());
-        assert!(
-            tools
-                .resolve(SETTINGS, &[])
-                .unwrap_err()
-                .contains("incompatible")
-        );
+        assert_eq!(tools.address(settings::ID), None);
+        assert!(tools
+            .resolve(SETTINGS, &[])
+            .unwrap_err()
+            .contains("incompatible"));
     };
     let mut micro = settings();
     micro.sidecar.manifest.contributions.clear();
@@ -206,38 +202,36 @@ async fn a_competing_registration_cannot_redirect_a_tool_and_withdrawal_restores
 #[tokio::test]
 async fn resolution_checks_the_current_winning_link_and_status_without_starting_it() {
     let runtime = runtime(vec![
-        panel::<Editor>("dayframe.theme-lab"),
+        panel::<Library>(crate::browser::THEMES_ID),
         panel::<settings::SettingsListView>("dayframe.cabinet"),
     ])
     .await;
     let tools = &runtime.tools;
-    let mut offers = tools.offers();
-    offers.sort();
-    assert_eq!(
-        offers,
-        [
-            ("Cabinet".into(), CABINET.into()),
-            ("Settings".into(), SETTINGS.into()),
-            ("Theme Lab".into(), EDITOR.into()),
-        ]
-    );
+    // A new theme is opened by the library, but the library's own address is the list.
+    for (panel, contract) in [
+        (settings::ID, SETTINGS),
+        (crate::browser::THEMES_ID, THEMES),
+        ("dayframe.cabinet", CABINET),
+    ] {
+        assert_eq!(tools.address(panel), Some(tool_address(contract)));
+    }
+    assert_eq!(tools.address(micro_theme_lab_manifest::ID), None);
     served(&runtime, async {
         let panels = observe(&runtime).await;
         let rows = panels.rows().unwrap();
         for (contract, key) in [
             (SETTINGS, settings::ID),
-            (EDITOR, "dayframe.theme-lab"),
+            (THEMES, crate::browser::THEMES_ID),
+            (THEME_EDITOR, crate::browser::THEMES_ID),
             (CABINET, "dayframe.cabinet"),
         ] {
             assert_eq!(tools.resolve(contract, &rows).unwrap(), key);
             assert_eq!(tools.provider(contract), Some(MicroId::local(key)));
             assert_eq!(runtime.state(&MicroId::local(key)), MicroState::Idle);
         }
-        assert!(
-            tools
-                .resolve("org.example.dayframe.settings.open.v2", &rows)
-                .is_err()
-        );
+        assert!(tools
+            .resolve("org.example.dayframe.settings.open.v2", &rows)
+            .is_err());
         assert!(tools.resolve(SETTINGS, &[]).is_err());
         let settings = rows.iter().find(|row| row.key == settings::ID).unwrap();
         // Another presentation of the right owner is still not the declared launch target.
@@ -262,12 +256,10 @@ async fn resolution_checks_the_current_winning_link_and_status_without_starting_
         let id = MicroId::local(settings::ID);
         runtime.set_enabled(&id, false).await;
         settle(&runtime, || runtime.state(&id) == MicroState::Disabled).await;
-        assert!(
-            tools
-                .resolve(SETTINGS, &rows)
-                .unwrap_err()
-                .contains("disabled")
-        );
+        assert!(tools
+            .resolve(SETTINGS, &rows)
+            .unwrap_err()
+            .contains("disabled"));
         runtime.set_enabled(&id, true).await;
         settle(&runtime, || runtime.state(&id) == MicroState::Idle).await;
         assert_eq!(tools.resolve(SETTINGS, &rows).unwrap(), settings::ID);

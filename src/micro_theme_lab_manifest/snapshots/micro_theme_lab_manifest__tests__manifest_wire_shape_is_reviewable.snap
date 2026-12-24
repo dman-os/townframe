@@ -3,15 +3,16 @@ source: src/micro_theme_lab_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.theme-lab
-package_version: 1
+package_version: 2
 authority: org.example.dayframe.themelab
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
   presentation: "townframe:dayframe/presentation-events@0.4.0"
   installer: ~
 endpoints:
-  view:
+  editor:
     $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+    props: org.example.dayframe.themelab.editorInputs
 requires:
   - binding: navigation-rack
     contract: org.example.dayframe.shell.navigationRack
@@ -20,22 +21,78 @@ requires:
   - binding: set-theme
     contract: org.example.dayframe.shell.setTheme
 configuration_requests: []
-collection_contracts: []
+schemas:
+  - id: org.example.dayframe.themelab.editorKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.themelab.editorKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.themelab.editorEntry
+    document:
+      defs:
+        main:
+          properties:
+            editor:
+              type: unknown
+            title:
+              type: string
+          required:
+            - title
+            - editor
+          type: object
+      id: org.example.dayframe.themelab.editorEntry
+      lexicon: 1
+    links:
+      /editor: presentation
+  - id: org.example.dayframe.themelab.editorInputs
+    document:
+      defs:
+        main:
+          properties:
+            css:
+              type: string
+            onSave:
+              type: unknown
+            title:
+              type: string
+            writable:
+              type: boolean
+          required:
+            - title
+            - css
+            - writable
+            - onSave
+          type: object
+      id: org.example.dayframe.themelab.editorInputs
+      lexicon: 1
+    links:
+      /onSave:
+        callback: org.example.dayframe.themelab.save
+collection_contracts:
+  - id: org.example.dayframe.themelab.editors
+    selector_schema: org.example.dayframe.themelab.editorSelector
+    key_schema: org.example.dayframe.themelab.editorKey
+    value_schema: org.example.dayframe.themelab.editorEntry
+    write_context_schema: ~
+    offered:
+      - read
+      - register
 collection_requests:
-  - binding: panels
-    contract: org.example.dayframe.shell.panels
+  - binding: editors
+    contract: org.example.dayframe.themelab.editors
     access: write
 contributions:
-  - id: panel
-    binding: panels
+  - id: editor
+    binding: editors
     key: dayframe.theme-lab
     value:
-      content:
+      editor:
         $type: "org.example.clay.micro.manifestV2#link"
         index: 0
-      sockets:
-        - list
-      title: Theme lab
+      title: Theme Lab
     links:
       - index: 0
-        endpoint: view
+        endpoint: editor

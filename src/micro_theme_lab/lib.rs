@@ -1,16 +1,17 @@
-//! The theme lab, authored once against the MDK's [`Context`]: the end user's theme editor, the
-//! home of iterating on the design language. A theme is one stylesheet of CSS text. The lab shows
-//! it in a plain monospace textarea, previews the draft on the specimen board (every foundation
-//! and kit component page, `clay_dioxus_specimens`) before anything is applied, and Apply sends it to the host, which applies it to
-//! the shell and every micro live and keeps it across restarts. Revert returns the draft to what
-//! is applied.
+//! The theme lab, authored once against the MDK's [`Context`]: the editor of one theme, and the home
+//! of iterating on the design language. A theme is one stylesheet of CSS text. Whoever holds the
+//! theme mounts the lab with its name and text ([`EditorInputs`]); the lab shows them as a draft,
+//! previews the draft on the specimen board (every foundation and kit component page,
+//! `clay_dioxus_specimens`), and offers two separate acts. Save hands the draft back to whoever
+//! holds the theme, which stores it and changes nothing on screen. Apply sends it to the shell,
+//! which restyles this device and stores no theme.
 //!
-//! The preview is the draft as this micro's own stylesheet (`Stylesheet`), which is the
-//! cascade every micro has: the host's applied theme sits in `@layer user`, beneath a micro's own
-//! rules, so the draft (not the applied sheet) decides what the lab shows. The host refuses an
-//! applied theme that could make it fetch anything (`url(`, `@import`, `image-set(`, ...); the
-//! preview is sanitized by the same rule on its way to the mount, so a draft's fetch paths are
-//! silently absent from the preview and Apply reports the refusal.
+//! The preview is the draft as this micro's own stylesheet (`Stylesheet`), which sits above the
+//! host's applied theme in every mount. `unthemed_css` goes between the two, so the lab shows the
+//! draft over the app's default look and not over whatever theme happens to be on. The host
+//! refuses an applied theme that could make it fetch anything (`url(`, `@import`, `image-set(`,
+//! ...); the preview is sanitized by the same rule on its way to the mount, so a draft's fetch paths
+//! are silently absent from the preview and Apply reports the refusal.
 //!
 //! [`clay_mdk::export_micro!`] exports the lab as the `micro-client` guest on wasm32-wasip3 and as
 //! the native `ACTIVATE` entry everywhere else.
@@ -21,6 +22,7 @@ use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::PanelPage;
 use clay_dioxus_kit::Renderer;
 use clay_dioxus_kit::Status as Tone;
+use clay_dioxus_kit::unthemed_css;
 use clay_dioxus_kit::use_pane_rack;
 use clay_dioxus_specimens::AlertSpecimens;
 use clay_dioxus_specimens::AppBarSpecimens;
@@ -44,12 +46,15 @@ use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::Stylesheet;
+use clay_mdk::hooks::use_view_props;
 use dioxus::prelude::*;
 use micro_shell_manifest::ThemeSheet;
+use micro_theme_lab_manifest::EditorInputs;
 use micro_theme_lab_manifest::SHELL_GET_THEME;
 use micro_theme_lab_manifest::SHELL_NAVIGATION_RACK;
 use micro_theme_lab_manifest::SHELL_SET_THEME;
-use micro_theme_lab_manifest::ThemeLabView;
+use micro_theme_lab_manifest::SaveRequest;
+use micro_theme_lab_manifest::ThemeEditor;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -74,7 +79,7 @@ async fn activate(context: Context) -> Result<(), Error> {
         get_theme: required(SHELL_GET_THEME),
         set_theme: required(SHELL_SET_THEME),
     };
-    context.publish::<ThemeLabView>(move || view(host.clone()))?;
+    context.publish_view::<ThemeEditor>(move || view(host.clone()))?;
     Ok(())
 }
 
@@ -86,19 +91,34 @@ clay_mdk::export_micro!(activate, micro_theme_lab_manifest::manifest);
 /// latest `Stylesheet`), so a draft rule beats a rule here.
 const STYLES: &str = include_str!("styles.css");
 
-/// The outcome the status line shows after the last Apply.
+/// A theme's name and text.
+#[derive(Clone, PartialEq)]
+struct Sheet {
+    title: String,
+    css: String,
+}
+
+/// The outcome the status line shows after the last Save or Apply.
 #[derive(Clone, PartialEq)]
 enum Status {
     Idle,
-    Applied,
-    /// The host refused the theme or could not store it: its reason, shown as it gave it.
-    Failed(String),
+    Busy,
+    Done(&'static str),
+    /// The act that did not happen, and the reason as it was given.
+    Failed(&'static str, String),
 }
 
 /// The lab's model and view in one root-scope render. `render` runs in a component scope of its
 /// own for each mount, so these signals belong to one surface.
 fn view(host: Host) -> Element {
-    // What the host applies now; read once on mount and again after each Apply.
+    let props = use_view_props::<EditorInputs>();
+    let supplied = Sheet {
+        title: props.value.title.clone(),
+        css: props.value.css.clone(),
+    };
+    let writable = props.value.writable;
+    // What the shell applies now; read once on mount and again after each Apply. It only decides
+    // whether Apply has anything to do.
     let mut applied = {
         let host = host.clone();
         use_resource(move || {
@@ -106,52 +126,78 @@ fn view(host: Host) -> Element {
             async move { host.get_theme.call::<(), ThemeSheet>(&()).await }
         })
     };
-    // The draft, `None` until the first edit: until then the textarea shows what is applied, and
+    // The draft, `None` until the first edit: until then the fields follow the stored theme, and
     // Revert returns to that state.
-    let mut draft = use_signal(|| None::<String>);
+    let mut draft = use_signal(|| None::<Sheet>);
+    // What a save just stored. The library's own copy arrives a moment later as new inputs, and
+    // until it does the fields must not fall back to the text they had before.
+    let mut saved = use_signal(|| None::<Sheet>);
+    use_effect(use_reactive((&supplied,), move |_arrived| saved.set(None)));
     let mut preview = use_signal(|| true);
     let mut status = use_signal(|| Status::Idle);
-    let mut applying = use_signal(|| false);
 
     use_pane_rack(rsx! { PresentationSlot { reference: host.navigation_rack.clone() } });
-    let applied_css = match &*applied.read() {
-        Some(Ok(sheet)) => sheet.css.clone(),
-        Some(Err(error)) => {
-            return page(
-                rsx! { p { role: "alert", "The host's theme could not be read: {error}" } },
-            );
-        }
-        None => {
-            return page(rsx! { p { role: "status", "Loading the theme…" } });
-        }
-    };
-    let text = draft().unwrap_or_else(|| applied_css.clone());
-    let dirty = text != applied_css;
-    let preview_css = if preview() {
-        text.clone()
-    } else {
-        String::new()
-    };
+    let base = saved().unwrap_or(supplied);
+    let sheet = draft().unwrap_or_else(|| base.clone());
+    let dirty = sheet != base;
+    let on = matches!(&*applied.read(), Some(Ok(theme)) if theme.css == sheet.css);
+    let busy = status() == Status::Busy;
+    let unnamed = sheet.title.trim().is_empty();
 
-    let apply = {
-        let host = host.clone();
-        let text = text.clone();
-        move |()| {
-            let host = host.clone();
-            let sheet = ThemeSheet { css: text.clone() };
-            applying.set(true);
+    let on_save = props.link(props.value.on_save);
+    let save = {
+        let sheet = sheet.clone();
+        move |copy: bool| {
+            let on_save = on_save.clone();
+            let sheet = sheet.clone();
+            status.set(Status::Busy);
             spawn(async move {
-                let outcome = host.set_theme.call::<ThemeSheet, ()>(&sheet).await;
-                applying.set(false);
-                match outcome {
+                let request = SaveRequest {
+                    title: sheet.title.trim().to_owned(),
+                    css: sheet.css.clone(),
+                    copy,
+                };
+                match on_save.call::<SaveRequest, ()>(&request).await {
                     Ok(()) => {
-                        status.set(Status::Applied);
+                        // A copy is another theme: this one still has what it had.
+                        if !copy {
+                            saved.set(Some(Sheet {
+                                title: request.title,
+                                css: request.css,
+                            }));
+                        }
                         draft.set(None);
-                        applied.restart();
+                        status.set(Status::Done("Saved."));
                     }
-                    Err(error) => status.set(Status::Failed(error.to_string())),
+                    Err(error) => status.set(Status::Failed("Not saved", error.into_reason())),
                 }
             });
+        }
+    };
+    let apply = {
+        let css = sheet.css.clone();
+        move |()| {
+            let host = host.clone();
+            let sheet = ThemeSheet { css: css.clone() };
+            status.set(Status::Busy);
+            spawn(async move {
+                match host.set_theme.call::<ThemeSheet, ()>(&sheet).await {
+                    Ok(()) => {
+                        applied.restart();
+                        status.set(Status::Done("Applied to the whole app on this device."));
+                    }
+                    Err(error) => status.set(Status::Failed("Not applied", error.into_reason())),
+                }
+            });
+        }
+    };
+    let edit = {
+        let sheet = sheet.clone();
+        move |change: &dyn Fn(&mut Sheet)| {
+            let mut next = sheet.clone();
+            change(&mut next);
+            draft.set(Some(next));
+            status.set(Status::Idle);
         }
     };
 
@@ -165,85 +211,117 @@ fn view(host: Host) -> Element {
     use_context_provider(|| Signal::new(BTreeMap::<String, Rc<MountedData>>::new()));
     use_context_provider(|| Renderer::Browser);
 
-    page(rsx! {
-        // The draft is this micro's stylesheet while it previews, which the host adopts for
-        // this mount alone. It follows the lab's own rules in the one stylesheet a micro has.
-        Stylesheet { css: format!("{STYLES}\n{preview_css}") }
-        div { class: "ct-theme-lab",
-            Navigator { selection }
-            Canvas { selection: selection(), frame, scheme }
-            aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
-                section { "part": "theme-lab-editor", "aria-label": "Theme CSS",
-                    label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
-                    textarea {
-                        id: "theme-css",
-                        "part": "theme-lab-field",
-                        spellcheck: "false",
-                        rows: "14",
-                        value: "{text}",
-                        oninput: move |event| {
-                            draft.set(Some(event.value()));
-                            status.set(Status::Idle);
-                        },
-                    }
-                    div { "part": "theme-lab-actions",
-                        Button {
-                            variant: ButtonVariant::Outline,
-                            label: "Apply theme".to_owned(),
-                            disabled: !dirty || applying(),
-                            onclick: apply,
-                            "Apply"
-                        }
-                        Button {
-                            variant: ButtonVariant::Outline,
-                            label: "Revert to the applied theme".to_owned(),
-                            disabled: !dirty,
-                            onclick: move |()| {
-                                draft.set(None);
-                                status.set(Status::Idle);
+    let sheet_css = if preview() {
+        format!("{}\n{STYLES}\n{}", unthemed_css(), sheet.css)
+    } else {
+        STYLES.to_owned()
+    };
+    let bar_title = if unnamed {
+        "Unnamed theme".to_owned()
+    } else {
+        sheet.title.clone()
+    };
+    let mut save_copy = save.clone();
+    let mut save_this = save;
+    let mut edit_title = edit.clone();
+    let mut edit_css = edit;
+    let trailing = rsx! {
+        Button {
+            variant: ButtonVariant::Outline,
+            label: "Apply this theme to the app".to_owned(),
+            disabled: on || busy,
+            onclick: apply,
+            if on { "Applied" } else { "Apply" }
+        }
+        if writable {
+            Button {
+                label: "Save this theme".to_owned(),
+                disabled: !dirty || busy || unnamed,
+                onclick: move |()| save_this(false),
+                "Save"
+            }
+        }
+    };
+    rsx! {
+        PanelPage {
+            app_bar: rsx! { AppBar { title: bar_title, trailing } },
+            // The draft is this micro's stylesheet while it previews, which the host adopts for
+            // this mount alone. It follows the lab's own rules in the one stylesheet a micro has.
+            Stylesheet { css: sheet_css }
+            div { class: "ct-theme-lab",
+                Navigator { selection }
+                Canvas { selection: selection(), frame, scheme }
+                aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
+                    section { "part": "theme-lab-editor", "aria-label": "Theme",
+                        label { "part": "theme-lab-heading", r#for: "theme-name", "Name" }
+                        input {
+                            id: "theme-name",
+                            "part": "theme-lab-name",
+                            value: "{sheet.title}",
+                            oninput: move |event| {
+                                let value = event.value();
+                                edit_title(&|sheet| sheet.title = value.clone());
                             },
-                            "Revert"
                         }
-                        label { "part": "theme-lab-toggle",
-                            input {
-                                r#type: "checkbox",
-                                checked: preview(),
-                                onchange: move |event| {
-                                    preview.set(event.checked());
-                                },
+                        label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
+                        textarea {
+                            id: "theme-css",
+                            "part": "theme-lab-field",
+                            spellcheck: "false",
+                            rows: "14",
+                            value: "{sheet.css}",
+                            oninput: move |event| {
+                                let value = event.value();
+                                edit_css(&|sheet| sheet.css = value.clone());
+                            },
+                        }
+                        div { "part": "theme-lab-actions",
+                            Button {
+                                variant: ButtonVariant::Outline,
+                                disabled: busy || unnamed,
+                                onclick: move |()| save_copy(true),
+                                "Save as new theme"
                             }
-                            "Preview the draft here"
+                            Button {
+                                variant: ButtonVariant::Outline,
+                                label: "Revert to the saved theme".to_owned(),
+                                disabled: !dirty || busy,
+                                onclick: move |()| {
+                                    draft.set(None);
+                                    status.set(Status::Idle);
+                                },
+                                "Revert"
+                            }
+                            label { "part": "theme-lab-toggle",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: preview(),
+                                    onchange: move |event| {
+                                        preview.set(event.checked());
+                                    },
+                                }
+                                "Preview the draft here"
+                            }
                         }
-                    }
-                    match status() {
-                        Status::Idle => rsx! {},
-                        Status::Applied => rsx! {
-                            Alert { status: Tone::Success, "Applied to the whole app." }
-                        },
-                        Status::Failed(reason) => rsx! {
-                            Alert { status: Tone::Danger, "Not applied: {reason}" }
-                        },
+                        match status() {
+                            Status::Idle | Status::Busy => rsx! {},
+                            Status::Done(done) => rsx! {
+                                Alert { status: Tone::Success, "{done}" }
+                            },
+                            Status::Failed(act, reason) => rsx! {
+                                Alert { status: Tone::Danger, "{act}: {reason}" }
+                            },
+                        }
                     }
                 }
             }
         }
-    })
-}
-
-/// The lab's frame: the app bar, then `body`, under the shell's navigation rack that
-/// `use_pane_rack` places at the top-left.
-/// Every state of the view goes through it, so none leaves the panel without a way out.
-fn page(body: Element) -> Element {
-    rsx! {
-        PanelPage { app_bar: rsx! { AppBar { title: "Theme lab" } }, {body} }
     }
 }
 
 /// What the canvas shows: one entry of the navigator.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
-    /// The stylesheet stack. One sheet today, the theme the lab edits.
-    Sheets,
     Foundation(Foundation),
     Component(Component),
 }
@@ -393,7 +471,7 @@ impl CanvasScheme {
     }
 }
 
-/// The navigator: every section of the lab, grouped as the stack, the foundations and the
+/// The navigator: every section of the lab, grouped as the foundations and the
 /// components. One entry is current; the canvas shows it.
 #[component]
 fn Navigator(selection: Signal<Selection>) -> Element {
@@ -411,8 +489,6 @@ fn Navigator(selection: Signal<Selection>) -> Element {
     };
     rsx! {
         nav { "part": "theme-lab-navigator", "aria-label": "Theme lab sections",
-            h2 { "part": "theme-lab-group", "Sheets" }
-            {entry("Your theme", Selection::Sheets)}
             h2 { "part": "theme-lab-group", "Tokens" }
             for foundation in Foundation::ALL {
                 {entry(foundation.title(), Selection::Foundation(foundation))}
@@ -470,15 +546,6 @@ fn Canvas(selection: Selection, frame: Signal<Frame>, scheme: Signal<CanvasSchem
                 "data-scheme": scheme().attr(),
                 style: "{width}",
                 match selection {
-                    Selection::Sheets => rsx! {
-                        section { "part": "theme-lab-sheets",
-                            h2 { "Sheets" }
-                            p {
-                                "One sheet today: your theme, edited in the inspector. Installed themes "
-                                "and your own sheets stacked in order come with the stylesheet stack."
-                            }
-                        }
-                    },
                     Selection::Foundation(foundation) => rsx! { FoundationPage { foundation } },
                     Selection::Component(component) => component.render(),
                 }

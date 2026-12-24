@@ -58,7 +58,7 @@ test("the shell and theme lab share one live theme but not the guest draft", asy
   page,
 }) => {
   const failures = watchFailures(page);
-  await page.goto("/?enable=all&open=dayframe.theme-lab");
+  await page.goto("/?enable=all#/tool/org.example.dayframe.themelab.editor.v1");
   const editor = page.locator("#theme-css");
   await expect(editor).toBeVisible({ timeout: 60_000 });
   const shell = page.locator(".ct-shell");
@@ -87,7 +87,7 @@ test("the shell and theme lab share one live theme but not the guest draft", asy
   await expect(page.locator("[data-dioxus-shadow]")).toHaveCount(0);
 
   const original = await editor.elementHandle();
-  const apply = page.getByRole("button", { name: "Apply theme" });
+  const apply = page.getByRole("button", { name: "Apply this theme to the app" });
   const preview = page.getByLabel("Preview the draft here");
   // Separate properties: inheritance from the frame is not evidence that the
   // guest adopted the theme. Disable the draft while checking the applied CSS.

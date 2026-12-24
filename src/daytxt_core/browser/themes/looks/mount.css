@@ -1,0 +1,65 @@
+/*
+ * Mount: windows cut in board.
+ *
+ * The app is the board of a picture mount. What you came to read is seen through a window in it, and
+ * the cut is bevelled: its top edge is in shade and its bottom edge catches the light.
+ */
+:host {
+  --board: light-dark(#dde4e1, #29292c);
+  --cut: light-dark(#ffffff, #55555b);
+  --shade: light-dark(#1d2b30, #000000);
+  --ct-color-canvas: light-dark(#fbfcfb, #19191b);
+  --ct-color-surface: light-dark(#fbfcfb, #19191b);
+}
+
+.ct-app-bar {
+  background: transparent;
+}
+
+.ct-sections,
+.ct-sections [part~="sections-pane"],
+.ct-list-details,
+.ct-list-details [part~="sections-pane"] {
+  background: var(--board);
+}
+
+.ct-list-details [part~="list-details-list"],
+.ct-list-details [part~="list-details-details"],
+.ct-sheet > [part~="sheet-panel"] {
+  box-sizing: border-box;
+  background: var(--ct-color-canvas);
+  border: 3px solid;
+  border-color: color-mix(in srgb, var(--cut) 66%, var(--shade))
+    color-mix(in srgb, var(--cut) 94%, var(--shade)) var(--cut)
+    color-mix(in srgb, var(--cut) 82%, var(--shade));
+  box-shadow:
+    inset 0 2px 6px color-mix(in srgb, var(--shade) 20%, transparent),
+    0 0 0 0.5px color-mix(in srgb, var(--shade) 28%, transparent);
+}
+
+/* The board shows round each window. A pane is as tall as the window it holds, so the margin comes
+ * out of the height. */
+.ct-list-details[data-state="split"] [part~="list-details-list"],
+.ct-list-details[data-state="split"] [part~="list-details-details"] {
+  width: calc(100% - 1.75rem);
+  height: calc(100% - 2rem);
+  margin: 1rem 0.875rem;
+}
+
+.ct-list-row {
+  border-radius: 0;
+}
+
+.ct-list-row:hover {
+  background: color-mix(in oklab, var(--board) 55%, transparent);
+}
+
+.ct-list-row[data-state="current"] {
+  background: var(--board);
+}
+
+.ct-card {
+  background: transparent;
+  outline: 1px solid color-mix(in srgb, var(--shade) 16%, transparent);
+  outline-offset: 0.5rem;
+}

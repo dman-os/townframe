@@ -1,55 +1,70 @@
-//! Trusted, in-process navigation seam. A guest can neither publish a profile
-//! through the panel collection nor ask this resolver to redeem arbitrary links.
+//! Trusted, in-process navigation seam. A guest can neither claim an address through the panel
+//! collection nor ask this resolver to redeem arbitrary links.
 use crate::Shell;
+use crate::navigation::Entry;
+use clay_mdk::FacetState;
 use clay_mdk::Row;
-use dioxus::prelude::Element;
+use clay_mdk::hooks::use_facet;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::ThemeSheet;
 use std::rc::Rc;
 
+/// Provided by the composition around the frame. Without it nothing has an address: panels open by
+/// key and the URL never changes.
 #[derive(Clone)]
 pub struct Locations(pub Rc<dyn Resolver>);
 
 pub trait Resolver {
-    /// None while unconfigured or unavailable. An empty table is different.
-    fn entries(&self) -> Option<Vec<Shortcut>>;
-    fn editor(&self) -> Element;
-    fn resolve(
-        &self,
-        address: &str,
-        panels: &[Row<String, Panel>],
-        theme: AppliedTheme,
-    ) -> Result<Target, String>;
+    /// The address that names the whole of `panel`, if one does. Opening the panel from Home or the
+    /// sidebar goes to that address, so what is on screen can be linked to and reloaded.
+    fn address(&self, panel: &str) -> Option<String>;
+
+    /// The panel that shows `address`, or why nothing here can.
+    fn resolve(&self, address: &str, panels: &[Row<String, Panel>]) -> Result<String, String>;
 }
 
-pub struct Shortcut {
-    pub key: String,
-    pub label: String,
-    pub address: Option<String>,
-}
-
-pub enum Target {
-    Panel(String),
-    Page { title: String, body: Element },
-}
-
-/// Passed only to the trusted renderer. The same no-fetch check and settlement
-/// apply as for a change submitted through the shell's theme endpoint.
+/// Where a panel is mounted: the address it was opened at, and the shell acts a trusted panel may
+/// take from there. It is a Dioxus context around the panel's mount, which only an in-process view
+/// inherits, so a guest never sees it.
+///
+/// The main position is a fresh mount for each address, so the address is fixed for the life of
+/// whatever reads it.
 #[derive(Clone, PartialEq)]
-pub struct AppliedTheme(pub(super) Shell);
+pub struct Place {
+    pub(super) address: Option<Rc<str>>,
+    pub(super) shell: Shell,
+}
 
-impl AppliedTheme {
-    pub fn current(&self) -> Result<String, String> {
-        self.0
-            .theme()
-            .map(|sheet| sheet.css)
-            .map_err(|e| e.to_string())
+impl Place {
+    /// `None` when the panel was opened by its key alone.
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_deref()
     }
 
+    /// Go to `address`, as following a link does: back returns here.
+    pub fn open(&self, address: String) {
+        self.shell.edit(|state| {
+            state.navigation.push(Entry::Address(address));
+            true
+        });
+    }
+
+    /// The CSS the end user's theme applies now, empty for the default look; `None` until it has
+    /// loaded. The calling component re-renders when it changes.
+    pub fn use_theme(&self) -> Option<String> {
+        match use_facet(&self.shell.theme).state {
+            FacetState::Loading => None,
+            FacetState::Absent => Some(String::new()),
+            FacetState::Present(sheet) => Some(sheet.css),
+        }
+    }
+
+    /// Apply `css` on this device, under the same check and settlement as the shell's own
+    /// `set-theme` call.
     pub async fn apply(&self, css: String) -> Result<(), String> {
-        self.0
+        self.shell
             .set_theme(ThemeSheet { css })
             .await
-            .map_err(|e| e.to_string())
+            .map_err(clay_mdk::Error::into_reason)
     }
 }

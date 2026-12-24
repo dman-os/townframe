@@ -1,0 +1,99 @@
+/*
+ * Pressed: relief in one thick sheet.
+ *
+ * There is no ink that is not a word. Every edge is two shadows, one in shade and one lit, on opposite
+ * sides of a light above and to the left. A dent and a bump differ only in which side is which: what
+ * you can press stands up, and what you have chosen is pressed in.
+ */
+:host {
+  --sheet: light-dark(#eef1ee, #232326);
+  --lit: light-dark(#ffffff, rgb(255 255 255 / 15%));
+  --soft: light-dark(rgb(29 43 48 / 17%), rgb(0 0 0 / 46%));
+  --deep: light-dark(rgb(29 43 48 / 30%), rgb(0 0 0 / 70%));
+  --bump:
+    inset 1px 1px 0.5px var(--lit), inset -1px -1px 1px var(--soft),
+    1px 2px 3px var(--soft);
+  --dent:
+    inset 1px 1.6px 2.5px var(--deep), inset -1px -1px 1px var(--lit),
+    0.5px 1px 0.5px var(--lit);
+  --ct-color-canvas: var(--sheet);
+  --ct-color-surface: var(--sheet);
+  --ct-color-surface-sunken: light-dark(#e4e8e5, #1d1d20);
+}
+
+.ct-app-bar {
+  background: transparent;
+}
+
+.ct-app-bar [part~="app-bar-title"],
+[part~="home-weekday"] {
+  text-shadow: 0.5px 1px 0 var(--lit);
+}
+
+.ct-button {
+  border-radius: 5px;
+  background-size: 0 1px;
+}
+
+.ct-button:is([data-state="on"], [data-current]),
+.ct-button:hover:not(:disabled) {
+  background-size: 0 1px;
+}
+
+.ct-button:hover:not(:disabled) {
+  box-shadow: var(--bump);
+}
+
+.ct-button:active:not(:disabled),
+.ct-button:is([data-state="on"], [data-current]) {
+  background-color: var(--ct-color-surface-sunken);
+  box-shadow: var(--dent);
+}
+
+[part~="shell-sidebar"] > .ct-button {
+  align-self: stretch;
+  margin-block: 1px;
+}
+
+/* A fold: scored once, so one wall is in shade and the other is lit. */
+.ct-list-details [part~="list-details-details"],
+.ct-list-details [part~="list-details-list"] {
+  background: linear-gradient(
+      to right,
+      var(--soft) 1px,
+      var(--lit) 1px 2px,
+      transparent 2px
+    )
+    var(--sheet);
+}
+
+.ct-list-row {
+  border-radius: 5px;
+}
+
+.ct-list-row:hover {
+  background: transparent;
+  box-shadow: var(--bump);
+}
+
+.ct-list-row[data-state="current"],
+.ct-list-row:active {
+  background: var(--ct-color-surface-sunken);
+  box-shadow: var(--dent);
+}
+
+/* The mark the copper left. */
+.ct-card,
+[part~="plate-image"] {
+  border-radius: 6px;
+  background: var(--ct-color-surface-sunken);
+  box-shadow: var(--dent);
+}
+
+.ct-card :is([part~="card-header"], [part~="card-content"], [part~="card-footer"]) {
+  padding-inline: 1rem;
+}
+
+.ct-sheet > [part~="sheet-panel"] {
+  border-radius: 8px;
+}

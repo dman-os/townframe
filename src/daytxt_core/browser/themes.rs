@@ -1,11 +1,37 @@
-//! A saved Themes list. The caller confirms the drawer, not the stored view or its URL.
-//! Reading a stylesheet never gives it permission to style anything.
+//! The end user's themes as Cabinet holds them: reading every one this device can reach, founding a
+//! new one and saving over one that was read. A theme has a drawer of its own, because a drawer is
+//! what is shared and what may later hold the theme's assets.
+//!
+//! Reading a stylesheet never gives it permission to style anything. Applying one is the shell's
+//! act, and the shell checks it then.
 
+pub(super) mod micro;
+mod preview;
+mod view;
+
+use super::document::docs;
+use super::document::fresh_command;
+use super::feed::BoardRows;
 use super::BrowseError;
-use super::BrowseError::InvalidThemes;
+use super::BrowseError::InvalidTheme;
 use super::Coverage;
 use super::Session;
-use super::document::docs;
+use big_cabinet_core::authority::CapId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::datum::Extra;
+use big_cabinet_core::doc::At;
+use big_cabinet_core::doc::CreateDoc;
+use big_cabinet_core::doc::DatumKinds;
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::doc::DatumVersion;
+use big_cabinet_core::doc::DrawerReach;
+use big_cabinet_core::doc::ReadDatums;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DatumReference;
@@ -13,46 +39,78 @@ use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
 use big_cabinet_core::Location as CabinetLocation;
 use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::datum::Extra;
-use big_cabinet_core::doc::At;
-use big_cabinet_core::doc::CommandId;
-use big_cabinet_core::doc::CreateDoc;
-use big_cabinet_core::doc::DatumKinds;
-use big_cabinet_core::doc::DatumRead;
-use big_cabinet_core::doc::DrawerReach;
-use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::node::DrawerRef;
 use clay_cabinet::DatumSelector;
-use daytxt_views::Presentation;
+use clay_cabinet::RowKey;
+use daytxt_views::location::DatumLocation;
+use daytxt_views::location::Location;
 use daytxt_views::Query;
 use daytxt_views::Theme;
-use daytxt_views::location::Location;
-use daytxt_views::location::ViewLocation;
-use daytxt_views::navigation::View;
-use daytxt_views::presentation::Layout;
-use daytxt_views::query::Drawers;
-use daytxt_views::query::Source;
+use futures::future::AbortHandle;
+use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use futures::TryStreamExt;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-const QUERY: &str = "org.example.daytxt.query/themes";
-
-fn pin(document: ReferenceDocId, key: DatumKey) -> DatumPin {
-    let reference = DatumReference::new(document, key);
-    DatumPin::new(CabinetLocation::new(reference, None).unwrap())
+/// One theme as it was read, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredTheme {
+    pub drawer: DrawerRef,
+    pub doc: DocId,
+    pub key: DatumKey,
+    /// What a save over it is checked against.
+    pub version: DatumVersion,
+    /// Whether the reader may write in its drawer.
+    pub writable: bool,
+    pub theme: Theme,
 }
 
-fn reach(access: DrawerAccess, tags: impl IntoIterator<Item = DatumTag>) -> DrawerReach {
-    let read = DatumKinds::Only(tags.into_iter().collect());
+impl StoredTheme {
+    /// The address of the theme as it is now, whatever version was read here.
+    pub fn address(&self) -> String {
+        let reference =
+            DatumReference::new(ReferenceDocId::Concrete(self.doc.clone()), self.key.clone());
+        Location::Datum(DatumLocation {
+            subject: DatumPin::new(CabinetLocation::new(reference, None).unwrap()),
+            through: Some((&self.drawer).into()),
+            extra: Extra::default(),
+        })
+        .fragment()
+        .expect("a concrete current datum has an address")
+    }
+}
+
+/// The themes of one drawer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shelf {
+    pub themes: Vec<StoredTheme>,
+    /// How many of its themes this build cannot read. They are counted, so a shelf is never taken
+    /// for complete when it is not.
+    pub unreadable: usize,
+}
+
+/// Every drawer that lists anything, and the themes in it or why they cannot be listed.
+pub type Shelves = BTreeMap<DrawerId, Result<Shelf, BrowseError>>;
+
+fn theme_tag() -> DatumTag {
+    DatumTag::new(Theme::ID).expect("a datum id is a datum tag")
+}
+
+/// Where a theme the app founds is kept in its document.
+fn main_theme() -> DatumKey {
+    DatumKey::from_text(Theme::ID, "main").expect("a well-formed datum key")
+}
+
+pub(super) fn is_theme(key: &DatumKey) -> bool {
+    *key.tag() == theme_tag()
+}
+
+fn reach(access: DrawerAccess) -> DrawerReach {
+    let read = DatumKinds::Only([theme_tag()].into());
     DrawerReach {
         access,
         write: if access == DrawerAccess::Write {
@@ -64,209 +122,251 @@ fn reach(access: DrawerAccess, tags: impl IntoIterator<Item = DatumTag>) -> Draw
     }
 }
 
-fn accepted<T: DatumMember + DeserializeOwned>(datum: Option<DatumRead>) -> Result<T, BrowseError> {
-    let Some(DatumRead::Accepted { value, .. }) = datum else {
-        return Err(InvalidThemes("missing or unaccepted record"));
+fn accepted(datum: DatumRead) -> Result<(Theme, DatumVersion), BrowseError> {
+    let DatumRead::Accepted { value, version, .. } = datum else {
+        return Err(InvalidTheme("it is missing or was not accepted here"));
     };
-    if value["$type"] != T::ID || value["version"] != 1 {
-        return Err(InvalidThemes("unsupported record type or version"));
+    if value["$type"] != Theme::ID || value["version"] != 1 {
+        return Err(InvalidTheme("it was made by a newer version"));
     }
-    serde_json::from_value(value).map_err(|_| InvalidThemes("malformed record"))
+    let theme = serde_json::from_value(value).map_err(|_| InvalidTheme("it is malformed"))?;
+    Ok((theme, version))
+}
+
+/// `None` for a drawer whose contents the reader cannot read: one they left, or only relay.
+fn writable(standing: Standing) -> Option<bool> {
+    match standing {
+        Standing::Owner => Some(true),
+        Standing::Member { level } => Some(level == MemberLevel::Edit),
+        Standing::Relay | Standing::Lapsed => None,
+    }
 }
 
 impl Session {
-    async fn create_theme_document(
-        &self,
-        drawer: &DrawerRef,
-        command: &CommandId,
-        datums: BTreeMap<DatumKey, Value>,
-    ) -> Result<DocId, BrowseError> {
-        self.check_drawer(drawer).await?;
-        let capability = self
-            .docs_handle(
-                drawer,
-                reach(
-                    DrawerAccess::Write,
-                    datums.keys().map(|key| key.tag().clone()),
-                ),
-            )
-            .await?;
-        let receipt = self
-            .operator()
-            .call(CreateDoc {
-                capability,
-                command: command.clone(),
-                placement: format!("owned {}", DocId::new(drawer.drawer.node().0)),
-                datums,
-            })
-            .await
-            .map_err(docs)?;
-        self.invalidate_drawers();
-        Ok(receipt.doc_id)
-    }
-
-    /// Create the view, list and fixed query together. The receipt identifies the new
-    /// definition; adding its location to a navigation profile is a separate operation.
-    pub async fn create_themes_view(
-        &self,
-        drawer: &DrawerRef,
-        command: &CommandId,
-    ) -> Result<Location, BrowseError> {
-        let key = DatumKey::from_text(View::ID, "main").unwrap();
-        let list = Presentation::LIST.parse::<DatumKey>().unwrap();
-        let source = QUERY.parse::<DatumKey>().unwrap();
-        let view = View {
-            version: 1,
-            title: "Themes".into(),
-            context: Some(drawer.into()),
-            presentation: pin(ReferenceDocId::SelfDoc, list.clone()),
-            alternatives: None,
-            extra: Extra::from_iter([("$type".into(), View::ID.into())]),
-        };
-        let presentation = Presentation {
-            source: pin(ReferenceDocId::SelfDoc, source.clone()),
-            ..Presentation::list()
-        };
-        let query = Query {
-            from: Source::Drawers(Drawers {
-                refs: vec![drawer.into()],
-                extra: Extra::default(),
-            }),
-            ..Query::themes()
-        };
-        let datums = [
-            (key.clone(), serde_json::to_value(view).unwrap()),
-            (list, serde_json::to_value(presentation).unwrap()),
-            (source, serde_json::to_value(query).unwrap()),
-        ];
-        let doc = self
-            .create_theme_document(drawer, command, datums.into())
-            .await?;
-        Ok(Location::View(ViewLocation {
-            definition: pin(ReferenceDocId::Concrete(doc), key),
-            through: Some(drawer.into()),
-            extra: Extra::default(),
-        }))
-    }
-
-    /// Store the sheet verbatim. Validation for application belongs to the trusted host.
-    pub async fn save_theme(
+    /// Creates a theme in `drawer` and returns it as a read would.
+    pub async fn put_theme(
         &self,
         drawer: &DrawerRef,
         title: String,
         css: String,
-        command: &CommandId,
-    ) -> Result<DocId, BrowseError> {
-        let key = DatumKey::from_text(Theme::ID, "main").unwrap();
+    ) -> Result<StoredTheme, BrowseError> {
+        let capability = self.docs_handle(drawer, reach(DrawerAccess::Write)).await?;
         let theme = Theme {
             version: 1,
             title,
             css,
             extra: Extra::from_iter([("$type".into(), Theme::ID.into())]),
         };
-        self.create_theme_document(
-            drawer,
-            command,
-            [(key, serde_json::to_value(theme).unwrap())].into(),
-        )
-        .await
+        let receipt = self
+            .operator()
+            .call(CreateDoc {
+                capability,
+                command: fresh_command("theme"),
+                placement: format!("owned {}", DocId::new(drawer.drawer.node().0)),
+                datums: [(main_theme(), serde_json::to_value(theme).unwrap())].into(),
+            })
+            .await
+            .map_err(docs)?;
+        self.invalidate_drawers();
+        self.theme(drawer, &receipt.doc_id, &main_theme()).await
     }
 
-    // This reader supports one local list and one local query, all at the current
-    // frontier. Any historical pin would require an independent read, never a fallback.
-    async fn themes_selector(
+    /// Saves `title` and `css` over `stored`, as long as it is still the version that was read:
+    /// [`BrowseError::Conflict`] otherwise, with nothing written. Whatever else the theme carries
+    /// stays, a field this build does not know among it.
+    pub async fn save_theme(
+        &self,
+        stored: &StoredTheme,
+        title: String,
+        css: String,
+    ) -> Result<StoredTheme, BrowseError> {
+        let theme = Theme {
+            title,
+            css,
+            ..stored.theme.clone()
+        };
+        self.write_datum(
+            &stored.drawer,
+            &stored.doc,
+            &stored.key,
+            serde_json::to_value(theme).unwrap(),
+            stored.version.clone(),
+        )
+        .await?;
+        self.theme(&stored.drawer, &stored.doc, &stored.key).await
+    }
+
+    /// The theme `key` of `doc` as it is now, read through `drawer` alone.
+    pub async fn theme(
         &self,
         drawer: &DrawerRef,
-        location: &Location,
-    ) -> Result<DatumSelector, BrowseError> {
-        let Location::View(target) = location else {
-            return Err(InvalidThemes("expected a view location"));
-        };
-        if target.through.as_ref().map(|d| d.drawer_ref()).as_ref() != Some(drawer) {
-            return Err(BrowseError::Denied);
-        }
-        let definition = target.definition.location();
-        let reference = definition.reference();
-        let ReferenceDocId::Concrete(doc) = reference.document() else {
-            return Err(InvalidThemes("expected a concrete view document"));
-        };
-        if definition.fragment().is_some()
-            || !reference.heads().is_empty()
-            || reference.key().tag().as_str() != View::ID
-        {
-            return Err(InvalidThemes("expected a current whole view"));
-        }
-        self.check_drawer(drawer).await?;
-        let list = Presentation::LIST.parse::<DatumKey>().unwrap();
-        let source = QUERY.parse::<DatumKey>().unwrap();
-        let keys = [reference.key().clone(), list.clone(), source.clone()];
-        let capability = self
-            .docs_handle(
-                drawer,
-                reach(DrawerAccess::Read, keys.iter().map(|key| key.tag().clone())),
-            )
-            .await?;
+        doc: &DocId,
+        key: &DatumKey,
+    ) -> Result<StoredTheme, BrowseError> {
+        let standing = self
+            .drawers()
+            .await?
+            .into_iter()
+            .find(|view| view.drawer == *drawer)
+            .ok_or(BrowseError::UnknownDrawer)?
+            .standing;
+        let writable = writable(standing).ok_or(match standing {
+            Standing::Lapsed => BrowseError::Lapsed,
+            _ => BrowseError::Denied,
+        })?;
+        let capability = self.docs_handle(drawer, reach(DrawerAccess::Read)).await?;
         let mut read = self
             .operator()
             .call(ReadDatums {
                 capability,
                 doc_id: doc.clone(),
                 at: At::Current,
-                datums: Some(keys.into()),
+                datums: Some([key.clone()].into()),
                 optimistic: false,
             })
             .await
             .map_err(docs)?;
-        let view: View = accepted(read.datums.remove(reference.key()))?;
-        if view.context.as_ref().map(|d| d.drawer_ref()).as_ref() != Some(drawer) {
-            return Err(BrowseError::Denied);
-        }
-        if view.presentation.location() != pin(ReferenceDocId::SelfDoc, list.clone()).location() {
-            return Err(InvalidThemes("expected a current local list"));
-        }
-        let presentation: Presentation = accepted(read.datums.remove(&list))?;
-        let resolved = presentation
-            .resolve(doc)
-            .map_err(|_| InvalidThemes("unsupported presentation"))?;
-        if !matches!(resolved.layout, Layout::List { .. })
-            || presentation.source.location()
-                != pin(ReferenceDocId::SelfDoc, source.clone()).location()
-        {
-            return Err(InvalidThemes("expected a list of the current local query"));
-        }
-        let query: Query = accepted(read.datums.remove(&source))?;
-        let (predicate, datums) = query.lower_themes(drawer)?;
-        if !matches!(query.from, Source::Drawers(_)) {
-            return Err(InvalidThemes("expected a fixed source"));
-        }
-        Ok(DatumSelector { predicate, datums })
+        let datum = read
+            .datums
+            .remove(key)
+            .ok_or(InvalidTheme("it is not in this document"))?;
+        let (theme, version) = accepted(datum)?;
+        Ok(StoredTheme {
+            drawer: drawer.clone(),
+            doc: doc.clone(),
+            key: key.clone(),
+            version,
+            writable,
+            theme,
+        })
     }
 
-    /// Snapshot of the local index, not a live subscription or a sync receipt. Reopen
-    /// to see later changes, including a write that has not reached the index yet.
-    pub async fn themes(
+    /// Follows the themes of every drawer the operator can read, telling `show` whenever they
+    /// change, until the drawers themselves cannot be followed. One drawer that fails is an entry
+    /// that says so; the others stay.
+    pub(super) async fn follow_themes(&self, show: impl Fn(Shelves)) -> BrowseError {
+        let shelves = RefCell::new(Shelves::new());
+        // Keyed by everything a follower was started with: a change of standing starts it over.
+        let mut following = BTreeMap::<DrawerId, (DrawerRef, bool, AbortHandle)>::new();
+        let mut running = FuturesUnordered::new();
+        let mut drawers = match self.drawers_feed().await {
+            Ok(drawers) => drawers,
+            Err(error) => return error,
+        };
+        loop {
+            // A drawer that lists nothing holds no theme, and following it would keep a poll of the
+            // node open for each of them.
+            let wanted: BTreeMap<_, _> = drawers
+                .rows()
+                .into_iter()
+                .filter(|view| !view.docs.is_empty())
+                .filter_map(
+                    |DrawerView {
+                         drawer, standing, ..
+                     }| {
+                        Some((drawer.drawer, (drawer, writable(standing)?)))
+                    },
+                )
+                .collect();
+            following.retain(|id, (drawer, writes, follower)| {
+                let kept = wanted
+                    .get(id)
+                    .is_some_and(|(d, w)| d == drawer && w == writes);
+                if !kept {
+                    follower.abort();
+                    shelves.borrow_mut().remove(id);
+                }
+                kept
+            });
+            for (id, (drawer, writes)) in wanted {
+                if following.contains_key(&id) {
+                    continue;
+                }
+                let (follower, handle) = futures::future::abortable({
+                    let (drawer, shelves, show) = (drawer.clone(), &shelves, &show);
+                    async move {
+                        let tell = |shelf| {
+                            shelves.borrow_mut().insert(id, shelf);
+                            show(shelves.borrow().clone());
+                        };
+                        let error = self
+                            .follow_shelf(&drawer, writes, |shelf| tell(Ok(shelf)))
+                            .await;
+                        tell(Err(error));
+                    }
+                });
+                following.insert(id, (drawer, writes, handle));
+                running.push(follower);
+            }
+            show(shelves.borrow().clone());
+            loop {
+                tokio::select! {
+                    moved = drawers.follow() => match moved {
+                        Ok(()) => break,
+                        Err(error) => return error,
+                    },
+                    Some(_ended) = running.next() => {}
+                }
+            }
+        }
+    }
+
+    async fn follow_shelf(
         &self,
         drawer: &DrawerRef,
-        location: &Location,
-    ) -> Result<Vec<Theme>, BrowseError> {
-        let generation = self.generation();
-        let selector = self.themes_selector(drawer, location).await?;
-        let capability = self
-            .docs_handle(
-                drawer,
-                reach(DrawerAccess::Read, [DatumTag::new(Theme::ID).unwrap()]),
-            )
-            .await?;
-        // A separate registry and read-only handle: the note visit never gains theme reach.
-        let feeds = self.datum_feeds();
-        let mut board = self
-            .lease_board(generation, &feeds, capability, selector)
-            .await?;
-        while board.coverage() == Coverage::Partial {
-            board.follow().await?;
-        }
-        // Read only selected keys at their indexed heads. Multiple slots at the same
-        // frontier need one document hydration, not a separate trip for each slot.
+        writable: bool,
+        show: impl Fn(Shelf),
+    ) -> BrowseError {
+        let (predicate, datums) = Query::themes()
+            .lower_themes(drawer)
+            .expect("the built-in query is one this build runs");
+        let follow = async {
+            let capability = self.docs_handle(drawer, reach(DrawerAccess::Read)).await?;
+            let feeds = self.datum_feeds();
+            let mut shown = None;
+            loop {
+                let selector = DatumSelector {
+                    predicate: predicate.clone(),
+                    datums: datums.clone(),
+                };
+                let mut board = self
+                    .lease_board(self.generation(), &feeds, capability, selector)
+                    .await?;
+                loop {
+                    // The feed answers now and then with nothing new, which is not worth reading
+                    // every theme again.
+                    let versions: BTreeMap<RowKey, DatumVersion> = board
+                        .rows()
+                        .map(|(key, row)| (key.clone(), row.version.clone()))
+                        .collect();
+                    if board.coverage() == Coverage::Replayed && shown.as_ref() != Some(&versions) {
+                        show(
+                            self.read_shelf(drawer, writable, capability, &board)
+                                .await?,
+                        );
+                        shown = Some(versions);
+                    }
+                    match board.follow().await {
+                        Ok(()) => {}
+                        Err(BrowseError::Reset) => break,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        };
+        let Err::<std::convert::Infallible, _>(error) = follow.await;
+        error
+    }
+
+    /// Reads the selected keys at their indexed heads. Several themes in one document at the same
+    /// heads need one read of it, not one each.
+    async fn read_shelf(
+        &self,
+        drawer: &DrawerRef,
+        writable: bool,
+        capability: CapId,
+        board: &BoardRows,
+    ) -> Result<Shelf, BrowseError> {
         let mut groups = BTreeMap::new();
         for ((doc, key), row) in board.rows() {
             groups
@@ -275,25 +375,37 @@ impl Session {
                 .insert(key.clone());
         }
         let mut reads = futures::stream::iter(groups)
-            .map(|((doc, heads), keys)| {
-                self.operator().call(ReadDatums {
-                    capability,
-                    doc_id: doc.clone(),
-                    at: At::Heads(heads.clone()),
-                    datums: Some(keys),
-                    optimistic: false,
-                })
+            .map(|((doc, heads), keys)| async move {
+                let read = self
+                    .operator()
+                    .call(ReadDatums {
+                        capability,
+                        doc_id: doc.clone(),
+                        at: At::Heads(heads.clone()),
+                        datums: Some(keys),
+                        optimistic: false,
+                    })
+                    .await
+                    .map_err(docs)?;
+                Ok::<_, BrowseError>((doc, read.datums))
             })
             .buffered(8);
-        let mut themes = Vec::new();
-        while let Some(read) = reads.try_next().await.map_err(docs)? {
-            if !board.is_current() {
-                return Err(BrowseError::Superseded);
-            }
-            for datum in read.datums.into_values() {
-                themes.push(accepted(Some(datum))?);
+        let mut shelf = Shelf::default();
+        while let Some((doc, datums)) = reads.try_next().await? {
+            for (key, datum) in datums {
+                match accepted(datum) {
+                    Ok((theme, version)) => shelf.themes.push(StoredTheme {
+                        drawer: drawer.clone(),
+                        doc: doc.clone(),
+                        key,
+                        version,
+                        writable,
+                        theme,
+                    }),
+                    Err(_) => shelf.unreadable += 1,
+                }
             }
         }
-        Ok(themes)
+        Ok(shelf)
     }
 }

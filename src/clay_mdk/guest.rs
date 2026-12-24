@@ -513,7 +513,7 @@ impl Runtime {
                     .expect("callback presentation commit failed");
             }
         }
-        result.map_err(|error| error.to_string())
+        result.map_err(Error::into_reason)
     }
 
     pub fn mount(

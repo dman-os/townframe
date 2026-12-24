@@ -76,6 +76,17 @@ pub enum Error {
     Rejected(String),
 }
 
+impl Error {
+    /// The error as a reason someone else reports: a rejection in its provider's own words, since
+    /// whoever carries it says that it was a rejection, and anything else as it displays.
+    pub fn into_reason(self) -> String {
+        match self {
+            Self::Rejected(reason) => reason,
+            other => other.to_string(),
+        }
+    }
+}
+
 /// What a reference reports without activating anything (ADR 030 §9 `ref-status`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RefStatus {

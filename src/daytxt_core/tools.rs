@@ -6,10 +6,17 @@ use clay_mdk::Endpoint;
 use clay_mdk::Link;
 use clay_mdk::MicroId;
 use clay_mdk::Row;
+use daytxt_views::location::Location;
+use daytxt_views::location::ToolLocation;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::Socket;
 use serde::Deserialize;
 use std::rc::Rc;
+
+/// The library of themes, and what shows a theme that has an address of its own.
+pub(crate) const THEMES: &str = "org.example.dayframe.themes.open.v1";
+/// An editor on a theme that is not stored yet.
+pub(crate) const THEME_EDITOR: &str = "org.example.dayframe.themelab.editor.v1";
 
 #[derive(Clone)]
 pub(crate) struct Tools(Rc<[Tool]>);
@@ -45,10 +52,17 @@ impl Tools {
                 micro_settings_manifest::LIST,
             ),
             bind(
-                "Theme Lab",
-                "org.example.dayframe.themelab.editor.v1",
-                "dayframe.theme-lab",
-                "view",
+                "Themes",
+                THEMES,
+                crate::browser::THEMES_ID,
+                crate::browser::THEMES_VIEW,
+            ),
+            // The lab edits what the library hands it, so the library is what opens a new theme.
+            bind(
+                "Theme editor",
+                THEME_EDITOR,
+                crate::browser::THEMES_ID,
+                crate::browser::THEMES_VIEW,
             ),
             bind(
                 "Cabinet",
@@ -59,13 +73,13 @@ impl Tools {
         ]))
     }
 
-    /// Offers survive disablement; availability is checked anew on each visit.
-    pub(crate) fn offers(&self) -> Vec<(String, String)> {
-        self.0
+    /// The address that opens the whole of `panel`: its first contract's.
+    pub(crate) fn address(&self, panel: &str) -> Option<String> {
+        let tool = self
+            .0
             .iter()
-            .filter(|tool| tool.provider.is_ok())
-            .map(|tool| (tool.label.to_owned(), tool.contract.to_owned()))
-            .collect()
+            .find(|tool| matches!(&tool.provider, Ok(provider) if provider.id.name() == panel))?;
+        Some(tool_address(tool.contract))
     }
 
     pub(crate) fn provider(&self, contract: &str) -> Option<MicroId> {
@@ -133,6 +147,15 @@ impl Tools {
         }
         Ok(row.key.clone())
     }
+}
+
+pub(crate) fn tool_address(contract: &str) -> String {
+    Location::Tool(ToolLocation {
+        contract: contract.to_owned(),
+        extra: Default::default(),
+    })
+    .fragment()
+    .expect("a built-in contract is an NSID")
 }
 
 fn bind_panel(

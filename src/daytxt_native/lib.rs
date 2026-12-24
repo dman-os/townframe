@@ -9,10 +9,10 @@ use clay_dioxus_kit::ThemeRoot;
 use clay_docs::FacetRoute;
 use clay_guest_session::egress::DispatchEgress;
 use clay_host::Factory;
+use clay_mdk::host::factory;
 use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::Resources;
-use clay_mdk::host::factory;
 use clay_store::OrderedStore;
 #[cfg(any(feature = "blitz", feature = "wry"))]
 use daytxt_core::Application;
@@ -29,12 +29,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-
-/// The discovered packages the first boot that admits them records as enabled, so they run
-/// without a click in Settings: any other package stays disabled until a user enables it (see
-/// [`InstalledMicro::enabled_on_admission`]). The theme lab is the app's own editor for the
-/// theme, which a user must be able to reach to repair a theme that made the app unusable.
-const ENABLED_ON_ADMISSION: &[&str] = &[micro_theme_lab_manifest::ID];
 
 /// One package as the shell found it: the `<name>.manifest.json` sidecar text and the guest
 /// component bytes it describes.
@@ -271,10 +265,7 @@ fn package_micros(
         let egress = node_id.and_then(egresses);
         let engine = engine.clone();
         installed.push(InstalledMicro {
-            enabled_on_admission: enable_all
-                || ENABLED_ON_ADMISSION
-                    .iter()
-                    .any(|id| *package.id() == clay_mdk::MicroId::local(id)),
+            enabled_on_admission: enable_all || daytxt_core::enabled_on_admission(package.id()),
             ..InstalledMicro::new(
                 package.id().clone(),
                 sidecar.clone(),
@@ -538,15 +529,11 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
     );
     browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
-    let navigation = daytxt_core::browser::Session::new(
-        node.operator(),
-        Arc::clone(&browser_host.spawn),
-        Arc::clone(&browser_host.sleep),
-    );
+    let themes = daytxt_core::browser::themes_micro(node.operator(), browser_host.clone());
     let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
     native_runtime(
         store,
-        vec![drawers],
+        vec![drawers, themes],
         packages,
         &hosted.cartridge_packages,
         package_errors,
@@ -554,10 +541,6 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         &|micro| node.egress(micro),
     )
     .await
-    .map(|mut runtime| {
-        runtime.attach_navigation(navigation);
-        runtime
-    })
     .map_err(|error| format!("cannot load the store: {error}"))
 }
 
@@ -805,8 +788,8 @@ fn use_wry_host_inputs(
     insets_source: Option<InsetsSource>,
     viewport_source: Option<ViewportSource>,
 ) -> HostInputs {
-    use dioxus_desktop::WindowEvent;
     use dioxus_desktop::tao::event::Event;
+    use dioxus_desktop::WindowEvent;
     let window = dioxus_desktop::use_window();
     let viewport = move || {
         viewport_source.map_or_else(
@@ -891,7 +874,7 @@ mod tests {
         back.requested.notified().await;
     }
 
-    /// A package named in [`ENABLED_ON_ADMISSION`] is admitted enabled; any other discovered
+    /// A package named in [`daytxt_core::enabled_on_admission`] is admitted enabled; any other discovered
     /// package is admitted disabled.
     #[tokio::test]
     async fn the_theme_lab_is_admitted_enabled_and_other_packages_are_not() {
@@ -982,17 +965,13 @@ mod tests {
             "each lookup uses the full node identity"
         );
         assert!(runtime.micros().iter().any(|micro| micro.as_str() == id));
-        assert!(
-            runtime
-                .micros()
-                .iter()
-                .any(|micro| micro.as_str() == other_id)
-        );
-        assert!(
-            !runtime
-                .micros()
-                .contains(&clay_mdk::MicroId::local("fixture"))
-        );
+        assert!(runtime
+            .micros()
+            .iter()
+            .any(|micro| micro.as_str() == other_id));
+        assert!(!runtime
+            .micros()
+            .contains(&clay_mdk::MicroId::local("fixture")));
     }
 
     /// The shell's query and both of its presentations, written together into one document on the
@@ -1000,9 +979,6 @@ mod tests {
     /// query stored beside it.
     #[tokio::test]
     async fn the_node_stores_the_shells_query_and_presentations() {
-        use big_cabinet_core::DatumKey;
-        use big_cabinet_core::DatumTag;
-        use big_cabinet_core::DocId;
         use big_cabinet_core::authority::Rights;
         use big_cabinet_core::datum::DatumMember;
         use big_cabinet_core::dmeta::Uuid7;
@@ -1017,6 +993,9 @@ mod tests {
         use big_cabinet_core::doc::WriteDatums;
         use big_cabinet_core::doc::WriteMode;
         use big_cabinet_core::drawer::service::CreateDrawer;
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::DatumTag;
+        use big_cabinet_core::DocId;
         use daytxt_views::Presentation;
         use daytxt_views::Query;
 

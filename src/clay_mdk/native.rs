@@ -331,7 +331,7 @@ impl Activation {
                                 };
                                 let outcome = handler(request)
                                     .await
-                                    .map_err(|error| CallError::Provider(error.to_string()));
+                                    .map_err(|error| CallError::Provider(error.into_reason()));
                                 // A caller that stopped waiting dropped its receiver, which is how a
                                 // cancelled call is told apart from a served one: nothing to answer.
                                 reply.send(outcome).ok();

@@ -1,26 +1,26 @@
 //! The browser in the real shell, over a real node: what is on screen, what a press does, and what
 //! the node was asked for on the way.
 
+use crate::browser::micro::ID;
+use crate::browser::tests::fixture;
+use crate::browser::tests::note;
+use crate::browser::tests::note_key;
+use crate::browser::tests::Fixture;
+use crate::browser::tests::Rig;
+use crate::tests::call_publication;
+use crate::tests::served;
+use crate::tests::shell_micro;
 use crate::CompositionRuntime;
 use crate::HostInputs;
 use crate::Insets;
 use crate::Renderer;
-use crate::browser::micro::ID;
-use crate::browser::tests::Fixture;
-use crate::browser::tests::Rig;
-use crate::browser::tests::fixture;
-use crate::browser::tests::note;
-use crate::browser::tests::note_key;
-use crate::tests::call_publication;
-use crate::tests::served;
-use crate::tests::shell_micro;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use clay_dioxus::NativeComponents;
-use clay_mdk::Capability;
 use clay_mdk::hooks::PresentationSlot;
+use clay_mdk::Capability;
 use daytxt_views::Query;
 use dioxus::prelude::*;
 use dioxus_core::ElementId;

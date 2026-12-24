@@ -1,0 +1,76 @@
+/*
+ * Bound: the two facing pages of an open book.
+ *
+ * Nothing has an edge round it. The list and the page are one warm paper, and the only depth is
+ * where they curve down into the binding and where the block of leaves ends. The sidebar is the
+ * inside of the cover.
+ */
+:host {
+  --ct-color-canvas: light-dark(#f8f3e7, #1f1b16);
+  --ct-color-surface: light-dark(#f8f3e7, #1f1b16);
+  --ct-color-surface-sunken: light-dark(#efe7d5, #17130f);
+  --ct-color-border: light-dark(#d3c6aa, #493f32);
+  --cover: light-dark(#e6dac0, #14110d);
+  --fold: light-dark(rgb(84 58 20 / 26%), rgb(0 0 0 / 66%));
+  --curve: light-dark(rgb(84 58 20 / 9%), rgb(0 0 0 / 28%));
+}
+
+.ct-app-bar {
+  background: transparent;
+}
+
+/* The inside of the cover, a little below the pages that lie on it. */
+[part~="shell-sidebar"] {
+  background: linear-gradient(to left, var(--fold), transparent 0.75rem)
+    var(--cover);
+}
+
+/* The left page falls into the binding on its right. */
+.ct-list-details [part~="list-details-list"] {
+  background: linear-gradient(
+      to left,
+      var(--curve),
+      color-mix(in srgb, var(--curve) 45%, transparent) 1rem,
+      transparent 4rem
+    )
+    var(--ct-color-canvas);
+}
+
+/* The right page comes up out of it, and shows the leaves still to be turned at its outer edge. */
+.ct-list-details [part~="list-details-details"] {
+  box-sizing: border-box;
+  padding-inline: 1rem 0.75rem;
+  background:
+    repeating-linear-gradient(to right, var(--fold) 0 0.5px, transparent 0.5px 2px)
+      right / 7px 100% no-repeat,
+    linear-gradient(
+      to right,
+      var(--fold),
+      var(--curve) 0.7rem,
+      transparent 3rem
+    ),
+    var(--ct-color-canvas);
+}
+
+.ct-list-row {
+  border-radius: 0;
+}
+
+.ct-list-row:hover {
+  background: linear-gradient(to right, var(--curve), transparent);
+}
+
+/* The open row runs into the binding, towards the page it opened. */
+.ct-list-row[data-state="current"] {
+  background: linear-gradient(to left, var(--fold), transparent 70%);
+}
+
+.ct-card {
+  border-top: 1px solid var(--ct-color-border);
+}
+
+.ct-sheet > [part~="sheet-panel"],
+.ct-drawer > [part~="drawer-panel"] {
+  background: linear-gradient(to left, var(--curve), transparent 2rem)
+    var(--ct-color-canvas);
+}

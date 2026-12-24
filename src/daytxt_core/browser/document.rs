@@ -1,13 +1,10 @@
 //! What the shell does with one document on purpose: list what it holds, read one value, write a
 //! note. A board does none of this.
 
+use crate::browser::session::node;
+use crate::browser::session::Visit;
 use crate::browser::BrowseError;
 use crate::browser::Session;
-use crate::browser::session::Visit;
-use crate::browser::session::node;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DatumTag;
-use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
@@ -27,7 +24,6 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -47,9 +43,13 @@ use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumTag;
+use big_cabinet_core::DocId;
 use clay_cabinet::RowKey;
 use daytxt_views::Note;
 use serde_json::Value;
@@ -267,10 +267,10 @@ impl Session {
         Ok(receipt.doc_id)
     }
 
-    /// Writes `value` as the note `key` of `doc`, as long as the note is still at `base`: the
-    /// default version for one that does not exist yet. [`BrowseError::Conflict`] otherwise, with
+    /// Writes `value` as `key` of `doc`, as long as the datum is still at `base`: the default version
+    /// for one that does not exist yet. The handle it uses reaches that one kind of datum. [`BrowseError::Conflict`] otherwise, with
     /// nothing written.
-    pub async fn write_note(
+    pub async fn write_datum(
         &self,
         drawer: &DrawerRef,
         doc: &DocId,
@@ -278,14 +278,14 @@ impl Session {
         value: Value,
         base: DatumVersion,
     ) -> Result<(), BrowseError> {
-        let notes = DatumKinds::Only([note_kind()].into());
+        let kind = DatumKinds::Only([key.tag().clone()].into());
         let capability = self
             .docs_handle(
                 drawer,
                 DrawerReach {
                     access: DrawerAccess::Write,
-                    read: notes.clone(),
-                    write: notes,
+                    read: kind.clone(),
+                    write: kind,
                 },
             )
             .await?;
