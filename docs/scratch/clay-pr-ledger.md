@@ -247,6 +247,7 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
 - *Needs a decision:* [ADR 058 §2.1](../adrs/058-the-navigation-rack.md#21-the-rack-replaces-the-button) puts back and forward in the rack on every wide host. Amend it so the rack leaves them out where the host has its own, as a capability the host reports and not a check for "web". Native keeps them, and so does an installed web app shown without browser controls. A phone's details page still needs its way back to the list.
 - *Settle with it:* micro ids become part of public addresses, so renaming one (Drawers became Cabinet, `dayframe.cabinet`, on 2026-12-24) breaks links unless routes have names of their own.
 - *Evidence:* a browser test that opens a drawer, a note and its details, goes back and forward through all of them with the browser's buttons, reloads in the middle and pastes the address into a second tab.
+- *Consolidated (2026-12-24):* [ADR 092 — places, openings and shells](../adrs/092-places-openings-and-shells.md) gathers FDR 006's semantic layer, ADR 032/058, FDR 010 and ADR 090/091 into one vocabulary (place / opening / table / shell), settles that places are programmed by datums from three sources (micro manifests materialising `shell.panels` rows, drawer documents holding Q/L/T, user pins in the shell configuration), and scopes Thursday to `Destination::View`, the route codec, pins and the seeded vary/save-copy/reopen proof. Proposed, not yet implemented.
 
 ## Layer 5 — public styling on live Clay mounts
 
