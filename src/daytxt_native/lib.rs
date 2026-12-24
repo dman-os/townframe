@@ -531,9 +531,10 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
     browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
     let themes = daytxt_core::browser::themes_micro(node.operator(), browser_host.clone());
     let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
+    let documents = daytxt_core::browser::documents_micro();
     native_runtime(
         store,
-        vec![drawers, themes],
+        vec![drawers, themes, documents],
         packages,
         &hosted.cartridge_packages,
         package_errors,

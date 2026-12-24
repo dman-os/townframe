@@ -17,17 +17,22 @@ mod state;
 
 use clay_mdk::Context;
 use clay_mdk::Error;
+use clay_mdk::hooks::use_view_props;
 use dioxus::prelude::*;
+use micro_intxt_manifest::IntxtDocument;
 use micro_intxt_manifest::IntxtView;
+use micro_intxt_manifest::OpenedDocument;
 
 /// intxt's own stylesheet: prose, tool rows, sunken wells and diff wrappers, built only from kit
 /// tokens.
 pub(crate) const STYLES: &str = include_str!("styles.css");
 
-/// Publish intxt's one presentation.
+/// Publish intxt's presentations: the panel's own view and the addressed document view.
 async fn activate(context: Context) -> Result<(), Error> {
     let provided = context.clone();
     context.publish::<IntxtView>(move || view(&provided))?;
+    let provided = context.clone();
+    context.publish_view::<IntxtDocument>(move || document_view(&provided))?;
     Ok(())
 }
 
@@ -53,6 +58,28 @@ fn view(context: &Context) -> Element {
         div { class: "ct-intxt",
             clay_mdk::hooks::Stylesheet { css: STYLES }
             Panel {}
+        }
+    }
+}
+
+/// The addressed document view in its root scope: one intxt opened by the shell from its document
+/// and datum. The shell's panel already owns the app bar, so this renders only the reader's page
+/// content under intxt's wrapper and stylesheet.
+fn document_view(context: &Context) -> Element {
+    let props = use_view_props::<OpenedDocument>();
+    let document = props.value.document.clone();
+    let datum = props.value.datum.clone();
+    // The reader uses this micro's context for its calls to the node.
+    use_context_provider(|| context.clone());
+    // Wasm guests emit the public diffs-container element; linked in-process builds resolve it here.
+    #[cfg(not(target_os = "wasi"))]
+    use_context_provider(|| {
+        pierre_diffs_dioxus::DiffContainer(clay_surface::render_diff_container)
+    });
+    rsx! {
+        div { class: "ct-intxt",
+            clay_mdk::hooks::Stylesheet { css: STYLES }
+            reader::DocumentReader { document, datum }
         }
     }
 }

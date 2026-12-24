@@ -130,6 +130,12 @@ impl Notice {
         "Node unavailable",
         "This device's node did not answer the read. Refresh to try again.",
     );
+    /// An addressed intxt came from a link whose document or datum is not a Cabinet address.
+    pub(crate) const BAD_ADDRESS: Self = Self::new(
+        Status::Warning,
+        "Not an intxt address",
+        "This link does not name an intxt document. Open the intxt from a shared drawer instead.",
+    );
 
     /// The one notice a failed read is shown as. A missing grant names the cartridge that lacks
     /// it, which is not always the caller: intxt's own ungranted read and the forge service's

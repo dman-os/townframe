@@ -3,13 +3,16 @@ source: src/micro_intxt_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.intxt
-package_version: 2
+package_version: 3
 authority: org.example.dayframe.intxt
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
   presentation: "townframe:dayframe/presentation-events@0.4.0"
   installer: ~
 endpoints:
+  document:
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
+    props: org.example.dayframe.intxt.documentInputs
   view:
     $type: "org.example.clay.micro.manifestV2#viewEndpoint"
     parts:
@@ -17,10 +20,31 @@ endpoints:
       - intxt-change
 requires: []
 configuration_requests: []
+schemas:
+  - id: org.example.dayframe.intxt.documentInputs
+    document:
+      defs:
+        main:
+          properties:
+            datum:
+              type: string
+            document:
+              type: string
+          required:
+            - document
+            - datum
+          type: object
+      id: org.example.dayframe.intxt.documentInputs
+      lexicon: 1
+    links: {}
 collection_contracts: []
 collection_requests:
   - binding: panels
     contract: org.example.dayframe.layout.panels
+    access: write
+    necessity: optional
+  - binding: openers
+    contract: org.example.dayframe.shell.openers
     access: write
     necessity: optional
 contributions:
@@ -35,3 +59,14 @@ contributions:
     links:
       - index: 0
         endpoint: view
+  - id: opener
+    binding: openers
+    key: org.example.intxt
+    value:
+      title: Intxt
+      view:
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
+    links:
+      - index: 0
+        endpoint: document

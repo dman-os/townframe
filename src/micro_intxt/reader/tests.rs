@@ -467,6 +467,32 @@ fn a_large_activity_run_folds_and_paginates_with_show_more() {
 }
 
 #[test]
+fn an_address_starts_directly_on_the_intxt_and_bad_addresses_show_a_notice() {
+    fn addressed(props: (String, String)) -> Element {
+        rsx! { DocumentReader { document: props.0, datum: props.1 } }
+    }
+    let render_address = |document: String, datum: String| {
+        let mut dom = VirtualDom::new_with_props(addressed, (document, datum));
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    };
+
+    let page = render_address(
+        DocId::new([7; 32]).to_string(),
+        datum_key(RECORD_INTXT, "main").to_string(),
+    );
+    assert!(page.contains("Reading Intxt"), "{page}");
+    assert!(page.contains("aria-label=\"Refresh this intxt\""), "{page}");
+    assert!(!page.contains("Back to shared intxts"), "{page}");
+    assert!(!page.contains("Show pull requests"), "{page}");
+
+    let refused = render_address("not a document".into(), "also not a datum".into());
+    assert!(refused.contains(Notice::BAD_ADDRESS.title), "{refused}");
+    assert!(refused.contains(Notice::BAD_ADDRESS.message), "{refused}");
+    assert!(!refused.contains("Refresh this intxt"), "{refused}");
+}
+
+#[test]
 fn stylesheet_is_admitted_by_surface_policy() {
     clay_surface::refuse_fetching_stylesheet(crate::STYLES)
         .expect("micro_intxt styles.css must never fetch or violate surface policy");

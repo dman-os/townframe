@@ -13,6 +13,7 @@
 //! Nothing here reads a note's value. A board row is a document, a key and a version.
 
 mod document;
+mod documents;
 mod feed;
 mod locations;
 mod micro;
@@ -28,6 +29,9 @@ mod navigation;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+pub use documents::micro::ID as DOCUMENTS_ID;
+pub use documents::micro::VIEW as DOCUMENTS_VIEW;
+pub use documents::micro::micro as documents_micro;
 pub use feed::BoardRows;
 pub use feed::Coverage;
 pub(crate) use locations::locations;

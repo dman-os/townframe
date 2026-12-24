@@ -22,6 +22,13 @@
 //! shell mounts in the details position while one of its rows is open. That presentation
 //! learns *which* row by asking the shell ([`OPENED`]), because a presentation takes no
 //! parameters and the shell, not the list, owns the stack.
+//!
+//! # Document openers
+//!
+//! The [`OPENERS`] collection holds one row per datum kind a micro can show as a whole document,
+//! keyed by that kind's datum tag and linking a view that takes [`OpenedDocument`]. The shell's
+//! document panel reads rows without starting any contributor and mounts the matching view only
+//! when the reader asks to open the address.
 use clay_mdk::Link;
 use clay_mdk::ManifestBuilder;
 use clay_mdk::MicroManifest;
@@ -39,6 +46,15 @@ pub use declarations::ShellFrame;
 pub use declarations::ShellHome;
 pub use declarations::ShellNavigationRack;
 pub use declarations::ShellPanels;
+mod documents;
+pub use documents::OPENER_KEY_SCHEMA;
+pub use documents::OPENER_SELECTOR_SCHEMA;
+pub use documents::OPENER_VALUE_SCHEMA;
+pub use documents::OPENERS;
+pub use documents::OPENERS_BINDING;
+pub use documents::OpenedDocument;
+pub use documents::Opener;
+pub use documents::Openers;
 mod theme;
 pub use theme::GET_THEME;
 pub use theme::GET_THEME_CONTRACT;
@@ -222,6 +238,23 @@ pub fn manifest() -> MicroManifest {
                 "content":{"type":"unknown"}, "details":{"type":"unknown"}, "home":{"type":"boolean"}
             }
         }), [("/content", clay_mdk::LinkContract::Presentation), ("/details", clay_mdk::LinkContract::Presentation)]))
+        .declares::<Openers>()
+        .schema(clay_mdk::ValueSchema::main(
+            OPENER_KEY_SCHEMA,
+            serde_json::json!({"type":"string"}),
+            [],
+        ))
+        .schema(clay_mdk::ValueSchema::main(
+            OPENER_VALUE_SCHEMA,
+            serde_json::json!({
+                "type":"object", "required":["title","view"],
+                "properties": {
+                    "title":{"type":"string"},
+                    "view":{"type":"unknown"}
+                }
+            }),
+            [("/view", clay_mdk::LinkContract::Presentation)],
+        ))
         // The shell reads panels through a binding configuration resolves; a second write
         // binding to the same contract carries its own home panel. It also registers its frame
         // into the runtime-defined `shell.roots` collection, which the runtime satisfies.

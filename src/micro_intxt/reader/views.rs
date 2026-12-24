@@ -118,16 +118,56 @@ fn intxt_row(row: &IntxtSummary, busy: bool, send: Callback<Event>) -> Element {
     }
 }
 
-pub(super) fn open_page(state: &ReaderState, open: &OpenIntxt, send: Callback<Event>) -> Element {
+pub(super) fn open_page(
+    state: &ReaderState,
+    open: &OpenIntxt,
+    send: Callback<Event>,
+    addressed: bool,
+) -> Element {
     let title = &open.summary.title;
     match &open.loaded {
-        None => rsx! { p { role: "status", class: "ct-intxt-note", "Reading {title}…" } },
-        Some(Err(notice)) => alert(*notice),
-        Some(Ok(loaded)) => loaded_page(state, loaded, send),
+        None => rsx! {
+            div { class: "ct-intxt-spread",
+                p { role: "status", class: "ct-intxt-note", "Reading {title}…" }
+                if addressed {
+                    {refresh_button(state, send)}
+                }
+            }
+        },
+        Some(Err(notice)) => rsx! {
+            div { class: "ct-intxt-stack",
+                if addressed {
+                    div { class: "ct-intxt-row",
+                        {refresh_button(state, send)}
+                    }
+                }
+                {alert(*notice)}
+            }
+        },
+        Some(Ok(loaded)) => loaded_page(state, loaded, send, addressed),
     }
 }
 
-fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>) -> Element {
+/// The embedded page's Refresh button: the standalone panel has it in its own app bar.
+fn refresh_button(state: &ReaderState, send: Callback<Event>) -> Element {
+    rsx! {
+        Button {
+            variant: ButtonVariant::Secondary,
+            size: ButtonSize::Sm,
+            label: "Refresh this intxt",
+            disabled: state.busy(),
+            onclick: move |()| send.call(Event::Refresh),
+            "Refresh"
+        }
+    }
+}
+
+fn loaded_page(
+    state: &ReaderState,
+    loaded: &LoadedIntxt,
+    send: Callback<Event>,
+    addressed: bool,
+) -> Element {
     let source_label = if state.show_source {
         "Hide source"
     } else {
@@ -161,6 +201,9 @@ fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>)
             div { class: "ct-intxt-spread",
                 h2 { class: "ct-intxt-title", "{loaded.summary.title}" }
                 div { class: "ct-intxt-row",
+                    if addressed {
+                        {refresh_button(state, send)}
+                    }
                     Button {
                         variant: ButtonVariant::Ghost,
                         size: ButtonSize::Sm,
@@ -192,8 +235,10 @@ fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>)
                     span { "Published record" }
                 }
                 span { "·" }
-                span { "Drawer " span { class: "ct-intxt-mono", "{short_drawer}" } }
-                span { "·" }
+                if !short_drawer.is_empty() {
+                    span { "Drawer " span { class: "ct-intxt-mono", "{short_drawer}" } }
+                    span { "·" }
+                }
                 span { "Read only, on this device" }
                 span { "·" }
                 span { "{record_count}" }
@@ -271,8 +316,10 @@ fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>)
 fn details_panel(loaded: &LoadedIntxt) -> Element {
     rsx! {
         dl { class: "ct-intxt-details", "aria-label": "Intxt details",
-            dt { "Drawer" }
-            dd { class: "ct-intxt-mono", "{loaded.summary.drawer}" }
+            if !loaded.summary.drawer.is_empty() {
+                dt { "Drawer" }
+                dd { class: "ct-intxt-mono", "{loaded.summary.drawer}" }
+            }
             dt { "Access" }
             dd { "Shared with you, read only · offline copy on this device" }
             dt { "Records" }

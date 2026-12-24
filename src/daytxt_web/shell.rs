@@ -784,6 +784,7 @@ async fn node_catalog(
         operator.clone(),
         browser_host,
     ));
+    catalog.push(daytxt_core::browser::documents_micro());
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);

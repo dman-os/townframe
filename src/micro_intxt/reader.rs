@@ -97,7 +97,7 @@ pub(crate) fn Reader(
         Some(open) => (
             open.summary.title.clone(),
             "Refresh this intxt",
-            views::open_page(&state, open, send),
+            views::open_page(&state, open, send, false),
         ),
     };
     rsx! {
@@ -139,6 +139,69 @@ pub(crate) fn Reader(
             }
         }
     }
+}
+
+/// One addressed intxt: started directly on its document and datum without reading the drawer
+/// listing, and rendered embedded under the shell's panel (which owns the app bar). Invalid
+/// addresses from an old or bad link show a notice instead of panicking.
+#[component]
+pub(crate) fn DocumentReader(document: String, datum: String) -> Element {
+    let node = Node {
+        #[cfg(target_os = "wasi")]
+        context: use_context::<Context>(),
+    };
+    let index = addressed_index(&document, &datum);
+    let (initial, start_effects) = match &index {
+        Some(index) => {
+            let summary = IntxtSummary {
+                index: index.clone(),
+                drawer: String::new(),
+                title: "Intxt".into(),
+                description: None,
+            };
+            ReaderState::opening(summary)
+        }
+        None => (ReaderState::initial(), Vec::new()),
+    };
+    let start_node = node.clone();
+    let state = use_signal(|| initial);
+    let send = use_callback(move |event| dispatch(state, &node, event));
+    use_hook(move || {
+        for effect in start_effects {
+            let node = start_node.clone();
+            spawn(async move {
+                let event = run(&node, effect).await;
+                dispatch(state, &node, event);
+            });
+        }
+    });
+    let Some(_index) = index else {
+        return rsx! {
+            div { class: "ct-intxt-page",
+                {views::alert(Notice::BAD_ADDRESS)}
+            }
+        };
+    };
+    let state = state();
+    let Some(open) = &state.open else {
+        return rsx! { div { class: "ct-intxt-page" } };
+    };
+    let body = views::open_page(&state, open, send, true);
+    rsx! {
+        div { class: "ct-intxt-page",
+            if let Some(notice) = state.notice {
+                {views::alert(notice)}
+            }
+            {body}
+        }
+    }
+}
+
+/// The document a valid `OpenedDocument` address names, once both its document and datum parse.
+fn addressed_index(document: &str, datum: &str) -> Option<DocId> {
+    let index = document.parse::<DocId>().ok()?;
+    datum.parse::<DatumKey>().ok()?;
+    Some(index)
 }
 
 /// The one place the panel's state is written: `event` moves the state, and each request the
@@ -527,16 +590,23 @@ async fn load_intxt(node: &Node, summary: &IntxtSummary) -> Result<LoadedIntxt, 
     let read = loader
         .read(
             &summary.index,
-            &[intxt_key.clone(), title_key, body_key.clone()],
+            &[intxt_key.clone(), title_key.clone(), body_key.clone()],
         )
         .await?;
+    let mut summary = summary.clone();
+    if let Some(DatumRead::Accepted { value, .. }) = read.datums.get(&title_key)
+        && let Ok(record) = serde_json::from_value::<TitleRecord>(value.clone())
+    {
+        summary.title = record.title;
+        summary.description = record.description;
+    }
     if !matches!(
         read.datums.get(&intxt_key),
         Some(DatumRead::Accepted { .. })
     ) {
         loader.gap_missing("The intxt index marker", read.datums.get(&intxt_key));
         return Ok(LoadedIntxt {
-            summary: summary.clone(),
+            summary,
             entries: Vec::new(),
             gaps: loader.gaps,
             source: loader.source,
@@ -566,7 +636,7 @@ async fn load_intxt(node: &Node, summary: &IntxtSummary) -> Result<LoadedIntxt, 
         }
     }
     Ok(LoadedIntxt {
-        summary: summary.clone(),
+        summary,
         entries,
         gaps: loader.gaps,
         source: loader.source,

@@ -1,8 +1,9 @@
 //! Engine-neutral declarations of the intxt micro: one panel that reads the sessions shared into
 //! intxt drawers, with View source over the accepted records, and browses forge changes. It
-//! publishes one presentation and declares one row into the `layout.panels` collection, whose
-//! link is a lazy endpoint to that presentation, so the layout lists the panel without starting
-//! it. Node access is declared on the cartridge envelope, not in the sidecar: [`node_access`]
+//! publishes its panel presentation and the addressed document presentation, contributes its row
+//! into the `layout.panels` collection and its opener into the shell's `openers` collection, each
+//! lazy so the layout lists the panel and the shell finds the opener without starting the micro.
+//! Node access is declared on the cartridge envelope, not in the sidecar: [`node_access`]
 //! (feature `authoring`) is the envelope's `permbinds` and `micro.uses`, which the shell sets
 //! when it installs the bundled micro on the node. The micro itself holds no `#net` grant or
 //! forge token; it only calls the forge service's typed read methods and the node's Cabinet
@@ -12,19 +13,32 @@ use clay_mdk::ManifestBuilder;
 use clay_mdk::MicroManifest;
 use clay_mdk::Necessity;
 use clay_mdk::PackageDecl;
+use clay_mdk::ParameterizedView;
 use clay_mdk::Sidecar;
+use clay_mdk::ValueSchema;
 use micro_layout_manifest::LayoutPanels;
 use micro_layout_manifest::Panel;
+use micro_shell_manifest::OPENERS_BINDING;
+use micro_shell_manifest::Opener;
+use micro_shell_manifest::Openers;
+use serde_json::json;
+
+pub use micro_shell_manifest::OpenedDocument;
 
 pub const ID: &str = "dayframe.intxt";
 /// A host upgrades an installed bundled package only when this changes, so a change to what the
 /// bundled guest shows or declares has to raise it.
-pub const PACKAGE_VERSION: u32 = 2;
+pub const PACKAGE_VERSION: u32 = 3;
 /// The NSID prefix intxt holds. It declares no methods or schemas yet; future intxt records and
 /// composition calls lie under this authority.
 pub const AUTHORITY: &str = "org.example.dayframe.intxt";
 /// The intxt presentation: the shared sessions it opens on, and the forge browser.
 pub const VIEW: &str = "view";
+/// The addressed document presentation: one intxt opened by document and datum.
+pub const DOCUMENT_VIEW: &str = "document";
+/// The schema NSID of the inputs [`DOCUMENT_VIEW`] takes. Like every NSID intxt declares it lies
+/// under [`AUTHORITY`], as manifest validation requires.
+pub const DOCUMENT_INPUTS: &str = "org.example.dayframe.intxt.documentInputs";
 /// The local binding name under which intxt contributes its layout panel.
 pub const PANELS_BINDING: &str = "panels";
 
@@ -70,13 +84,43 @@ impl ComponentDecl for IntxtView {
     const PARTS: &'static [&'static str] = &["intxt-changes", "intxt-change"];
 }
 
+/// One intxt addressed by its index document and datum, published as [`DOCUMENT_VIEW`].
+pub struct IntxtDocument;
+
+impl ComponentDecl for IntxtDocument {
+    const NAME: &'static str = DOCUMENT_VIEW;
+    const PROPS_SCHEMA: Option<&'static str> = Some(DOCUMENT_INPUTS);
+}
+
+impl ParameterizedView for IntxtDocument {
+    type Props = OpenedDocument;
+}
+
 pub fn manifest() -> MicroManifest {
     ManifestBuilder::new()
         .view::<IntxtView>()
+        .view::<IntxtDocument>()
+        .schema(ValueSchema::main(
+            DOCUMENT_INPUTS,
+            json!({
+                "type": "object",
+                "required": ["document", "datum"],
+                "properties": {
+                    "document": {"type": "string"},
+                    "datum": {"type": "string"}
+                }
+            }),
+            [],
+        ))
         .writes::<LayoutPanels>(PANELS_BINDING, Necessity::Optional)
         .contributes::<LayoutPanels>("layout-panel", ID, |at| Panel {
             title: "Intxt".into(),
             content: at.own::<IntxtView>(),
+        })
+        .writes::<Openers>(OPENERS_BINDING, Necessity::Optional)
+        .contributes::<Openers>("opener", RECORD_INTXT, |at| Opener {
+            title: "Intxt".into(),
+            view: at.own::<IntxtDocument>(),
         })
         .build()
 }
@@ -211,10 +255,38 @@ fn datum_permbind(tag: &'static str, description: &'static str) -> big_cartridge
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clay_mdk::host::declared_rows;
 
     #[test]
     fn manifest_wire_shape_is_reviewable() {
         insta::assert_yaml_snapshot!(sidecar());
+    }
+
+    #[test]
+    fn the_manifest_declares_the_panel_opener_and_addressed_document_inputs() {
+        let sidecar = sidecar();
+        sidecar.validate().unwrap();
+        let rows = declared_rows(&clay_mdk::MicroId::local(ID), &sidecar).unwrap();
+        assert_eq!(
+            rows.keys().map(String::as_str).collect::<Vec<_>>(),
+            [OPENERS_BINDING, PANELS_BINDING]
+        );
+        assert_eq!(IntxtDocument::PROPS_SCHEMA, Some(DOCUMENT_INPUTS));
+        assert!(
+            sidecar
+                .manifest
+                .schemas
+                .iter()
+                .any(|schema| schema.id.as_str() == DOCUMENT_INPUTS),
+            "the addressed view's inputs schema is declared"
+        );
+        let opener = sidecar
+            .manifest
+            .contributions
+            .iter()
+            .find(|contribution| contribution.binding == OPENERS_BINDING)
+            .expect("the opener contribution is declared");
+        assert_eq!(opener.key, RECORD_INTXT);
     }
 
     #[cfg(feature = "authoring")]

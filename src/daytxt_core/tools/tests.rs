@@ -55,6 +55,11 @@ impl ComponentDecl for Library {
     const NAME: &'static str = crate::browser::THEMES_VIEW;
 }
 
+struct Document;
+impl ComponentDecl for Document {
+    const NAME: &'static str = crate::browser::DOCUMENTS_VIEW;
+}
+
 #[test]
 fn only_trusted_installs_offer_contracts_even_with_matching_names_and_claims() {
     let mut foreign = installed(settings::sidecar());
@@ -175,6 +180,68 @@ async fn observe(runtime: &CompositionRuntime) -> Collection<String, Panel> {
         panels.changed().await.unwrap();
     }
     panels
+}
+
+#[tokio::test]
+async fn a_non_theme_datum_address_resolves_to_the_generic_document_tool() {
+    use big_cabinet_core::DatumKey;
+    use big_cabinet_core::DatumPin;
+    use big_cabinet_core::DatumReference;
+    use big_cabinet_core::DocId;
+    use big_cabinet_core::Location as CabinetLocation;
+    use big_cabinet_core::ReferenceDocId;
+    use big_cabinet_core::datum::DatumMember;
+    use big_cabinet_core::datum::Extra;
+    use daytxt_views::Theme;
+    use daytxt_views::location::DatumLocation;
+    use daytxt_views::location::Location;
+
+    fn datum_address(key: DatumKey) -> String {
+        let doc = DocId::new([7; 32]);
+        let reference = DatumReference::new(ReferenceDocId::Concrete(doc), key);
+        Location::Datum(DatumLocation {
+            subject: DatumPin::new(CabinetLocation::new(reference, None).unwrap()),
+            through: None,
+            extra: Extra::default(),
+        })
+        .fragment()
+        .unwrap()
+    }
+
+    let runtime = runtime(vec![
+        panel::<Library>(crate::browser::THEMES_ID),
+        panel::<Document>(crate::browser::DOCUMENTS_ID),
+    ])
+    .await;
+    assert_eq!(
+        runtime.tools.address(crate::browser::DOCUMENTS_ID),
+        Some(tool_address(DOCUMENT))
+    );
+    served(&runtime, async {
+        let panels = observe(&runtime).await;
+        let rows = panels.rows().unwrap();
+        assert_eq!(
+            runtime.tools.resolve(DOCUMENT, &rows).unwrap(),
+            crate::browser::DOCUMENTS_ID
+        );
+        let resolve = |key: DatumKey| {
+            crate::browser::locations(runtime.clone())
+                .0
+                .resolve(&datum_address(key), &rows)
+                .unwrap()
+        };
+        // Theme addresses keep their own panel; any other datum kind goes through the generic
+        // document panel, which finds an opener for its kind or says none is installed.
+        assert_eq!(
+            resolve(DatumKey::from_text(Theme::ID, "main").unwrap()),
+            crate::browser::THEMES_ID
+        );
+        assert_eq!(
+            resolve(DatumKey::from_text(daytxt_views::Note::ID, "main").unwrap()),
+            crate::browser::DOCUMENTS_ID
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
