@@ -7,8 +7,9 @@
 //! socket: the node driver applies [`DialAttempt`]s through the existing network adapter and
 //! reports whether the dial connected. A successful connection is not completion; the demand
 //! stays until its owner withdraws it, and a later bounded check is due after the policy's watch
-//! interval. A failed attempt backs off exponentially. Removing and re-adding the same reason
-//! cannot defeat a backoff already in force.
+//! interval. A failed attempt backs off exponentially, and so does a session that ends before that
+//! check, so the peer is dialed again soon after it leaves without a flapping one being hammered.
+//! Removing and re-adding the same reason cannot defeat a backoff already in force.
 
 pub mod hosting;
 
@@ -73,7 +74,14 @@ pub(super) struct DialAttempt {
 enum State {
     Ready,
     Dialing,
-    Waiting { until: Timestamp },
+    /// Backing off after a failed attempt or a session that ended early.
+    Waiting {
+        until: Timestamp,
+    },
+    /// Connected; checked again at `until` unless the session is reported ended first.
+    Connected {
+        until: Timestamp,
+    },
 }
 
 struct Entry {
@@ -81,6 +89,20 @@ struct Entry {
     incarnation: u64,
     state: State,
     failures: u32,
+}
+
+impl Entry {
+    /// Counts one more failure and waits twice as long as after the last one, up to the cap.
+    fn back_off(&mut self, policy: DialerPolicy, now: Timestamp) {
+        self.failures = self.failures.saturating_add(1);
+        let delay = policy
+            .initial_backoff
+            .saturating_mul(2u32.saturating_pow(self.failures - 1))
+            .min(policy.max_backoff);
+        self.state = State::Waiting {
+            until: after(now, delay),
+        };
+    }
 }
 
 struct Forgotten {
@@ -158,7 +180,7 @@ impl Dialer {
         if entry.failures > 0 {
             let until = match entry.state {
                 State::Waiting { until } => until,
-                State::Ready | State::Dialing => now,
+                State::Ready | State::Dialing | State::Connected { .. } => now,
             };
             self.forgotten.insert(
                 id,
@@ -235,6 +257,13 @@ impl Dialer {
             let due = match entry.state {
                 State::Ready => true,
                 State::Waiting { until } => now >= until,
+                State::Connected { until } => {
+                    // It held for a whole watch interval, so what came before no longer counts.
+                    if now >= until {
+                        entry.failures = 0;
+                    }
+                    now >= until
+                }
                 State::Dialing => false,
             };
             if !due {
@@ -272,22 +301,30 @@ impl Dialer {
             return false;
         }
         if connected {
-            entry.failures = 0;
-            entry.state = State::Waiting {
+            // Failures stay counted until the session has held for a watch interval: a peer that
+            // accepts and hangs up at once is no more worth dialing than one that refuses.
+            entry.state = State::Connected {
                 until: after(now, self.policy.max_backoff),
             };
         } else {
-            entry.failures = entry.failures.saturating_add(1);
-            let delay = self
-                .policy
-                .initial_backoff
-                .saturating_mul(2u32.saturating_pow(entry.failures - 1))
-                .min(self.policy.max_backoff);
-            entry.state = State::Waiting {
-                until: after(now, delay),
-            };
+            entry.back_off(self.policy, now);
         }
         true
+    }
+
+    /// Report that the session of `local` with the peer `card` names has ended. Every connected
+    /// demand it served is dialed again after a backoff instead of at its next check; one that is
+    /// already dialing or backing off keeps its own schedule.
+    pub(super) fn disconnected(&mut self, local: GroupKey, card: &[u8], now: Timestamp) {
+        let policy = self.policy;
+        for entry in self.entries.values_mut() {
+            if entry.demand.local == local
+                && entry.demand.contact.card == card
+                && matches!(entry.state, State::Connected { .. })
+            {
+                entry.back_off(policy, now);
+            }
+        }
     }
 
     /// The earliest future time at which a waiting demand becomes due. `None` means only an
@@ -302,7 +339,7 @@ impl Dialer {
                     .is_some_and(|expires_at| now >= expires_at)
             })
             .filter_map(|entry| match entry.state {
-                State::Waiting { until } => Some(until),
+                State::Waiting { until } | State::Connected { until } => Some(until),
                 State::Ready | State::Dialing => None,
             })
             .min()
@@ -445,6 +482,37 @@ mod tests {
         assert!(dialer.flush(ts(10_999)).is_empty());
         assert_eq!(dialer.flush(ts(11_000)).len(), 1);
         assert!(dialer.flush(ts(11_000)).is_empty(), "no duplicate attempt");
+    }
+
+    #[test]
+    fn a_lost_session_is_redialed_after_a_backoff_and_a_flapping_one_ever_later() {
+        let mut dialer = Dialer::new(policy());
+        dialer.reconcile(vec![demand("a", 1), demand("b", 2)], ts(0));
+        for attempt in dialer.flush(ts(0)) {
+            assert!(dialer.complete(&attempt.id, attempt.incarnation, ts(0), true));
+        }
+        // Only the demand on that pair moves, and only once per session.
+        dialer.disconnected(GroupKey([1; 32]), &[2], ts(10));
+        assert_eq!(dialer.next_deadline(ts(10)), Some(ts(1_000)));
+        dialer.disconnected(GroupKey([1; 32]), &[1], ts(10));
+        dialer.disconnected(GroupKey([1; 32]), &[1], ts(20));
+        assert_eq!(dialer.next_deadline(ts(20)), Some(ts(110)));
+
+        // Accepted and hung up on again: the wait doubles instead of starting over.
+        let again = dialer.flush(ts(110)).pop().unwrap();
+        assert_eq!(again.id, "a");
+        assert!(dialer.complete("a", again.incarnation, ts(110), true));
+        dialer.disconnected(GroupKey([1; 32]), &[1], ts(110));
+        assert_eq!(dialer.next_deadline(ts(110)), Some(ts(310)));
+
+        // A session that holds until its check clears the count.
+        let steady = dialer.flush(ts(310)).pop().unwrap();
+        assert!(dialer.complete("a", steady.incarnation, ts(310), true));
+        for check in dialer.flush(ts(1_310)) {
+            assert!(dialer.complete(&check.id, check.incarnation, ts(1_310), true));
+        }
+        dialer.disconnected(GroupKey([1; 32]), &[1], ts(1_400));
+        assert_eq!(dialer.next_deadline(ts(1_400)), Some(ts(1_500)));
     }
 
     #[test]

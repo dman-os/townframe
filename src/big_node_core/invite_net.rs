@@ -9,6 +9,7 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
 
 use crate::peers::NodeTicket;
 use crate::peers::Peers;
@@ -82,6 +83,23 @@ impl InviteNetwork for PeersInviteNetwork {
                 }
             }
             result
+        })
+    }
+
+    fn session_ended<'a>(&'a self, local: GroupKey, peer_card: &'a [u8]) -> InviteFuture<'a, ()> {
+        Box::pin(async move {
+            let peers = self.peers.get().expect("a session needs an attachment");
+            let peer = ContactCard::from_bytes(peer_card)
+                .expect("the card was dialed")
+                .id();
+            let ours = Identifier::from_bytes(local.0).expect("the key was dialed as");
+            // An error means the peers service stopped, which ends every session it held.
+            peers
+                .live_pairs()
+                .wait_for(|pairs| !pairs.contains_key(&(ours, peer.into())))
+                .await
+                .map(drop)
+                .unwrap_or_default();
         })
     }
 }
