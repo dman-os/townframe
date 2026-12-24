@@ -315,6 +315,31 @@ fn an_empty_list_says_what_to_check_and_that_intxts_may_still_arrive() {
 }
 
 #[test]
+fn an_open_intxt_names_its_drawer_shows_its_documents_and_keeps_source_raw() {
+    let mut state = state_with_entries(vec![]);
+    let page = render(state.clone());
+    for shown in [
+        "In drawer",
+        "drawer",
+        "Shared with you, read only",
+        "On this device",
+        "1 records",
+    ] {
+        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    }
+    state.show_source = true;
+    let page = render(state);
+    for shown in [
+        "ordinary documents in this drawer",
+        "Documents in this intxt:",
+        "doc-1 — net.intxt.title/main",
+        "&#34;datum&#34;: &#34;net.intxt.title/main&#34;",
+    ] {
+        assert!(page.contains(shown), "{shown:?} is not in {page}");
+    }
+}
+
+#[test]
 fn stylesheet_is_admitted_by_surface_policy() {
     clay_surface::refuse_fetching_stylesheet(crate::STYLES)
         .expect("micro_intxt styles.css must never fetch or violate surface policy");

@@ -65,9 +65,15 @@ pub(super) fn list_page(state: &ReaderState, send: Callback<Event>) -> Element {
                 } }
             },
             Some(Ok(items)) => rsx! {
-                ul { class: "ct-intxt-list", "aria-label": "Shared intxts",
-                    for row in items {
-                        li { key: "{row.index}", {intxt_row(row, busy, send)} }
+                div { class: "ct-intxt-stack",
+                    p { class: "ct-intxt-note",
+                        "Ordinary Cabinet documents in drawers shared with you. Intxt keeps no copy of its own: "
+                        "it reads the drawers you granted it, through this device's node, read-only."
+                    }
+                    ul { class: "ct-intxt-list", "aria-label": "Shared intxts",
+                        for row in items {
+                            li { key: "{row.index}", {intxt_row(row, busy, send)} }
+                        }
                     }
                 }
             },
@@ -96,6 +102,8 @@ fn intxt_row(row: &IntxtSummary, busy: bool, send: Callback<Event>) -> Element {
                     p { class: "ct-intxt-note", "{description}" }
                 }
                 div { class: "ct-intxt-meta",
+                    span { "Shared with you" }
+                    span { "·" }
                     span { "Read only" }
                     span { "·" }
                     span { class: "ct-intxt-mono", "Drawer {row.drawer}" }
@@ -176,13 +184,17 @@ fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>)
                     {authored_links_list(&parsed.links)}
                 }
                 div { class: "ct-intxt-meta",
-                    span { "Read only" }
+                    span { "In drawer " span { class: "ct-intxt-mono", "{loaded.summary.drawer}" } }
+                    span { "·" }
+                    span { "Shared with you, read only" }
+                    span { "·" }
+                    span { "On this device" }
+                    span { "·" }
+                    span { "{loaded.source.len()} records" }
                     for stat in &stats {
                         span { "·" }
                         span { "{stat}" }
                     }
-                    span { "·" }
-                    span { class: "ct-intxt-mono", "Drawer {loaded.summary.drawer}" }
                 }
             }
         } }
@@ -190,7 +202,18 @@ fn loaded_page(state: &ReaderState, loaded: &LoadedIntxt, send: Callback<Event>)
             Card { CardContent {
                 div { class: "ct-intxt-tight",
                     h3 { class: "ct-intxt-heading", "Source" }
-                    p { class: "ct-intxt-note", "The accepted records this page read, as the node served them." }
+                    p { class: "ct-intxt-note",
+                        "The raw records behind this page: ordinary documents in this drawer, exactly as this device's node served them. "
+                        "Any other tool can read the same datums and project them differently; this reader is one view of them."
+                    }
+                    div { class: "ct-intxt-links",
+                        small { "Documents in this intxt:" }
+                        ul {
+                            for (doc, line) in source_index(&loaded.source) {
+                                li { span { class: "ct-intxt-mono", "{doc} — {line}" } }
+                            }
+                        }
+                    }
                     pre { class: "ct-intxt-well", "{source}" }
                 }
             } }
@@ -267,6 +290,24 @@ fn render_entries(
             }}
         }
     }
+}
+
+/// The documents behind the source, in the order the node served their first record, each with
+/// the datum keys it holds. The index is the drawer-local face of the intxt: nothing here is
+/// intxt-private storage, so another tool opening the same drawer sees the same documents.
+fn source_index(records: &[SourceRecord]) -> Vec<(String, String)> {
+    let mut documents: Vec<(String, Vec<String>)> = Vec::new();
+    for record in records {
+        match documents.iter_mut().find(|(doc, _)| doc == &record.doc) {
+            Some((_, datums)) if datums.contains(&record.datum) => {}
+            Some((_, datums)) => datums.push(record.datum.clone()),
+            None => documents.push((record.doc.clone(), vec![record.datum.clone()])),
+        }
+    }
+    documents
+        .into_iter()
+        .map(|(doc, datums)| (doc, datums.join(", ")))
+        .collect()
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
