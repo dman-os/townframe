@@ -1,8 +1,10 @@
 //! Authenticated administrative methods; only an opted-in host mounts them.
+mod auto;
 mod requester;
 mod runtime;
 use crate::peers::NodeTicket;
 use crate::peers::Peers;
+pub(crate) use auto::start_auto_anchor;
 use big_cabinet::keyline_drawers::anchoring::Error;
 use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::anchoring::AnchoringError;
@@ -38,9 +40,20 @@ pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()
 }
 
-// The open host admits at most 32 concurrent agreements, each funding at
-// least one slot. Enforce the bound on both sides, even with an untrusted peer.
-const MAX_HOSTED_DEVICES: usize = 32;
+// Keep `DiscoverHostedDevices` responses bounded even on a large beta mother node.
+const MAX_HOSTED_DEVICES: usize = 1024;
+
+/// How long a caller lets the host keep a question it cannot answer yet. The grants that decide
+/// the answer travel separately from the question, usually behind it, and only the host sees them
+/// arrive. Asking again on a backoff instead doubles however long they took.
+pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Past the wait, the time for the question and its answer to travel.
+const ANSWER_TRAVEL: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn wait_ms(wait: std::time::Duration) -> u32 {
+    u32::try_from(wait.as_millis()).expect("a wait of seconds")
+}
 
 enum Call {
     Discover(
@@ -59,6 +72,18 @@ enum Call {
         oneshot::Sender<Result<Outcome, AnchoringError>>,
     ),
 }
+
+impl Call {
+    /// Whether the caller is still there for the answer.
+    fn awaited(&self) -> bool {
+        !match self {
+            Self::Discover(_, _, reply) => reply.is_closed(),
+            Self::Reserve(_, _, reply) => reply.is_closed(),
+            Self::Complete(_, _, reply) => reply.is_closed(),
+        }
+    }
+}
+
 struct Service(mpsc::Sender<Call>);
 
 macro_rules! handle {
@@ -132,6 +157,7 @@ impl Peers {
         &self,
         to: &NodeTicket,
         local: keyhive_core::principal::individual::id::IndividualId,
+        wait: std::time::Duration,
     ) -> Res<Vec<keyhive_core::contact_card::ContactCard>> {
         let pair = (Identifier::from(local), Identifier::from(to.card.id()));
         // connect_realm can also acknowledge a dial already in progress.
@@ -150,8 +176,13 @@ impl Peers {
             64 * 1024,
         );
         let devices: HostedDevices = n0_future::time::timeout(
-            std::time::Duration::from_secs(15),
-            Client::new(wire).call(RequestContext::root(), DiscoverHostedDevices {}),
+            wait + ANSWER_TRAVEL,
+            Client::new(wire).call(
+                RequestContext::root(),
+                DiscoverHostedDevices {
+                    wait_ms: wait_ms(wait),
+                },
+            ),
         )
         .await??;
         eyre::ensure!(
@@ -182,7 +213,12 @@ impl Peers {
             .call(RequestContext::root(), request)
             .await
     }
-    pub async fn anchor_complete(&self, to: NodeTicket, id: [u8; 16]) -> Res<Outcome> {
+    pub async fn anchor_complete(
+        &self,
+        to: NodeTicket,
+        id: [u8; 16],
+        wait: std::time::Duration,
+    ) -> Res<Outcome> {
         let wire = big_hive_iroh::session_http(
             self.endpoint.clone(),
             to.addr,
@@ -190,9 +226,15 @@ impl Peers {
             to.card.id().into(),
             16 * 1024,
         );
-        Ok(Client::new(wire)
-            .call(RequestContext::root(), CompleteAnchoring { id })
-            .await?)
+        let ask = CompleteAnchoring {
+            id,
+            wait_ms: wait_ms(wait),
+        };
+        Ok(n0_future::time::timeout(
+            wait + ANSWER_TRAVEL,
+            Client::new(wire).call(RequestContext::root(), ask),
+        )
+        .await??)
     }
 }
 

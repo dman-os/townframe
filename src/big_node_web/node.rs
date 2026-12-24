@@ -166,15 +166,18 @@ fn to_hex(bytes: &[u8]) -> String {
 /// lock (OPFS's synchronous handles exist only there, and one worker owns the files).
 /// `ephemeral` is the page explicitly asking for a node that forgets everything on reload: memory
 /// databases and blob store, and a seed that is not kept. `core_component` is the fetched
-/// `micros_nodule_guest.wasm` asset for `<publisher>/core`. `relay_url` attaches the relay-only
-/// peers service when named (`None` leaves `Config::peers` off, per D53).
+/// `micros_nodule_guest.wasm` asset for `<publisher>/core`. `relay_url` overrides the Iroh
+/// transport relay URL; `default_mother_ticket` attaches a default ciphertext-hosting mother node
+/// (using Iroh's built-in default relays when `relay_url` is `None`). Leaving both `None` keeps
+/// `Config::peers` off.
 #[wasm_bindgen]
 pub async fn boot(
     ephemeral: bool,
     core_component: Vec<u8>,
     relay_url: Option<String>,
+    default_mother_ticket: Option<String>,
 ) -> Result<WebNode, JsError> {
-    assemble(ephemeral, core_component, relay_url)
+    assemble(ephemeral, core_component, relay_url, default_mother_ticket)
         .await
         .map_err(js_error)
 }
@@ -183,6 +186,7 @@ async fn assemble(
     ephemeral: bool,
     core_component: Vec<u8>,
     relay_url: Option<String>,
+    default_mother_ticket: Option<String>,
 ) -> Res<WebNode> {
     let kek = WebCryptoKek::open(KEK_DATABASE)
         .await
@@ -215,12 +219,27 @@ async fn assemble(
     } else {
         big_blobs_web::opfs(BLOBS_DIRECTORY, blob_db).await?
     };
-    let peers = match relay_url {
-        Some(url) => Some(big_node_core::peers::PeersConfig {
-            relays: vec![big_node_core::peers::parse_relay_url(&url)?],
-            ..Default::default()
+    let default_mother = match default_mother_ticket {
+        Some(ticket) => Some(big_node_core::peers::DefaultMotherConfig {
+            ticket: big_node_core::peers::parse_ticket(&ticket)?,
+            auto_anchor: true,
+            connect_on_boot: true,
         }),
         None => None,
+    };
+    let peers = match (relay_url, default_mother) {
+        (None, None) => None,
+        (relay_url, default_mother) => {
+            let relays = match relay_url {
+                Some(url) => vec![big_node_core::peers::parse_relay_url(&url)?],
+                None => Vec::new(),
+            };
+            Some(big_node_core::peers::PeersConfig {
+                relays,
+                default_mother,
+                ..Default::default()
+            })
+        }
     };
     let (core, stop) = CoreNode::boot(
         Config {

@@ -846,7 +846,7 @@ impl<D: SqliteDb> Slot<D> {
 
     /// Tell the node serving as `principal`, if one runs. A route is the node's own to make: its
     /// drivers belong to its loop.
-    fn tell_node(&self, principal: PeerId, event: Event) {
+    pub(super) fn tell_node(&self, principal: PeerId, event: Event) {
         if let Some(active) = self
             .nodes
             .lock()
@@ -2038,7 +2038,14 @@ async fn node_pump<D: SqliteDb>(
                 }
                 Command::Lost(id, why) => node.ended(id, Ended::Transport(why)).await,
                 Command::PeerLost(session) => node.lost(session).await,
-                Command::Ingested => node.peers.standing_subjects(&node.hub).await,
+                Command::Ingested => {
+                    node.peers.standing_subjects(&node.hub).await;
+                    // The certificates are in our Keyline now, and they can name documents this
+                    // hive neither holds nor asked for: a host's grant over a drawer it is about
+                    // to serve is one. No other input of the Hub follows from those, so whoever
+                    // walks the certificate sequence would sleep on until something unrelated.
+                    node.hub.peering(Peering::NetworkMoved);
+                }
                 Command::Establish(establish) => {
                     let Establish { authenticated, admission, rpc, end, done } = *establish;
                     let made = node.established(authenticated, rpc, end, admission).await;

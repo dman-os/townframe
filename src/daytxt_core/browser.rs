@@ -15,6 +15,7 @@
 mod document;
 mod documents;
 mod feed;
+mod hosting;
 mod locations;
 mod micro;
 mod people;
@@ -34,6 +35,7 @@ pub use documents::micro::VIEW as DOCUMENTS_VIEW;
 pub use documents::micro::micro as documents_micro;
 pub use feed::BoardRows;
 pub use feed::Coverage;
+pub use hosting::request_status;
 pub(crate) use locations::locations;
 pub use micro::BrowserHost;
 pub use micro::ID;

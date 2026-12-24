@@ -40,6 +40,7 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
             "nodules": nodules,
             "services": null,
             "peers": info.peers,
+            "defaultMother": info.default_mother,
             "relay": conf.node_dir.settings()?.relay,
         });
         writeln!(out, "{}", serde_json::to_string_pretty(&status)?)?;
@@ -64,6 +65,13 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
     if conf.node_dir.settings()?.relay {
         writeln!(out, "relay     yes")?;
     }
+    if let Some(mother) = &info.default_mother {
+        writeln!(
+            out,
+            "mother    {} (auto-anchor: {}, connect-on-boot: {})",
+            mother.node_id, mother.auto_anchor, mother.connect_on_boot
+        )?;
+    }
     writeln!(out, "services  not exposed by the node")?;
     match &info.peers {
         None => writeln!(
@@ -74,14 +82,24 @@ pub async fn run(as_json: bool) -> Res<ExitCode> {
         Some(peers) => {
             writeln!(out, "peers     {} connected", peers.connected.len())?;
             writeln!(out, "  address {}", peers.address)?;
+            if !peers.relays.is_empty() {
+                writeln!(out, "  relays  {}", peers.relays.join(", "))?;
+            }
             if !peers.online {
                 writeln!(
                     out,
                     "  relay not connected: others cannot dial this address yet"
                 )?;
             }
-            for peer in &peers.connected {
-                writeln!(out, "  {peer}")?;
+            for conn in &peers.connections {
+                match &conn.drawer {
+                    Some(drawer) => writeln!(
+                        out,
+                        "  {} {} {} (drawer {})",
+                        conn.scope, conn.direction, conn.peer, drawer
+                    )?,
+                    None => writeln!(out, "  {} {} {}", conn.scope, conn.direction, conn.peer)?,
+                }
             }
         }
     }

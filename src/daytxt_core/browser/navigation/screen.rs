@@ -281,6 +281,27 @@ fn asked(rig: &Rig, method: &str) -> usize {
         .count()
 }
 
+#[tokio::test]
+async fn hosting_is_read_only_in_drawer_context_and_not_a_claim_of_absence() {
+    let rig = Rig::boot().await;
+    let Fixture { a, b, .. } = fixture(&rig).await;
+    on_screen(&rig, WIDE, async |screen| {
+        for drawer in [&a, &b] {
+            screen.press(&open_drawer(drawer)).await;
+            screen.press("Show context").await;
+            screen.shows(&drawer.descriptor.to_string()).await;
+            screen.shows("No agreement requested on this device").await;
+            screen.lacks("Not hosted").await;
+            assert!(screen.back().await);
+            screen.lacks("This drawer").await;
+        }
+        assert!(asked(&rig, "listAnchorships") >= 2);
+        assert_eq!(asked(&rig, "requestAnchoring"), 0);
+    })
+    .await;
+    rig.stop().await;
+}
+
 /// A row of the list beside a page replaces that page; back then returns to where the first was
 /// opened from. A list reads each of its notes once, for its title, and each opened note is one read
 /// more.

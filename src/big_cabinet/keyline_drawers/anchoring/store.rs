@@ -25,30 +25,49 @@ pub struct Store {
     pub(super) drawers: Arc<KeylineDrawers>,
 }
 
-// Experimental open-host defaults. No principal-specific budget: an actor can
-// generate arbitrarily many keys. Pending offers reserve their entire charge.
-const MAX_TERM_MS: i64 = 30 * 86_400_000;
-const RESERVATION_MS: i64 = 300_000;
-const MAX_RESERVATIONS: usize = 8;
-const REQUESTS_PER_MINUTE: usize = 12;
-const PER_AGREEMENT: Limits = Limits {
-    bytes: 4 * 1024 * 1024,
-    objects: 1000,
-    concurrent: 4,
-};
-const TOTAL: Limits = Limits {
-    bytes: 16 * 1024 * 1024,
-    objects: 4000,
-    concurrent: 32,
+// Experimental open-host defaults for a beta mother node. `admit` only checks
+// reservation accounting (it does not meter disk or memory at runtime), so keep
+// structural guards (positive limits, finite term, short reservation TTL) and
+// generous capacity bounds rather than tiny demo ceilings.
+#[derive(Clone, Copy)]
+pub(super) struct HostLimits {
+    pub(super) max_term_ms: i64,
+    pub(super) reservation_ms: i64,
+    pub(super) max_reservations: usize,
+    pub(super) requests_per_minute: usize,
+    pub(super) per_agreement: Limits,
+    pub(super) total: Limits,
+}
+
+pub(super) const DEFAULT_LIMITS: HostLimits = HostLimits {
+    max_term_ms: 365 * 86_400_000,
+    reservation_ms: 300_000,
+    max_reservations: 256,
+    requests_per_minute: 600,
+    per_agreement: Limits {
+        bytes: 256 * 1024 * 1024,
+        objects: 100_000,
+        concurrent: 16,
+    },
+    total: Limits {
+        bytes: 4 * 1024 * 1024 * 1024,
+        objects: 10_000_000,
+        concurrent: 1024,
+    },
 };
 
-fn terms(caller: [u8; 32], req: &RequestAnchoring, now: i64) -> Result<Anchorship, Error> {
+fn terms(
+    caller: [u8; 32],
+    req: &RequestAnchoring,
+    now: i64,
+    policy: HostLimits,
+) -> Result<Anchorship, Error> {
     let limits = req.limits;
     if req.expires_at_ms <= now
-        || req.expires_at_ms > now.saturating_add(MAX_TERM_MS)
-        || !(1..=PER_AGREEMENT.bytes).contains(&limits.bytes)
-        || !(1..=PER_AGREEMENT.objects).contains(&limits.objects)
-        || !(1..=PER_AGREEMENT.concurrent).contains(&limits.concurrent)
+        || req.expires_at_ms > now.saturating_add(policy.max_term_ms)
+        || !(1..=policy.per_agreement.bytes).contains(&limits.bytes)
+        || !(1..=policy.per_agreement.objects).contains(&limits.objects)
+        || !(1..=policy.per_agreement.concurrent).contains(&limits.concurrent)
         || crate::hive::document_id(&req.reference.descriptor).is_err()
         || Identifier::from_bytes(req.reference.drawer.node().0).is_err()
         || Identifier::from_bytes(req.introducer).is_err()
@@ -80,7 +99,7 @@ fn state(record: &Anchorship, now: i64) -> Result<(Phase, i64, i64), Error> {
     let (phase, deadline, version) = match record.status {
         Status::Requested => (
             Phase::Reserved,
-            expires.min(record.requested_at.as_millisecond() + RESERVATION_MS),
+            expires.min(record.requested_at.as_millisecond() + DEFAULT_LIMITS.reservation_ms),
             if record.member.is_some() { 2 } else { 1 },
         ),
         Status::Active if record.member.is_some() => (Phase::Active, expires, 3),
@@ -100,8 +119,13 @@ fn state(record: &Anchorship, now: i64) -> Result<(Phase, i64, i64), Error> {
     }
 }
 
-fn admit(records: &[([u8; 16], Anchorship)], limits: Limits, now: i64) -> Result<(), Error> {
-    let mut remaining = TOTAL;
+fn admit(
+    records: &[([u8; 16], Anchorship)],
+    limits: Limits,
+    now: i64,
+    policy: HostLimits,
+) -> Result<(), Error> {
+    let mut remaining = policy.total;
     let mut reservations = 0;
     let mut recent = 0;
     for (_, record) in records {
@@ -124,8 +148,8 @@ fn admit(records: &[([u8; 16], Anchorship)], limits: Limits, now: i64) -> Result
             .concurrent
             .saturating_sub(record.limits.concurrent);
     }
-    if recent >= REQUESTS_PER_MINUTE
-        || reservations >= MAX_RESERVATIONS
+    if recent >= policy.requests_per_minute
+        || reservations >= policy.max_reservations
         || limits.bytes > remaining.bytes
         || limits.objects > remaining.objects
         || limits.concurrent > remaining.concurrent
@@ -189,6 +213,16 @@ impl Store {
         req: &RequestAnchoring,
         now: i64,
     ) -> Result<Enrollment, Error> {
+        self.reserve_with(caller, req, now, DEFAULT_LIMITS).await
+    }
+
+    pub(super) async fn reserve_with(
+        &self,
+        caller: [u8; 32],
+        req: &RequestAnchoring,
+        now: i64,
+        policy: HostLimits,
+    ) -> Result<Enrollment, Error> {
         let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
         let id = req.request;
         if let Some(record) = self.get(id, caller, Side::Host).await? {
@@ -199,8 +233,8 @@ impl Store {
                 Err(Error::Conflict)
             };
         }
-        let record = terms(caller, req, now)?;
-        admit(&self.records().await?, req.limits, now)?;
+        let record = terms(caller, req, now, policy)?;
+        admit(&self.records().await?, req.limits, now, policy)?;
         // The slot is idempotent across sponsors and a crash before the datum
         // commit. Creating it neither mints keys nor starts serving a device.
         sqlite::reserve_anchor_realm(

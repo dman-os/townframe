@@ -387,7 +387,7 @@ fn invite_base_url() -> Option<String> {
 
 /// Portable `Send + 'static` sleep over the browser's `setTimeout`, cancelling the timer cleanly
 /// if the future is dropped early (for example when `invalidate()` wakes a feed).
-fn web_sleep(duration: Duration) -> futures::future::BoxFuture<'static, ()> {
+pub(crate) fn web_sleep(duration: Duration) -> futures::future::BoxFuture<'static, ()> {
     struct SleepState {
         fired: bool,
         waker: Option<Waker>,
@@ -753,6 +753,7 @@ async fn node_catalog(
         browser_host,
     ));
     catalog.push(daytxt_core::browser::documents_micro());
+    catalog.push(crate::node::micro(operator.clone()));
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);

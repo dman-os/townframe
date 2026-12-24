@@ -133,7 +133,7 @@ fn standing_name(standing: Standing) -> &'static str {
         Standing::Member {
             level: MemberLevel::Read,
         } => "Can read",
-        Standing::Relay => "Relay only",
+        Standing::Relay => "Mother node · No read access",
         Standing::Lapsed => "Access ended",
     }
 }
@@ -986,6 +986,9 @@ fn Facts(browser: Browser, state: State, at: Destination) -> Element {
                     dd { "{value}" }
                 }
             }
+        }
+        if matches!(at, Destination::Drawer(_)) {
+            {super::hosting::details(&browser, &state, drawer, None)}
         }
         if let Some(exact) = exact {
             div { "part": "drawers-rows",

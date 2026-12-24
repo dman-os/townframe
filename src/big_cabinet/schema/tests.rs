@@ -306,6 +306,9 @@ fn reference_tags_select_the_datums_that_declare_references() {
             "org.example.daybook.dpath",
             "org.example.daybook.drawer.anchor",
             "org.example.daybook.drawer.member",
+            "org.example.daybook.invite",
+            "org.example.daybook.invite.bid",
+            "org.example.daybook.invite.record",
             referencing,
         ]
     );

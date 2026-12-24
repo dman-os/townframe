@@ -151,6 +151,21 @@ impl DevSettings {
     }
 }
 
+/// The default ciphertext host, independent of the Iroh transport relays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DefaultMotherSettings {
+    pub ticket: String,
+    #[serde(default = "default_true")]
+    pub auto_anchor: bool,
+    #[serde(default = "default_true")]
+    pub connect_on_boot: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// The `peers` section of `node.json`: its presence is what makes the node attach the peers
 /// service (the Iroh endpoint, keyed by the node's identity).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -172,7 +187,7 @@ pub struct PeerSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     /// Upstream Iroh transport relay URLs this node reaches peers through (for example
-    /// `https://relay.example.org`). Empty leaves relay transport off. Ignored when
+    /// `https://relay.example.org`). Empty uses Iroh's default relays. Ignored when
     /// `loopback_only` is set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<String>,
@@ -180,6 +195,8 @@ pub struct PeerSettings {
     /// (see `big_node_core::peers::PeersConfig::accept_anchoring`). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accept_anchoring: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mother: Option<DefaultMotherSettings>,
 }
 
 impl PeerSettings {
@@ -241,7 +258,16 @@ impl PeerSettings {
             .iter()
             .map(|url| big_node_core::peers::parse_relay_url(url))
             .collect::<Res<Vec<_>>>()?;
+        let default_mother = match &self.default_mother {
+            Some(mother) => Some(big_node_core::peers::DefaultMotherConfig {
+                ticket: big_node_core::peers::parse_ticket(&mother.ticket)?,
+                auto_anchor: mother.auto_anchor,
+                connect_on_boot: mother.connect_on_boot,
+            }),
+            None => None,
+        };
         Ok(big_node_core::peers::PeersConfig {
+            default_mother,
             accept_anchoring: self.accept_anchoring,
             loopback_only: self.loopback_only,
             listen_port: self.listen_port,

@@ -57,6 +57,19 @@ use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
 
+/// Default ciphertext-hosting mother node (distinct from Iroh transport [`PeersConfig::relays`]).
+#[derive(Debug, Clone)]
+pub struct DefaultMotherConfig {
+    /// The mother node's dial ticket (`endpoint...~<contact card>`).
+    pub ticket: NodeTicket,
+    /// Request hosting automatically for owned drawers on startup and creation (skipping
+    /// `default_drawer`, `big_cabinet.configuration`, and non-owned drawers).
+    pub auto_anchor: bool,
+    /// Dial the mother's node principal on boot (and redial on disconnect) so an active mother
+    /// session is visible even before any drawer is anchored.
+    pub connect_on_boot: bool,
+}
+
 #[derive(Clone)]
 pub struct PeersConfig {
     /// Mount the two hosting methods on the node principal. Requires explicit
@@ -70,10 +83,13 @@ pub struct PeersConfig {
     /// the ticket peers dial, then changes on every restart, which strands a peer that only holds
     /// the old ticket. A node others dial directly pins it.
     pub listen_port: Option<u16>,
-    /// The relays the endpoint connects through. Empty leaves relays off (D53: public relays are
-    /// off by default; a browser node or a relay-backed node names its own). Ignored when
-    /// [`Self::loopback_only`] is set.
+    /// The relays the endpoint connects through. Empty uses iroh's built-in default relays
+    /// ([`iroh::RelayMode::Default`]), which works on both native and browser nodes (supersedes
+    /// D53). Ignored when [`Self::loopback_only`] is set.
     pub relays: Vec<iroh::RelayUrl>,
+    /// Optional default ciphertext-hosting mother node. Ignored when [`Self::accept_anchoring`] is
+    /// set or when it names this node's own principal.
+    pub default_mother: Option<DefaultMotherConfig>,
     /// The sessions to keep connected: dialed at boot and redialed when a connection ends.
     pub dial: Vec<DialTarget>,
     /// The first redial delay of a dial target; each consecutive failure doubles it.
@@ -88,6 +104,7 @@ impl Default for PeersConfig {
             loopback_only: false,
             listen_port: None,
             relays: Vec::new(),
+            default_mother: None,
             dial: Vec::new(),
             initial_backoff: Duration::from_millis(250),
             max_backoff: Duration::from_secs(60),
@@ -114,6 +131,13 @@ pub enum PeersEvent {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PeerConnection {
+    pub local: Identifier,
+    pub peer: Identifier,
+    pub direction: Direction,
+}
+
 enum Command {
     Connect {
         ticket: NodeTicket,
@@ -121,6 +145,9 @@ enum Command {
     },
     Connected {
         resp: oneshot::Sender<Vec<Identifier>>,
+    },
+    Connections {
+        resp: oneshot::Sender<Vec<PeerConnection>>,
     },
     Introduce {
         card: ContactCard,
@@ -258,6 +285,8 @@ pub struct Peers {
     pub(crate) endpoint: iroh::Endpoint,
     /// Others reach this node through a relay, so its address is incomplete until one is connected.
     relayed: bool,
+    relays: Vec<String>,
+    default_mother: Option<Arc<DefaultMotherConfig>>,
     card: ContactCard,
     pairs: tokio::sync::watch::Sender<LivePairs>,
     events: broadcast::Sender<PeersEvent>,
@@ -265,6 +294,16 @@ pub struct Peers {
 }
 
 impl Peers {
+    /// Configured Iroh transport relay URLs (empty when disabled or using Iroh's built-in defaults).
+    pub(crate) fn relays(&self) -> &[String] {
+        &self.relays
+    }
+
+    /// Configured default ciphertext-hosting mother node, if active for this node.
+    pub(crate) fn default_mother(&self) -> Option<&DefaultMotherConfig> {
+        self.default_mother.as_deref()
+    }
+
     /// Snapshot and subsequent changes, including losing one local identity while another stays.
     pub fn live_pairs(&self) -> tokio::sync::watch::Receiver<LivePairs> {
         self.pairs.subscribe()
@@ -416,6 +455,17 @@ impl Peers {
             .map_err(|_| eyre::eyre!("the peers service stopped while listing peers"))
     }
 
+    /// Every active `(local, peer, direction)` session now, sorted by `(local, peer)`.
+    pub(crate) async fn connections(&self) -> Res<Vec<PeerConnection>> {
+        let (resp, answer) = oneshot::channel();
+        self.commands
+            .send(Command::Connections { resp })
+            .map_err(|_| eyre::eyre!("the peers service is stopped"))?;
+        answer
+            .await
+            .map_err(|_| eyre::eyre!("the peers service stopped while listing connections"))
+    }
+
     /// Waits until `peer` has no connection (it may already have none).
     pub async fn wait_disconnected(&self, peer: &Identifier) {
         let mut events = self.subscribe();
@@ -508,8 +558,9 @@ pub async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str)
 
 /// The node's Iroh endpoint, keyed by `seed`: on loopback only with relays off for
 /// [`PeersConfig::loopback_only`], on every interface at a fixed port for
-/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, with
-/// [`PeersConfig::relays`] when named. `lookup` is the address book the blob downloader dials
+/// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, using
+/// [`PeersConfig::relays`] when named or [`iroh::RelayMode::Default`] when empty (unless
+/// [`PeersConfig::loopback_only`] is set). `lookup` is the address book the blob downloader dials
 /// peers through.
 async fn bind_endpoint(
     config: &PeersConfig,
@@ -519,14 +570,19 @@ async fn bind_endpoint(
     let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
         .secret_key(iroh::SecretKey::from_bytes(&seed))
         .address_lookup(lookup.clone());
-    // A browser has no sockets to bind: its endpoint reaches peers through the relay.
+    // A browser has no sockets to bind: its endpoint reaches peers through relays.
     #[cfg(target_arch = "wasm32")]
     eyre::ensure!(
-        !config.loopback_only && config.listen_port.is_none() && !config.relays.is_empty(),
-        "a browser node binds no sockets: peers require at least one relay, and loopback_only and listen_port are native settings"
+        !config.loopback_only && config.listen_port.is_none(),
+        "a browser node binds no sockets: loopback_only and listen_port are native settings"
     );
-    if !config.loopback_only && !config.relays.is_empty() {
-        builder = builder.relay_mode(iroh::RelayMode::custom(config.relays.clone()));
+    if !config.loopback_only {
+        let mode = if config.relays.is_empty() {
+            iroh::RelayMode::Default
+        } else {
+            iroh::RelayMode::custom(config.relays.clone())
+        };
+        builder = builder.relay_mode(mode);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -566,23 +622,56 @@ pub(crate) async fn boot(
         })),
         RouteLimits::default(),
     );
+    let local = Identifier::from(node.serving.individual());
+    let relays = if config.loopback_only {
+        Vec::new()
+    } else {
+        config.relays.iter().map(ToString::to_string).collect()
+    };
+    let default_mother = config.default_mother.filter(|mother| {
+        if config.accept_anchoring {
+            tracing::info!("ignoring default_mother because accept_anchoring is enabled");
+            return false;
+        }
+        if Identifier::from(mother.ticket.card.id()) == local {
+            tracing::info!("ignoring default_mother because it names this node");
+            return false;
+        }
+        true
+    });
+    let mut targets = config.dial;
+    if let Some(mother) = &default_mother
+        && mother.connect_on_boot
+    {
+        let key = (local, Identifier::from(mother.ticket.card.id()));
+        if !targets
+            .iter()
+            .any(|target| target.key(node.serving.individual()) == key)
+        {
+            targets.push(DialTarget::Node(mother.ticket.clone()));
+        }
+    }
     let (events, _) = broadcast::channel(1024);
     let (commands_tx, commands_rx) = mpsc::unbounded_channel();
     let peers = Peers {
         endpoint: endpoint.clone(),
-        relayed: !config.loopback_only && !config.relays.is_empty(),
+        relayed: !config.loopback_only,
+        relays,
+        default_mother: default_mother.clone().map(Arc::new),
         card: node.serving.contact_card().clone(),
         pairs: tokio::sync::watch::Sender::default(),
         events: events.clone(),
         commands: commands_tx,
     };
     let initial_realms = node.realms.attach(peers.clone()).await;
-    let local = Identifier::from(node.serving.individual());
     let mut served = HashSet::from([local]);
     let iroh = Arc::new(iroh);
     let (stop, tasks) = service_utils_rs::StopToken::new();
     let blob = BlobTransfer::start(node.blob_workers, &iroh, endpoint.clone(), lookup, &tasks);
     let requester = crate::anchoring::start_requester(&node, peers.clone());
+    let auto_anchor = default_mother
+        .filter(|mother| mother.auto_anchor)
+        .map(|mother| crate::anchoring::start_auto_anchor(&node, mother));
     let serving_stop = if config.accept_anchoring {
         Some(crate::anchoring::mount(&iroh, &node, &peers))
     } else {
@@ -618,7 +707,7 @@ pub(crate) async fn boot(
         pairs: peers.pairs.clone(),
         slots: HashMap::new(),
         redial: HashMap::new(),
-        targets: config.dial,
+        targets,
         backoff: (config.initial_backoff, config.max_backoff),
     };
     tasks
@@ -629,13 +718,19 @@ pub(crate) async fn boot(
                 .unwrap()
         })
         .expect("a fresh stop token accepts tasks");
+    let tasks = match serving_stop {
+        Some(hosting) => hosting.then(stop),
+        None => stop,
+    };
+    let tasks = requester.then(tasks);
+    let tasks = match auto_anchor {
+        Some(auto) => auto.then(tasks),
+        None => tasks,
+    };
     Ok((
         peers,
         PeersStop {
-            tasks: requester.then(match serving_stop {
-                Some(hosting) => hosting.then(stop),
-                None => stop,
-            }),
+            tasks,
             router,
             iroh,
         },
@@ -886,6 +981,20 @@ impl Actor {
                 connected.dedup();
                 // The asker may have gone; the answer is for nobody then.
                 drop(resp.send(connected));
+            }
+            Command::Connections { resp } => {
+                let mut connections: Vec<PeerConnection> = self
+                    .pairs
+                    .borrow()
+                    .iter()
+                    .map(|(&(local, peer), &(direction, _))| PeerConnection {
+                        local,
+                        peer,
+                        direction,
+                    })
+                    .collect();
+                connections.sort_by_key(|conn| (conn.local, conn.peer));
+                drop(resp.send(connections));
             }
         }
     }

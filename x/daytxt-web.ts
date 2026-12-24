@@ -11,7 +11,7 @@
 //   deno run --allow-all x/daytxt-web.ts --ui          rebuild all but the node, for a running server
 //   deno run --allow-all x/daytxt-web.ts --serve-only  serve an already-built site on HOST:PORT
 
-import { contentSecurityPolicy } from "./daytxt-csp.ts";
+import { contentSecurityPolicy, relaySources } from "./daytxt-csp.ts";
 import { prepareDaytxtPackages } from "./daytxt-packages.ts";
 import { $ } from "./utils.ts";
 
@@ -91,8 +91,10 @@ if (uiOnly) {
 
   // The site (bindgen outputs, core nodule, package index, assets, boot module) is assembled by
   // `x/daytxt-site.ts`, the same script the `daytxt-web` Nix package runs.
+  const mother = Deno.env.get("DAYTXT_DEFAULT_MOTHER_TICKET");
+  const hosting = mother ? ["--default-mother-ticket", mother] : [];
   await $`rm -rf ${site}`;
-  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts --wasm ${
+  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts ${hosting} --wasm ${
     target.join("wasm32-unknown-unknown/wasm-release/daytxt_web.wasm")
   } --node-wasm ${
     target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
@@ -133,14 +135,7 @@ if (!buildOnly && !uiOnly) {
     globalThis.addEventListener("unload", () => relayStdin.close());
   }
   const parsedFixture = JSON.parse(fixtureText) as { relay_url?: string };
-  const relayAllow = parsedFixture.relay_url
-    ? (() => {
-      const url = new URL(parsedFixture.relay_url);
-      return ` http://${url.host} ws://${url.host}`;
-    })()
-    : "";
-
-  const policy = contentSecurityPolicy(relayAllow);
+  const policy = contentSecurityPolicy(relaySources(parsedFixture.relay_url));
 
   const types: Record<string, string> = {
     ".css": "text/css; charset=utf-8",

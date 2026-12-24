@@ -4,6 +4,7 @@ dependency_reason = "claytxt microkernel layering: engine-neutral contracts at t
 allowed_dependencies = [
     "big_cabinet_core", # The drawers the consent panel lists, as the node's wire types.
     "big_cartridges_core", # Permbinds and grants, for the consent panel.
+    "big_dispatch_core", # Operator queries for the node settings section.
     "clay_dioxus",
     "clay_dioxus_kit",
     "clay_docs",

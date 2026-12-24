@@ -10,6 +10,8 @@ daytxt_core = { workspace = true }
 intxt_core = { workspace = true }
 big_cabinet_core = { workspace = true }
 big_cartridges_core = { workspace = true }
+big_dispatch_core.workspace = true
+data-encoding.workspace = true
 clay_dioxus = { workspace = true }
 clay_dioxus_kit = { workspace = true, features = ["host"] }
 clay_mdk = { workspace = true, features = ["in_process", "view", "wcmp", "package"] }
@@ -43,7 +45,7 @@ serde_json.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Window", "Response", "Document", "Element", "History", "Node", "Event", "EventTarget", "PopStateEvent", "ShadowRoot", "Location", "MediaQueryList", "Storage", "UrlSearchParams", "MessageChannel", "MessageEvent", "MessagePort", "Worker"] }
+web-sys = { workspace = true, features = ["Window", "Response", "Document", "Element", "History", "Node", "Event", "EventTarget", "PopStateEvent", "ShadowRoot", "Location", "MediaQueryList", "Storage", "Url", "UrlSearchParams", "MessageChannel", "MessageEvent", "MessagePort", "Worker"] }
 console_error_panic_hook = "0.1.7"
 
 [features]

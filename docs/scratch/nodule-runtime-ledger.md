@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-22
+Updated: 2026-12-24
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -52,7 +52,7 @@ D-numbers are stable names; the archive holds each one's original text.
 - **The operator is superuser only through its root capability (2026-11-19, #245 node-68).** The operator identity check was removed: there is no operator in service configs, and the operator converts its standing into whatever grant it wants through the root capability. This supersedes the old wording that a same-uid UDS peer "is the operator".
 - **D43 / ADR 043.** The CLI is nobody by default; operator access needs a protected secret (keyring). Clients pair, then hold a persistent identity as a subsystem actor of their app; the credential is identity not authority; authority comes only from grants. The pairing ADR is sequenced with ADR 037 (b), channel identity. "Pairing" may be renamed "enrollment".
 - **D33/D56.** Every keyring secret is scoped by node id; the node's identity seed lives in the keyring (via `secret_utils_rs`; a systemd-credentials backend exists, the kernel-keyring fallback warns), `node.json` keeps the public node id. Sockets are `$XDG_RUNTIME_DIR/day/<node id>.sock`.
-- **D53.** iroh public relays (n0) stay off by default; an opt-in `node.json` setting may name our own relays.
+- **D53.** *(Superseded 2026-12-23 by operator decision: when `loopback_only` is false and `relays` is empty, `PeersConfig` now uses `iroh::RelayMode::Default` — n0's built-in relays — on both native and browser nodes; custom `relays` still override it.)* iroh public relays (n0) stay off by default; an opt-in `node.json` setting may name our own relays.
 
 ### Data model, storage, perf rules
 
@@ -251,9 +251,227 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
 
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR 001). The operator will talk to the other lanes before starting.
 
-## Current state (2026-12-21)
+## Current state (2026-12-23)
 
 Stack 612 landed on `main` at `6a2266820`. For actual review sections and the **separate** release comparison tree see the [marshal ledger](pr-marshal-ledger.md#qualification-and-submission). Paths below describe `5a30c5f06` unless noted; `git show 5a30c5f06:<path>` works even where this checkout lacks the integrated files. These are decisions, source observations and questions, **not** a new run or a shipping claim.
+
+### Post-Thursday direction: Automerge rosters, bypass audit, and relay-visible anchorship (operator, 2026-12-23)
+
+Code stays frozen at #638 (`stack/node-212-redial-on-loss`, `ec33798be`) for Thursday's demo (2026-12-24). Immediately after Thursday, drop Keyline-derived listing heuristics and move back to **Automerge rosters** as the single source of truth for what documents belong in a drawer (which also replaces the ADR 086 §4 manager-minted profile placeholder). Keyline returns to being strictly access/authority physics — no extra graph rules to infer whether a document is in a drawer.
+
+**Accounting of current defects and bypasses (audited 2026-12-23):**
+
+1. **Anchor watcher pulls unlisted `Shared` documents without checking standing, leaks sync leases on removal, and ignores the 32-anchor cap until after syncing** (`src/big_cabinet/keyline_drawers/anchoring/discovery/follow.rs:167-244, 358-368`, `anchoring/discovery.rs:166-199`).
+   - *What happens today:* A background watcher looks for any document supplied to the drawer's `Shared` role at `Read` whose sole editor is a single proxy, and immediately opens a sync subscription ("interest lease") to download and index it. It does **not** check whether that proxy currently has standing in the drawer (`>= Relay`, not a role node) before downloading — standing is only checked later when deciding whether to dial. When a member or relay is removed, the dial target is cancelled, but the watcher short-circuits because the drawer's role IDs did not change and **never drops the sync lease** (and re-opens it after restart). The 32-anchor per-drawer cap (`MAX_ANCHORS`) is only applied *after* downloading and indexing every qualifying `Shared` supply, so any member (even read-only) can force every other member to pull unbounded documents.
+   - *Automerge roster impact:* **Disappears** if participant/anchor document pointers live on the Automerge roster / member list instead of being discovered from unlisted `Shared` graph edges.
+2. **Hosting relays do not carry ciphertext of other anchors' or participants' unlisted `Shared` documents** (`src/big_cabinet/keyline_drawers/anchoring/identity.rs:187-248`, `listing/decisions.rs:91-93, 256-282`).
+   - *What happens today:* A hosting relay only mirrors curator-signed content documents plus its own anchor document, the descriptor, the main blob inventory, and the member list. Self-announced anchor documents carry no curator signature, so Relay R1 never stores or forwards ciphertext of Relay R2's (or a member's) anchor document. If the owner enrolls R1 and R2 and goes offline, a peer connecting to R1 cannot discover R2 through R1.
+   - *Automerge roster impact:* **Solved structurally.** A relay reads the Automerge roster in `Meta` and carries ciphertext for everything listed on it (content docs and participant/anchor docs alike) without needing plaintext access to `Shared` docs or special graph rules.
+3. **Non-curator editors can mint unlisted "ghost" `Shared` supplies via `createDoc`** (`src/big_cabinet/keyline_drawers/access.rs:127-135, 236-247`, `host.rs:759-773`).
+   - *What happens today:* Creating a document with `owned <drawer>` requires `Curator`, but the legacy `drawer <drawer>` placement only requires `MemberEdit` and supplies the new document into `Shared` without a curator signature. Nobody else lists, syncs, or hosts it, yet Keyline standing lets anyone who knows its document ID read/write it directly.
+   - *Automerge roster impact:* **Disappears.** Placement becomes an Automerge roster entry governed by who can edit the roster; `Shared` is just an access group, not a second listing channel.
+4. **Curator-only listing forces ordinary note-adders to be admitted as `curator`** (`src/big_cabinet/keyline_drawers/listing/decisions.rs`).
+   - *What happens today:* Because Keyline listing requires a curator signature on every listed document, collaborators who create notes on a hosted drawer must be invited as `curator` instead of `memberEdit`.
+   - *Automerge roster impact:* **Becomes a clean roster permission choice** (whoever holds `Edit` on the roster document can add entries).
+5. **Member list still resolves profile/identity for removed members and does not verify participant ownership** (`src/big_cabinet/keyline_drawers/members/record.rs:194-238, 278-295`).
+   - *What happens today:* `listMembers` keeps resolving `profile` and `identity` even when `removedAt` is set / standing is `None` (drifting from ADR 086 §3), and only checks local readability rather than verifying the member's proxy is the sole editor (provisional for Thursday's ADR 086 §4 manager-minted placeholder).
+   - *Automerge roster impact:* **Cleaned up in the same migration** when switching from placeholders to participant-owned documents on the member roster.
+6. **Invite usher opens unbounded sync leases on incoming bids** (`src/big_cabinet/keyline_drawers/invites/usher.rs:145-214, 265-292, 325-334`).
+   - *What happens today:* For every open invite link, online managers follow every bid drawer granted to that invite's usher key and open sync leases on every descriptor and every rooted document inside each bid drawer, with no cap on total bid drawers per invite and without rejecting multi-document bid drawers before downloading them (`DiscoveredBid::Ambiguous` is only checked after pulling).
+   - *Automerge roster impact:* **Survives the migration** (invite bids arrive before drawer admission). Must be bounded explicitly post-Thursday (skip `rooted.len() > 1` before taking leases; cap watched bid drawers per open invite).
+
+**Design problem for the post-Thursday Automerge roster ADR — relay-visible anchorship vs. private member documents:**
+
+- *Requirements (operator, 2026-12-23):*
+  1. **Two visibility audiences for participant-controlled docs:** private member docs (profile, identity, private contacts — members read, relays only carry ciphertext) vs. **relay-visible anchor docs** (anchorship + node addresses — readable by both members and relays, e.g. for multi-relay awareness and federation).
+  2. **Do not pre-allocate two documents per member:** most ordinary members never publish relay-visible anchorship and should not pay for an unused second doc (and ciphertext-only relays do not need a private profile/identity doc).
+  3. **Zero online-manager requirement for ongoing anchor moves:** on an old archived drawer nobody is actively managing, a relay or anchor must still be able to move servers, rotate transport addresses, refresh expiry, or withdraw autonomously with no owner or member manager online. A manager-copied metadata document is rejected.
+  4. **Zero extra "is this doc in the drawer?" Keyline graph rules:** everything in a drawer is enumerated from its Automerge roster(s).
+- *Candidate mechanisms to decide between in the ADR:*
+  - **Option A — One-time pointer on `member_list`, autonomous edits in the participant's own doc:**
+    - Relays (admitted via `requestAnchoring` / `add_relay`) are already admitted by an online owner once; at enrollment the owner writes `anchorDoc: A` (sole `Edit` root = relay proxy, supplied to `Meta` at `Read` so members and relays both read it) into `member_list`. Relays need only 1 doc (`A`), never a private profile doc. Forever after, on any archived drawer with no manager online, the relay edits `A` autonomously.
+    - Ordinary members register only 1 doc (`memberDoc: P`, sole `Edit` root = member proxy, supplied to `Shared` at `Read`) in `member_list` at admission. They can publish *member-visible* anchorship inside `P` anytime with no manager online and no second doc; relays carry `P`'s ciphertext because it is on the roster.
+    - Only if an already-admitted human member later wants *relay-visible* anchorship does it create `A` (in `Meta` Read) and do a one-time registration of `anchorDoc: A` in `member_list` (proposed in `P` or via a small registration request, accepted once by a manager); after that one-time registration, it edits `A` autonomously forever with no manager online.
+    - *Trade-off:* Zero pre-allocated second docs, zero shared-doc vandalism risk (relays never hold `Edit` on shared metadata), zero extra graph rules, 100% autonomous updates forever. Only friction: a human member who did not start with relay-visible anchoring needs a manager online *once* to turn it on.
+  - **Option B — One shared Automerge `anchors` metadata doc in `Meta` editable by `Members` + `Relays`, verified per slot by dmeta signature:**
+    - One Automerge doc per drawer named in the descriptor; each standing member or relay writes its own `<proxy>` slot (inline `drawer.anchor`/`nodeAddress` or pointer to `A`), and readers accept slot `<proxy>` only if signed by a device of `<proxy>` with live standing.
+    - *Trade-off:* Zero per-member anchor docs, zero managers needed even for initial opt-in, zero extra graph rules. **Cost/risk:** any member or relay with `Edit` on that shared doc can delete/overwrite other anchors' slots (denial of service, though not forgery) unless Automerge materialization enforces per-slot author-scoped erasure isolation (ADR 070 style).
+
+**Important constraint for the Automerge roster transition (operator, 2026-12-23):**
+
+- The old deleted Automerge roster (`dd2149aaf` / `34be33f5e`, `2ef49c02c`) was **pre-Keyline**. We will reuse its useful projection idea (`datum_set` worker projecting `docEntry` into `big_cabinet_drawer_docs` in one transaction + `settled_through`, and `observe.rs` subscribing to roster tags instead of synthetic `LISTING_TAG`), **not** its drawer model:
+  - Keep today's Keyline roles (`Owners`, `MemberManagers`, `Members`, `Curators`, `Relays`, `Shared`, `Meta`, `ManagerMeta`, `member_list`) and `DrawerDescriptor`.
+  - Do **not** bring back the old drawer document as the group/identity itself (`selfDoc` / `singleGroup` / `sensitiveRoot` / `drawers.*` wire protocol).
+  - Note: `src/big_cabinet/keyline_drawers/listing/sqlite/migrations/` holds 14 migrations, and only `001`/`003` are listing tables (`004`–`014` hold realms, inventories, invites, unbound realms, and anchoring).
+- **Development host:** operator wants further development moved to `mothership`.
+
+### Relay node delta, app pre-configuration, and auto-anchoring audit (2026-12-23)
+
+**1. Exact delta between an ordinary node and a ciphertext-hosting relay node today:**
+
+- **The real switch is `PeersConfig::accept_anchoring`** (`acceptAnchoring` in `node.json`'s `peers` section; `src/big_node_core/peers.rs:59-62, 555-560`, `src/day_cli/context.rs:218-221, 260-267`).
+  - When `accept_anchoring == false` (default): `peers::boot` registers the node's `ServingNode` directly on `IrohHive` (`iroh.add(node.serving)`) and mounts no hosting RPCs.
+  - When `accept_anchoring == true`: `peers::boot` calls `crate::anchoring::mount(&iroh, &node, &peers)` (`src/big_node_core/anchoring.rs:100`), which mounts `RequestAnchoring`, `CompleteAnchoring`, and `DiscoverHostedDevices` on the node principal and spawns the hosting `Runtime` actor (`src/big_node_core/anchoring/runtime.rs`).
+- **`settings.relay` (`day node init --relay`) is display-only today** (`src/day_cli/context.rs:612`, `src/day_cli/cmds/init.rs:43`, `src/day_cli/cmds/status.rs:43,64`). It only enforces that `peers` is present and prints `relay yes` in `day node status` — it does **not** set `accept_anchoring` or change sync/admission behavior.
+- **What a dedicated relay node crate / CLI entry point / container would wrap:**
+  - Same `big_node::boot` / `big_node_core::CoreNode`, configured with `accept_anchoring: true`, a pinned `listen_port`, optional `relays` URLs, persistent SQLite + blob store + keyring, and **no** UI/nodule-heavy defaults (a relay does not need third-party cartridges, `allow_slot_takeover`, or `allow_host_loopback`).
+  - Host quotas are currently hardcoded constants in `src/big_cabinet/keyline_drawers/anchoring/store.rs:30-43` (30-day max term, 5-min reservation, 8 pending, 12 admissions/min, 4 MiB / 1,000 objects / 4 concurrent per agreement, 16 MiB / 4,000 objects / 32 concurrent total; `MAX_HOSTED_DEVICES = 32` in `src/big_node_core/anchoring.rs:43`). Making those configurable belongs in the relay crate/config.
+
+**2. Where initial state / defaults / pre-configuration live today (and what does not exist yet):**
+
+- **Core boot (`src/big_node_core/lib.rs`):** `CoreNode::boot` takes `Config { identity_seed, hive, sql, schemas, secrets, index_concurrency, peers, allow_slot_takeover, core_component }`. There is **no** general config hook for seeding initial datums, user content, third-party cartridges/plugins, or a pre-configured mother/anchor node.
+- **Built-in core cartridge (`src/big_node_core/core_cartridge.rs:382`):** `ensure_core_cartridge()` is the only pre-installed cartridge today — it publishes/installs `<publisher>/core` (the embedded `micros_nodule_guest.wasm` + defs Lexicon) on every boot and puts its blobs into the store.
+- **Native composition (`src/big_node/lib.rs`, `src/day_cli/context.rs`):** embeds `MICROS_COMPONENT` via `include_bytes!` and reads `node.json` (`peers.bootstrap`, `peers.relays`, `peers.listen_port`, `peers.loopback_only`, `peers.accept_anchoring`). `peers.bootstrap` only dials node tickets at boot for the legacy node principal; it is **not** an anchor/mother config.
+- **Browser composition (`src/big_node_web/node.rs:172-248`):** `boot(ephemeral, core_component, relay_url)` only accepts a single optional Iroh transport `relay_url` (`PeersConfig::relays`) and hardcodes `schemas()` and OPFS/memory stores. On the web demo, `fixture.json` is dev/test-only (`src/big_node_web/e2e/node.spec.ts:334, 683`).
+- **Private node configuration drawer (`src/big_cabinet/keyline_drawers/anchoring/store/configuration.rs`):** lazily founded on first use (locator kept in the keyring). It stores `Contact`, `NodeAddress`, `AnchorOffer`, and `Anchorship` datums — currently populated **only** when `request_anchoring` is explicitly called (`src/big_cabinet/keyline_drawers/anchoring/requester.rs:66-173`). There is no boot-time seeding of a default `Contact` / `AnchorOffer` / mother relationship yet.
+
+**3. How anchoring works offline→online today (and whether it uses `wflow`):**
+
+- **Not using `wflow`.** Neither `big_node_core` nor `big_cabinet` references `wflow` yet.
+- **Instead, it is already a durable, reactive reconciler:**
+  1. `Store::request` / `request_via` (`src/big_cabinet/keyline_drawers/anchoring/requester.rs:66-173`) writes the signed `Anchorship { status: Requested }` + `NodeAddress` + `Contact` + `AnchorOffer` into the node's private configuration drawer with **zero networking side effects**. So creating an anchorship request **while offline** succeeds immediately and persists durably.
+  2. The background `requester::Worker` (`src/big_node_core/anchoring/requester.rs:112-420`) watches three inputs: private agreement changes (`observe_agreements`), Hive certificate moves, and `Peers::live_pairs()`.
+  3. Whenever a request is pending (or on reconnect/restart), it dials the host, runs `RequestAnchoring` to get the host's offered proxy/card/proof, saves `reservationDeadline`, grants the proxy `Relays` standing via `place_request`, calls `CompleteAnchoring`, and advances the local record to `Status::Active` (or `Ended` on terminal `Terms`/`Conflict`/`Expired`/`Withdrawn`).
+  4. Failures retry with exponential backoff (`250 ms << failures.min(7)`, capped at ~32 s in `Schedule::finish`, line 102) until expiry.
+- **What is missing for "anchor every drawer by default with a pre-configured mother/relay":**
+  1. **Boot-time seeding:** a way for the app/distribution (native `node.json` or web shell config) to seed a default `Contact` + `NodeAddress` + `AnchorOffer` (with an explicit user disclosure) into the node's private configuration drawer — separate from `PeersConfig::relays` (Iroh transport relay != ciphertext storage relay).
+  2. **Standing policy ("auto-anchor new drawers"):** a small local policy/watcher (next to `requester::Worker`, or a future `wflow`) that sees any newly created/owned drawer lacking a live `Anchorship` for the chosen default host and writes the local `Anchorship { status: Requested }` datum. Once written, the existing `requester::Worker` already handles offline→online convergence, retries, restarts, and grant placement automatically.
+  3. **Renewal / expiry:** `store.rs` caps each agreement at 30 days (`MAX_TERM_MS`) and `requester::Worker` stops retrying once `expires_at <= now`. Default auto-anchoring also needs a renewal policy if drawers are meant to stay anchored beyond one term.
+  4. **Current constraint on `requester::Worker`:** `store.rs` and `info.rs` expose `request_anchoring` as operator-only on `builtin:node`, and `request_via` requires the drawer's `introducer` device key and owner/relay-granting standing.
+
+### Post-audit bugs, structural gaps, and Thursday triage (2026-12-23)
+
+All items below are recorded from direct code inspection so we do not lose track of them. Most are **post-Thursday** (stack #581 stays frozen at #638 / `ec33798be`).
+
+**Bugs & structural gaps found:**
+
+1. **Relay "never dial" is incidental, not enforced.**
+   - `anchoring/runtime.rs` and `InboundPlan` (`src/big_cabinet/keyline_drawers/dialer/hosting.rs:1-6, 45-62`) never dial and filter to `source.incoming`.
+   - **Bug/gap:** `accept_anchoring: true` does **not** disable outbound dialing machinery. `src/big_node_core/peers.rs:554-560` always spawns `anchoring::start_requester(...)`, `src/big_node_core/lib.rs:815, 843-863` always spawns `keyline_drawers::follow::follow(...)` (both `anchoring::discover` and the `Dialer` loop over `invite_demands` + `anchor_demands`), and `PeersConfig::dial` (`peers.bootstrap`) is independent of `accept_anchoring`. Today a relay avoids dialing only because nothing gives it requests, invites, or bootstrap tickets.
+2. **`requester::Worker` hand-rolled its state machine instead of using `big_automata::kit`.**
+   - `src/big_node_core/anchoring/requester.rs` only imports `big_automata::kit::calls::Pool` (line 5). Its `Schedule` struct, ready/refresh/running sets, deadline map, failure counter, backoff formula (`250 ms << failures.min(7)`), and retry loop are hand-rolled inside a `tokio::select!` loop — bypassing `big_automata::kit::scheduler::KeyedScheduler` (`src/big_automata/kit/scheduler/keyed.rs`), which already provides keyed dedup, replacement/parking, stop-before-replace fencing, stale-result rejection, backoff, and injected `Instant` time. (By contrast, `observe_agreements` and `discovery/follow/certificates.rs` do use `big_automata::kit::walk::Walk` + `calls::Pool`, and `InboundPlan` has a 4,000-step differential check.)
+   - **Test gap:** `src/big_node_core/anchoring/requester/tests.rs` is only 64 lines / 2 unit tests over `Schedule` in isolation — no oracle, no differential proptest, no deterministic fault/restart simulation.
+   - **Wall-clock coupling:** mixes `now_ms()` (lines 102, 162, 363) and `jiff::Timestamp::now()` (lines 249, 271), preventing deterministic simulation.
+   - **Head-of-line stall risk:** `reconcile` loops over candidate `addresses` sequentially with a 15 s RPC timeout per attempt plus `peers.connect` wait, with no stop-before-replace; 4 slow hosts can fill all 4 concurrency slots (`queue.running.len() < 4`, line 169).
+   - **Duplicate dial/backoff loops for anchoring:** `requester::Worker` dials via `self.peers.connect(to)` (`250 ms`–`32 s`), while `place_request` also feeds `drawers.anchor_demands` into `follow.rs` / `dialer::Dialer` (`250 ms`–`60 s`).
+   - **Untested fall-through edge cases:**
+     - `place_request` returning `Err(Error::Standing)` (lines 280-285) calls `forget_request` and still falls through to dial `anchor_complete` (then line 315 calls `forget_request` again).
+     - `Outcome::Pending | Outcome::Blocked` (line 399) returns `Ok(record.status == Status::Requested)` — if the host says `Pending`/`Blocked` while local state says `Active`, retries stop until some external event wakes it.
+   - **Missing agent guidance:** repo docs/skills explain how to test a machine once chosen (`state-machine-verification`), but do not direct agents to reach for `big_automata::kit::scheduler::KeyedScheduler` + injected time for keyed reconcilers in `big_node_core` / `big_cabinet`.
+3. **Declared group parts (`hive_declared`) have no lifecycle owner or cleanup.**
+   - `hive_declared` (`src/big_hive/sqlite/migrations/005_declared.sql`) is written via `Hive::index_group_parts` / `unindex_group_parts` (`src/big_hive/facade.rs:1395, 1414`) and maintained by `src/big_hive/group_parts.rs`.
+   - Only **two** production callers invoke `index_group_parts`: `src/big_node_core/peers.rs:1035` (inside `Actor::connected` for *every* connected peer, without awaiting `group_parts_ready()`) and `src/big_hive_web/worker.rs:366` (inside `NetworkOp::Introduce`, awaiting `group_parts_ready()`).
+   - **`unindex_group_parts` has zero production callers in `src/`.** Every peer principal that ever connects remains declared in `hive_declared` forever; neither `big_cabinet/keyline_drawers` nor `big_node_core/anchoring` owns declarations.
+4. **Composition and node-level config are scattered across five places with no `big_config` crate.**
+   - Split across `src/big_node_core/lib.rs`, `src/big_node/lib.rs`, `src/big_node_web/node.rs`, `src/day_cli/context.rs` (including the display-only `relay` flag), and `src/dayframe_composition/lib.rs` (which is only Dayframe micros on `clay_host`, though its `InstalledMicro` catalog shape is cleaner).
+   - Node state is also split between **two drawers**:
+     - `drawers.node_default_drawer()` (`src/big_cabinet/keyline_drawers/host_service.rs:114`) — cartridge registry docs, node config doc, per-cartridge config docs (ADR 073).
+     - Private anchoring config drawer (`src/big_cabinet/keyline_drawers/anchoring/store/configuration.rs`, keyring service `"big_cabinet.configuration"`, unserved `steward`+`device` keys) — `Contact`, `NodeAddress`, `AnchorOffer`, `Anchorship`.
+   - **Browser default cartridges clarification:** only the core cartridge (`micros_nodule_guest.wasm`) is auto-loaded on browser and native boot; `test`/`echo` in `src/big_node_web/page.rs` are test harness only.
+5. **Contact book / identity layering (operator direction, post-Thursday).**
+   - `big_cabinet_core::anchoring` (`src/big_cabinet_core/anchoring.rs:139-267`) already defines datum types for `Contact { petname, identities, nodes }`, `Identity { method, also_known_as }`, `NodeAddress`, and `AnchorOffer { contact, nodes, accepts, limits }`, but there is no standalone contact-book layer or composable identity/relationship model above them yet.
+   - **Open design question:** decide what belongs in **device-local** config/state vs. **twin/identity-shared** config/state (and how a shared contact book maps devices -> identities -> relationships like sister/mother/relay/peer, driving anchoring, discovery, and cartridge/plugin policy instead of ad-hoc lists).
+6. **What else to specialize / make configurable across node types (post-Thursday).**
+   - **Role / outbound policy:** hard `never_dial` mode for relays (disable `start_requester`, `follow::follow`, `anchor_demands`, `invite_demands`, `dial`), vs. full device, vs. browser client, vs. twin/mother.
+   - **Host quotas & admission rules:** term cap, reservation TTL, pending cap, rate limit, per-agreement and total bytes/objects/concurrency, `MAX_HOSTED_DEVICES`, standing/open-vs-allowlist policy (currently hardcoded in `anchoring/store.rs:30-43` and `anchoring.rs:43`).
+   - **Part-store / materialization scope:** `GroupScope` (which group parts get hydrated/frontier-indexed vs. ciphertext-only relay storage).
+   - **Declared group-part policy:** who calls `index_group_parts` and when `unindex_group_parts` retires rows.
+   - **Pre-installed cartridges / surface profile:** relay needs no UI/third-party cartridges, `allow_slot_takeover`, or `allow_host_loopback`; apps/distributions supply their own catalog + initial seeds.
+   - **Default anchoring / mother relationship:** distinct from Iroh transport `PeersConfig::relays`.
+   - **Concurrency & retry limits:** `requester::Worker` concurrency cap (currently hardcoded `4`), dial/RPC timeouts, backoff curves.
+
+**Thursday triage (keep #581 frozen at #638 / `ec33798be`):**
+
+- **Not worth changing before Thursday:** refactoring `requester::Worker` onto `KeyedScheduler`, unifying `dialer`/`anchor_demands`, designing the contact book / identity / twin config drawer, adding a dedicated relay crate, building `hive_declared` retirement, or restructuring composition across crates. None of these block the Thursday demo (`big_node_web` 10/10, `daytxt_web` 23/24, invite e2e 24 s), and touching core boot/anchoring/dialer code the day before demo risks regressions.
+- **Thursday operational check only (config, not code):** on the deployed public demo relay, keep `peers.bootstrap` empty and do not create invites or anchoring requests on the relay node so it stays dial-free operationally; set `acceptAnchoring: true` (do not rely on `day node init --relay` alone).
+- **Only code change worth considering before Thursday if a real symptom appears:** a small guard refusing outbound dialing / skipping `start_requester` + `follow` when `accept_anchoring: true` — and only if we actually want hard enforcement on the demo relay tomorrow. Otherwise leave #638 untouched and do all of the above cleanly post-Thursday on `mothership`.
+
+### Beta mother node, default n0 relays, and limit cleanup (2026-12-23, operator)
+
+- **Naming:** ciphertext-hosting nodes are **mother nodes** (distinct from Iroh transport relays).
+- **Default Iroh transport relays (supersedes D53):** `src/big_node_core/peers.rs` now uses `iroh::RelayMode::Default` (built-in n0 relays: `use1-1`, `usw1-1`, `euc1-1`, `aps1-1.relay.n0.iroh.link.`, `iroh-1.5.0/src/defaults.rs`) whenever `!loopback_only && relays.is_empty()`. `loopback_only: true` keeps relays disabled for hermetic tests; non-empty `relays` overrides with `RelayMode::custom`. Browser (`wasm32`) nodes no longer require an explicit relay URL when attaching peers, and `relayed` is `!config.loopback_only`. (`big_node_web::boot`'s `relay_url: Option<String>` contract is unchanged so `None` still boots offline with no peers.)
+- **Offline-first mother discovery:** default mother node ticket should be bundled locally (not fetched over HTTP on startup) so both native and browser apps boot and work offline.
+- **Limit cleanup (`src/big_cabinet/keyline_drawers/anchoring/store.rs`, `src/big_node_core/anchoring.rs`):** `admit` is pure admission-time reservation accounting (no runtime disk/RAM enforcement). Kept structural guards (positive values `>= 1`, finite term cap, 5-min `reservation_ms` TTL for abandoned handshakes, bounded `DiscoverHostedDevices`), and raised the tiny demo constants to beta/stress-test defaults (`HostLimits::DEFAULT_LIMITS`: `max_term_ms = 365d`, `max_reservations = 256`, `requests_per_minute = 600`, `per_agreement = 256 MiB / 100k objs / 16 concurrent`, `total = 4 GiB / 10M objs / 1024 concurrent` — first landed as 16 GiB, lowered in #640 — `MAX_HOSTED_DEVICES = 1024`). `store::reserve_with` keeps unit tests fast and exact without creating hundreds of SQLite drawers.
+- **Live beta mother node (`dman-os@mothership-alpha`, 2026-12-23):**
+  - `mothership` (`100.73.30.107`) is offline on Tailscale (last seen 26d ago); deployed on `mothership-alpha` (`100.88.156.6`, x86_64 NixOS, `Linger=yes`).
+  - Built release `day` (`240M`) from `ec33798be` + the 5 local `src/` edits (default n0 relays + beta `DEFAULT_LIMITS`/`MAX_HOSTED_DEVICES`) in `~/build/worktrees/mother-beta` (`17m 23s`), installed to `~/mother-beta-bin/day`.
+  - Isolated node directory `~/mother-beta` (`node.json`: `acceptAnchoring: true`, `loopbackOnly: false`, `listenPort: 7421`, `bootstrap: []`, `relays: ["https://euc1-1.relay.n0.iroh.link."]` — pinned because n0's default list moved between `use1-1` and `euc1-1`, which would stale a bundled ticket — `listen.tcp: "127.0.0.1:7420"`, `relay: false`, `credential_backend: "systemd-creds"`).
+  - Secrets stored encrypted via `systemd-creds --user` under `XDG_DATA_HOME=%h/mother-beta/secrets` (`~/mother-beta/secrets/secret_utils_rs/credentials`). Backup note: `systemd-creds --user` binds decryption to this host/user key, so keep an offline backup note/procedure for `~/mother-beta/secrets` if identity recovery is needed.
+  - Managed by user systemd unit `~/.config/systemd/user/mother-beta.service` (enabled and active). Existing Nov 25 `intxt-relay.service` (`~/relay`, PID `1380446`, UDP `7411`, TCP `127.0.0.1:7410`) left untouched.
+  - **Node ID:** `80e644c4aec10bcb2286a9565de3232dc0d32001211c95b1cd2a44fd36885eb6`
+  - **Ports:** UDP `7421` (v4/v6), TCP `127.0.0.1:7420`
+  - **Verified n0 relay & restart persistence:** `peers.online == true` (pinned home relay `https://euc1-1.relay.n0.iroh.link./`); `nodeId`, contact card, IP/port, and settled `euc1-1` ticket matched byte-for-byte before and after `systemctl --user restart mother-beta.service`.
+  - **Settled ticket (`peers.address`):** `endpointaahdz7shuvse7ehjsoj6mjwb6h3wlupg6iq4ixyxy2nsgdhtwmq2mbiaenuhi5dqom5c6l3fovrtcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqacrkaaap2oibaafcuaab7u4qcabrbtvcl7jzaeagiwe4a36ts~jnefaaea4zcmjlwbbpfsfbvjkzo6giznydjsaajbdsk3dtjkit6tncc6wyqhbacntoshouqgzlbdngpapeqqaic5i7uk5nmy74wgcjchx7qiiwlgpmo5u6qokn6zkpum2szfcgmrxluk4ihqogidamh6bmm2tbselh6bcibavv6r2jijsz3fay2wokok3gsdtkod33mrnnhh2jdcsfoao`
+  - Note: `day exec org.example.daybook.anchoring.discoverHostedDevices` returns 404 on the local XRPC router as expected because `accept_anchoring: true` mounts `AnchoringProtocol` on the peer-to-peer Iroh endpoint, not the local XRPC router.
+
+### What a mother node carries, and why setting up a drawer was slow (2026-12-24)
+
+Measured with `src/big_node/examples/mother_load.rs` (PR #640, `stack/node-214-mother-load`) on `mothership-alpha` (8-core x86_64, release build, loopback).
+
+**Single drawer (before vs. after #640):**
+
+| Step | Before | After |
+|---|---|---|
+| Anchor a new drawer | 5.0 s | 2.0 s |
+| Join by invite link | 42 s | 7.7 s (`issue 1.9 s`, `open 0.6 s`, `bid 0.9 s`, `bid arrives 2.5 s`, `admit 0.13 s`, `collect 1.6 s`) |
+| Device-to-device edit through mother | p50 ~110 ms | p50 107 ms / p95 113 ms (max 629 ms, 0/20 lost; local write p50 16 ms; mother 346 MB RSS, 15 MB disk) |
+
+**Fixes in #640:**
+
+1. **15 s blind hold on new routes (`src/big_automata/replay/lanes.rs`, law 10):** a held `Live` round only covers the routes it was issued for, so a joining route waited up to 15 s. The round is now abandoned after 100 ms, doubling per abandoned round up to the hold.
+2. **Anchoring `wait_ms` (`src/big_node_core/anchoring/runtime.rs`, `src/big_node_core/anchoring/requester.rs`):** `CompleteAnchoring` and `DiscoverHostedDevices` carry `wait_ms` and are answered by the reconciliation that settles the grants rather than polled on a doubling backoff. Older clients omit `wait_ms` and are answered immediately; updated clients against an old mother are refused (**update mother nodes first**).
+3. **Unknown-doc grant wake (`src/big_hive/facade/net.rs`):** ingested certificates over a document the hive neither held nor asked for now wake certificate readers instead of sleeping 1–2 s before the mother notices a new drawer.
+4. **Scoped key registration (`src/big_hive/facade/directory.rs`, `DocDirectory::standing_of`):** registering a new key only re-reads documents the key stands over instead of re-reading every document in the hive.
+5. **Unchanged `Standing` notices no longer wake watchers + `tell_node` (`src/big_automata/sessions/interest.rs`, `src/big_hive/hub/peers.rs`, `src/big_hive/hub/driver.rs`, `src/big_hive/facade/interest.rs`, `src/big_hive/facade/net.rs`):** `Interest::standing` and `Hub::standing` return whether eligibility changed, the Hub driver ignores no-op `Peering::Standing` notices so watchers of `moves()` are not woken on every hint, and interest lease acquisition notifies only that individual's node via `Slot::tell_node`.
+6. **Per-connection iroh XRPC stream semaphore (`src/service_utils_rs/xrpc/iroh.rs`, `src/big_hive_iroh/lib.rs`):** `IrohXrpcProtocolHandler` previously shared one 64-permit semaphore across all connections, so held replay long polls exhausted it globally at ~10 drawers. The semaphore is now per connection, and `big_hive_iroh` raised `MAX_RPC_CONNECTIONS = 2048` and `MAX_RPC_LONG_POLLS = 512`. Also raised `HOST_WAIT` to `60 s` for `open_invite` (`src/big_cabinet/keyline_drawers/invites.rs`) so opening an invite waits as long for its mother as issuing one.
+7. **Affected-only keyhive reconciliation (`dman-os/keyhive` `townframe/reconcile-affected`, `7723ca3529`):** added `Keyline::positive_reach_of` (implemented in `keyline_memory` and `src/keyline_sqlite/store.rs`) and scoped `hydrate_affected`, `reconcile_locked`, and `content_watermark` in `keyhive_core` to `affected_subjects(subjects)` instead of scanning every known document in the hive on every grant, founding, or ingest.
+8. **Incremental sibling index & O(|affected|) locked-run bookkeeping (`src/big_hive/keyhive_driver.rs`, `hive.rs`, `hive/ops.rs`, `hive/sibling.rs`, `siblings.rs`):** `Siblings` now updates incrementally via `ReachUpdate::Delta` (`SqliteKeyline::positive_members_of`), `Names` is shared via `Arc<Names>` + `ops::RunNames` (no per-run full map clone), `set_content_heads` and `Inst::loaded` check only affected/touched/hydrated candidates, and `ops::moved_docs` inspects only `epochs_*`/`standing_*` keys.
+
+**Add-a-person scaling with existing notes (`mother_load`):**
+
+Before fixes #7–#8 (super-linear offline creation: 1.7 notes/s at 1,000 notes):
+
+| Notes (`N`) | Write offline | Anchor | Push to mother | Join | Pull by other device | Edit latency (`p50 / p95 / max`) | Mother RSS / disk |
+|---|---|---|---|---|---|---|---|
+| 10 | 1.2 s | 4.2 s | 4.2 s | 16.7 s (`collect 2.5 s`) | 16.7 s | 116 / 146 / 830 ms | 362 MB / 15 MB |
+| 100 | 12.2 s | 9.1 s | 11.0 s | 28.3 s (`collect 12.9 s`) | 29.2 s | 174 / 203 / 1000 ms | 357 MB / 18 MB |
+| 300 | 75.3 s | 28.0 s | 45.9 s | 82.3 s (`collect 44.0 s`) | 102.0 s | 667 / 792 / 15000 ms | 382 MB / 43 MB |
+| 1000 | 578.9 s | 82.5 s | 163.1 s | 230.1 s (`collect 123.9 s`) | 318.2 s | 1000 / 1000 / 41000 ms | 446 MB / 150 MB |
+
+After fixes #7–#8 (linear offline creation: ~14–16 notes/s across 100–1,000 notes; **8.1× faster** offline write at 1,000 notes, 25–33% faster anchor/push/join/pull):
+
+| Notes (`N`) | Write offline | Anchor | Push to mother | Join | Pull by other device | Edit latency (`p50 / p95 / max`) | Mother RSS / disk |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.88 s (11.4/s) | 2.3 s | 2.7 s | 9.1 s (`collect 2.4 s`) | 9.2 s | 120 / 164 / 771 ms (local p50 18 ms) | 396 MB / 16 MB |
+| 100 | 6.6 s (15.0/s) | 6.5 s | 9.4 s | 19.3 s (`collect 11.9 s`) | 20.9 s | 163 / 171 / 1000 ms (local p50 22 ms) | 410 MB / 18 MB |
+| 300 | 18.9 s (15.9/s) | 16.8 s | 31.7 s | 54.4 s (`collect 40.8 s`) | 60.2 s | 458 / 480 / 13000 ms (local p50 27 ms) | 397 MB / 73 MB |
+| 1000 | 71.7 s (13.9/s) | 55.6 s | 121.7 s | 162.1 s (`collect 115.0 s`) | 215.8 s | 1000 / 1000 / 35000 ms (local p50 42 ms) | 465 MB / 81 MB |
+
+**Fleet results:**
+
+- **Fleet 10 (8 joining at once, before wake-storm and stream-cap fixes):** setup 77.8 s (was 122.6 s / 152.5 s), edits p50 190 / p95 276 ms (9 edits/s, 0/528 lost), mother ~400 MB RSS (26 MB disk); restart down 3.4 s, 10/10 recovered (median 12.5 s, last 20.6 s), 0/339 lost (p50 284 / p95 822 ms).
+- **Fleet 50 (2 joining at once, with all 6 fixes):** all 50 drawers set up (1166.9 s total; median join: `issue 11.7 s`, `open 2.7 s`, `bid 2.2 s`, `bid arrives 12.1 s`, `admit 486.5 ms`, `collect 5.3 s`; mother 646 MB RSS, 65 MB disk) — the sharp ~10-drawer cliff is gone and join cost grows roughly linearly with drawer count — **but** 50 active drawers at once still saturates the mother (only 3 edits delivered in 60 s at p50 7 s, and 0/50 recovered after a 23.7 s restart within the wait; 2,189 s CPU, 721 MB RSS). **Honest comfortable limit today: ~10 active drawers concurrently.**
+
+**Architectural bottlenecks and open items (post-Thursday):**
+
+- **Serial hosted-realm loop (`src/big_node_core/anchoring/runtime/subscriptions.rs`):** one serial `select!` loop handles `reconcile`, `pins_changed`, and `select` across all hosted realms.
+- **Node-wide exclusive lock + early SQLite write transaction (`src/big_hive/keyhive_driver.rs`):** a single node-wide exclusive lock covers all sibling individuals, and locked ops (`AcquireLock` -> `Begin` -> `Run` -> `Commit`) open the SQLite write transaction *before* running `keyhive_core` crypto/reconcile/hydration (because `keyhive_core` writes certificates as a side effect via `SharedTx`), blocking every other writer and keyhive call on the node for the entire CPU duration (compounding C90/C98).
+- **Pre-existing test flake:** `long_test_stress_four_editors_converge` stalls ~40–60% of runs at branch base too (an editor writes just before learning of removal, and the key update cannot travel through the non-member topology).
+- **Limits & open edges:** total reservation cap is 4 GiB; quota isolation holds (an over-quota drawer capped at 32 objects wrote 200 and its peer received 26, while a neighbour moved only from p50 113 / p95 130 ms to 134 / 164 ms, 0/50 lost). Still open: silent `Capacity` retry when a host refuses on quota/capacity, and the 60 s `HOST_WAIT` ceiling under heavy load.
+
+### Thursday demo scope, default mother, and enriched `NodeInfo` (2026-12-24, operator)
+
+- **Inspector & settings direction:** the live read-only inspector lives in the trusted shell (operator view, not a guest micro) as the seed of the node configuration/settings page. It excludes secrets, invite tokens, private note contents, and unrelated realms.
+- **Deferred past Thursday:** two-subdomain demo, delivery confirmations/acknowledgements, presence, participant-owned identity docs, and older deferred review items (`Listing::catch_up`, `subscriptions.rs` parallelization, Automerge roster migration, `KeyedScheduler` refactor, `hive_declared` retirement).
+- **Multi-tab note:** the browser node uses a single OPFS leader lock per origin, so only one tab hosts the worker at a time.
+- **No mother-side proof RPC tonight:** during the demo, show `holdsCiphertext` / read-denial from `mother-beta` via CLI.
+- **Default mother & auto-anchor (`PeersConfig::default_mother`, `src/big_node_core/peers.rs`, `src/big_node_core/anchoring/auto.rs`):**
+  - Kept on `PeersConfig` (leaving `big_node_core::Config` and `big_node::Config` unchanged) with `ticket`, `auto_anchor`, and `connect_on_boot` (distinct from Iroh transport `PeersConfig::relays`). Ignored when `accept_anchoring: true` or when the ticket names this node itself.
+  - `connect_on_boot` adds the mother ticket to the existing boot dial/redial target list (1 slot out of 2,048, zero hosted-realm load) so the inspector shows an active mother session even before any drawer is anchored.
+  - Auto-anchor writes local `Anchorship { status: Requested }` records (`30d` term, `16 MiB / 4_000 objects / 4 concurrent` so ~256 drawers fit inside `mother-beta`'s 4 GiB total cap) for newly created owned drawers only. It skips `accept_anchoring: true`, self-tickets, `default_drawer`, `big_cabinet.configuration` (and avoids lazily founding it until an eligible drawer exists), non-owned drawers, and any `(host, drawer)` that already has a requester record in `Store::records()`.
+  - Existing `discovery/follow.rs` + `follow.rs` already auto-connects peers to all anchors of drawers they care about; `default_mother` only decides where a node requests hosting for drawers it creates.
+- **Enriched `NodeInfo` (`src/big_node_core/info.rs`):** kept `Peers::connected()` and `PeersInfo::connected` unchanged; added optional `NodeInfo::default_mother`, `PeersInfo::relays`, and `PeersInfo::connections` (`local`, `peer`, `direction`, `scope: "node" | "realm"`, `drawer`) from an atomic `Peers::connections()` snapshot.
+- **Composition wiring:** added `DefaultMotherSettings` (`defaultMother` in `node.json`'s `peers` section) in `src/day_cli/context.rs` and display in `src/day_cli/cmds/status.rs`; added trailing optional `default_mother_ticket: Option<String>` parameter to `big_node_web::boot` in `src/big_node_web/node.rs` (attaching `PeersConfig` with default n0 relays even when `relay_url` is `None`).
 
 ### Hosted invitations (2026-12-22, native)
 
@@ -535,6 +753,7 @@ Prior art: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architec
 Items are open unless noted; verify against the stack before starting.
 
 - **Next (2026-12-20):** [Thursday scope cut](#thursday-scope-cut-operator-2026-12-20). Establish the pinned browser baseline. Test a non-owner manager, a bid interrupted before first contact, and admission committed while the bidder sleeps. Verify the later direct overlap separately from asynchronous edits via the anchor. Trace a committed document cursor and delayed blob bytes through the scoped status read. Coordinate review cuts separately.
+- **Right after Thursday (2026-12-23):** [Automerge rosters, bypass cleanup, and relay-visible anchorship](#post-thursday-direction-automerge-rosters-bypass-audit-and-relay-visible-anchorship-operator-2026-12-23). Write the Automerge roster ADR settling Option A vs. Option B for relay-visible anchorship (no pre-allocated second doc per member, no online manager for ongoing relay/anchor moves, no extra graph-inference rules), migrate drawer listing + relay hosting + member profiles off Keyline heuristics onto Automerge rosters, and bound `usher_bid_docs` in `invites/usher.rs`.
 - **After the demo (supersedes the 2026-12-15 order):** choose the small-scale [observation default](private-observation-ledger.md#next-decisions-and-evidence).
   Start with two intermittent peers and two independently anchored peers. Determine what may be disclosed together before
   choosing the dialing policy. Keep Wikipedia, RSS and Discord as scale checks, not required infrastructure.
@@ -699,6 +918,8 @@ Items are open unless noted; verify against the stack before starting.
 - **MVP scope vs. roadmap:** Real-node realm dialing smartness in `big_node` (consistent persistent/programmable realm dialing and redial, plus `(ours, peer)` keying in `blob_boot`/`peers`) and multi-realm mother connections are on the roadmap and out of scope for unblocking Claytext on PR #538. For MVP, `Cluster::dial_realms` in `src/big_node/e2e/harness.rs` dials `D_from ↔ D_to` across every active link where both endpoints hold a realm proxy for that drawer, and `src/big_node/e2e/realms.rs` pins offline-owner member↔member sync and cross-realm isolation without complicating unrelated suites.
 
 ## Open questions for the operator
+
+- **Relay-visible anchorship under Automerge rosters (2026-12-23):** Choose between Option A (one-time `anchorDoc` pointer registration on `member_list` + autonomous edits forever in the anchor's own doc, zero shared-doc vandalism risk, one-time manager touch only if an existing human member later opts into relay-visibility) and Option B (one shared `Meta` Automerge `anchors` doc editable by `Members` + `Relays` with per-slot author verification, needing erasure isolation against hostile editors). See [Post-Thursday direction](#post-thursday-direction-automerge-rosters-bypass-audit-and-relay-visible-anchorship-operator-2026-12-23).
 
 - **Cross-service transactions (2026-12-01).** The big services, and nodules across dispatch, need a way to do transactional work together; #240's drawer hold is the first case found. Goal: big_cabinet is the only crate that talks to big_hive. Candidate tools (microservice practice): put state with its owner so there is nothing to join; transactional outbox plus idempotent receivers; sagas with compensations; reservations (try/confirm/cancel); durable execution (wflow, #117; ADR-level D3 already defaults durable mutations to wflow); a shared per-node SQLite database so co-located services can share one transaction. Undecided, including whether the drawer hold belongs to the cabinet.
 

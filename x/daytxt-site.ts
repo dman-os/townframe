@@ -11,6 +11,7 @@
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
 //                    --out <site dir> [--cargo-lock <Cargo.lock>]
+//                    [--default-mother-ticket <public node ticket>]
 //                    [--service-manifest <recipe.json> --service-wasm <component.wasm>]
 //   daytxt-site.ts --shell-only --wasm <cargo daytxt_web.wasm> [--packages <dir>] --out <site dir>
 //
@@ -356,6 +357,18 @@ for await (const { name } of Deno.readDir(publicDir)) {
     await Deno.writeTextFile(
       `${site}/${name}`,
       html.replace("{{startupBytes}}", String(startupBytes)),
+    );
+  } else if (name === "node-worker.js") {
+    // A shell-only rebuild keeps the installed worker and its hosting choice.
+    if (shellOnly) continue;
+    const worker = await Deno.readTextFile(source);
+    const ticket = arg("--default-mother-ticket", false);
+    await Deno.writeTextFile(
+      `${site}/${name}`,
+      worker.replace(
+        '"{{defaultMotherTicket}}"',
+        () => JSON.stringify(ticket) ?? "undefined",
+      ),
     );
   } else {
     await Deno.copyFile(source, `${site}/${name}`);

@@ -345,6 +345,10 @@ impl PartialEq for Browser {
 }
 
 impl Browser {
+    pub(super) fn session(&self) -> &Session {
+        &self.0.session
+    }
+
     pub fn state(&self) -> State {
         self.0.kept.state.borrow().clone()
     }

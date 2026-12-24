@@ -33,10 +33,13 @@ async function start() {
     self.postMessage({ stage: "opening" });
     const relay =
       typeof settings.relay_url === "string" ? settings.relay_url : undefined;
+    // The public host is selected at build time, never by a link.
+    const defaultMother = "{{defaultMotherTicket}}";
     const node = await boot(
       params.has("ephemeral"),
       new Uint8Array(core),
       relay,
+      defaultMother,
     );
     const { operatorPort, guestPort } = await ports;
     node.serve_port(operatorPort);

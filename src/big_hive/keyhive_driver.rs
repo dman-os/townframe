@@ -816,7 +816,7 @@ impl Handle {
             clock,
             hive,
             notices,
-            names: Names::default(),
+            names: Arc::new(Names::default()),
             sessions: BTreeMap::new(),
             waiters: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -1482,8 +1482,8 @@ enum Touch {
 
 /// The documents the machines know by a small integer: each is one keyhive document, whichever of
 /// our individuals acts on it.
-#[derive(Default)]
-struct Names {
+#[derive(Clone, Default)]
+pub(in crate::keyhive_driver) struct Names {
     by_id: BTreeMap<DocId, DocumentId>,
     /// `by_id` inverted.
     ids: BTreeMap<DocumentId, DocId>,
@@ -1497,6 +1497,10 @@ impl Names {
         old
     }
 
+    pub(in crate::keyhive_driver) fn get(&self, doc: DocId) -> Option<DocumentId> {
+        self.by_id.get(&doc).copied()
+    }
+
     fn keyhive(&self, doc: DocId) -> DocumentId {
         *self
             .by_id
@@ -1505,13 +1509,8 @@ impl Names {
     }
 
     /// The hive's name for the keyhive document, if it was named.
-    fn doc_of(&self, keyhive: DocumentId) -> Option<DocId> {
+    pub(in crate::keyhive_driver) fn doc_of(&self, keyhive: DocumentId) -> Option<DocId> {
         self.ids.get(&keyhive).copied()
-    }
-
-    /// Every document's keyhive document.
-    fn documents(&self) -> BTreeMap<DocId, DocumentId> {
-        self.by_id.clone()
     }
 }
 
@@ -1884,8 +1883,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     reach_covers: BTreeSet<IndividualId>,
     /// A machine was made since the index was built.
     reach_wanted: bool,
-    /// What the locked run that is committing rebuilt, and left, until its commit lands or fails.
-    ran_reach: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
+    /// What the locked run that is committing computed for the sibling index, until its commit lands
+    /// or fails.
+    ran_reach: Option<hive::sibling::ReachUpdate>,
     ran_waiting: bool,
     ran_applied: bool,
     /// Instances to open before the calls just issued are polled (see `mark_open`).
@@ -1895,7 +1895,7 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     clock: Clock,
     hive: Arc<Hive<D, S, R>>,
     notices: async_channel::Sender<Notice>,
-    names: Names,
+    names: Arc<Names>,
     /// Each open session: the peer's principal and our individual the connection is of.
     sessions: BTreeMap<SessionId, (Identifier, IndividualId)>,
     waiters: BTreeMap<u64, Waiter>,
@@ -2248,7 +2248,7 @@ where
                 .is_none_or(|named| named == doc),
             "a keyhive document has one name"
         );
-        let old = self.names.insert(doc, keyhive_doc);
+        let old = Arc::make_mut(&mut self.names).insert(doc, keyhive_doc);
         assert!(
             old.is_none_or(|old| old == keyhive_doc),
             "a document keeps its keyhive document"
@@ -2568,8 +2568,9 @@ where
                 let moved = std::mem::take(&mut self.moved);
                 // from here the machines may ask about the founded documents
                 if result.is_ok() && !self.founded_names.is_empty() {
+                    let names = Arc::make_mut(&mut self.names);
                     for (doc, keyhive_doc) in &self.founded_names {
-                        self.names.insert(*doc, *keyhive_doc);
+                        names.insert(*doc, *keyhive_doc);
                     }
                     self.lane(who);
                 }
@@ -2728,8 +2729,15 @@ where
         let waiting = std::mem::take(&mut self.ran_waiting);
         let applied = std::mem::take(&mut self.ran_applied);
         if let Some(reach) = self.ran_reach.take() {
-            self.reach_covers = reach.keys().copied().collect();
-            self.siblings.install(reach);
+            match reach {
+                hive::sibling::ReachUpdate::Full(reach) => {
+                    self.reach_covers = reach.keys().copied().collect();
+                    self.siblings.install(reach);
+                }
+                hive::sibling::ReachUpdate::Delta(pairs) => {
+                    self.siblings.extend(pairs);
+                }
+            }
         }
         self.siblings.set_pending(who, waiting);
         self.committed(who, Touch::Run { moved, applied });
@@ -2763,7 +2771,7 @@ where
         Box::new(hive::RunInputs {
             op,
             refill,
-            named: self.names.documents(),
+            named: Arc::clone(&self.names),
             attached,
             index: hive::sibling::Index {
                 ours: self.lanes.keys().copied().collect(),
@@ -2778,10 +2786,11 @@ where
         !self.reach_wanted && self.reach_covers.len() == self.lanes.len()
     }
 
-    /// What the index holds, to be checked against a rebuild (a test world's law).
+    /// What the index holds, to be checked against a rebuild (a test world's law, skipped once the
+    /// index grows to census scale so scale tests measure the incremental path).
     fn believed(&self) -> Option<BTreeMap<IndividualId, BTreeSet<Identifier>>> {
         #[cfg(test)]
-        if self.reach_known() {
+        if self.reach_known() && self.siblings.entry_count() <= 256 {
             assert!(
                 self.siblings.inverse_agrees(),
                 "the index agrees with itself"

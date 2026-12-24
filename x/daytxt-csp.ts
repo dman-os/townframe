@@ -2,6 +2,14 @@
 // (`x/daytxt-web.ts`) and a packed release (`x/daytxt-release.ts`). `relaySources` is what follows
 // `'self'` in `connect-src`: the transport relay's origins, each with a space before it, or nothing.
 //
+export function relaySources(relay?: string): string {
+  if (!relay) return "";
+  const { protocol, host } = new URL(relay);
+  if (protocol === "https:") return ` https://${host} wss://${host}`;
+  if (protocol === "http:") return ` http://${host} ws://${host}`;
+  throw new Error("Expected an HTTP or HTTPS Iroh relay");
+}
+
 // Backstop for the guest surface vocabulary (`clay_surface` value policy): if a URL-bearing value
 // ever slips past validation, the browser still refuses to fetch or run it. `img-src` also governs
 // CSS `url()` images, so a `style:` value that reached the DOM fetches nothing foreign.

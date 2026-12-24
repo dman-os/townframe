@@ -11,6 +11,7 @@ use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
+use std::time::Duration;
 
 pub(super) async fn request(owner: &BigNode, drawer: &SharedDrawer, id: u8) -> RequestAnchoring {
     RequestAnchoring {
@@ -64,7 +65,7 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
             .is_err()
     );
     assert!(
-        a.discover_hosted_devices(&b.node_ticket(), admin)
+        a.discover_hosted_devices(&b.node_ticket(), admin, Duration::ZERO)
             .await
             .is_err()
     );
@@ -79,7 +80,9 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
     assert_eq!(retry.id, id);
     assert_eq!(retry.offer.unwrap(), offer);
     assert_eq!(
-        a.anchor_complete(ticket.clone(), id).await.unwrap(),
+        a.anchor_complete(ticket.clone(), id, Duration::ZERO)
+            .await
+            .unwrap(),
         Outcome::Pending
     );
     assert!(alice.core.anchorship(host, id).await.unwrap().is_none());
@@ -91,11 +94,21 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
     let other = request(bob, &cluster.share_drawer(1, &[]).await, 3).await;
     let theirs = b.anchor_request(ticket.clone(), other).await.unwrap();
     assert_eq!(
-        b.anchor_complete(ticket.clone(), theirs.id).await.unwrap(),
+        b.anchor_complete(ticket.clone(), theirs.id, Duration::ZERO)
+            .await
+            .unwrap(),
         Outcome::Pending
     );
-    assert!(b.anchor_complete(ticket.clone(), id).await.is_err());
-    assert!(a.anchor_complete(ticket.clone(), theirs.id).await.is_err());
+    assert!(
+        b.anchor_complete(ticket.clone(), id, Duration::ZERO)
+            .await
+            .is_err()
+    );
+    assert!(
+        a.anchor_complete(ticket.clone(), theirs.id, Duration::ZERO)
+            .await
+            .is_err()
+    );
 
     // Restart before writing intent: no worker can yet reestablish the
     // administrative pair. A new drawer session at that endpoint isn't it.
@@ -117,10 +130,18 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
     a.connect_realm(r.addr(), local, ticket.card.clone())
         .await
         .unwrap();
-    assert!(a.anchor_complete(ticket.clone(), id).await.is_err());
-    assert!(a.discover_hosted_devices(&ticket, admin).await.is_err());
     assert!(
-        a.discover_hosted_devices(&ticket, local)
+        a.anchor_complete(ticket.clone(), id, Duration::ZERO)
+            .await
+            .is_err()
+    );
+    assert!(
+        a.discover_hosted_devices(&ticket, admin, Duration::ZERO)
+            .await
+            .is_err()
+    );
+    assert!(
+        a.discover_hosted_devices(&ticket, local, Duration::ZERO)
             .await
             .unwrap()
             .is_empty()
@@ -175,10 +196,15 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
     assert_eq!(pending.status, Status::Requested);
     assert_eq!(pending.member, Some(theirs.offer.unwrap().group));
     drop(store);
-    let accepted = a.anchor_complete(ticket.clone(), id).await.unwrap();
+    let accepted = a
+        .anchor_complete(ticket.clone(), id, Duration::ZERO)
+        .await
+        .unwrap();
     assert!(matches!(&accepted, Outcome::Active { terms, .. } if terms == &req));
     assert_eq!(
-        a.anchor_complete(ticket.clone(), id).await.unwrap(),
+        a.anchor_complete(ticket.clone(), id, Duration::ZERO)
+            .await
+            .unwrap(),
         accepted
     );
     assert!(
@@ -188,7 +214,7 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
             .peers
             .as_ref()
             .unwrap()
-            .anchor_complete(ticket.clone(), id)
+            .anchor_complete(ticket.clone(), id, Duration::ZERO)
             .await
             .is_err()
     );
@@ -244,6 +270,60 @@ async fn strangers_can_reserve_but_only_the_authenticated_caller_can_complete() 
         alice.core.hive.agent_access_on(proxy, root).await.is_none(),
         "replaying an old intent must not restore a removed seat"
     );
+    cluster.stop_all().await;
+}
+
+/// The grant that settles a reservation reaches the host some time after the first question
+/// about it. A caller that lets the host wait is answered by that grant, and one that does not,
+/// or whose wait ends first, hears how things stand.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_question_is_answered_by_the_grant_or_when_its_wait_ends() {
+    let mut cluster = Cluster::boot_with_host(&["alice", "cipher"], Some(1)).await;
+    let ticket = cluster.node(1).core.peers.as_ref().unwrap().node_ticket();
+    let host = ticket.card.id().to_bytes();
+    let drawer = cluster.share_drawer(0, &[]).await;
+    let alice = cluster.node(0);
+    let peers = alice.core.peers.as_ref().unwrap();
+    let req = request(alice, &drawer, 11).await;
+    let id = req.request;
+    let device = alice.core.realm_card(drawer.id()).await.unwrap().id();
+    peers.connect(ticket.clone()).await.unwrap();
+    peers
+        .connect_realm(ticket.addr.clone(), device, ticket.card.clone())
+        .await
+        .unwrap();
+    peers
+        .anchor_request(ticket.clone(), req.clone())
+        .await
+        .unwrap();
+
+    // Far longer than the grant takes: only the grant can answer these with a device.
+    let long = Duration::from_secs(30);
+    let settled = async { peers.anchor_complete(ticket.clone(), id, long).await };
+    let found = async {
+        peers
+            .discover_hosted_devices(&ticket, device, long)
+            .await
+            .unwrap()
+    };
+    let rest = async {
+        // Neither the kept questions nor a wait that ends hold up anyone else.
+        let short = Duration::from_millis(300);
+        for wait in [Duration::ZERO, short] {
+            let outcome = peers.anchor_complete(ticket.clone(), id, wait).await;
+            assert_eq!(outcome.unwrap(), Outcome::Pending);
+            let cards = peers.discover_hosted_devices(&ticket, device, wait).await;
+            assert!(cards.unwrap().is_empty());
+        }
+        let intent = alice.core.request_anchoring(ticket.clone(), req.clone());
+        intent.await.unwrap();
+        alice.core.wait_anchored(host, id).await.unwrap()
+    };
+    let (settled, found, active) = tokio::join!(settled, found, rest);
+    assert!(matches!(settled.unwrap(), Outcome::Active { terms, .. } if terms == req));
+    let card = big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].to_bytes(), card.unwrap());
     cluster.stop_all().await;
 }
 

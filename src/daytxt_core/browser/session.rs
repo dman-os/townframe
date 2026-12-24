@@ -108,6 +108,7 @@ pub struct Session {
     node: Arc<NodeDocs>,
     drawers_node: Arc<NodeDrawers>,
     registries: Rc<DrawerRegistries>,
+    pub(super) sleep: Sleep,
     spawn: Spawn,
     page_limit: u32,
     hold_ms: u32,
@@ -134,9 +135,10 @@ impl Session {
         let registries = Rc::new(DrawerRegistries {
             drawers: DrawerFeeds::new(Arc::clone(&spawn), Arc::clone(&sleep), SNAPSHOT_INTERVAL),
             members: MemberFeeds::new(Arc::clone(&spawn), Arc::clone(&sleep), SNAPSHOT_INTERVAL),
-            invites: InviteFeeds::new(Arc::clone(&spawn), sleep, SNAPSHOT_INTERVAL),
+            invites: InviteFeeds::new(Arc::clone(&spawn), Arc::clone(&sleep), SNAPSHOT_INTERVAL),
         });
         Self {
+            sleep,
             node: Arc::new(NodeDocs::new(operator.clone())),
             drawers_node: Arc::new(NodeDrawers::new(operator.clone())),
             registries,
