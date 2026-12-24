@@ -212,7 +212,7 @@ pub struct PeerSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_port: Option<u16>,
     /// Relay URLs the endpoint connects through (see `big_node_core::peers::PeersConfig::relays`).
-    /// Empty leaves relays off. Ignored when `loopback_only` is set.
+    /// Empty uses iroh's built-in default relays. Ignored when `loopback_only` is set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relays: Vec<String>,
     /// Mount the opt-in ciphertext-hosting enrollment RPCs on the node principal
