@@ -34,7 +34,7 @@ async function openDrawers(
   await page
     .getByRole("button", { name: "Show Layout", exact: true })
     .click({ timeout: 60_000 });
-  const panels = page.getByRole("toolbar", { name: "Panels", exact: true });
+  const panels = page.getByRole("list", { name: "Panels", exact: true });
   await expect(panels).toBeVisible({ timeout: 60_000 });
   const showLab = panels.getByRole("button", {
     name: "Show Lab panel",

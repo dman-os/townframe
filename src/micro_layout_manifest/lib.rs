@@ -30,7 +30,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 pub const ID: &str = "dayframe.layout";
-pub const PACKAGE_VERSION: u32 = 1;
+pub const PACKAGE_VERSION: u32 = 2;
 /// The NSID prefix the layout holds: every NSID it declares (its collection contract and
 /// schemas) lies under it, everything else it names is a request.
 pub const AUTHORITY: &str = "org.example.dayframe.layout";

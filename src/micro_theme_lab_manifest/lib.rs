@@ -28,7 +28,7 @@ use serde::Serialize;
 use serde_json::json;
 
 pub const ID: &str = "dayframe.theme-lab";
-pub const PACKAGE_VERSION: u32 = 2;
+pub const PACKAGE_VERSION: u32 = 3;
 /// The NSID prefix the theme lab holds.
 pub const AUTHORITY: &str = "org.example.dayframe.themelab";
 /// The theme lab's one presentation: the CSS editor, its preview and its actions.

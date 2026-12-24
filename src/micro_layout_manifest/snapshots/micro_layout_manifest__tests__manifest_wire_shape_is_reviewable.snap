@@ -3,7 +3,7 @@ source: src/micro_layout_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.layout
-package_version: 1
+package_version: 2
 authority: org.example.dayframe.layout
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"

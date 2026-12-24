@@ -22,7 +22,7 @@ use micro_toolbar_manifest::Button;
 use micro_toolbar_manifest::ToolbarButtons;
 
 pub const ID: &str = "dayframe.counter";
-pub const PACKAGE_VERSION: u32 = 1;
+pub const PACKAGE_VERSION: u32 = 2;
 /// The NSID prefix the counter holds: the contract of its [`COUNT`] call lies under it.
 pub const AUTHORITY: &str = "org.example.dayframe.counter";
 pub const CONFIG_NAME: &str = "counter";

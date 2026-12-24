@@ -3,7 +3,7 @@ source: src/micro_theme_lab_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.theme-lab
-package_version: 2
+package_version: 3
 authority: org.example.dayframe.themelab
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"

@@ -16,7 +16,7 @@ use micro_layout_manifest::LayoutPanels;
 use micro_layout_manifest::Panel;
 
 pub const ID: &str = "dayframe.slides";
-pub const PACKAGE_VERSION: u32 = 1;
+pub const PACKAGE_VERSION: u32 = 2;
 pub const AUTHORITY: &str = "org.example.dayframe.slides";
 /// The slides presentation: the deck's current slide, or its source in the editor.
 pub const VIEW: &str = "view";

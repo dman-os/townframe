@@ -15,7 +15,7 @@ use micro_layout_manifest::LayoutPanels;
 use micro_layout_manifest::Panel;
 
 pub const ID: &str = "dayframe.lab";
-pub const PACKAGE_VERSION: u32 = 1;
+pub const PACKAGE_VERSION: u32 = 2;
 /// The NSID prefix the lab holds. It declares no contracts yet; the prefix is what its future
 /// calls and schemas will lie under.
 pub const AUTHORITY: &str = "org.example.dayframe.lab";

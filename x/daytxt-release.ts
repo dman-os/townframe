@@ -242,7 +242,8 @@ async function pack(allowDirty: boolean) {
         if (!COMPRESSED.test(name)) return;
         const brotli = await promisify(brotliCompress)(bytes, {
           params: {
-            [constants.BROTLI_PARAM_QUALITY]: 11,
+            // Avoid the exhaustive search on the large Wasm modules.
+            [constants.BROTLI_PARAM_QUALITY]: name.endsWith(".wasm") ? 9 : 11,
             [constants.BROTLI_PARAM_LGWIN]: 24,
             [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
           },
