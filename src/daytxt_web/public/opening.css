@@ -6,6 +6,12 @@
   font-display: swap;
 }
 
+/* The document supplies the image, not the editable theme. Only Camera uses
+   this value as a background, so other looks needn't download it. */
+:root {
+  --daytxt-leather: url("/leather.webp");
+}
+
 #opening {
   --paper: light-dark(#f7f9f7, #1b1b1d);
   --ink: light-dark(#1a2123, #eaeaec);
