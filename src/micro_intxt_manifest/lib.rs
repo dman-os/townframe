@@ -136,132 +136,43 @@ pub fn node_access() -> NodeAccess {
             "Find an intxt's turns and commits",
         ),
     ];
-    let mut access = NodeAccess {
-        permbinds: [
-            (
-                "drawers".to_owned(),
-                Permbind::Drawers(PermbindDrawers {
-                    description: "Intxt drawers Intxt may read".into(),
-                    resolution: Default::default(),
-                    read: Some(Necessity::Optional),
-                    write: None,
-                    create: None,
-                    delete: None,
-                    extra: Default::default(),
-                }),
-            ),
-            (
-                RECORD_INTXT.to_owned(),
-                datum_permbind(RECORD_INTXT, "Intxt markers"),
-            ),
-            (
-                RECORD_TITLE.to_owned(),
-                datum_permbind(RECORD_TITLE, "Intxt titles and descriptions"),
-            ),
-            (
-                RECORD_BODY.to_owned(),
-                datum_permbind(RECORD_BODY, "Intxt entry order"),
-            ),
-            (
-                RECORD_SESSION.to_owned(),
-                datum_permbind(RECORD_SESSION, "Agent session headers"),
-            ),
-            (
-                RECORD_TURN.to_owned(),
-                datum_permbind(RECORD_TURN, "Agent session prompt turns"),
-            ),
-            (
-                RECORD_SESSION_ENTRY.to_owned(),
-                datum_permbind(RECORD_SESSION_ENTRY, "Session entries"),
-            ),
-            (
-                RECORD_COMMIT_ENTRY.to_owned(),
-                datum_permbind(RECORD_COMMIT_ENTRY, "Commit range entries"),
-            ),
-            (
-                RECORD_COMMIT.to_owned(),
-                datum_permbind(RECORD_COMMIT, "Commit metadata"),
-            ),
-            (
-                RECORD_BLOB.to_owned(),
-                datum_permbind(RECORD_BLOB, "Published patch blobs"),
-            ),
-        ]
-        .into(),
-        uses: [
-            (
-                "drawers".to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_INTXT.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_TITLE.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_BODY.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_SESSION.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_TURN.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_SESSION_ENTRY.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_COMMIT_ENTRY.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_COMMIT.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                RECORD_BLOB.to_owned(),
-                RoutineUse {
-                    read: true,
-                    ..Default::default()
-                },
-            ),
-        ]
-        .into(),
+    let records = [
+        (RECORD_INTXT, "Intxt markers"),
+        (RECORD_TITLE, "Intxt titles and descriptions"),
+        (RECORD_BODY, "Intxt entry order"),
+        (RECORD_SESSION, "Agent session headers"),
+        (RECORD_TURN, "Agent session prompt turns"),
+        (RECORD_SESSION_ENTRY, "Session entries"),
+        (RECORD_COMMIT_ENTRY, "Commit range entries"),
+        (RECORD_COMMIT, "Commit metadata"),
+        (RECORD_BLOB, "Published patch blobs"),
+    ];
+    let reads = RoutineUse {
+        read: true,
+        ..Default::default()
     };
+    let mut access = NodeAccess {
+        permbinds: [(
+            "drawers".to_owned(),
+            Permbind::Drawers(PermbindDrawers {
+                description: "Intxt drawers Intxt may read".into(),
+                resolution: Default::default(),
+                read: Some(Necessity::Optional),
+                write: None,
+                create: None,
+                delete: None,
+                extra: Default::default(),
+            }),
+        )]
+        .into(),
+        uses: [("drawers".to_owned(), reads.clone())].into(),
+    };
+    for (tag, description) in records {
+        access
+            .permbinds
+            .insert(tag.to_owned(), datum_permbind(tag, description));
+        access.uses.insert(tag.to_owned(), reads.clone());
+    }
     for (binding, nsid, description) in methods {
         access.permbinds.insert(
             binding.to_owned(),
