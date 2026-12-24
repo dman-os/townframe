@@ -1,195 +1,337 @@
-# ADR 092: Places, openings and shells
+# ADR 092: Places are datums
 
-**Status:** Proposed (operator direction, 2026-12-24). Consolidates the shell vocabulary
-already settled in [FDR 006](../fdrs/006-shell-grammar.md), [ADR 032](032-shell-micro-and-component-kit.md),
-[ADR 058](058-the-navigation-rack.md), [ADR 059](059-web-components.md) and the configuration and
-collection records ([ADR 044](044-cartridge-configuration-documents.md),
-[ADR 031](031-manifest-declared-collections-and-lazy-capabilities.md) as amended by
-[ADR 050](050-cartridge-surfaces-and-the-micro-manifest.md)), with the content-defined places of
-[FDR 010](../fdrs/010-browsing-and-composing-in-daytxt.md), [ADR 090](090-portable-queries-and-coverage.md)
-and [ADR 091](091-content-driven-composition.md). Where this record and those disagree, this one
-proposes the newer term and says so; nothing here is implemented by the writing of it.
+**Status:** Proposed, 2026-12-24. Nothing here is built. It replaces this record's first draft, which
+made the `shell.panels` collection the source of places. That collection is rebuilt on each device
+from the manifests installed there, so nothing a person did to it could reach their other devices.
 
-## 1. Context
+Uses the words of [FDR 006](../fdrs/006-shell-grammar.md) and the navigation of
+[FDR 010](../fdrs/010-browsing-and-composing-in-daytxt.md). Builds on
+[references](035-references-and-urls.md), [queries](090-portable-queries-and-coverage.md) and
+[presentations](091-content-driven-composition.md). Amends [ADR 058](058-the-navigation-rack.md) §2.1
+for hosts that have their own Back and Forward.
 
-The shell vision has three layers, and they were named before any of them was built. FDR 006
-(2026-11-05) already separated a structural grammar (panels, sections, list-and-details, the
-sidebar socket), a semantic grammar (tabs, tables, history, home) and universal seams (the
-command palette, search convention, arc strip), under the purpose *"malleable in the way Emacs
-is, while feeling like a browser."* ADR 032 built the structural layer and deferred the semantic
-one by name: *"Tabs and history, keyed panel instances, tables beyond one default, and
-alternative shells."* FDR 010 with ADR 090/091 (2026-12-21) then added a kind of place the
-November grammar did not have: a place **defined by data in a drawer** — a query datum and its
-presentations — pinned rather than installed.
+## 1. The decision in short
 
-The legacy `src/daybook_core/tables.rs` shows both the shape and the hole. Its hierarchy
-(Window → Table → Tab → Panel) was stored as synced datums, and `TableWindow::Specific` already
-bound a table to one particular window: disjoint contexts were a concept years before they were
-a feature. But a `Panel` was an id and a title; *what it opened* lived in the Kotlin UI. The
-arrangement could sync across devices while the contents of an opening could not be named,
-linked, pinned or reopened anywhere else. ADR 032 §4 kept the useful half of that lesson —
-configuration syncs, open-context state is device-local — without repairing the missing half:
-**an opening needs an addressable place underneath it.**
+- A **destination** is a value: what to open, with nothing about who offers it. It has exactly one
+  written form, its **address**. The router understands destinations and nothing else.
+- A **place** is a datum that gives a destination a title. A micro, a drawer's author and a person all
+  write the same datum. What differs is the document it sits in.
+- A **sidebar entry** is a datum that arranges one destination for one person: its order, a title of
+  their own, or hidden.
+- A person's entries, and the places their micros offer, live in one **shell document**, in a
+  **personal drawer** their devices share. The sidebar is a projection of that document.
+- An **opening** is a destination plus what this device is doing with it: scroll, selection, draft. It
+  is never a datum.
 
-Today the shell already avoids hard-coding its destinations. It reads the `shell.panels`
-collection: each row is keyed by a contributor's registration id and holds a `Panel` datum
-(title, sockets, lazy presentation links, whether it is home). Theme Lab and Intxt each declare
-their panel row in their own manifest (`.contributes::<ShellPanels>(…)`), so the row is
-materialised at install and reading it never starts the contributor; the shell mounts through
-the row's link only while the panel is shown. What is still hard-coded is addressing *outside*
-the process: the web shell opens micros by micro id (`?open=dayframe.theme-lab`, a name the
-codebase is free to rename — Drawers became Cabinet on 2026-12-24 and broke such links), and
-`browser::route` hands the shell stack random tokens that mean nothing outside the process.
-There is no `Destination` for a saved view, no pinnable address, and no browser-history
-integration. This record settles the vocabulary and the data, so that the code is the smaller
-half of the work.
+Not every place is a document. A place made to be shared is one. A place a micro offers is a datum in
+your shell document. Pinning something that already exists only adds an entry.
 
-## 2. Decision: places are addressed, openings are occurrences, shells are replaceable
+## 2. The datums
 
-- **Place.** An addressable destination with a stable identity and a definition made of datums
-  (§3). A place grants nothing: naming it is not authority over it, and opening it reauthorises
-  under the reader's own grants, exactly as ADR 091 §3 already requires for `V/list`.
-- **Opening.** One occurrence of a place, with device-local state: selection, scroll, draft
-  overlay, presentation variant. A tab is an opening kind, not a synonym for a place. The same
-  place may be opened in several openings at once, in one window or in several, and — later —
-  as a window, a home-screen widget or a desktop shortcut. Opening kinds beyond the tab are
-  vocabulary only in this record; the browser's second tab, opened from a pasted place address,
-  is the first disjoint opening that already works for free.
-- **Table.** FDR 006's word, kept: a named grouping of openings with its own arrangement. One
-  default table exists today (the shell as built). A table may bind to one window, which is
-  `TableWindow::Specific` under its new name.
-- **Shell.** Whatever frames a table. The shell contract already anticipates replacement: the
-  shell manifest is a crate consumers depend on *instead of* the shell micro, so an alternative
-  shell can implement the same contract. A root that defines its own slots, chrome and
-  collections — the direction agreed for Intxt on 2026-12-14 — is a compatible shell over the
-  same places, not a fork of them.
+All are `#[macros::datum]` types under `org.example.daytxt`, open objects with `extra`, declared in
+`daytxt_views` beside `Query` and `Presentation`, and registered at node boot by the same
+`daytxt_views::registration()`.
 
-### The seams (how disjoint stays reconnectable)
+### Destination (an open union, used inside the others)
 
-These five are the whole contract between disjoint experiences. They restate decisions already
-made; collecting them here is the point.
+| Member | Fields | Opens |
+|---|---|---|
+| `…daytxt.openSurface` | `surface`, `props?` | a view some micro provides |
+| `…daytxt.openDrawer` | `drawer`, `section?`, `with?` | a drawer; `section` is `notes`, `documents`, `people` or a later one |
+| `…daytxt.openDocument` | `document`, `in?`, `with?` | a document |
+| `…daytxt.openDatum` | `datum` (a `DatumPin`), `in?`, `with?` | one datum, at its current or pinned version |
 
-1. **Stable names.** Every place has a route name or an identity-derived address (§4) that
-   survives renames of the software that offers it.
-2. **Context travels, authority does not.** An opening through a drawer names that drawer;
-   every open reauthorises; a saved copy stored elsewhere grants nothing (ADR 091 §§3–5).
-3. **Arrangement syncs, open-context does not.** Pins, order, sidebar contents and weights are
-   configuration datums and sync (ADR 032 §4). The stack, open openings and drafts stay local;
-   another device's openings may be listed, never applied (FDR 006).
-4. **Shared subject is chosen, never ambient.** Openings that should share a selection do so by
-   an explicit composition use (ADR 091 §2), not by being the same place.
-5. **There is always a way back.** Inspection, navigation and the generic browser remain
-   reachable outside any custom shell or table root (FDR 010). An unavailable application is
-   not a missing document, and a denied place explains itself rather than opening empty.
+- `surface` is an NSID, never a micro's id. It is the `implements` name a view endpoint can already
+  declare in its manifest, and `requirements.rs` already finds a view's provider by it. Renaming or
+  replacing the micro leaves every link working.
+- `props` is admitted against the `props` Lexicon that the view endpoint already declares.
+- `in` is the drawer the thing is opened *in*, a query's `here`. It is context, not permission: every
+  read is made with the reader's own access.
+- `with` names a surface to show it with (FDR 010's "Open with"). Absent, the content decides (§5).
+- A drawer is named by its `DrawerId` alone. The device looks up the descriptor among the drawers it
+  knows; a drawer it doesn't know is one it can't read.
 
-## 3. Decision: places are programmed by datums, from three sources
+These four are today's `browser::route::Destination` plus a surface. A saved view needs no member of its
+own: it is `openDatum` on a presentation. `NewNote` stays out, because an unsaved draft has no address.
 
-Nothing that offers a place may be a special case in the shell or the router. There are three
-sources of place definitions, and they differ in who writes the datum and where it lives — not
-in how the shell treats the result.
+### Place: `org.example.daytxt.place/<slot>`
 
-| Source | Definition datum | Identity of the place | Who writes it, when |
+```json
+{
+  "$type": "org.example.daytxt.place",
+  "title": "Changes",
+  "opens": {
+    "$type": "org.example.daytxt.openSurface",
+    "surface": "org.example.dayframe.intxt.changes"
+  },
+  "offeredBy": {"authority": "org.example.dayframe.intxt", "version": 3}
+}
+```
+
+`offeredBy` is present only on a place a micro offered. Its slot is then an NSID under that micro's
+authority (`org.example.dayframe.intxt.changes`), so two devices installing Intxt write the same datum
+rather than two. One surface can back many places by giving each its own slot and `props`, such as one
+per repository. Anywhere else the slot is `main`, or whatever the author likes.
+
+A place may not open another place. The resolver refuses it rather than following a chain.
+
+### Sidebar entry: `org.example.daytxt.sidebar/<address of what it opens>`
+
+```json
+{
+  "$type": "org.example.daytxt.sidebar",
+  "opens": {
+    "$type": "org.example.daytxt.openDatum",
+    "datum": {"ref": "dtxt:datum:self/org.example.daytxt.place/org.example.dayframe.intxt.changes"}
+  },
+  "order": "a4",
+  "title": "Forge"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `order?` | A key between its neighbours' keys, so moving one entry writes one datum. Equal keys fall back to the slot. |
+| `title?` | The person's name for it. Absent, the place's own title is shown and follows its author's changes. |
+| `hidden?` | Keep it out of the sidebar. |
+
+The slot is the address (§4) of `opens`, without the leading `#/`. Pinning the same thing on two
+devices therefore gives one entry.
+
+### Shell: `org.example.daytxt.shell/main`
+
+```json
+{"$type": "org.example.daytxt.shell", "empty": true}
+```
+
+It marks the document as a person's shell document. Its optional `home` is a Destination: what `#/`
+opens, if not the shell's own home. That one field is how somebody makes Intxt the first thing they see.
+The arrangement weights and the theme belong in this document too, but move separately.
+
+### A view someone made: one document
+
+```text
+document V, in a drawer they can write
+  org.example.daytxt.query/notes         what to select (ADR 090)
+  org.example.daytxt.presentation/list   how to show it (ADR 091)
+  org.example.daytxt.place/main          title "Reading list",
+                                         opens self/…presentation/list, in <the source drawer>
+```
+
+The title travels with the view, so a person it is shared with sees the same name without having made
+an entry for it.
+
+## 3. Where they live, and who writes them
+
+| Place | Document | Written by | When |
 |---|---|---|---|
-| **Micro** (Theme Lab, Intxt's forge browser) | A `Panel` row in the `shell.panels` collection, declared in the manifest's `contributes` and materialised at install; dynamic rows are written by an init routine (`Initializer`, ADR 044 §7: once per node per revision) | Contributor + registration id (the collection row key) | The cartridge author, in the manifest |
-| **Drawer** (a saved view `V/list`; an Intxt collection view in the bases style) | Datums in a document in the drawer: the query (Q) and its presentations (L/T) (ADR 090/091) | DrawerRef + document + datum key, optionally pinned to heads | The drawer author; **no install and no shell registration** — the resolver reads it through the Cabinet gate when opened |
-| **User** (a pin; a saved-for-me variation) | A pin is one small datum in the shell's configuration document (`org.example.dayframe.shell.config`): place reference, label, order. *Defining* a new user place is ADR 091 §5's save-a-copy: a new document V′ in a writable drawer holding the copied Q and presentation | The pin's place reference; for a copy, the new document's address | The reader, in the UI |
+| Offered by a micro (Theme Lab, Settings, Intxt's changes) | the person's shell document | the host, from what the micro declares | install and upgrade |
+| Made by a person | its own document V, in a drawer they choose | the shell, for them | Save a copy |
+| Offered by a drawer | any document the drawer lists | anyone who can write that document | whenever they like |
+| Pinned: a drawer, a note, somebody's view | no place; an entry in the shell document | the shell, for them | Pin |
 
-[ADR 044](044-cartridge-configuration-documents.md) supplies the writing rules all three share:
-settings and definition datums are always optional and nothing auto-populates them — an absent
-datum means the contributor's declared default; a contributor that wants a datum present from
-the start writes it from its init routine; uninstall keeps the configuration document, so a
-reinstall does not lose the user's arrangement. Drawer places follow the same rule from the
-other side: ADR 091's in-memory defaults are interpreted exactly like persisted Q/L/T, so
-"vary" needs no new code path, only an overlay.
+**The personal drawer.** The shell founds one drawer and puts the shell document in it. The device
+remembers `{drawer, document}` in its local store. It is not the node's default drawer: that one can be
+shared, and inviting a friend to it would hand them your sidebar. Views you save go to the personal
+drawer unless you choose another.
 
-Two distinctions fall out of the table and are worth stating plainly:
+It is also not a cartridge configuration document ([ADR 044](044-cartridge-configuration-documents.md)).
+Those are found by cartridge id, and today's built-in and bundled micros have a stand-in local
+namespace that is to become the node's own, so the same micro would have a different id on each device.
+Micro authorities are the same everywhere, which is why places are keyed by them.
 
-- **Is each place a document?** Only drawer places are, because their definition must be
-  authored, shared and authority-checked as drawer content. A micro place is a collection row,
-  not a document; a pin is a datum, not a document. Conflating the three is what made panels
-  seem to need either code or documents and nothing between.
-- **Defining is not pinning.** Save-a-copy *defines* a place (a document somewhere). Pinning
-  *arranges* an existing place into the sidebar or home (a datum in the shell configuration).
-  FDR 010's left navigation — drawers, pinned destinations, recent history, applications, side
-  by side — is then three of these sources read side by side, with history (FDR 006's still
-  unwritten record) as the local list of openings.
+**A second device** joins with what exists already: invite it to the personal drawer as an editor, then
+choose "Use this as my setup" there. The device takes the drawer's shell document as its own, copies in
+entries it has that the document lacks, and offers its micros' places to it. Twin enrolment
+([ADR 056](056-node-relationships-drawer-roles-and-the-default-topology.md) §3) would later do the same
+two steps without an invitation.
 
-Contextual applications are the drawer source with the provider resolved at open time: the
-drawer datum names a root and its collections, and a compatible installed provider supplies
-the shell. Acquiring that provider because content recommended it is Deferred ADR C in the
-claytxt ledger — deliberately not decided here, and not needed for any place above to work.
+**Micros never touch the shell document.** They declare places in the manifest, and the host writes
+them after checking that each slot is under the micro's authority:
 
-## 4. Decision: routes name places, and the router resolves them like ADR 091 §3
+```rust
+.view::<Changes>()   // implements org.example.dayframe.intxt.changes
+.offers_place("org.example.dayframe.intxt.changes", |at| Place::of("Changes", at.own::<Changes>()))
+```
 
-The router is a trusted resolver, not a table of strings. It reads the same three sources the
-sidebar does — `shell.panels` rows (without activating their contributors), the shell
-configuration's pins, and drawer datums through the Cabinet read gate — and turns an address
-into a visit: establish context and disclosure ceiling, resolve the definition, reauthorise,
-then open. Unavailable, unsupported and denied are three different answers; none of them is an
-empty place.
+There is one host operation, `offer_places(authority, version, places)`. It writes the ones that differ
+and deletes that authority's others. If any stored place of that authority has a newer `version` it
+does nothing, so a device that is behind can't undo an upgrade. An installer routine (ADR 050 §5, still
+unbuilt) that computes places, one per connected forge say, will return them to this same operation.
 
-Addresses come in two forms, and keeping them apart is what makes renames survivable:
+## 4. Addresses
 
-- **Route names** for micro places, claimed explicitly in the contributing datum (the panel
-  row gains a route field; a name is a line of text the contributor chooses once). The shell
-  refuses collisions. A micro id may change only if the route name is carried over, which is
-  a datum edit, not a code change — the reverse of today's `?open=` by micro id.
-- **Identity-derived addresses** for drawer places: drawer, document, datum key and optional
-  pin, encoded in the fragment on the static site. There is nothing to register and nothing to
-  collide. FDR 010's table applies verbatim: a direct opening survives as identity, an opening
-  through a drawer survives as identity plus that context, a pinned collection survives as the
-  definition's reference rather than today's rows. Portable references (`db+datum:` and kin)
-  remain ADR 035's subject, still proposed; a shell route is a web address *for* a place, not
-  the place's portable name.
+An address is a destination in a URL fragment. The site stays static and no server sees what is opened.
 
-Browser history follows the browser where the host has one (amending ADR 058 §2.1): a visit
-pushes, previewing another row replaces, Back dismisses a temporary sheet before leaving and
-Forward does not resurrect it, reload and a pasted address reopen the same place. Native hosts
-keep the rack. Credentials, query contents and invitation secrets never appear in routes,
-references or pins.
+```text
+address = "#/" [ what ] [ "?" key "=" value *( "&" key "=" value ) ]
+what    = "app/" surface
+        | "drawer/" drawer [ "/" section ]
+        | "doc/" document
+        | "datum/" document "/" tag "/" slot
+keys    = in, heads, with, props        in this order, only where the member has the field
+```
 
-## 5. Thursday's slice, and what it deliberately leaves
+```text
+#/                                                      home
+#/app/org.example.dayframe.intxt.changes                Intxt's changes
+#/app/org.example.dayframe.intxt.changes?props=%7B%22repo%22%3A%22townframe%22%7D
+#/drawer/zDrawer/people                                 a drawer's People tab
+#/doc/zNote?in=zDrawer                                  a note, opened in a drawer
+#/datum/zView/org.example.daytxt.place/main             a view somebody made
+```
 
-In scope, because the demo must show the seam and not just claim it:
+- Tag, slot and heads are written exactly as in a `dtxt:datum:` reference (ADR 035). `props` is JSON
+  with sorted keys, percent-encoded. Everything has one spelling, so equal addresses are equal text.
+  That is what lets an address be a slot and mark the current sidebar entry.
+- **Nobody assigns a path.** Every id in an address already exists: a document or drawer id, or an NSID
+  under an authority the micro holds. There is no registry and no collision to resolve, and retitling
+  a place changes no address.
+- A place offered into your shell document is opened as what it opens. The bar shows `#/app/…`, which
+  works for other people, not the id of your private document.
+- "Copy link" leaves out `in`. "Copy link in this drawer" keeps it. No address carries a credential.
+- Friendly names (`#/my/reading`) can come later as a `name` on the sidebar entry. They would be
+  private to the person, and two entries with one name would ask which was meant.
+- On native the same text follows the app's own scheme. A desktop shortcut, a home-screen icon and a
+  widget each store an address and nothing more.
 
-- `Destination::View` beside the existing contextualised kinds; the route codec for drawer,
-  document, datum, pinned view and application destinations; panel rows carrying route names.
-- Pins in the shell configuration, offered in the sidebar beside drawers and applications;
-  removing a pin never deletes the place.
-- Seeded Q/L/T interpreted like persisted definitions; vary Match/Return/Show as an in-memory
-  overlay; save a *fixed* copy into a personal drawer (ADR 091 §5, two operations, draft kept
-  on partial failure); reopen both the copy and the untouched original *by address*.
-- The pasted address in a second tab as the demonstration of a disjoint opening.
+## 5. How it flows
 
-Out of scope, recorded so nobody supplies them by accident: relative copies, cross-device
-synchronisation of pins or history, opening kinds beyond the tab (window, widget, shortcut),
-contextual acquisition of providers, and any general place-editor. The datum shapes above are
-the editor's future input; Thursday needs exactly one writer (save-a-copy) and one seeded
-author fixture.
+**From datums to the sidebar.** The host watches the shell document through the datum feed the drawer
+lists already use, and reads the values that changed. For each entry and offered place it works out a
+title, an address and whether a provider is installed, then publishes rows to a local `shell.places`
+collection. The shell micro renders rows and never holds the document.
 
-## 6. Amendments to earlier records
+1. Entries that aren't hidden, by `order`.
+2. Then offered places with no entry, by title, if this device can open them. A new micro shows up
+   without anything being written to your arrangement.
+3. A pinned place this device has no software for stays, dimmed, and says what it needs.
 
-- **ADR 058 §2.1** loses back/forward where the host supplies them; the rack remains on native
-  and on hosts without their own history (installed web app).
-- **ADR 032's deferred list** is discharged in part: tabs and tables are adopted as the opening
-  and grouping words above; history, the command palette and alternative shells remain deferred,
-  with alternative shells now defined as contract implementations rather than new work.
-- **FDR 006** needs no correction: its structural layer is built, its semantic layer is adopted
-  here, and its sync rule is seam 3. Its one open noun — "one OS window" — is now *tablebound
-  opening kind*, to be named when a second opening kind is built.
+Before the node answers, and in a shell with no node, the rows come from the installed manifests.
 
-## 7. Open questions
+**From an address to the screen.** A sidebar press, a link, Back and a pasted address all do this:
 
-- Route-name scoping: one flat namespace claimed by panel rows, or scoped by contributor with
-  a short display form? Collision refusal needs a UI answer (rename prompt) before a second
-  author registers a place.
-- The pin datum's exact shape, and whether pins live in the shell configuration document or a
-  sibling facet of it (the theme sheet already lives beside the arrangement datum).
-- Whether `Panel` gains the route field, or route names live in their own small collection
-  the shell reads alongside `shell.panels`. The former is one datum to keep consistent;
-  the latter is one more collection to pin.
-- Keyed panel instances, deferred since ADR 032: two openings of one micro place with
-  independent state need an instance key in the opening, local to the device. The drawer
-  sources get this free (selection lives in the opening); the micro source does not.
-- History's own record (FDR 006 promised one): what an entry is, when an opening earns one,
-  and how "tabs from other devices" would ever be listed without being applied.
+1. Parse. Text that isn't an address is an error page, not home.
+2. If it is a `place` datum, read it and continue with its `opens`, with `self` as that document.
+3. Choose what shows it. `with` wins; otherwise:
+
+   | Content | Shown by |
+   |---|---|
+   | surface | its provider |
+   | drawer, document | Cabinet |
+   | presentation | its contract: a built-in list or tiles, else the surface of that name |
+   | any other datum | the generic reader |
+
+4. Find the surface's provider in the installed manifests. If several have it, ask.
+5. Read with the reader's own access, in the drawer `in` names.
+6. Show it, or say which of these happened: **no software for it**, **not here** (not arrived, or not
+   shared with you; we often can't tell which), **a kind this version doesn't know**. None of them looks
+   like an empty list.
+
+The host keeps handing the shell's stack random tokens, as `browser::route` does now, so a guest shell
+can't read document ids off it. The host alone turns tokens into addresses.
+
+**Back and Forward.** On the web every visit is a `pushState` with its address. Choosing another row of
+the same list replaces instead. The history entry holds the opening's id, and the opening's state is
+kept in this tab's session storage, so reload returns to the same scroll and selection. Native keeps
+the shell's stack and buttons over the same openings.
+
+**Save a copy.** Create V in the chosen drawer, write query, presentation and place in one write, then
+write the sidebar entry. If the second step fails the view exists and can be pinned again; if the first
+fails the draft is kept. The original is never touched.
+
+**Uninstall** changes no datum, since another device may still have the micro. An offered place with no
+provider leaves this device's sidebar unless it was pinned. "Forget this place" deletes it everywhere.
+
+### When two devices disagree
+
+| Both | Result |
+|---|---|
+| pin the same thing | one entry |
+| edit different fields of one entry | both survive |
+| edit the same field | Automerge picks one, the same on both |
+| move entries to one spot | equal `order`, settled by slot |
+| one unpins, one edits | unpinned |
+| run different versions of a micro | the newer version's places stand |
+
+## 6. Drawers and contextual apps
+
+A drawer's page asks the drawer for documents carrying a `place` and shows them as further tabs beside
+Notes, All documents and People. They are offered, never opened or pinned by themselves: anyone who can
+write a document in the drawer can offer one. A drawer choosing its own front page needs an endorsed
+pointer, which ADR 091 §4 leaves open.
+
+So an Intxt board in the manner of a Notion database is only data in the drawer:
+
+```json
+{
+  "$type": "org.example.daytxt.presentation",
+  "version": 1,
+  "source": {"ref": "dtxt:datum:self/org.example.daytxt.query/open"},
+  "contract": "org.example.dayframe.intxt.board.v1",
+  "bindings": [{"role": "label", "via": {"$type": "org.example.daytxt.rowIdentity", "empty": true}}]
+}
+```
+
+The contract names a surface, so whoever has Intxt gets the board. Whoever doesn't is told what is
+missing and can still browse the rows, because the query is ordinary data.
+
+**Micro or contextual app** is a question of where the *software* came from, not the place. A micro is
+installed by the person and may offer places into their shell document. A contextual app would be
+recommended by a drawer and may only be a surface that drawer's own places name. The address and the
+datums are the same. Fetching and trusting such software stays undecided (Intxt D111).
+
+## 7. Shells, and where Intxt goes
+
+Today Intxt registers in `layout.panels`, so it is a panel inside Layout and nothing can link to it.
+It should have three things, in this order:
+
+1. **A place.** Its view implements `org.example.dayframe.intxt.changes` and the manifest offers it. It
+   is then in the sidebar and has an address.
+2. **Content views.** Boards over a drawer, as in §6. An intxt is rooted in a drawer (D103), so opening
+   one is `openDrawer` with `with: org.example.dayframe.intxt.review`.
+3. **Its own frame.** A surface whose micro also registers it in `shell.roots` replaces the shell's
+   frame rather than filling its content area. Its address has the same form.
+
+Two experiences that share no chrome still share addresses, the shell document and drawers, and that is
+the whole seam between them. A frame of its own must leave a way back; the host draws that, not the
+frame. A **table** (FDR 006) is a set of openings under one frame. The tab, the window and the widget
+are kinds of opening, and stay device-local.
+
+`shell.panels` remains what it is good at: which views are installed here and which part of the frame
+each can fill. It stops deciding what is in the sidebar.
+
+## 8. What exists, what doesn't, and the order
+
+| Needed | Today |
+|---|---|
+| Datum shapes, open unions, registration on both hosts | built, for `Query` and `Presentation` |
+| Views named by `implements`, with typed `props` | built; only the navigation rack declares a name |
+| Feed from node datums to a local collection | built, used by the drawer lists |
+| `DatumPin`, `self`, `dtxt:datum:` | built |
+| Presentation → layout | built for list and tiles; other contracts are refused |
+| Shell configuration that syncs | **not built.** Clay's configuration documents are a device-local stand-in, whatever their comments say |
+| Personal drawer, `offer_places`, "Use this as my setup" | not built |
+| Addresses, browser history | not built. `?open=` takes micro ids |
+
+1. **Addresses.** Destination, its text form, the resolver, browser history, and an `implements` name on
+   each existing view. Needs no storage, and is useful alone.
+2. **The shell document.** Personal drawer, the three datums, `offer_places` from manifests, and the
+   sidebar as a projection. Intxt gets its place here.
+3. **Save a copy**, pinning, hiding and ordering.
+4. **A second device** using the same shell document. This is the proof that it was worth being datums.
+
+After those: a drawer's own tabs, contracts supplied by micros, then frames.
+
+## 9. Rejected
+
+- **A document per place.** Fifteen documents to say what is in a sidebar, each with its own access and
+  arrival, for places nobody will share separately.
+- **Reading offered places straight from manifests.** Another device could not show or arrange what it
+  doesn't have installed, and computed places would need a second mechanism.
+- **One datum listing the whole sidebar.** Two devices adding different things would edit one list.
+- **Random ids for entries.** The same pin made twice would be two entries.
+- **Short names claimed by micros** (`#/intxt`). Somebody has to own the namespace, and a link would
+  mean something else to whoever installed a different claimant.
+- **Letting an upgrade rewrite entries.** It would undo renames and ordering. The offer and the
+  arrangement are separate datums for this reason.
