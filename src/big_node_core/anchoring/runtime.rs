@@ -1,5 +1,6 @@
 //! One owner serializes provisioning. The private datum Walk supplies both the
-//! initial reasons and their replacements; RPCs are not a polling mechanism.
+//! initial reasons and their replacements; RPCs are not a polling mechanism. A question that
+//! has no answer yet is kept, and answered by the reconciliation that settles it.
 mod agreements;
 mod discovery;
 mod realm;
@@ -44,6 +45,11 @@ use tokio::sync::watch;
 type Realm = [u8; 16];
 type Key = ([u8; 32], [u8; 16]);
 
+/// The longest a question is kept, whatever its caller allows.
+const MAX_WAIT_MS: u32 = 30_000;
+/// The questions kept at once. One past them is answered as things stand.
+const MAX_WAITING: usize = 1024;
+
 fn key(row: &Enrollment) -> Key {
     (row.caller, row.id)
 }
@@ -56,6 +62,8 @@ struct Runtime {
     mirrors: big_blobs::InventoryMirrors,
     agreements: Agreements,
     realms: BTreeMap<Realm, Work>,
+    /// Questions with no answer yet, each with when it is answered regardless.
+    waiting: Vec<(i64, Call)>,
 }
 
 pub(super) fn start(
@@ -71,6 +79,7 @@ pub(super) fn start(
         mirrors: node.blob_workers.mirrors.clone(),
         agreements: Agreements::default(),
         realms: BTreeMap::new(),
+        waiting: Vec::new(),
     };
     let drawers = Arc::clone(node.drawers);
     let (tx, changes) = mpsc::channel(32);
@@ -176,10 +185,25 @@ impl Runtime {
     }
 
     async fn call(&mut self, call: Call) {
+        let wait = match &call {
+            Call::Discover(_, ask, _) => ask.wait_ms,
+            Call::Complete(_, ask, _) => ask.wait_ms,
+            Call::Reserve(..) => 0,
+        };
+        let until = now_ms() + i64::from(wait.min(MAX_WAIT_MS));
+        self.answer(until, call).await;
+    }
+
+    /// Replies to `call`, or keeps it while the answer is "not yet" and `until` has not passed.
+    async fn answer(&mut self, until: i64, call: Call) {
+        let keep = self.waiting.len() < MAX_WAITING && now_ms() < until;
         match call {
-            Call::Discover(caller, _, reply) => {
+            Call::Discover(caller, ask, reply) => {
                 let result = self.discover(caller).await.map_err(refusal);
-                if reply.send(result).is_err() {
+                if keep && matches!(&result, Ok(found) if found.cards.is_empty()) {
+                    self.waiting
+                        .push((until, Call::Discover(caller, ask, reply)));
+                } else if reply.send(result).is_err() {
                     tracing::trace!("discovery waiter left");
                 }
             }
@@ -189,16 +213,35 @@ impl Runtime {
                     tracing::trace!("reservation waiter left");
                 }
             }
-            Call::Complete(caller, query, reply) => {
-                let result = self
-                    .store
-                    .status(caller, query.id, now_ms())
-                    .await
-                    .map(|row| self.outcome(&row))
-                    .map_err(refusal);
-                if reply.send(result).is_err() {
+            Call::Complete(caller, ask, reply) => {
+                let row = self.store.status(caller, ask.id, now_ms()).await;
+                // Until its grants arrive a reservation is pending, or blocked for the lack of
+                // them. An active agreement is blocked by its limits, which waiting won't lift.
+                let unsettled = matches!(&row, Ok(row) if row.phase == Phase::Reserved);
+                let result = row.map(|row| self.outcome(&row)).map_err(refusal);
+                let open = matches!(&result, Ok(Outcome::Pending | Outcome::Blocked));
+                if keep && unsettled && open {
+                    self.waiting
+                        .push((until, Call::Complete(caller, ask, reply)));
+                } else if reply.send(result).is_err() {
                     tracing::trace!("completion waiter left");
                 }
+            }
+        }
+    }
+
+    /// Asks the kept questions again: all of them once a realm was reconciled, which is what
+    /// changes an answer, and otherwise those out of time.
+    async fn ask_again(&mut self, reconciled: bool) {
+        let now = now_ms();
+        for (until, call) in std::mem::take(&mut self.waiting) {
+            if !call.awaited() {
+                continue;
+            }
+            if reconciled || until <= now {
+                self.answer(until, call).await;
+            } else {
+                self.waiting.push((until, call));
             }
         }
     }
@@ -305,6 +348,7 @@ impl Runtime {
                 }
                 row = current.clone();
             }
+            tracing::debug!(phase = ?row.phase, coverage = coverage.name(), "hosted agreement reconciled");
             reasons.insert(key(&row), (row, coverage));
         }
         if let Some(work) = self.realms.get_mut(&realm) {

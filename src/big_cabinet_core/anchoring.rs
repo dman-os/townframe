@@ -49,6 +49,10 @@ pub struct Reservation {
 #[serde(deny_unknown_fields)]
 pub struct CompleteAnchoring {
     pub id: [u8; 16],
+    /// How long the host may keep the question while the agreement is not settled yet. Devices
+    /// from before this field leave it out, and are answered at once.
+    #[serde(default)]
+    pub wait_ms: u32,
 }
 
 /// Discovery is a read on the authenticated session, not an enrollment operation.
@@ -56,7 +60,12 @@ pub struct CompleteAnchoring {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiscoverHostedDevices {}
+pub struct DiscoverHostedDevices {
+    /// How long the host may keep the question while it has no device to name. Devices from
+    /// before this field leave it out, and are answered at once.
+    #[serde(default)]
+    pub wait_ms: u32,
+}
 
 /// Only contact cards (lowercase base32), not grants or evidence of holdings.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

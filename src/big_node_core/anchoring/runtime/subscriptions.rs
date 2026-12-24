@@ -226,16 +226,25 @@ impl Runtime {
                 // subsequent hints are needed. Subscribe before reading the head.
                 cursor = Some(self.hive.certificates_after(0, 1).await.head);
             }
-            for realm in self.agreements.take_dirty() {
+            let dirty = self.agreements.take_dirty();
+            let reconciled = !dirty.is_empty();
+            for realm in dirty {
                 self.reconcile(realm).await;
             }
+            self.ask_again(reconciled).await;
             if self.realms.is_empty() {
                 cursor = None;
             }
             if !self.agreements.dirty.is_empty() {
                 continue;
             }
-            let at = self.agreements.next().map(|(at, _)| at);
+            let expires = self.agreements.next().map(|(at, _)| at);
+            let at = self
+                .waiting
+                .iter()
+                .map(|(until, _)| *until)
+                .chain(expires)
+                .min();
             tokio::select! {
                 () = cancel.cancelled() => break,
                 () = deadline(at) => {},

@@ -23,12 +23,13 @@ pub(super) fn obj_route(index: u8) -> Route {
 
 pub(super) fn config() -> Config {
     Config {
-        hold_ms: 300,
+        hold_ms: 3_000,
         live_linger_ms: Some(20),
         bulk_linger_ms: None,
         live_limit: 2,
         bulk_batch: 1,
         bulk_linger: Duration::from_secs(1),
+        regroup: Duration::from_secs(1),
         min_backoff: Duration::from_secs(2),
         max_backoff: Duration::from_secs(5),
     }
@@ -134,7 +135,10 @@ impl Rig {
                 call,
                 lane: have,
                 page,
-            } = cmd;
+            } = cmd
+            else {
+                return None;
+            };
             (*have == lane).then(|| (*call, named(&self.client, page), page.clone()))
         })
     }
@@ -413,7 +417,7 @@ fn law_4_a_live_round_may_hold() {
     let mut rig = Rig::new();
     rig.ack(obj_route(1));
     let out = rig.flush();
-    assert_eq!(rig.round_of(&out, Lane::Live).unwrap().2.hold_ms, 300);
+    assert_eq!(rig.round_of(&out, Lane::Live).unwrap().2.hold_ms, 3_000);
 }
 
 #[test]
@@ -607,9 +611,9 @@ fn law_6_live_is_served_first() {
     let lanes: Vec<_> = rig
         .flush()
         .iter()
-        .map(|cmd| {
-            let LanesCommand::Round { lane, .. } = cmd;
-            *lane
+        .map(|cmd| match cmd {
+            LanesCommand::Round { lane, .. } => *lane,
+            LanesCommand::Abandon { .. } => panic!("nothing was in flight"),
         })
         .collect();
     assert_eq!(lanes, vec![Lane::Live, Lane::Bulk]);
@@ -849,4 +853,113 @@ fn law_9_a_lane_with_nothing_to_send_does_not_linger() {
         None,
         "Bulk has no routes, so no linger is due"
     );
+}
+
+/// The round a flush abandoned.
+fn abandoned(out: &[LanesCommand]) -> Option<CallId> {
+    out.iter().find_map(|cmd| match cmd {
+        LanesCommand::Abandon { call } => Some(*call),
+        LanesCommand::Round { .. } => None,
+    })
+}
+
+#[test]
+fn law_10_a_route_joining_live_does_not_wait_out_the_hold() {
+    let mut rig = Rig::new();
+    rig.ack(obj_route(1));
+    let out = rig.flush();
+    let held = rig.call_of(&out, Lane::Live);
+    rig.ack(obj_route(2));
+    // the round has only just gone out: its answer may be on the way
+    assert!(rig.flush().is_empty());
+    assert_eq!(rig.lanes.next_due(), Some(rig.now + Duration::from_secs(1)));
+    rig.wait(1);
+    let out = rig.flush();
+    assert_eq!(abandoned(&out), Some(held));
+    assert_eq!(
+        rig.routes_of(&out, Lane::Live),
+        set([obj_route(1), obj_route(2)])
+    );
+    // the abandoned round is no longer in flight: its answer changes nothing
+    rig.lanes.answered(held, &[refused(obj_route(1))]);
+    assert_eq!(rig.lanes.lane_of(&obj_route(1)), Some(Lane::Live));
+}
+
+#[test]
+fn law_10_a_part_that_drained_joins_like_an_object() {
+    let mut rig = Rig::new();
+    rig.ack(obj_route(1));
+    rig.ack(part_route(1));
+    let out = rig.flush();
+    rig.wait(1);
+    rig.lanes.answered(
+        rig.call_of(&out, Lane::Bulk),
+        &[advance(part_route(1), true)],
+    );
+    let next = rig.flush();
+    assert_eq!(abandoned(&next), Some(rig.call_of(&out, Lane::Live)));
+    assert_eq!(
+        rig.routes_of(&next, Lane::Live),
+        set([obj_route(1), part_route(1)])
+    );
+}
+
+#[test]
+fn law_10_a_route_acknowledged_again_is_not_served_by_the_round_naming_its_old_target() {
+    for route in [obj_route(1), part_route(1)] {
+        let mut rig = Rig::new();
+        rig.ack(route.clone());
+        let mut out = rig.flush();
+        if matches!(route, Route::Part { .. }) {
+            rig.lanes.answered(
+                rig.call_of(&out, Lane::Bulk),
+                &[advance(route.clone(), true)],
+            );
+            out = rig.flush();
+        }
+        let held = rig.call_of(&out, Lane::Live);
+        rig.drop_route(&route);
+        rig.ack(route.clone());
+        rig.wait(1);
+        let out = rig.flush();
+        assert_eq!(abandoned(&out), Some(held));
+        let lane = rig.lanes.lane_of(&route).unwrap();
+        assert_eq!(rig.routes_of(&out, lane), set([route]));
+    }
+}
+
+#[test]
+fn law_10_a_round_is_not_abandoned_for_a_route_the_next_could_not_name() {
+    let mut rig = Rig::new();
+    rig.ack(obj_route(1));
+    rig.flush();
+    rig.ack(obj_route(2));
+    rig.cursors.insert(obj_route(2), None);
+    rig.wait(1);
+    assert!(rig.flush().is_empty());
+    // nor when no round could go out at all
+    rig.cursors.clear();
+    assert!(rig.flush_with(0).is_empty());
+    assert!(abandoned(&rig.flush()).is_some());
+}
+
+#[test]
+fn law_10_rounds_abandoned_in_a_row_wait_longer_until_one_is_answered() {
+    let mut rig = Rig::new();
+    rig.ack(obj_route(1));
+    rig.flush();
+    // the third wait is capped at the hold
+    for (index, secs) in [(2, 1), (3, 2), (4, 3)] {
+        rig.ack(obj_route(index));
+        rig.wait(secs - 1);
+        assert!(rig.flush().is_empty(), "abandoned before {secs} s");
+        rig.wait(1);
+        assert!(abandoned(&rig.flush()).is_some());
+    }
+    let call = rig.lanes.flight(Lane::Live).unwrap().0;
+    rig.lanes.answered(call, &[]);
+    rig.flush();
+    rig.ack(obj_route(5));
+    rig.wait(1);
+    assert!(abandoned(&rig.flush()).is_some());
 }

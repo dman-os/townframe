@@ -18,6 +18,10 @@ mod tests;
 
 type Key = ([u8; 32], [u8; 16]);
 
+/// Agreements worked on at once. Most of that time is a host keeping our question
+/// ([`ANSWER_WAIT`]), so this bounds the calls open, not the work.
+const MAX_RUNNING: usize = 32;
+
 struct Worker {
     drawers: Arc<KeylineDrawers>,
     hive: Arc<Hive>,
@@ -166,7 +170,7 @@ impl Worker {
                 queue.deadline(key, None);
                 queue.ready.insert(key);
             }
-            while queue.running.len() < 4
+            while queue.running.len() < MAX_RUNNING
                 && let Some(&key) = queue.ready.difference(&queue.running).next()
             {
                 queue.ready.remove(&key);
@@ -392,8 +396,7 @@ impl Worker {
             }
             reservation.outcome
         } else {
-            n0_future::time::timeout(Duration::from_secs(15), self.peers.anchor_complete(to, id))
-                .await??
+            self.peers.anchor_complete(to, id, ANSWER_WAIT).await?
         };
         let status = match outcome {
             Outcome::Pending | Outcome::Blocked => return Ok(record.status == Status::Requested),

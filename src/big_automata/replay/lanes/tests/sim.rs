@@ -212,13 +212,40 @@ impl Harness {
         let mut out = vec![];
         self.lanes
             .flush(self.now, &self.client, window, cursor_of, &mut out);
-        let expected = self
-            .oracle
-            .flush(self.now, &self.acked_routes(), window, &cursor_of);
+        let (abandoned, expected) =
+            self.oracle
+                .flush(self.now, &self.acked_routes(), window, &cursor_of);
+        let given_up: Vec<_> = out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                LanesCommand::Abandon { call } => Some(*call),
+                LanesCommand::Round { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            given_up,
+            Vec::from_iter(abandoned),
+            "abandoned rounds differ"
+        );
+        for call in given_up {
+            assert_eq!(
+                self.outstanding[0].as_ref().map(|(live, _)| *live),
+                Some(call),
+                "only the Live round in flight is abandoned"
+            );
+            self.finish(call);
+            assert!(
+                out.iter()
+                    .any(|cmd| matches!(cmd, LanesCommand::Round { .. })),
+                "a round is abandoned only for one that goes out"
+            );
+        }
         let rounds: Vec<ORound> = out
             .iter()
-            .map(|cmd| {
-                let LanesCommand::Round { call, lane, page } = cmd;
+            .filter_map(|cmd| {
+                let LanesCommand::Round { call, lane, page } = cmd else {
+                    return None;
+                };
                 let targets = page
                     .targets
                     .iter()
@@ -229,14 +256,14 @@ impl Harness {
                         )
                     })
                     .collect();
-                ORound {
+                Some(ORound {
                     call: *call,
                     lane: *lane,
                     targets,
                     limit: page.limit,
                     hold_ms: page.hold_ms,
                     linger_ms: page.linger_ms,
-                }
+                })
             })
             .collect();
         assert_eq!(rounds, expected, "rounds differ from the oracle's");

@@ -1028,9 +1028,18 @@ fn a_part_and_a_group_are_leased_routed_and_read_like_a_document() {
             "the individual does not stand in the group yet"
         );
 
-        // the part's session reaches the peer's head, and the network says so
+        // Who may serve it, said again with nothing changed, wakes nobody: a node says so on every
+        // hint, for every subject it holds.
         let mut moves = world.hub.moves();
         moves.borrow_and_update();
+        world.hub.peering(Peering::Standing {
+            subject: part_subject,
+            eligible: BTreeMap::from([((1, 7), Tier::Default)]),
+        });
+        world.hub.availability(part_subject).await;
+        assert!(!moves.has_changed().unwrap());
+
+        // the part's session reaches the peer's head, and the network says so
         world
             .network
             .synced

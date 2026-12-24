@@ -35,11 +35,13 @@ fn discovery_has_no_selectors_or_enrollment_fields() {
     use serde_json::json;
 
     assert_eq!(
-        serde_json::to_value(DiscoverHostedDevices {}).unwrap(),
-        json!({})
+        serde_json::to_value(DiscoverHostedDevices { wait_ms: 7 }).unwrap(),
+        json!({"wait_ms": 7})
     );
+    let old = serde_json::from_value::<DiscoverHostedDevices>(json!({}));
+    assert_eq!(old.unwrap(), DiscoverHostedDevices { wait_ms: 0 });
     for selector in ["caller", "principal", "drawer", "id"] {
-        let input = json!({(selector): "not a selector"});
+        let input = json!({"wait_ms": 7, (selector): "not a selector"});
         assert!(serde_json::from_value::<DiscoverHostedDevices>(input).is_err());
     }
     let empty = HostedDevices { cards: vec![] };

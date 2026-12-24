@@ -21,6 +21,16 @@ pub(super) const LIMITS: Limits = Limits {
     concurrent: 2,
 };
 
+/// How long issuing or opening an invite waits for its mother node. A busy one hosts agreements one
+/// at a time, so its answer is late rather than missing: the wait is long, and the same at both ends.
+pub(super) const HOST_WAIT: Duration = Duration::from_secs(60);
+
+/// [`HOST_WAIT`], or what is left of a term that ends sooner.
+fn wait(expires: Timestamp) -> Duration {
+    let left = expires.as_millisecond() - Timestamp::now().as_millisecond();
+    Duration::from_millis(left.max(0) as u64).min(HOST_WAIT)
+}
+
 type Selections = BTreeMap<DrawerId, Vec<(DatumReference, Demand)>>;
 
 #[derive(Default)]
@@ -82,10 +92,7 @@ impl Collection {
     ) -> Result<Vec<NodeAddress>, HostError> {
         let target = open.acting().drawer;
         if host.is_some() {
-            let remaining = (expiry.expect("hosted term").as_millisecond()
-                - Timestamp::now().as_millisecond())
-            .clamp(0, 60_000);
-            return n0_future::time::timeout(Duration::from_millis(remaining as u64), async {
+            return n0_future::time::timeout(wait(expiry.expect("hosted term")), async {
                 loop {
                     let changed = self.changed.notified();
                     let nodes = self.nodes(target);
@@ -178,9 +185,7 @@ impl KeylineDrawers {
     ) -> Result<Vec<u8>, HostError> {
         let store = Store::for_drawers(self);
         let mut changes = self.hive().moves();
-        let remaining =
-            (expires.as_millisecond() - Timestamp::now().as_millisecond()).clamp(0, 60_000);
-        n0_future::time::timeout(Duration::from_millis(remaining as u64), async {
+        n0_future::time::timeout(wait(expires), async {
             loop {
                 let record = store
                     .get(key.0, key.1, Side::Requester)

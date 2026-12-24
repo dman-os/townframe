@@ -180,10 +180,18 @@ use subduction_iroh::transport::IrohTransport;
 
 /// The largest response body a part-store call accepts, which bounds a replay page.
 const MAX_RPC_RESPONSE: usize = 16 << 20;
-/// How many peers' part-store connections one node serves at once, and streams in flight on
-/// each: calls are small, and a peer holds one connection.
-const MAX_RPC_CONNECTIONS: usize = 256;
+/// How many part-store connections one endpoint serves at once, over all the individuals it
+/// hosts. A connection belongs to a pair of individuals, not to a remote node, and a node that
+/// hosts a drawer for others holds several per drawer.
+const MAX_RPC_CONNECTIONS: usize = 2048;
+/// How many calls one of those connections has in flight.
 const MAX_RPC_STREAMS: usize = 64;
+/// How many calls to one individual run at once.
+const MAX_RPC_HANDLERS: usize = 64;
+/// How many polls one individual holds at once. Each connected peer holds one or two for as long as
+/// it is connected, and one past the limit is refused and retried on a backoff, so this is how
+/// many peers follow a drawer live. A held poll is a parked task.
+const MAX_RPC_LONG_POLLS: usize = 512;
 
 /// The application code a QUIC connection is closed with when the node is at its accept limit
 /// ([`big_hive::AcceptLimits`]): its total, refused before a stream is read, or the peer's own, refused
@@ -459,7 +467,11 @@ impl<D: SqliteDb> IrohHive<D> {
     ) {
         let individual = Identifier::from(serving.individual()).to_bytes();
         let (replay, rpc_stop) = boot(serving.part_store(), requester);
-        let mut xrpc = XrpcRouter::new(MAX_RPC_RESPONSE);
+        let mut xrpc = XrpcRouter::with_admission_limits(
+            MAX_RPC_RESPONSE,
+            MAX_RPC_HANDLERS,
+            MAX_RPC_LONG_POLLS,
+        );
         <ReplayBinding<_> as ServerBinding<ReplayProtocol>>::mount(
             &mut xrpc,
             ReplayBinding::new(Arc::clone(&replay.host)),
