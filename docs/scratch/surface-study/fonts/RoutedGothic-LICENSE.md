@@ -1,3 +1,8 @@
+Owner: claytxt (surface study)
+Status: Reference material — third-party font license, not project prose
+Scope: docs/scratch/surface-study/fonts/ — the license for the Routed Gothic font used by the surface study
+Updated: 2026-12-24
+
 Copyright (c) 2017, Darren Embry (<https://webonastick.com/>), with
 Reserved Font Name Routed Gothic.
 
