@@ -9,6 +9,32 @@ Scope: The first intxt delivery on the drawer MVP. Continues D1–D101 from `8e6
 
 **Acceptance:** A reviewer opens a shared link in a fresh browser, accepts the intended access, and can answer “why did this change?” from the original request, the agent's response, a relevant tool result and the actual committed diff. They can check the records themselves. No CLI, checkout, forge account or write permission required of the reviewer. This replaces the next [forge reader](intxt-forge-mvp.md) milestone for this week, not the longer-term product goals below.
 
+### What Thursday must communicate — ledger audit, 2026-12-24
+
+The ledger records the acceptance test (above) and D112–D117, but not a separate audience-takeaway list. The goals implicit in those decisions are:
+
+1. A real agent change can be reviewed from the request, the agent's stated purpose, a relevant result and the committed diff — not from the final patch alone (acceptance; D112, D114, D117).
+2. Capture is broad, publication is selective, and absence is explained: private capture is not shared, and withheld material is named as withheld (D116).
+3. Stated intent is the agent's own account during the work, not inferred hunk authorship or causality (D114, D117; gate 4).
+4. The published records can be inspected directly (View source; gate 4).
+5. A reviewer needs no CLI, checkout, forge account or write permission; access is read-only and scoped (acceptance; D112).
+6. Claytxt's platform demonstration is separate (D112); intxt only has to arrive through it legibly.
+
+Standing against those goals, from the 2026-12-24 rehearsal screenshots:
+
+| Goal | Standing | Evidence |
+|---|---|---|
+| 1. Answer “why?” | **Partial** | The request, decision and failing test are present, but the opening screen is tool rows for a withheld listing and a file read; the decision sits below routine inspection with no stronger hierarchy. |
+| 2. Selective publication | **Met in data, weak on screen** | The dump audit is clean and withheld parts are labelled, but the label appears inside a mundane tool row rather than in the intxt's opening summary. |
+| 3. Intent without attribution | **Met** | Intent lines head their steps; nothing claims a turn caused a final hunk. |
+| 4. Inspect records | **Met** | View source shows the same 9 records; it is a raw JSON wall, acceptable after the story, not as the story. |
+| 5. No CLI/checkout/forge/write | **Met for sessions** | The rehearsed path works read-only; the dead **Pull requests** control (“Node unavailable” on this build) undermines the claim. |
+| 6. Arrive legibly through claytxt | **Partial** | Link → admission → grants works on one machine, but the reader opens inside Layout chrome, grants are identified by drawer id, and a resize returns it to the list. |
+
+Phone diffs are the clearest failure under goal 1: at 420 px wide the changed lines are clipped at the card edge, so the actual committed change cannot be read on the device the long-term goal names (below). Desktop diffs are legible.
+
+**Highest-impact reader work, in order:** (a) make the opening screen the intxt's story — title, request, stated intents, decision, evidence, committed change — with routine tools collapsed to timeline rows and provenance metadata (session id, model, tokens, working directory) moved to details; drop the duplicate **All** tab in favour of one scroll with jump links; (b) make compact diffs readable (wrap or otherwise fit the changed line, with the exact patch still in View source); (c) state publication at the top (“published excerpt, N parts withheld, private capture not shared”); (d) remove dead ends from the demo path (forge control on builds without the service, drawer id as the only grant label). A purpose-grouped guide (D113) is distinctive but comes after the story is legible without it.
+
 ### Decisions — operator, 2026-12-20
 
 - **D112 — Sessions first.** Prepare one real intxt with our own tools. Ship a read-only Daytxt micro for Thursday, not an editor. Keep the existing capture UX. Show the session, commits, changes, supporting evidence and the published JSON. Claytxt's separate demonstration covers platform novelty. No new forge workflow, sync showcase, comments or approval flow here.
