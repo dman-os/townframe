@@ -460,7 +460,7 @@ impl Session {
     }
 }
 
-fn fresh_command(prefix: &str) -> CommandId {
+pub(super) fn fresh_command(prefix: &str) -> CommandId {
     CommandId::try_from(format!("{prefix}-{}", Uuid7::new()))
         .expect("a uuid7 command id fits within 256 bytes")
 }

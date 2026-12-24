@@ -21,6 +21,11 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow-y: auto;
+}
+
+.ct-shell [part~="shell-sidebar"] > * {
+  flex-shrink: 0;
 }
 
 /* The header is the rack's place on screen while the sidebar is shown: the rack keeps its own
@@ -73,7 +78,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: var(--ct-dimension-spacing-6);
   box-sizing: border-box;
   height: calc(100cqh - 3.5rem);

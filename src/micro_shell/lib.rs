@@ -21,6 +21,8 @@ pub use clay_dioxus_kit::Renderer;
 pub use micro_shell_manifest as contract;
 pub use plates::Plate;
 pub use plates::PlateFigure;
+pub mod history;
+pub mod locations;
 mod navigation;
 mod plates;
 mod view;
@@ -238,6 +240,7 @@ impl Shell {
         let entry = match request.row {
             Some(row) if panel.value.details.is_some() => Entry::Details {
                 panel: request.panel,
+                registration: panel.stamp.clone(),
                 row: Some(row),
             },
             Some(_) => {
@@ -249,6 +252,7 @@ impl Shell {
             None if sockets.contains(&Socket::List) => Entry::Main(request.panel),
             None if sockets.contains(&Socket::Details) => Entry::Details {
                 panel: request.panel,
+                registration: panel.stamp.clone(),
                 row: None,
             },
             None => {
@@ -320,11 +324,19 @@ impl Shell {
     }
 
     fn opened(&self, panel: &str) -> Option<String> {
-        self.state
-            .borrow()
-            .navigation
-            .opened(panel)
-            .map(str::to_owned)
+        // The panel mirror can change before the prune task has run.
+        let state = self.state.borrow();
+        let (open, token, stamp) = state.navigation.frame().details?;
+        let rows = self
+            .panels
+            .rows()
+            .expect("the panels mirror outlives the shell");
+        (open == panel
+            && rows
+                .iter()
+                .any(|row| row.key == panel && &row.stamp == stamp))
+        .then(|| token.map(str::to_owned))
+        .flatten()
     }
 
     /// Drop stack entries whose panel is gone (a sheet goes with its panel, ADR 032 §6).
@@ -335,9 +347,10 @@ impl Shell {
             .expect("the panels mirror outlives the shell");
         self.edit(|state| {
             let before = state.navigation.clone();
-            state
-                .navigation
-                .retain_panels(|panel| rows.iter().any(|row| row.key == panel));
+            state.navigation.retain_panels(|panel, stamp| {
+                rows.iter()
+                    .any(|row| row.key == panel && stamp.is_none_or(|s| s == &row.stamp))
+            });
             before != state.navigation
         });
     }

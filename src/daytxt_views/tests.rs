@@ -137,6 +137,7 @@ fn every_datum_declares_publishes_and_admits() {
         ids,
         [
             "org.example.note",
+            "org.example.daytxt.theme",
             "org.example.daytxt.query",
             "org.example.daytxt.here",
             "org.example.daytxt.drawers",

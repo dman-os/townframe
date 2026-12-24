@@ -21,6 +21,7 @@ mod bindings;
 pub mod browser;
 pub mod lifecycle;
 mod requirements;
+mod tools;
 
 use bindings::BindingsDatum;
 use bindings::DeclaredCollections;
@@ -346,6 +347,9 @@ pub fn config_document(binding: &str) -> String {
 /// mirror of the declared `shell.roots` collection.
 #[derive(Clone)]
 pub struct CompositionRuntime {
+    tools: tools::Tools,
+    bootstrap: browser::profile::bootstrap::Bootstrap,
+    navigation: Option<browser::Session>,
     host: Host,
     supervisor: Rc<Supervisor<CapabilityPublication>>,
     components: NativeComponents,
@@ -557,6 +561,11 @@ async fn install_declared_rows(
 }
 
 impl CompositionRuntime {
+    /// A dedicated trusted session: navigating Home must not retire the Cabinet panel's visit.
+    pub fn attach_navigation(&mut self, session: browser::Session) {
+        self.navigation = Some(session);
+    }
+
     /// Build the composition from the launcher's catalog: declare `shell.roots` and every
     /// collection the manifests declare, bind one mock configuration document per manifest
     /// configuration request (`<binding>-config`), mock-install each manifest's declared rows,
@@ -580,6 +589,7 @@ impl CompositionRuntime {
             DocumentService::durable(Arc::new(Arc::clone(&store).subspace("documents")), 16)
                 .await?;
         let replica = load_replica(&Arc::clone(&store).subspace("replica")).await?;
+        let bootstrap = browser::profile::bootstrap::Bootstrap::new(Arc::clone(&store));
         let store = Arc::new(store.subspace("collections"));
         let collections = CollectionRegistry::new(replica);
         let mut errors = Vec::new();
@@ -604,6 +614,7 @@ impl CompositionRuntime {
             .collect();
         // What each micro requires of the others resolves over the admitted catalog. A
         // requirement several micros serve is an installation error and left unsupplied.
+        let tools = tools::Tools::new(&installed);
         let (requirements, supply_errors) = requirements::resolve(&installed);
         errors.extend(supply_errors);
         let (declared_collections, roots_collection) = declare_catalog(
@@ -709,6 +720,9 @@ impl CompositionRuntime {
             lifecycle_failure.clone(),
         );
         Ok(Self {
+            tools,
+            bootstrap,
+            navigation: None,
             host,
             supervisor,
             components,
@@ -937,6 +951,7 @@ pub fn Application(runtime: Signal<CompositionRuntime>, host: HostInputs) -> Ele
     let shell = runtime.read().clone();
     use_context_provider(|| shell.components.clone());
     use_context_provider(|| shell.clone());
+    browser::use_locations(&shell);
     let insets = host.insets;
     let (window_width, window_height) = (host.width, host.height);
     let frame_width = use_memo(move || {

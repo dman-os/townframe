@@ -175,7 +175,7 @@ pub(crate) fn navigation_rack(shell: Shell) -> Element {
 
 /// The shell's device-local state at this render; the calling component re-renders whenever it
 /// changes.
-fn use_state(shell: &Shell) -> State {
+pub(super) fn use_state(shell: &Shell) -> State {
     let mut tick = use_signal(|| 0_u64);
     let changes = use_hook(|| shell.state.subscribe());
     use_future(move || {
@@ -487,7 +487,9 @@ fn Frame(shell: Shell) -> Element {
     let theme = use_theme(&shell);
     let width_px = *host.width.read();
     let width = WidthClass::from_px(width_px);
+    crate::history::use_history(&shell);
     let state = use_state(&shell);
+    let locations = try_consume_context::<crate::locations::Locations>();
     let panels = use_rows(&shell.panels);
     let config = arrangement(&use_facet(&shell.config));
     let failure = use_signal(|| None::<String>);
@@ -497,8 +499,20 @@ fn Frame(shell: Shell) -> Element {
 
     let frame = state.navigation.frame();
     let find = |key: &str| panels.iter().find(|row| row.key == key);
-    let Some(main) = frame
-        .main
+    use crate::locations::AppliedTheme;
+    use crate::locations::Target;
+    let route = frame.address.map(|address| {
+        locations
+            .as_ref()
+            .ok_or_else(|| "Navigation is unavailable on this host.".to_owned())?
+            .0
+            .resolve(address, &panels, AppliedTheme(shell.clone()))
+    });
+    let panel = match &route {
+        Some(Ok(Target::Panel(key))) => Some(key.as_str()),
+        _ => frame.main,
+    };
+    let Some(main) = panel
         .and_then(find)
         .or_else(|| panels.iter().find(|row| row.value.home))
     else {
@@ -508,10 +522,13 @@ fn Frame(shell: Shell) -> Element {
             rsx! { p { role: "status", "Loading the shell…" } }
         };
     };
-    // A details entry whose panel is gone, or that no longer opens rows, shows nothing until
-    // the shell prunes it.
-    let details = frame.details.and_then(|(panel, row)| {
-        let row_panel = find(panel)?;
+    // A winner can change before pruning catches up. Never mount its details
+    // against a stale private row, or alongside a rejected tool.
+    let details = frame.details.and_then(|(panel, row, stamp)| {
+        if matches!(route, Some(Err(_))) {
+            return None;
+        }
+        let row_panel = find(panel).filter(|current| &current.stamp == stamp)?;
         let link = match row {
             Some(_) => row_panel.value.details?,
             None => row_panel.value.content,
@@ -535,7 +552,41 @@ fn Frame(shell: Shell) -> Element {
     let sidebar_visible = wide && !state.sidebar_hidden;
     let (outer, inner) = splits(&config, host.renderer, width_px, sidebar_visible);
 
-    let main_slot = main_slot(&shell, main.key.clone(), main, main.value.content);
+    let (list_name, main_slot) = match route {
+        None | Some(Ok(Target::Panel(_))) => (
+            main.value.title.clone(),
+            main_slot(&shell, main.key.clone(), main, main.value.content),
+        ),
+        Some(page) => {
+            let (title, body) = match page {
+                Ok(Target::Page { title, body }) => (title, body),
+                Err(error) => (
+                    "Unavailable".to_owned(),
+                    rsx! { p { role: "alert", "{error}" } },
+                ),
+                Ok(Target::Panel(_)) => unreachable!(),
+            };
+            // A trusted page, unlike a PresentationSlot, has no mount of its
+            // own. Projecting its local stylesheet into the frame would replace
+            // the shell sheet and clear it on departure.
+            let page = rsx! {
+                PanelPage {
+                    rack: rsx! { Rack { shell: shell.clone() } },
+                    app_bar: rsx! { AppBar { title: title.clone() } },
+                    {body}
+                }
+            };
+            let page = if host.renderer == Renderer::Blitz {
+                page
+            } else {
+                static PAGE: std::sync::LazyLock<MountTemplate> = std::sync::LazyLock::new(|| {
+                    MountTemplate::new(micro_shell_manifest::ID, "location", &[])
+                });
+                PAGE.clone().render(None, page)
+            };
+            (title, page)
+        }
+    };
     let (details_slot, details_name) = details_pane(&shell, details, failure);
     let on_resize_inner = {
         let shell = shell.clone();
@@ -557,11 +608,13 @@ fn Frame(shell: Shell) -> Element {
         move |()| shell.set_sidebar_hidden(false)
     };
 
-    let current = state.navigation.opened(&main.key).map(str::to_owned);
+    let current = details
+        .and_then(|(panel, row, _)| (panel.key == main.key).then_some(row).flatten())
+        .map(str::to_owned);
     let list_details = rsx! {
         PaneFrame {
             width,
-            list_name: main.value.title.clone(),
+            list_name,
             list: main_slot,
             details_name,
             details: details_slot,
@@ -646,7 +699,7 @@ fn SidebarHeader(
         header { "part": "shell-header",
             NavRack {
                 NavButton { kind: NavButtonKind::HideSidebar, mark: APP_MARK, onclick: on_hide }
-                if wide {
+                if wide && !crate::history::browser_controls() {
                     NavButton { kind: NavButtonKind::Back, disabled: !can_back, onclick: on_back }
                     NavButton { kind: NavButtonKind::Forward, disabled: !can_forward, onclick: on_forward }
                 }
@@ -655,8 +708,43 @@ fn SidebarHeader(
     }
 }
 
-/// The sidebar (FDR 006): navigation across micros. It offers every destination and mounts the
-/// panels that fill the sidebar socket.
+/// Home and Sidebar project the same sequence. The occurrence, not the address,
+/// is the key: two names for one target can be reordered independently.
+fn shortcuts(
+    shell: &Shell,
+    entries: Vec<crate::locations::Shortcut>,
+    current: Option<&str>,
+    home: bool,
+) -> Element {
+    let verb = if home { "Open" } else { "Show" };
+    rsx! {
+        for entry in entries {
+            Button {
+                key: "pin-{entry.key}",
+                variant: if home { ButtonVariant::Ghost } else { ButtonVariant::Outline },
+                label: format!("{verb} {}", entry.label),
+                current: current.is_some() && current == entry.address.as_deref(),
+                disabled: entry.address.is_none(),
+                onclick: {
+                    let shell = shell.clone();
+                    let address = entry.address.clone();
+                    move |()| {
+                        if let Some(address) = &address {
+                            shell.edit(|state| {
+                                state.navigation.push(Entry::Address(address.clone()));
+                                true
+                            });
+                        }
+                    }
+                },
+                "{entry.label}"
+                if entry.address.is_none() { " (unsupported)" }
+            }
+        }
+    }
+}
+
+/// The sidebar (FDR 006): saved entries never replace Home or prevent discovery.
 #[component]
 fn Sidebar(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
@@ -665,6 +753,11 @@ fn Sidebar(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
     let theme_mode = try_consume_context::<Signal<ThemeMode>>();
+    let pins =
+        try_consume_context::<crate::locations::Locations>().and_then(|host| host.0.entries());
+    let mut catalog = use_signal(|| false);
+    let show_catalog = pins.is_none() || catalog();
+    let address = state.navigation.frame().address;
     let current = state
         .navigation
         .frame()
@@ -707,12 +800,20 @@ fn Sidebar(shell: Shell) -> Element {
                     }
                 },
             }
-            for row in destinations(&panels) {
+            if let Some(entries) = pins {
+                {shortcuts(&shell, entries, address, false)}
+                Button {
+                    variant: ButtonVariant::Ghost,
+                    onclick: move |()| catalog.toggle(),
+                    if catalog() { "Hide catalog" } else { "Show catalog" }
+                }
+            }
+            for row in destinations(&panels).into_iter().filter(|row| row.value.home || show_catalog) {
                 Button {
                     key: "{row.key}",
                     variant: ButtonVariant::Outline,
                     label: format!("Show {}", row.value.title),
-                    current: current.as_deref() == Some(row.key.as_str()),
+                    current: address.is_none() && current.as_deref() == Some(row.key.as_str()),
                     onclick: {
                         let shell = shell.clone();
                         let key = row.key.clone();
@@ -729,9 +830,9 @@ fn Sidebar(shell: Shell) -> Element {
             }
             // Forward is the drawer's footer on a compact host; docked, the header holds it.
             // The host's Light/Dark toggle shares the footer when a ThemeRoot provides one.
-            if !wide || theme_mode.is_some() {
+            if (!wide && !crate::history::browser_controls()) || theme_mode.is_some() {
                 footer { "part": "shell-footer",
-                    if !wide {
+                    if !wide && !crate::history::browser_controls() {
                         NavButton {
                             kind: NavButtonKind::Forward,
                             disabled: !state.navigation.can_forward(),
@@ -770,21 +871,44 @@ fn Sidebar(shell: Shell) -> Element {
     }
 }
 
-/// The home panel, laid out as a title page on one centred axis: the day's plate, the date, and the
-/// places to go, one under another (every destination other than this one, in the order the sidebar
-/// lists them).
+/// The home title page projects the same occurrences as the sidebar, falling
+/// back to catalog discovery until a valid profile is available.
 #[component]
 fn Home(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
     use_pane_rack(rsx! { Rack { shell: shell.clone() } });
+    let mut editing = use_signal(|| false);
+    let locations = try_consume_context::<crate::locations::Locations>();
+    let pins = locations.as_ref().and_then(|host| host.0.entries());
+    let trailing = locations
+        .as_ref()
+        .map(|_| {
+            rsx! {
+                Button {
+                    variant: ButtonVariant::Ghost,
+                    onclick: move |()| editing.toggle(),
+                    if editing() { "Done" } else { "Arrange Home" }
+                }
+            }
+        })
+        .unwrap_or_else(|| rsx! {});
     let today = jiff::Zoned::now().date();
+    if editing() {
+        let body = locations.unwrap().0.editor();
+        return rsx! {
+            PanelPage {
+                app_bar: rsx! { AppBar { title: "Arrange Home", trailing } },
+                {body}
+            }
+        };
+    }
     rsx! {
         div { class: "ct-home",
             Stylesheet { css: STYLES }
             // The frame's region already carries the panel's title as its accessible name.
             PanelPage {
-                app_bar: rsx! { AppBar { title: "Home" } },
+                app_bar: rsx! { AppBar { title: "Home", trailing } },
                 div { "part": "home-page",
                     PlateFigure { plate: Plate::of_day(today.weekday()), captioned: false }
                     header { "part": "home-date",
@@ -792,17 +916,22 @@ fn Home(shell: Shell) -> Element {
                         p { "part": "home-day", {today.strftime("%-d %B %Y").to_string()} }
                     }
                     nav { "part": "home-entries", "aria-label": "Entry points",
-                        for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
-                            Button {
-                                key: "{row.key}",
-                                variant: ButtonVariant::Ghost,
-                                label: format!("Open {}", row.value.title),
-                                onclick: {
-                                    let shell = shell.clone();
-                                    let key = row.key.clone();
-                                    move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
-                                },
-                                "{row.value.title}"
+                        if let Some(entries) = pins {
+                            if entries.is_empty() { p { "Choose Arrange Home to add your first entry." } }
+                            {shortcuts(&shell, entries, None, true)}
+                        } else {
+                            for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
+                                Button {
+                                    key: "{row.key}",
+                                    variant: ButtonVariant::Ghost,
+                                    label: format!("Open {}", row.value.title),
+                                    onclick: {
+                                        let shell = shell.clone();
+                                        let key = row.key.clone();
+                                        move |()| open_panel(&shell, key.clone(), None, Opening::Preview, failure)
+                                    },
+                                    "{row.value.title}"
+                                }
                             }
                         }
                         if let Some(problem) = failure() {
@@ -883,9 +1012,16 @@ fn RackButtons(
     on_back: EventHandler<()>,
     on_forward: EventHandler<()>,
 ) -> Element {
-    let Some(buttons) = Buttons::of(situation) else {
+    let Some(mut buttons) = Buttons::of(situation) else {
         return rsx! {};
     };
+    if crate::history::browser_controls() {
+        if !buttons.toggle {
+            return rsx! {};
+        }
+        buttons.back = None;
+        buttons.forward = None;
+    }
     let controls = rsx! {
         if buttons.toggle {
             NavButton { kind: NavButtonKind::Sidebar, onclick: on_toggle }

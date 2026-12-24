@@ -213,7 +213,16 @@ impl Query {
 
     /// Every note slot of the drawer the query is opened through.
     pub fn notes() -> Self {
-        let note = DatumTag::new(Note::ID).expect("a datum id is a datum tag");
+        Self::all_of::<Note>()
+    }
+
+    /// Every named theme in the drawer the query is bound to.
+    pub fn themes() -> Self {
+        Self::all_of::<crate::Theme>()
+    }
+
+    fn all_of<T: DatumMember>() -> Self {
+        let tag = DatumTag::new(T::ID).expect("a datum id is a datum tag");
         Self {
             version: VERSION,
             from: Source::Here(Here {
@@ -227,13 +236,13 @@ impl Query {
                 }),
                 Step::Filter(Filter {
                     test: Test::HasTag(HasTag {
-                        tag: note.clone(),
+                        tag: tag.clone(),
                         extra: Extra::default(),
                     }),
                     extra: Extra::default(),
                 }),
                 Step::Datums(Datums {
-                    tags: vec![note],
+                    tags: vec![tag],
                     keys: vec![],
                     extra: Extra::default(),
                 }),
@@ -246,6 +255,21 @@ impl Query {
     /// there is none. The poll is always anchored on `bound`, and every fact it decides on is in
     /// the datum-set index and the drawer's listing, so no document is opened to match it.
     pub fn lower(&self, bound: &DrawerRef) -> Result<(Predicate, DatumSelection), QueryError> {
+        self.lower_for::<Note>(bound)
+    }
+
+    /// Only theme facts may select documents or be returned to the Themes reader.
+    pub fn lower_themes(
+        &self,
+        bound: &DrawerRef,
+    ) -> Result<(Predicate, DatumSelection), QueryError> {
+        self.lower_for::<crate::Theme>(bound)
+    }
+
+    fn lower_for<T: DatumMember>(
+        &self,
+        bound: &DrawerRef,
+    ) -> Result<(Predicate, DatumSelection), QueryError> {
         if self.version != VERSION {
             return Err(QueryError::Version(self.version));
         }
@@ -280,7 +304,7 @@ impl Query {
         let foreign = std::iter::once(tested)
             .chain(&datums.tags)
             .chain(datums.keys.iter().map(DatumKey::tag))
-            .find(|tag| tag.as_str() != Note::ID);
+            .find(|tag| tag.as_str() != T::ID);
         if let Some(tag) = foreign {
             return Err(QueryError::Kind(tag.clone()));
         }

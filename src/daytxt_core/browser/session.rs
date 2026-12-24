@@ -82,8 +82,10 @@ pub enum BrowseError {
     IncompleteProfile(big_cabinet_core::DatumKey),
     #[error("the navigation profile has no changes to save")]
     UnchangedProfile,
+    #[error("cannot open Themes: {0}")]
+    InvalidThemes(&'static str),
     /// The board cannot be completed and must not be shown as one.
-    #[error("the notes of the drawer are unavailable: {0}")]
+    #[error("the selected rows are unavailable: {0}")]
     Unavailable(String),
     /// The answer belongs to a visit the session has already left.
     #[error("the session has moved on to another drawer")]
@@ -290,13 +292,43 @@ impl Session {
             generation,
             drawer: drawer.clone(),
             capability,
-            feeds: DatumFeeds::new(
-                Arc::clone(&self.spawn),
-                self.page_limit,
-                self.hold_ms,
-                self.ceiling,
-            ),
+            feeds: self.datum_feeds(),
         })
+    }
+
+    pub(super) fn datum_feeds(&self) -> DatumFeeds {
+        DatumFeeds::new(
+            Arc::clone(&self.spawn),
+            self.page_limit,
+            self.hold_ms,
+            self.ceiling,
+        )
+    }
+
+    pub(super) async fn lease_board(
+        &self,
+        generation: u64,
+        feeds: &DatumFeeds,
+        capability: CapId,
+        selector: DatumSelector,
+    ) -> Result<BoardRows, BrowseError> {
+        if self.generation() != generation {
+            return Err(BrowseError::Superseded);
+        }
+        let authority = Authority {
+            id: format!("dayframe.browser/{generation}"),
+            node: Arc::clone(&self.node) as Arc<dyn CabinetDocs>,
+            capability,
+        };
+        let lease = feeds
+            .acquire(&authority, selector)
+            .await
+            .map_err(feed_error)?;
+        let mut board = BoardRows::new(self.clone(), generation, lease);
+        // The first read answers from the replay and checks the generation again before
+        // applying any row, including when the visit changed during acquisition.
+        board.follow().await?;
+        Ok(board)
     }
 }
 
@@ -346,21 +378,14 @@ impl Visit {
             return Err(BrowseError::Superseded);
         }
         let (predicate, datums) = query.lower(&self.drawer)?;
-        let authority = Authority {
-            id: format!("dayframe.browser/{}", self.generation),
-            node: Arc::clone(&self.session.node) as Arc<dyn CabinetDocs>,
-            capability: self.capability,
-        };
-        let lease = self
-            .feeds
-            .acquire(&authority, DatumSelector { predicate, datums })
+        self.session
+            .lease_board(
+                self.generation,
+                &self.feeds,
+                self.capability,
+                DatumSelector { predicate, datums },
+            )
             .await
-            .map_err(feed_error)?;
-        let mut board = BoardRows::new(self.session.clone(), self.generation, lease);
-        // The lease's first read is of what the feed published in catching up, and answers at
-        // once. A visit replaced while this one waited is caught here, before any row is applied.
-        board.follow().await?;
-        Ok(board)
     }
 }
 

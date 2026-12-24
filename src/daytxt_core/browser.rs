@@ -14,12 +14,14 @@
 
 mod document;
 mod feed;
+mod locations;
 mod micro;
 mod people;
 pub mod profile;
 mod route;
 mod session;
 mod state;
+pub mod themes;
 mod view;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -29,6 +31,7 @@ mod tests;
 
 pub use feed::BoardRows;
 pub use feed::Coverage;
+pub(crate) use locations::use_locations;
 pub use micro::BrowserHost;
 pub use micro::ID;
 pub use micro::micro;

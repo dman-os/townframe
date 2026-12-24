@@ -284,6 +284,36 @@ impl DrawerRows {
     }
 }
 
+impl Session {
+    /// Keep a snapshot visible only while the same drawer and descriptor remain
+    /// readable. The profile and view share a drawer feed, not a polling loop each.
+    pub(super) async fn access_loss(&self, drawer: &DrawerRef) -> BrowseError {
+        use big_cabinet_core::drawer::views::Standing;
+        let mut feed = match self.drawers_feed().await {
+            Ok(feed) => feed,
+            Err(error) => return error,
+        };
+        loop {
+            let Some(row) = feed
+                .mirror
+                .rows
+                .get(&drawer.drawer)
+                .filter(|row| row.drawer == *drawer)
+            else {
+                return BrowseError::UnknownDrawer;
+            };
+            match row.standing {
+                Standing::Lapsed => return BrowseError::Lapsed,
+                Standing::Relay => return BrowseError::Denied,
+                Standing::Member { .. } | Standing::Owner => {}
+            }
+            if let Err(error) = feed.follow().await {
+                return error;
+            }
+        }
+    }
+}
+
 /// Live mirror of one drawer's member roster from [`clay_cabinet::MemberFeeds`].
 pub(crate) struct MemberRows {
     lease: MemberLease,

@@ -202,7 +202,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     ).toBeVisible({ timeout: 30_000 });
 
     // Return to the drawer page and record the owner's note row label, then open People.
-    await ownerPage.getByRole("button", { name: "Back", exact: true }).click();
+    await ownerPage.goBack();
     const ownerNoteRows = ownerPage.getByRole("button", {
       name: /^Open note /,
     });
@@ -319,7 +319,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await expect(
       peerPage.getByText("owner note before invite", { exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-    await peerPage.getByRole("button", { name: "Back", exact: true }).click();
+    await peerPage.goBack();
 
     await peerPage
       .getByRole("button", { name: "New note", exact: true })
@@ -334,7 +334,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await expect(
       peerPage.getByText("curator note from bob", { exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-    await peerPage.getByRole("button", { name: "Back", exact: true }).click();
+    await peerPage.goBack();
 
     // Owner goes back to the notes and sees Bob's appear live among them.
     await ownerPage.getByRole("tab", { name: "Notes", exact: true }).click();
@@ -354,7 +354,7 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await expect(
       ownerPage.getByText("curator note from bob", { exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-    await ownerPage.getByRole("button", { name: "Back", exact: true }).click();
+    await ownerPage.goBack();
 
     // 5. Owner removes Bob from the drawer; Bob's view transitions to Lapsed and Bob dismisses it.
     await peopleTab.click();

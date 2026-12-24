@@ -538,6 +538,11 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
     );
     browser_host.invite_base_url = Some("daytxt-unstable://invite".to_owned());
+    let navigation = daytxt_core::browser::Session::new(
+        node.operator(),
+        Arc::clone(&browser_host.spawn),
+        Arc::clone(&browser_host.sleep),
+    );
     let drawers = daytxt_core::browser::micro(node.operator(), browser_host);
     native_runtime(
         store,
@@ -549,6 +554,10 @@ pub async fn hosted_runtime<St: OrderedStore + Send + Sync + 'static>(
         &|micro| node.egress(micro),
     )
     .await
+    .map(|mut runtime| {
+        runtime.attach_navigation(navigation);
+        runtime
+    })
     .map_err(|error| format!("cannot load the store: {error}"))
 }
 

@@ -41,6 +41,7 @@ mod callbacks;
 pub use callbacks::BoundCallback;
 pub(crate) use callbacks::Handlers;
 pub use clay_collection::Stamp;
+pub use clay_collection::WriterId;
 #[cfg(feature = "in_process")]
 pub use clay_host::Instance;
 
@@ -156,6 +157,23 @@ impl Capability {
             #[cfg(feature = "in_process")]
             CapabilityInner::InProcess(_) => false,
             CapabilityInner::Guest(_) => true,
+        }
+    }
+
+    /// Check a projected link against a host-selected lazy presentation without redeeming it.
+    /// Neither a bound publication nor an opaque guest handle proves that identity.
+    #[cfg(feature = "in_process")]
+    pub fn targets_presentation(&self, micro: &crate::MicroId, publication: &str) -> bool {
+        match &self.0 {
+            CapabilityInner::InProcess(reference) => {
+                reference.lazy_endpoint().is_some_and(|target| {
+                    target.contract == clay_guest_session::capabilities::Contract::Presentation
+                        && target.micro.as_str() == micro.as_str()
+                        && target.publication == publication
+                })
+            }
+            #[cfg(feature = "guest")]
+            CapabilityInner::Guest(_) => false,
         }
     }
 

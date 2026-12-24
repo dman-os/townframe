@@ -31,10 +31,11 @@ use daytxt_views::navigation::Table;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(crate) mod bootstrap;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProfileRef {
     pub drawer: DrawerRef,
     pub document: DocId,

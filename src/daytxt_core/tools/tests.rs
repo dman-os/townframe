@@ -1,0 +1,276 @@
+use super::*;
+use crate::CompositionRuntime;
+use crate::tests::served;
+use crate::tests::settle;
+use crate::tests::shell_micro;
+use clay_host::MicroState;
+use clay_mdk::Collection;
+use clay_mdk::CollectionId;
+use clay_mdk::ComponentDecl;
+use clay_mdk::LexRef;
+use clay_mdk::ManifestBuilder;
+use clay_mdk::Necessity;
+use clay_mdk::Sidecar;
+use micro_settings_manifest as settings;
+use micro_shell_manifest::ShellPanels;
+use std::sync::Arc;
+
+const SETTINGS: &str = "org.example.dayframe.settings.open.v1";
+const EDITOR: &str = "org.example.dayframe.themelab.editor.v1";
+const CABINET: &str = "org.example.dayframe.cabinet.open.v1";
+
+fn installed(sidecar: Sidecar) -> InstalledMicro {
+    let manifest = sidecar.manifest.clone();
+    InstalledMicro {
+        enabled_on_admission: true,
+        ..InstalledMicro::new(
+            MicroId::local(&sidecar.id),
+            sidecar,
+            move |id, resources, bindings| {
+                clay_mdk::host::factory(resources, id, manifest, bindings, |_| async {
+                    panic!("resolving a tool must not activate it")
+                })
+            },
+        )
+    }
+}
+
+// Reproduce just the panel declarations, without a guest engine or a Cabinet node.
+fn panel<P: ComponentDecl>(name: &str) -> InstalledMicro {
+    let manifest = ManifestBuilder::new()
+        .view::<P>()
+        .writes::<ShellPanels>("panels", Necessity::Required)
+        .contributes::<ShellPanels>("panel", name, |at| Panel {
+            title: "Settings".into(),
+            sockets: vec![Socket::List],
+            content: at.own::<P>(),
+            details: None,
+            home: false,
+        })
+        .build();
+    installed(Sidecar::new(name, 1, manifest))
+}
+
+struct Editor;
+impl ComponentDecl for Editor {
+    const NAME: &'static str = "view";
+}
+
+#[test]
+fn only_trusted_installs_offer_contracts_even_with_matching_names_and_claims() {
+    let mut foreign = installed(settings::sidecar());
+    foreign.id = MicroId::installed("did:example:elsewhere", settings::ID).unwrap();
+    let mut claimant = panel::<Editor>("dayframe.slides");
+    if let Endpoint::View { implements, .. } =
+        claimant.sidecar.manifest.endpoints.get_mut("view").unwrap()
+    {
+        *implements = Some(clay_mdk::Nsid::literal(EDITOR));
+    }
+    let tools = Tools::new(&[foreign, claimant]);
+    assert!(tools.offers().is_empty());
+    assert!(
+        tools
+            .resolve(SETTINGS, &[])
+            .unwrap_err()
+            .contains("installed")
+    );
+    assert!(
+        tools
+            .resolve(EDITOR, &[])
+            .unwrap_err()
+            .contains("installed")
+    );
+}
+
+#[test]
+fn missing_ambiguous_or_incompatible_declarations_do_not_offer_a_tool() {
+    let settings = || installed(settings::sidecar());
+    let duplicate = Tools::new(&[settings(), settings()]);
+    assert!(duplicate.offers().is_empty());
+    assert!(
+        duplicate
+            .resolve(SETTINGS, &[])
+            .unwrap_err()
+            .contains("ambiguous")
+    );
+
+    let incompatible = |micro| {
+        let tools = Tools::new(&[micro]);
+        assert!(tools.offers().is_empty());
+        assert!(
+            tools
+                .resolve(SETTINGS, &[])
+                .unwrap_err()
+                .contains("incompatible")
+        );
+    };
+    let mut micro = settings();
+    micro.sidecar.manifest.contributions.clear();
+    incompatible(micro);
+    let mut micro = settings();
+    micro.sidecar.manifest.contributions[0].value["sockets"] = serde_json::json!(["sheet"]);
+    incompatible(micro);
+    let mut micro = settings();
+    micro.sidecar.manifest.contributions[0].links[0].endpoint = settings::SECTION.into();
+    incompatible(micro);
+    let mut micro = settings();
+    micro.sidecar.manifest.contributions[0].binding = settings::SECTIONS_BINDING.into();
+    incompatible(micro);
+    let mut micro = settings();
+    let endpoint = micro
+        .sidecar
+        .manifest
+        .endpoints
+        .get_mut(settings::LIST)
+        .unwrap();
+    let Endpoint::View { props, .. } = endpoint else {
+        unreachable!()
+    };
+    *props = Some(LexRef::literal(settings::SECTION_VALUE_SCHEMA));
+    incompatible(micro);
+    let mut micro = settings();
+    micro.sidecar.manifest.endpoints.insert(
+        settings::LIST.into(),
+        Endpoint::Method {
+            nsid: clay_mdk::Nsid::literal(SETTINGS),
+        },
+    );
+    incompatible(micro);
+}
+
+async fn runtime(others: Vec<InstalledMicro>) -> CompositionRuntime {
+    let mut catalog = vec![shell_micro(), installed(settings::sidecar())];
+    catalog.extend(others);
+    let runtime = CompositionRuntime::new(Arc::new(clay_store::MemoryStore::new()), catalog)
+        .await
+        .unwrap();
+    assert!(
+        runtime.installation_errors.is_empty(),
+        "{:?}",
+        runtime.installation_errors
+    );
+    runtime
+}
+
+fn registrations(runtime: &CompositionRuntime) -> crate::BytesRegistrations {
+    let collection = CollectionId::minted_for(&LexRef::literal(micro_shell_manifest::PANELS));
+    runtime.collection(&collection).unwrap()
+}
+
+async fn observe(runtime: &CompositionRuntime) -> Collection<String, Panel> {
+    let (mut panels, feed) = Collection::observe(
+        &runtime.host,
+        runtime.shell(),
+        runtime.supervisor.activator(),
+        runtime.inputs(),
+        &registrations(runtime),
+    )
+    .unwrap();
+    tokio::task::spawn_local(feed);
+    while !panels.is_bootstrapped() {
+        panels.changed().await.unwrap();
+    }
+    panels
+}
+
+#[tokio::test]
+async fn a_competing_registration_cannot_redirect_a_tool_and_withdrawal_restores_it() {
+    // Concurrent installations tie at lamport 1. The later writer id wins the projection
+    // with the same plug name, key, title and publication, but a different namespace.
+    let mut foreign = panel::<settings::SettingsListView>(settings::ID);
+    foreign.id = MicroId::installed("did:example:elsewhere", settings::ID).unwrap();
+    let scope = |id: &MicroId| clay_mdk::host::manifest_scope(&clay_host::MicroId::from(id));
+    let rival = scope(&foreign.id);
+    let runtime = runtime(vec![foreign]).await;
+    served(&runtime, async {
+        let mut panels = observe(&runtime).await;
+        let resolve = |current: &Collection<String, Panel>| {
+            runtime.tools.resolve(SETTINGS, &current.rows().unwrap())
+        };
+        assert!(resolve(&panels).unwrap_err().contains("trusted provider"));
+        let registrations = registrations(&runtime);
+        registrations.uninstall(&rival).await.unwrap().dispatch();
+        panels.changed().await.unwrap();
+        assert_eq!(resolve(&panels).unwrap(), settings::ID);
+        registrations
+            .uninstall(&scope(&MicroId::local(settings::ID)))
+            .await
+            .unwrap()
+            .dispatch();
+        panels.changed().await.unwrap();
+        assert!(resolve(&panels).unwrap_err().contains("unavailable"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resolution_checks_the_current_winning_link_and_status_without_starting_it() {
+    let runtime = runtime(vec![
+        panel::<Editor>("dayframe.theme-lab"),
+        panel::<settings::SettingsListView>("dayframe.cabinet"),
+    ])
+    .await;
+    let tools = &runtime.tools;
+    let mut offers = tools.offers();
+    offers.sort();
+    assert_eq!(
+        offers,
+        [
+            ("Cabinet".into(), CABINET.into()),
+            ("Settings".into(), SETTINGS.into()),
+            ("Theme Lab".into(), EDITOR.into()),
+        ]
+    );
+    served(&runtime, async {
+        let panels = observe(&runtime).await;
+        let rows = panels.rows().unwrap();
+        for (contract, key) in [
+            (SETTINGS, settings::ID),
+            (EDITOR, "dayframe.theme-lab"),
+            (CABINET, "dayframe.cabinet"),
+        ] {
+            assert_eq!(tools.resolve(contract, &rows).unwrap(), key);
+            assert_eq!(tools.provider(contract), Some(MicroId::local(key)));
+            assert_eq!(runtime.state(&MicroId::local(key)), MicroState::Idle);
+        }
+        assert!(
+            tools
+                .resolve("org.example.dayframe.settings.open.v2", &rows)
+                .is_err()
+        );
+        assert!(tools.resolve(SETTINGS, &[]).is_err());
+        let settings = rows.iter().find(|row| row.key == settings::ID).unwrap();
+        // Another presentation of the right owner is still not the declared launch target.
+        let denied = |change: fn(&mut Row<String, Panel>)| {
+            let mut winner = Row {
+                key: settings.key.clone(),
+                value: settings.value.clone(),
+                stamp: settings.stamp.clone(),
+                links: settings.links.clone(),
+            };
+            change(&mut winner);
+            assert!(tools.resolve(SETTINGS, &[winner]).is_err());
+        };
+        // A genuine list must not authorize an unrelated details presentation.
+        denied(|row| row.links[1] = row.links[0].clone());
+        denied(|row| row.value.details = Some(row.value.content));
+        denied(|row| row.links.swap(0, 1));
+        denied(|row| row.links.clear());
+        denied(|row| row.value.content = Link::at(1));
+        denied(|row| row.value.sockets = vec![Socket::Sheet]);
+
+        let id = MicroId::local(settings::ID);
+        runtime.set_enabled(&id, false).await;
+        settle(&runtime, || runtime.state(&id) == MicroState::Disabled).await;
+        assert!(
+            tools
+                .resolve(SETTINGS, &rows)
+                .unwrap_err()
+                .contains("disabled")
+        );
+        runtime.set_enabled(&id, true).await;
+        settle(&runtime, || runtime.state(&id) == MicroState::Idle).await;
+        assert_eq!(tools.resolve(SETTINGS, &rows).unwrap(), settings::ID);
+    })
+    .await;
+}
