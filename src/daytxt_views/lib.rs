@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::sync::LazyLock;
 
+pub mod location;
 pub mod presentation;
 pub mod query;
 
@@ -51,6 +52,11 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<Presentation>().unwrap(),
         Declaration::of::<presentation::RowIdentity>().unwrap(),
         Declaration::of::<presentation::RowKey>().unwrap(),
+        Declaration::of::<location::DrawerLocation>().unwrap(),
+        Declaration::of::<location::DocumentLocation>().unwrap(),
+        Declaration::of::<location::DatumLocation>().unwrap(),
+        Declaration::of::<location::ViewLocation>().unwrap(),
+        Declaration::of::<location::ToolLocation>().unwrap(),
     ])
 });
 
