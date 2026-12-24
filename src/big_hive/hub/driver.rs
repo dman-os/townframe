@@ -1455,7 +1455,10 @@ where
                 }
             }
             Input::Peering(peering) => {
-                self.dirty = true;
+                // A node says who may serve each of its subjects again on every hint that it might
+                // have changed. Mostly it hasn't, and a wake for that has every follower of `moves()`
+                // look again, which cost a host of many drawers more than its work did.
+                let mut changed = true;
                 match peering {
                     Peering::Connected {
                         peer,
@@ -1474,7 +1477,9 @@ where
                     } => {
                         self.hub.peer_disconnected(&peer, &principal, connection);
                     }
-                    Peering::Standing { subject, eligible } => self.hub.standing(subject, eligible),
+                    Peering::Standing { subject, eligible } => {
+                        changed = self.hub.standing(subject, eligible);
+                    }
                     Peering::Refused { subject, session } => self.hub.refused(subject, session),
                     Peering::SessionLost { peer, principal } => {
                         self.hub.session_lost((self.clock)(), peer, principal);
@@ -1482,6 +1487,7 @@ where
                     Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
                     Peering::NetworkMoved => {}
                 }
+                self.dirty |= changed;
             }
             Input::Reconcile {
                 peer,

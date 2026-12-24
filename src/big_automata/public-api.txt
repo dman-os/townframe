@@ -393,7 +393,7 @@ pub impl big_automata::sessions::interest::Interest < K , S >::fn refused (& mut
 pub impl big_automata::sessions::interest::Interest < K , S >::fn routes (& self , object : & K) -> Option < & BTreeSet < S > >
 pub impl big_automata::sessions::interest::Interest < K , S >::fn session_closed (& mut self , session : & S)
 pub impl big_automata::sessions::interest::Interest < K , S >::fn session_opened (& mut self , session : S)
-pub impl big_automata::sessions::interest::Interest < K , S >::fn standing (& mut self , object : & K , eligible : BTreeMap < S , Tier >)
+pub impl big_automata::sessions::interest::Interest < K , S >::fn standing (& mut self , object : & K , eligible : BTreeMap < S , Tier >) -> bool
 pub impl big_automata::sessions::session::Sessions < P , L >::fn closed (& mut self , now : Instant , peer : P , principal : L)
 pub impl big_automata::sessions::session::Sessions < P , L >::fn counted (& self , peer : & P , principal : & L) -> bool
 pub impl big_automata::sessions::session::Sessions < P , L >::fn dialed (& mut self , now : Instant , call : CallId , ok : bool)

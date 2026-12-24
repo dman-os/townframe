@@ -846,7 +846,7 @@ impl<D: SqliteDb> Slot<D> {
 
     /// Tell the node serving as `principal`, if one runs. A route is the node's own to make: its
     /// drivers belong to its loop.
-    fn tell_node(&self, principal: PeerId, event: Event) {
+    pub(super) fn tell_node(&self, principal: PeerId, event: Event) {
         if let Some(active) = self
             .nodes
             .lock()
