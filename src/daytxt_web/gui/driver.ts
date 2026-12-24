@@ -19,7 +19,7 @@ type Options = {
   browser: keyof typeof engines;
   action: "shot" | "inspect" | "run";
   /// `home`, `settings`, `themes`, `theme-lab`, an address (`#/tool/...`), or a raw
-  /// `DAYTXT_SHELL_OPEN` spec (`settings,settings/counter`).
+  /// `DAYTXT_SHELL_OPEN` spec (`settings,dayframe.cabinet`; a row inside a panel cannot be named here).
   route: string;
   out?: string;
   selector?: string;
@@ -105,7 +105,9 @@ async function applyTheme(page: Page, options: Options, css: string) {
   await settle(page);
   const field = page.locator("#theme-css");
   await field.fill(css);
-  const apply = page.getByRole("button", { name: "Apply this theme to the app" });
+  const apply = page.getByRole("button", {
+    name: "Apply this theme to the app",
+  });
   await apply.click();
   // The lab disables Apply once the draft equals the applied theme.
   await page

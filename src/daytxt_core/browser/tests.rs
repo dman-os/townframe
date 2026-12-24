@@ -6,6 +6,8 @@ use super::BrowseError;
 use super::Coverage;
 use super::Session;
 use super::Visit;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::datum::DatumMember;
@@ -17,6 +19,8 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeListing;
@@ -30,20 +34,16 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::MemberLevel;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DocId;
 use clay_cabinet::BootstrapCeiling;
 use clay_cabinet::RowKey;
 use clay_node::Operator;
-use daytxt_views::query::QueryError;
 use daytxt_views::Note;
 use daytxt_views::Query;
+use daytxt_views::query::QueryError;
 use futures::future::BoxFuture;
 use futures::future::Either;
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 use service_client_core_rs::transport::RemoteXrpc;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
@@ -54,6 +54,19 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::oneshot;
+
+/// Says on stderr what the test does next, and how long after its first phase. nextest shows a
+/// test's output only when it fails, which includes when it is killed for taking too long: the last
+/// line is then where it was, and the times before it tell a hang from a machine under load. A
+/// screen step has its own deadline, but the steps together can outlast nextest's limit without any
+/// of them being late.
+pub(super) fn phase(name: impl std::fmt::Display) {
+    thread_local! {
+        static START: std::time::Instant = std::time::Instant::now();
+    }
+    let elapsed = START.with(std::time::Instant::elapsed).as_secs_f64();
+    eprintln!("[{elapsed:7.3}s] {name}");
+}
 
 /// What the operator's port was asked, counted as the answers arrive.
 #[derive(Clone, Default)]
@@ -170,6 +183,7 @@ pub(super) struct Rig {
 
 impl Rig {
     pub(super) async fn boot() -> Self {
+        phase("boot the node");
         let root = tempfile::tempdir().unwrap();
         let node = clay_node::NodeComposition::boot(clay_node::NodeConfig {
             root: root.path().to_owned(),
@@ -322,6 +336,7 @@ impl Rig {
         set: impl IntoIterator<Item = (DatumKey, Value)>,
         remove: impl IntoIterator<Item = DatumKey>,
     ) {
+        phase(format_args!("write {doc}"));
         let capability = self
             .operator
             .call(MintDocCapability {
@@ -365,6 +380,7 @@ impl Rig {
 
     pub(super) async fn stop(self) {
         let Self { node, .. } = self;
+        phase("stop the node");
         node.stop().await.unwrap();
     }
 }
@@ -407,6 +423,7 @@ impl Fixture {
 }
 
 pub(super) async fn fixture(rig: &Rig) -> Fixture {
+    phase("make the fixture");
     let (a, b) = (rig.create_drawer().await, rig.create_drawer().await);
     let x = rig.put(&a, None).await;
     let y = rig.put(&a, None).await;

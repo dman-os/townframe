@@ -1,5 +1,7 @@
 # Shell locations and Themes implementation plan
 
+**Status (2026-12-24):** kept as a record. The arrangement on Home (choosing a profile, pinning, Arrange Home) and the saved Themes view were built, tried and withdrawn. Home and the sidebar list the installed panels. Themes is now a trusted panel that lists themes and opens each at its own address, with Theme Lab as its editor. Addresses, tool contracts and browser history stayed. See [ADR 092](../../adrs/092-places-openings-and-shells.md) §§4–5.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Use an explicitly selected Cabinet arrangement in the running shell and demonstrate the difference between a tool (Theme Lab) and a saved view (Themes).

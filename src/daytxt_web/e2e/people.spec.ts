@@ -119,6 +119,10 @@ async function ensureExtraOrigin(
   };
 }
 
+// The open note. Beside a wide enough list its first line is on the page twice, in its row as well.
+const reading = (page: Page, text: string) =>
+  page.locator('[part~="drawers-source"]').getByText(text, { exact: true });
+
 // End-to-end live People & Sharing across two isolated browser origins sharing only the local Iroh
 // relay, driven purely through the built-in Drawers shell with zero Refresh buttons.
 test("two isolated origins invite via /invite-unstable#u, admit live, sync notes both ways, remove and dismiss lapsed", async ({
@@ -197,9 +201,9 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await expect(
       ownerPage.getByRole("button", { name: "Edit", exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-    await expect(
-      ownerPage.getByText("owner note before invite", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(reading(ownerPage, "owner note before invite")).toBeVisible({
+      timeout: 30_000,
+    });
 
     // Return to the drawer page and record the owner's note row label, then open People.
     await ownerPage.goBack();
@@ -316,9 +320,9 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     });
     await expect(peerOwnerNoteRow).toBeVisible({ timeout: 60_000 });
     await peerOwnerNoteRow.click();
-    await expect(
-      peerPage.getByText("owner note before invite", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(reading(peerPage, "owner note before invite")).toBeVisible({
+      timeout: 30_000,
+    });
     await peerPage.goBack();
 
     await peerPage
@@ -331,9 +335,9 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     await expect(
       peerPage.getByRole("button", { name: "Edit", exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-    await expect(
-      peerPage.getByText("curator note from bob", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(reading(peerPage, "curator note from bob")).toBeVisible({
+      timeout: 30_000,
+    });
     await peerPage.goBack();
 
     // Owner goes back to the notes and sees Bob's appear live among them.
@@ -351,9 +355,9 @@ test("two isolated origins invite via /invite-unstable#u, admit live, sync notes
     }
     expect(bobNoteIndex).toBeGreaterThanOrEqual(0);
     await ownerNoteRows.nth(bobNoteIndex).click();
-    await expect(
-      ownerPage.getByText("curator note from bob", { exact: true }),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(reading(ownerPage, "curator note from bob")).toBeVisible({
+      timeout: 30_000,
+    });
     await ownerPage.goBack();
 
     // 5. Owner removes Bob from the drawer; Bob's view transitions to Lapsed and Bob dismisses it.

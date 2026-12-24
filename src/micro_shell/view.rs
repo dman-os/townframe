@@ -876,7 +876,10 @@ fn Home(shell: Shell) -> Element {
             // The frame's region already carries the panel's title as its accessible name.
             PanelPage {
                 app_bar: rsx! { AppBar { title: "Home" } },
+                // The day as numbers, for a theme that draws it as something else than words: a dial
+                // turned to it, or `counter()` in the windows of a register.
                 div { "part": "home-page",
+                    style: "--home-day:{today.day()};--home-month:{today.month()};--home-year:{today.year()};--home-weekday:{today.weekday().to_monday_one_offset()};",
                     PlateFigure { plate: Plate::of_day(today.weekday()), captioned: false }
                     header { "part": "home-date",
                         p { "part": "home-weekday", {today.strftime("%A").to_string()} }

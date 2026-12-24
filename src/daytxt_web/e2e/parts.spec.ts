@@ -30,10 +30,21 @@ test("a page stylesheet follows kit state and declared parts through real nested
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, outside];
     return root;
   });
-  await expect(show).toHaveCSS("outline-offset", "17px");
+  // The sample's flag is a kit toggle in its own mount, inside the layout's, inside the
+  // shell's. Its name may say the state too, so it is found by what it is about.
+  await page.getByRole("button", { name: "Show Sample micro panel" }).click();
+  const flag = page
+    .getByRole("region", { name: "Sample micro panel" })
+    .getByRole("button", { name: /sample configuration flag/i });
+  await expect(flag).toHaveAttribute("aria-pressed", "true");
+  await expect(flag).toHaveCSS("outline-offset", "19px");
+  await flag.click();
+  await expect(flag).toHaveAttribute("aria-pressed", "false");
+  await expect(flag).toHaveCSS("outline-offset", "17px");
+  await flag.click();
+  await expect(flag).toHaveCSS("outline-offset", "19px");
   await show.click();
   const hide = page.getByRole("button", { name: "Hide Lab panel" });
-  await expect(hide).toHaveCSS("outline-offset", "19px");
   const experiment = page.getByRole("button", { name: "Open Large diff" });
   await expect(experiment).toHaveCSS("outline-offset", "23px");
   const list = page.getByRole("list", { name: "Experiments" });
@@ -56,6 +67,7 @@ test("a page stylesheet follows kit state and declared parts through real nested
     "exportparts",
     /(?:^|,)view-lab-experiment(?:,|$)/,
   );
-  await expect(show).toHaveCSS("outline-offset", "17px");
+  // Only the unmounted micro's names went: the sample's toggle is still reached.
+  await expect(flag).toHaveCSS("outline-offset", "19px");
   expect(failures).toEqual([]);
 });

@@ -38,6 +38,26 @@
   src: url("/assets/goudy-bookletter.woff2") format("woff2");
 }
 
+/* Faces for themes to name. Theme CSS may not carry a `@font-face` of its own. */
+@font-face {
+  font-family: "Routed Gothic";
+  font-display: swap;
+  src: url("/assets/routed-gothic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Routed Gothic Wide";
+  font-display: swap;
+  src: url("/assets/routed-wide.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Libre Franklin";
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/assets/libre-franklin.woff2") format("woff2");
+}
+
 :root {
   --ct-font-family-sans:
     "Goudy Bookletter 1911", "Goudy Old Style", "Iowan Old Style",

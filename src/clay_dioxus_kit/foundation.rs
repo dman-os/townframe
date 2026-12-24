@@ -20,10 +20,37 @@ const FACE: Asset = asset!(
     AssetOptions::builder().with_hash_suffix(false)
 );
 
+/// Faces the app's own look does not use, for themes: a theme's CSS may not load anything, so it can
+/// only name a face the identity sheet has declared. A browser fetches them when it is idle, and an
+/// applied theme that names one has it at once.
+const THEME_FACES: [Asset; 3] = [
+    asset!(
+        "/assets/fonts/routed-gothic.woff2",
+        AssetOptions::builder().with_hash_suffix(false)
+    ),
+    asset!(
+        "/assets/fonts/routed-wide.woff2",
+        AssetOptions::builder().with_hash_suffix(false)
+    ),
+    asset!(
+        "/assets/fonts/libre-franklin.woff2",
+        AssetOptions::builder().with_hash_suffix(false)
+    ),
+];
+
 /// Loads the generated Material variables and claytxt's semantic aliases.
 #[component]
 pub fn FoundationStyles() -> Element {
     rsx! {
+        for face in THEME_FACES {
+            document::Link {
+                rel: "prefetch",
+                r#as: "font",
+                r#type: "font/woff2",
+                crossorigin: "anonymous",
+                href: face,
+            }
+        }
         document::Link {
             rel: "preload",
             r#as: "font",

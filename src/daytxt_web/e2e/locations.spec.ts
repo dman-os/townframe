@@ -86,15 +86,15 @@ test("a preview shows a theme without letting it out", async ({ page }) => {
         getComputedStyle(el).getPropertyValue("--ct-color-canvas").trim(),
       );
   const shell = page.locator(".ct-shell");
-  await page.getByRole("article", { name: "Bound" }).waitFor({
+  await page.getByRole("article", { name: "Sheets" }).waitFor({
     timeout: 60_000,
   });
-  const [plain, bound] = [await canvas("Default"), await canvas("Bound")];
-  expect(bound).not.toBe(plain);
+  const [plain, sheets] = [await canvas("Default"), await canvas("Sheets")];
+  expect(sheets).not.toBe(plain);
   await expect(shell).toHaveCSS("--ct-color-canvas", plain);
   // Nor does the applied theme get into the previews of the others.
-  await page.getByRole("button", { name: "Apply Bound", exact: true }).click();
-  await expect(shell).toHaveCSS("--ct-color-canvas", bound);
+  await page.getByRole("button", { name: "Apply Sheets", exact: true }).click();
+  await expect(shell).toHaveCSS("--ct-color-canvas", sheets);
   expect(await canvas("Default")).toBe(plain);
   expect(failures).toEqual([]);
 });

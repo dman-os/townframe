@@ -25,12 +25,15 @@ deno run --allow-all x/daytxt-gui.ts inspect "button" --route settings
 deno run --allow-all x/daytxt-gui.ts run script.ts --route home
 ```
 
-- `<route>` is `home`, `settings`, `theme-lab`, or a raw `DAYTXT_SHELL_OPEN` spec
-  (`settings,settings/counter`, `@sidebar`). It is the page's `?open=` query, so the shell starts
-  on that stack: no click paths. Micros are admitted enabled (`?enable=all`, the web
+- `<route>` is `home`, `settings`, `themes` (the library), `theme-lab` (the editor on a new theme),
+  an address starting with `#/` (`#/tool/<contract>`, or the `#/datum/...` a saved theme has), or a
+  panel key or `@sidebar`, which goes in the page's `?open=` query. Quote an address in the shell.
+  The web shell ignores an `?open=` that contains `/`, so a row such as `settings/counter` needs a
+  click. Micros are admitted enabled (`?enable=all`, the web
   `DAYTXT_ENABLE_MICROS=all`).
-- `--theme file.css` applies the CSS as the user-layer theme through the theme lab (the only way a
-  theme is written), then loads the route. Each run is a fresh browser profile, so nothing leaks
+- `--theme file.css` applies the CSS as the user-layer theme through Theme Lab, then loads the
+  route. Set tokens on `:host`, not `:root` (see "Write a theme" in
+  `docs/design-language/styling-contract.md`). Each run is a fresh browser profile, so nothing leaks
   between runs.
 - `--width/--height` (default 1280x800; 420x800 is the compact phone layout), `--full-page`,
   `--verbose` (stream the build log).
@@ -53,10 +56,9 @@ deno run --allow-all x/daytxt-gui.ts run script.ts --route home
 
 ## Gotchas
 
-- The web shell has no node: collections are the mock/IndexedDB-seeded ones, so anything that needs
-  real node data (intxt cards, sync) cannot be shown. Next step: the desktop serving its node to the
-  page over localhost.
-- Known gap: the web server's CSP (`style-src-elem 'self'`) refuses the shell's host-document `<style>` for the user theme, so a theme restyles micro mounts (adopted sheets) but not the shell's own light-DOM chrome, and the console reports the violation (the page-error lines after a run). Not fixed here: relaxing the CSP weakens the egress backstop and needs a decision.
+- The web shell runs a real node in a worker, in the browser profile. Each run is a fresh profile, so
+  the node starts empty: a script has to make the drawers and content it wants to show.
+  `html[data-daytxt-node]` says `connected` or `failed`.
 - Fonts and rendering differ from WebKitGTK in details; use it for layout, state and styling
   questions, not pixel parity.
 - Do not run it while another build holds the same checkout's target busy for long; mbx will queue.

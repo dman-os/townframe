@@ -514,7 +514,8 @@ fn Canvas(selection: Selection, frame: Signal<Frame>, scheme: Signal<CanvasSchem
         .map(|px| format!("max-width:{px}px;"))
         .unwrap_or_default();
     rsx! {
-        main { "part": "theme-lab-canvas",
+        // Not a `main`: the shell's frame is the page's one.
+        section { "part": "theme-lab-canvas", "aria-label": "Preview",
             div { "part": "theme-lab-toolbars",
                 div { "part": "theme-lab-toolbar", role: "toolbar", "aria-label": "Canvas",
                     span { "part": "theme-lab-label", "Width" }

@@ -1,39 +1,39 @@
 //! What Themes draws: the library, or the one theme its address names.
+use super::Shelves;
+use super::StoredTheme;
 use super::micro::Library;
 use super::micro::Seed;
 use super::preview::Preview;
-use super::Shelves;
-use super::StoredTheme;
 use crate::browser::BrowseError;
 use crate::tools;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
-use clay_dioxus_kit::use_pane_rack;
+use big_cabinet_core::drawer::node::DrawerRef;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::PanelPage;
 use clay_dioxus_kit::Status;
-use clay_mdk::hooks::use_ref_status;
-use clay_mdk::hooks::use_rows;
-use clay_mdk::hooks::PresentationSlot;
-use clay_mdk::hooks::Stylesheet;
-use clay_mdk::host::refuse_fetching_stylesheet;
-use clay_mdk::host::LightDomStylesheets;
+use clay_dioxus_kit::use_pane_rack;
 use clay_mdk::Capability;
 use clay_mdk::Error;
 use clay_mdk::Link;
 use clay_mdk::Nsid;
 use clay_mdk::PropValue;
+use clay_mdk::hooks::PresentationSlot;
+use clay_mdk::hooks::Stylesheet;
+use clay_mdk::hooks::use_ref_status;
+use clay_mdk::hooks::use_rows;
+use clay_mdk::host::LightDomStylesheets;
+use clay_mdk::host::refuse_fetching_stylesheet;
 use daytxt_views::location::Location;
 use dioxus::prelude::*;
 use micro_shell::locations::Place;
 use micro_theme_lab_manifest::EditorInputs;
-use micro_theme_lab_manifest::SaveRequest;
 use micro_theme_lab_manifest::SAVE;
+use micro_theme_lab_manifest::SaveRequest;
 use std::rc::Rc;
 
 const STYLES: &str = include_str!("styles.css");
@@ -42,24 +42,24 @@ const STYLES: &str = include_str!("styles.css");
 const INCLUDED: [(&str, &str, &str); 5] = [
     ("Default", "One sheet of paper, and ink.", ""),
     (
-        "Bound",
-        "The two facing pages of an open book.",
-        include_str!("looks/bound.css"),
+        "Sheets",
+        "Torn paper, the page you opened last on top.",
+        include_str!("looks/sheets.css"),
     ),
     (
-        "Mount",
-        "Windows cut in a picture mount.",
-        include_str!("looks/mount.css"),
+        "Curta",
+        "A pocket calculator: a round dial and engraved labels.",
+        include_str!("looks/curta.css"),
     ),
     (
-        "Cards",
-        "An index box, with the open card in front.",
-        include_str!("looks/cards.css"),
+        "Camera",
+        "A field camera, held close.",
+        include_str!("looks/camera.css"),
     ),
     (
-        "Pressed",
-        "Relief in one thick sheet.",
-        include_str!("looks/pressed.css"),
+        "Bench",
+        "The same camera, set down on a pale bench.",
+        include_str!("looks/bench.css"),
     ),
 ];
 
@@ -515,7 +515,14 @@ fn Editing(library: Library, seed: Seed, stored: Option<StoredTheme>) -> Element
 #[component]
 fn Lab(reference: Capability, props: PropValue, title: String, css: Rc<str>) -> Element {
     match use_ref_status(&reference).blocked_reason() {
-        None => rsx! { PresentationSlot { reference, props } },
+        // Theme Lab's own page carries the way out, so until it is there this page supplies one.
+        None => rsx! {
+            PresentationSlot {
+                reference,
+                props,
+                placeholder_chrome: rsx! { PanelPage { app_bar: rsx! { AppBar { title } }, "" } },
+            }
+        },
         Some(reason) => rsx! {
             Unedited {
                 title,

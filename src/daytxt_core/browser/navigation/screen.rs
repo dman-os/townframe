@@ -1,26 +1,27 @@
 //! The browser in the real shell, over a real node: what is on screen, what a press does, and what
 //! the node was asked for on the way.
 
-use crate::browser::micro::ID;
-use crate::browser::tests::fixture;
-use crate::browser::tests::note;
-use crate::browser::tests::note_key;
-use crate::browser::tests::Fixture;
-use crate::browser::tests::Rig;
-use crate::tests::call_publication;
-use crate::tests::served;
-use crate::tests::shell_micro;
 use crate::CompositionRuntime;
 use crate::HostInputs;
 use crate::Insets;
 use crate::Renderer;
-use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::drawer::node::DrawerRef;
+use crate::browser::micro::ID;
+use crate::browser::tests::Fixture;
+use crate::browser::tests::Rig;
+use crate::browser::tests::fixture;
+use crate::browser::tests::note;
+use crate::browser::tests::note_key;
+use crate::browser::tests::phase;
+use crate::tests::call_publication;
+use crate::tests::served;
+use crate::tests::shell_micro;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::node::DrawerRef;
 use clay_dioxus::NativeComponents;
-use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::Capability;
+use clay_mdk::hooks::PresentationSlot;
 use daytxt_views::Query;
 use dioxus::prelude::*;
 use dioxus_core::ElementId;
@@ -91,6 +92,7 @@ struct Screen<'a> {
 impl Screen<'_> {
     /// Renders until `seen` holds of the text on screen.
     async fn until(&mut self, what: &str, seen: impl Fn(&str) -> bool) {
+        phase(format_args!("wait until it {what}"));
         let waited = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 self.dom.render_immediate(&mut self.tree);
@@ -120,6 +122,7 @@ impl Screen<'_> {
 
     /// The one control called `name`, once it is there.
     async fn control(&mut self, name: &str, event: &str) -> ElementId {
+        phase(format_args!("wait for {name:?} to take a {event}"));
         let found = tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 self.dom.render_immediate(&mut self.tree);
@@ -201,6 +204,7 @@ impl Screen<'_> {
 
 /// Runs `scenario` in a window `width` wide whose shell has the browser of `rig`'s node.
 async fn on_screen(rig: &Rig, width: f64, scenario: impl AsyncFnOnce(&mut Screen<'_>)) {
+    phase("start the shell");
     dioxus_html::set_event_converter(Box::new(dioxus_html::SerializedHtmlEventConverter));
     let browser = crate::browser::micro(
         rig.operator.clone(),
@@ -249,6 +253,7 @@ async fn on_screen(rig: &Rig, width: f64, scenario: impl AsyncFnOnce(&mut Screen
         screen.dom.rebuild(&mut screen.tree);
         screen.navigate(None).await;
         scenario(&mut screen).await;
+        phase("shut the shell down");
     })
     .await;
 }

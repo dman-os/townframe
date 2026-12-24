@@ -1,0 +1,768 @@
+/*
+ * Bench: the app is a plain table, and one camera stands on it.
+ *
+ * The table is pale by day and dark grey in the evening, with nothing drawn on it: no panels, no lines
+ * round anything, no shadow but the camera's own. Words are lettered straight on it as an instrument is
+ * engraved. What you can press is blue, a list is an engraved scale with a red mark at the open item, and
+ * a note stands between four corner marks, as a picture does in the finder.
+ *
+ * The one dark, rough thing is the camera. On Home it carries the day on a dial: the outer mark stands at
+ * the day of the month, the inner one at the month, and the counter in the middle says the day again,
+ * large. All three read the numbers Home gives (`--home-day`, `--home-month`). It cannot be turned, so
+ * nothing on it answers the pointer. In the cabinet every drawer is such a camera, and what is in its
+ * lens is the drawer's plant.
+ */
+:host {
+  --ct-font-family-sans:
+    "Routed Gothic", "Libre Franklin", system-ui, sans-serif;
+  --ct-font-family: var(--ct-font-family-sans);
+  --wide: "Routed Gothic Wide", "Routed Gothic", system-ui, sans-serif;
+  --book: "Libre Franklin", system-ui, sans-serif;
+  --ct-dimension-font-size-sm: 0.9375rem;
+  --ct-dimension-font-size-md: 1.0625rem;
+  --ct-dimension-font-size-lg: 1.1875rem;
+
+  /* No grey here has a colour of its own: the table is neither warm nor cold. */
+  --page: light-dark(#eeeeed, #29292b);
+  --ct-color-canvas: var(--page);
+  --ct-color-surface: var(--page);
+  --ct-color-surface-sunken: light-dark(#e2e2e1, #1f1f21);
+  --ct-color-surface-raised: light-dark(#f8f8f7, #333336);
+  --ct-color-text: light-dark(#161616, #f1f1f0);
+  --ct-color-text-muted: light-dark(#4c4c4d, #bcbcbd);
+  --ct-color-text-subtle: light-dark(#4c4c4d, #bcbcbd);
+  --ct-color-border: light-dark(#b9b9b8, #59595c);
+  --ct-color-border-strong: light-dark(#77777a, #8b8b8e);
+  --ct-color-primary: light-dark(#17497a, #9cc3e6);
+  --ct-color-on-primary: light-dark(#ffffff, #10202e);
+  --ct-color-focus: light-dark(#161616, #f1f1f0);
+  --ct-color-scrim: rgb(0 0 0 / 40%);
+
+  --red: light-dark(#c2242a, #dc444a);
+
+  /* The covering, below: one pebble as the channels carry it. */
+  --shade: #005a00, #004c00 30%, #002900 60%, #000;
+  --lit: #f0f, #d600d6 30%, #730073 60%, #000;
+}
+
+/* ---- The table ---- */
+
+.ct-shell,
+.ct-app-bar,
+.ct-panel-page > [part~="panel-page-rack"],
+.ct-panel-page > [part~="panel-page-body"],
+.ct-sections,
+.ct-sections [part~="sections-pane"],
+.ct-list-details,
+.ct-list-details [part~="list-details-list"],
+.ct-list-details [part~="list-details-details"],
+[part~="shell-sidebar"],
+.ct-drawer > [part~="drawer-panel"],
+.ct-sheet > [part~="sheet-panel"] {
+  border-color: transparent;
+  background: var(--page);
+  box-shadow: none;
+}
+
+.ct-app-bar [part~="app-bar-title"] {
+  font-family: var(--wide);
+  font-size: 1.25rem;
+  letter-spacing: 0;
+}
+
+.ct-nav-button {
+  color: var(--ct-color-text);
+}
+
+/* What is laid over the table is a second sheet of the same, and only its shadow says so. */
+.ct-sheet > [part~="sheet-panel"] {
+  box-shadow: -1rem 0 2.5rem rgb(0 0 0 / 22%);
+}
+
+.ct-drawer > [part~="drawer-panel"] {
+  box-shadow: 1rem 0 2.5rem rgb(0 0 0 / 22%);
+}
+
+[part~="shell-sidebar"] {
+  padding-inline-start: 0.375rem;
+}
+
+/* ---- Scales ----
+ *
+ * A line beside the rows, cut at every row and half as long between two, and a red mark at the open
+ * one. The row draws its own piece of the line, so the scale is as long as the list. */
+:is(.ct-list-row, [part~="shell-sidebar"] > .ct-button):not(
+  [part~="drawers-cabinet"] > *,
+  [part~="drawers-tiles"] > *
+) {
+  position: relative;
+  color: var(--ct-color-text-muted);
+}
+
+[part~="shell-sidebar"] > .ct-button {
+  padding-inline-start: 1.875rem;
+}
+
+/* The drawers' own sheet pads its rows, and its rules stand above a theme's: hence `!important`. */
+.ct-list-row:not([part~="drawers-cabinet"] > *, [part~="drawers-tiles"] > *) {
+  padding-inline-start: 1.875rem !important;
+}
+
+:is(.ct-list-row, [part~="shell-sidebar"] > .ct-button):not(
+  [part~="drawers-cabinet"] > *,
+  [part~="drawers-tiles"] > *
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 1rem;
+  width: 0.5rem;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 1px 100%,
+    linear-gradient(currentColor, currentColor) 0 50% / 100% 1px,
+    linear-gradient(currentColor, currentColor) 0 0 / 50% 1px;
+  background-repeat: no-repeat;
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* Settings leaves a space between its rows, and the line runs on across it. */
+[part~="settings-sections"] > .ct-list-row:not(:last-child)::before {
+  bottom: calc(-1 * var(--ct-dimension-spacing-1));
+}
+
+:is(
+  .ct-list-row[data-state="current"],
+  [part~="shell-sidebar"] > .ct-button[data-current]
+):not([part~="drawers-cabinet"] > *)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 0.375rem);
+  left: 0.2rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--red);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  animation: arrive 0.28s cubic-bezier(0.3, 1.35, 0.5, 1);
+  pointer-events: none;
+}
+
+@keyframes arrive {
+  from {
+    translate: -0.4rem 0;
+    opacity: 0;
+  }
+}
+
+.ct-list-row:is(:hover, [data-state="current"]) {
+  background: none;
+  color: var(--ct-color-text);
+}
+
+[part~="shell-sidebar"] > .ct-button[data-current] {
+  background-size: 0 1px;
+  color: var(--ct-color-text);
+}
+
+[part~="shell-sidebar"] > .ct-button {
+  --daytxt-rule-inset: 1.875rem;
+}
+
+[part~="shell-sidebar"] > .ct-button:hover:not(:disabled, [data-current]) {
+  background-size: calc(100% - 1.875rem - var(--ct-dimension-spacing-2)) 1px;
+}
+
+/* What a panel adds to the side is something to do, and starts where the places do. */
+[part~="shell-slot"] {
+  border-inline-start: 1.375rem solid transparent;
+}
+
+/* The same scale lying down. */
+.ct-tabs[data-orientation="horizontal"] > [part~="tabs-list"] {
+  gap: 0;
+  padding-bottom: 1.375rem;
+}
+
+.ct-tabs[data-orientation="horizontal"]
+  > [part~="tabs-list"]
+  > [part~="tabs-tab"] {
+  position: relative;
+  padding-inline: 0.75rem;
+  background-image: none;
+  color: var(--ct-color-text-muted);
+}
+
+.ct-tabs[data-orientation="horizontal"]
+  > [part~="tabs-list"]
+  > [part~="tabs-tab"]:is(:hover, [data-state="active"]):not(:disabled) {
+  background: none;
+  color: var(--ct-color-text);
+}
+
+.ct-tabs[data-orientation="horizontal"]
+  > [part~="tabs-list"]
+  > [part~="tabs-tab"]::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 -0.375rem;
+  height: 0.5rem;
+  background:
+    linear-gradient(currentColor, currentColor) 0 100% / 100% 1px,
+    linear-gradient(currentColor, currentColor) 50% 0 / 1px 100%,
+    linear-gradient(currentColor, currentColor) 0 100% / 1px 50%;
+  background-repeat: no-repeat;
+  opacity: 0.75;
+}
+
+.ct-tabs[data-orientation="horizontal"]
+  > [part~="tabs-list"]
+  > [part~="tabs-tab"][data-state="active"]::after {
+  content: "";
+  position: absolute;
+  bottom: -1.125rem;
+  left: calc(50% - 0.375rem);
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--red);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+/* ---- Notes ---- */
+
+/* Read at length, so in the grotesque of the manual and not in the lettering of the machine. The
+ * tokens are set and not the properties, because the drawers' own sheet reads them. The corners are
+ * backgrounds, two lines each, because a field to write in has no
+ * pseudo-elements. The drawers' own sheet pads both and sets the whole `background`, hence `!important`. */
+[part~="drawers-source"][data-kind="note"],
+[part~="drawers-field"] {
+  --ct-font-family: var(--book);
+  --ct-dimension-font-size-md: 1.0625rem;
+  --ct-input-border: 0 solid transparent;
+  --mark: light-dark(#6d6d6e, #9a9a9c);
+  --across: linear-gradient(var(--mark), var(--mark));
+  --ct-input-fill:
+    var(--across) 0 0 / 1.75rem 1px, var(--across) 0 0 / 1px 1.75rem,
+    var(--across) 100% 0 / 1.75rem 1px, var(--across) 100% 0 / 1px 1.75rem,
+    var(--across) 0 100% / 1.75rem 1px, var(--across) 0 100% / 1px 1.75rem,
+    var(--across) 100% 100% / 1.75rem 1px, var(--across) 100% 100% / 1px 1.75rem,
+    var(--page);
+  box-sizing: border-box;
+  max-width: 42em;
+  background: var(--ct-input-fill);
+  background-repeat: no-repeat !important;
+  padding: 1.25rem 1.75rem 1.5rem !important;
+}
+
+[part~="drawers-source"][data-kind="note"]::first-line {
+  font-family: var(--wide);
+  font-size: 1.75rem;
+  letter-spacing: 0;
+}
+
+/* ---- The camera ----
+ *
+ * A frame of dark metal, a bright line, and the rough covering inside it: the border box, the padding box
+ * and the content box of one element. `--w` is its width. The covering is drawn and not a picture.
+ *
+ * It is worked out for every pixel, not drawn once and tiled. Each layer is a pebble, highest in its
+ * middle, repeated over the window; `lighten` keeps the highest at every point, which leaves creases
+ * exactly halfway between neighbours. The pebbles are on two tiles of different sizes that only meet
+ * again after 37 x 33 by 31 x 34 pixels of them, so no part of the window looks like another.
+ *
+ * To light it, each pebble is there twice: up and to the left in the green channel, down and to the
+ * right in red and blue. Turning green over (`difference`) and taking the grey of the result (`color`)
+ * is one height minus the other, which is the slope towards the lamp. The layers above that deepen the
+ * creases, bring up the light, and let it fall away from the lamp. */
+.ct-home [part~="plate"],
+.ct-drawers [part~="plate"]::before {
+  box-sizing: border-box;
+  width: var(--w);
+  height: var(--w);
+  padding: 2px;
+  border: calc(var(--w) / 28) solid transparent;
+  border-radius: calc(var(--w) * 0.13);
+  background-image:
+    radial-gradient(circle at 24% 6%, #a8a8a8, #565656 55%, #2c2c2c),
+    linear-gradient(#444, #444), linear-gradient(#686868, #686868),
+    linear-gradient(#888, #888), linear-gradient(#0f0, #0f0),
+    radial-gradient(8.2px 5.5px, var(--shade)),
+    radial-gradient(8.2px 5.5px, var(--lit)),
+    radial-gradient(5.6px 8.2px, var(--shade)),
+    radial-gradient(5.6px 8.2px, var(--lit)),
+    radial-gradient(5px 9.5px, var(--shade)),
+    radial-gradient(5px 9.5px, var(--lit)),
+    radial-gradient(5.6px 7.4px, var(--shade)),
+    radial-gradient(5.6px 7.4px, var(--lit)),
+    radial-gradient(5.9px 7.5px, var(--shade)),
+    radial-gradient(5.9px 7.5px, var(--lit)),
+    radial-gradient(7.2px 6.6px, var(--shade)),
+    radial-gradient(7.2px 6.6px, var(--lit)),
+    radial-gradient(8.6px 6.5px, var(--shade)),
+    radial-gradient(8.6px 6.5px, var(--lit)),
+    radial-gradient(6.6px 6.4px, var(--shade)),
+    radial-gradient(6.6px 6.4px, var(--lit)),
+    radial-gradient(7.6px 5.6px, var(--shade)),
+    radial-gradient(7.6px 5.6px, var(--lit)),
+    radial-gradient(5.6px 8.6px, var(--shade)),
+    radial-gradient(5.6px 8.6px, var(--lit)),
+    radial-gradient(5.5px 7.9px, var(--shade)),
+    radial-gradient(5.5px 7.9px, var(--lit)),
+    radial-gradient(7px 6.3px, var(--shade)),
+    radial-gradient(7px 6.3px, var(--lit)),
+    radial-gradient(8px 5.7px, var(--shade)),
+    radial-gradient(8px 5.7px, var(--lit)),
+    radial-gradient(8px 5.7px, var(--shade)),
+    radial-gradient(8px 5.7px, var(--lit)),
+    radial-gradient(5.6px 8.8px, var(--shade)),
+    radial-gradient(5.6px 8.8px, var(--lit)),
+    radial-gradient(9px 6.5px, var(--shade)),
+    radial-gradient(9px 6.5px, var(--lit)),
+    radial-gradient(6.6px 7.1px, var(--shade)),
+    radial-gradient(6.6px 7.1px, var(--lit)),
+    radial-gradient(7.2px 6.6px, var(--shade)),
+    radial-gradient(7.2px 6.6px, var(--lit)),
+    radial-gradient(5.8px 9.3px, var(--shade)),
+    radial-gradient(5.8px 9.3px, var(--lit)),
+    radial-gradient(5.6px 8.2px, var(--shade)),
+    radial-gradient(5.6px 8.2px, var(--lit)),
+    radial-gradient(7.6px 6.6px, var(--shade)),
+    radial-gradient(7.6px 6.6px, var(--lit)),
+    radial-gradient(7px 6px, var(--shade)),
+    radial-gradient(7px 6px, var(--lit)),
+    linear-gradient(#000, #000),
+    linear-gradient(150deg, #f4f4f5, #8b8b8d 26%, #59595b 60%, #77777a),
+    linear-gradient(150deg, #4a4a4c, #161617 12% 70%, #050505);
+  background-position:
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    0 0,
+    9.6px 10.1px,
+    10.6px 11.9px,
+    31.8px 18.5px,
+    32.8px 20.3px,
+    28.1px 6.7px,
+    29.1px 8.5px,
+    4.3px 23.9px,
+    5.3px 25.7px,
+    13.9px 21.3px,
+    14.9px 23.1px,
+    21.5px 15.9px,
+    22.5px 17.7px,
+    23.6px 26.8px,
+    24.6px 28.6px,
+    1.8px 13.1px,
+    2.8px 14.9px,
+    8.6px -0.6px,
+    9.6px 1.2px,
+    35.3px 2.2px,
+    36.3px 4px,
+    17.5px 5px,
+    18.5px 6.8px,
+    20.5px 25px,
+    21.5px 26.8px,
+    30.5px 3.7px,
+    31.5px 5.5px,
+    3.4px 19px,
+    4.4px 20.8px,
+    15.9px 7.2px,
+    16.9px 9px,
+    20.2px 12.9px,
+    21.2px 14.7px,
+    2.1px 28.8px,
+    3.1px 30.6px,
+    10.8px 22.4px,
+    11.8px 24.2px,
+    25.2px 31.4px,
+    26.2px 33.2px,
+    7px 8.9px,
+    8px 10.7px,
+    29.4px 16.1px,
+    30.4px 17.9px,
+    12px -0.2px,
+    13px 1.6px,
+    0 0;
+  background-size:
+    auto,
+    auto,
+    auto,
+    auto,
+    auto,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    37px 31px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    33px 34px,
+    auto,
+    auto,
+    auto;
+  background-origin: border-box;
+  background-clip:
+    content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box, content-box, content-box, content-box, content-box,
+    content-box, content-box,
+    content-box, padding-box, border-box;
+  background-blend-mode:
+    multiply, color-dodge, color-burn, color, difference,
+    lighten, lighten, lighten, lighten, lighten, lighten, lighten, lighten,
+    lighten, lighten, lighten, lighten, lighten, lighten, lighten, lighten,
+    lighten, lighten, lighten, lighten, lighten, lighten, lighten, lighten,
+    lighten, lighten, lighten, lighten, lighten, lighten, lighten, lighten,
+    lighten, lighten, lighten, lighten, lighten, lighten, lighten, lighten,
+    lighten, lighten, lighten, lighten,
+    normal, normal, normal;
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 35%),
+    0 1px 2px rgb(0 0 0 / 50%),
+    0 calc(var(--w) * 0.023) calc(var(--w) * 0.034) calc(var(--w) * -0.008)
+    rgb(0 0 0 / 40%),
+    0 calc(var(--w) * 0.084) calc(var(--w) * 0.12) calc(var(--w) * -0.023)
+    rgb(0 0 0 / 42%);
+}
+
+/* ---- Home ---- */
+
+[part~="home-weekday"] {
+  font-family: var(--wide);
+  font-size: clamp(2rem, 4vw, 2.75rem);
+  line-height: 1.1;
+  letter-spacing: 0;
+}
+
+[part~="home-day"] {
+  font-size: 1.125rem;
+}
+
+[part~="home-entries"] > .ct-button {
+  font-size: 1.25rem;
+}
+
+/* `--d` is the diameter of the dial, in whole steps of 24px: the figures are set on it by lengths of 1/16
+ * of their size, and those have to come out in whole parts of a pixel. Home's own sheet gives the plate
+ * the whole width and lets it shrink, hence `!important`. */
+.ct-home [part~="plate"] {
+  --d: round(down, clamp(15rem, min(74cqi, 38cqb), 24rem), 24px);
+  --w: calc(var(--d) * 7 / 6);
+  --day: calc((var(--home-day) - 1) * 360deg / 31);
+  --month: calc((var(--home-month) - 1) * 30deg);
+  --face: light-dark(#f6f6f7, #131314);
+  --ink: light-dark(#161616, #f3f3f2);
+  --glint: light-dark(#828282, #9a9a9a);
+  --soft: light-dark(#797979, #888);
+  --dull: light-dark(#6a6a6a, #808080);
+  /* The light lies across turned metal in two wedges, to the lamp and away from it. It is laid on
+   * with `hard-light`, where a grey darker than the middle shades chrome and leaves what is engraved
+   * black, and a lighter one brightens black paint and leaves what is engraved white. */
+  --turned: conic-gradient(
+    from -48deg,
+    var(--glint),
+    var(--soft) 17deg,
+    var(--dull) 44deg 128deg,
+    var(--soft) 158deg 204deg,
+    var(--dull) 232deg 318deg,
+    var(--soft) 344deg,
+    var(--glint)
+  );
+  position: relative;
+  flex: none !important;
+  width: var(--w) !important;
+  color: var(--ink);
+}
+
+.ct-home [part~="plate-image"] {
+  display: none;
+}
+
+/* The dial, from the middle out: the content box is the ring of months with the counter raised in it, the
+ * padding box is the milled ring, the border box is the face with the days, and shadows of no
+ * softness are the black rim and its two bright lines. */
+.ct-home [part~="plate"]::after {
+  counter-reset: day var(--home-day);
+  content: counter(day);
+
+  @supports (content: "" / "") {
+    content: counter(day) / "";
+  }
+
+  position: absolute;
+  inset: calc(50% - var(--d) * 0.444);
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  padding: calc(var(--d) * 0.05);
+  border: calc(var(--d) * 0.146) solid transparent;
+  border-radius: 50%;
+  background:
+    var(--turned) content-box,
+    radial-gradient(
+      closest-side,
+      transparent 51.5%,
+      rgb(0 0 0 / 50%) 53.5%,
+      transparent 54%
+    )
+    content-box,
+    radial-gradient(closest-side, var(--face) 53.5%, transparent 53.9%)
+    content-box,
+    conic-gradient(
+      from calc(var(--month) + 161deg),
+      var(--red) 38deg,
+      transparent 0
+    )
+    calc(50% + var(--d) * 0.17 * sin(var(--month)))
+    calc(50% - var(--d) * 0.17 * cos(var(--month))) / calc(var(--d) * 0.08)
+    calc(var(--d) * 0.08) no-repeat content-box,
+    radial-gradient(
+      circle closest-side at 52% 55%,
+      rgb(0 0 0 / 50%) 56%,
+      transparent 72%
+    )
+    content-box,
+    linear-gradient(var(--face), var(--face)) content-box,
+    repeating-conic-gradient(
+      rgb(0 0 0 / 88%) 0 1.8deg,
+      transparent 0 4.2deg,
+      rgb(0 0 0 / 88%) 0 calc(360deg / 84)
+    )
+    padding-box,
+    conic-gradient(
+      from -48deg,
+      #fff,
+      #d4d4d5 14deg,
+      #777779 42deg,
+      #a9a9ab 66deg,
+      #4b4b4d 104deg,
+      #8b8b8d 146deg,
+      #dededf 180deg,
+      #858587 214deg,
+      #434345 256deg,
+      #a2a2a4 292deg,
+      #69696b 320deg,
+      #fff
+    )
+    padding-box,
+    var(--turned) border-box,
+    conic-gradient(
+      from calc(var(--day) + 160deg),
+      var(--red) 40deg,
+      transparent 0
+    )
+    calc(50% + var(--d) * 0.337 * sin(var(--day)))
+    calc(50% - var(--d) * 0.337 * cos(var(--day))) / calc(var(--d) * 0.1)
+    calc(var(--d) * 0.1) no-repeat border-box,
+    radial-gradient(
+      circle closest-side at 51% 53%,
+      rgb(0 0 0 / 55%) 66%,
+      transparent 76%
+    )
+    border-box,
+    radial-gradient(
+      closest-side,
+      var(--face) 71%,
+      transparent 71.4% 76.4%,
+      var(--face) 76.8%
+    )
+    border-box,
+    repeating-conic-gradient(
+      from -0.3deg,
+      var(--ink) 0 0.6deg,
+      var(--face) 0 calc(360deg / 31)
+    )
+    border-box;
+  background-blend-mode:
+    hard-light, normal, normal, normal, normal, normal, normal, normal,
+    hard-light, normal, normal, normal, normal;
+  box-shadow:
+    0 0 0 calc(var(--d) * 0.014) #0b0b0c,
+    0 0 0 calc(var(--d) * 0.0185) #d9d9da,
+    0 0 0 calc(var(--d) * 0.0365) #0b0b0c,
+    0 0 0 calc(var(--d) * 0.041) #d9d9da,
+    0 0 0 calc(var(--d) * 0.056) #0b0b0c,
+    0 0.9rem 1.4rem calc(var(--d) * 0.05) #000;
+  font: calc(var(--d) * 0.115) / 1 var(--wide);
+}
+
+/* The figures, 1 to 31 and the months. Each stands upright where its division is, so the whole ring
+ * is one string: lines 1/16 of the letters high step down the dial (`\a`), and across it the font's own
+ * em space (`\2003`) and its parts, from a half to an eighth. Read aloud it is nothing: the date is
+ * under it. The element is as large as the covering, whose edge lies in the shadow of the frame. */
+.ct-home [part~="plate"]::before {
+  --figures: "\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2002\2004 1\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2003\2002\200a 31\2003\2003\2002\2005\2009 2\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2002\200a 30\2003\2003\2003\2003\2003\2003\2005\2009 3\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2002\2004\200a 29\2003\2003\2003\2003\2003\2003\2003\2003\2003\2002\2005 4\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2009\2009\200a 28\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2005\2009\2009 5\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2009\2006 27\2003\2003\2003\2003\2003\2003\2005\2009\2009jan\2003\2003\2003\2003\2003\2003\2002\2009\2009 6\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2004\2009\2009 dec\2003\2003\2003\2009\2006 feb\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2002 26\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2004\2004 7\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2002\2005\2009nov\2003\2003\2003\2003\2003\2003\2004\2009\2009mar\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003 25\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2005\2009\2009 8\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2009\2009oct\2003\2003\2003\2003\2003\2003\2003\2003\2006\200a apr\a\a\a\a\a\a\a\a\a\2003\2004\2004\2005 24\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2002\2004 9\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2005 23\2003\2003\2003\2005\2006sep\2003\2003\2003\2003\2003\2003\2004\2004may\2003\2003\2003\2005\2006 10\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2002\2009\2009 22\2003\2003\2003\2003\2002 aug\2003\2003\2003\2004jun\2003\2003\2003\2003\2004\2004\2005 11\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2004\200ajul\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\200a 21\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2004\2005\2009 12\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2009 20\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\200a 13\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2002\2009\2009 19\2003\2003\2003\2003\2003\2003\2003\2003\200a 14\a\a\a\a\a\a\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2005\2009\2009 18\2003\2003\2003\2003\2005\2009\2009 15\a\a\a\a\a\a\2003\2003\2003\2003\2003\2003\2003\2003\2003\2003\2009\2009\200a 17\2002\2005\200a 16";
+  content: var(--figures);
+  position: absolute;
+  z-index: 1;
+  inset: 2px;
+  padding: calc(var(--d) / 24 - 2px);
+  border-radius: calc(var(--w) * 0.0943 - 2px);
+  box-shadow:
+    inset 0 0 0 1px #000,
+    inset 0 2px 6px #000;
+  font:
+    calc(var(--d) / 24) / 0.0625 "Routed Gothic",
+    sans-serif;
+  text-align: start;
+  white-space: pre;
+  text-rendering: geometricPrecision;
+  pointer-events: none;
+
+  @supports (content: "" / "") {
+    content: var(--figures) / "";
+  }
+}
+
+/* ---- The cabinet ---- */
+
+/* The body stands behind the picture, which is the lens. Its size follows the figure's own width. */
+.ct-drawers [part~="plate"] {
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+}
+
+.ct-drawers [part~="plate"]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: calc(50% - var(--w) / 2);
+}
+
+/* Two bright lines and a milled ring round the glass. The drawers' own sheet sizes the picture and stands
+ * it on its foot, hence `!important`. */
+.ct-drawers [part~="plate-image"] {
+  box-sizing: border-box;
+  align-self: center;
+  width: calc(var(--w) * 0.764) !important;
+  height: auto !important;
+  aspect-ratio: 1;
+  margin: calc(var(--w) * 0.118);
+  padding: calc(var(--w) * 0.075);
+  border: calc(var(--w) * 0.045) solid transparent;
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse 26% 12% at 34% 13%,
+      rgb(255 255 255 / 75%),
+      transparent
+    )
+    padding-box,
+    radial-gradient(
+      ellipse 20% 9% at 68% 89%,
+      rgb(214 160 190 / 60%),
+      transparent
+    )
+    padding-box,
+    radial-gradient(
+      closest-side,
+      light-dark(#f4f1e6, #ddd7c4) 40%,
+      light-dark(#dcd2b4, #b9ac86) 66%,
+      #7a5a24 80%,
+      #241806 90%,
+      #050505 96%
+    )
+    padding-box,
+    repeating-conic-gradient(#000 0 1.5deg, transparent 0 3.75deg) border-box,
+    conic-gradient(
+      from -48deg,
+      #fff,
+      #d4d4d5 14deg,
+      #777779 42deg,
+      #a9a9ab 66deg,
+      #4b4b4d 104deg,
+      #8b8b8d 146deg,
+      #dededf 180deg,
+      #858587 214deg,
+      #434345 256deg,
+      #a2a2a4 292deg,
+      #69696b 320deg,
+      #fff
+    )
+    border-box;
+  box-shadow:
+    0 0 0 calc(var(--w) * 0.012) #0b0b0c,
+    0 0 0 calc(var(--w) * 0.017) #b9b9bb,
+    0 0 0 calc(var(--w) * 0.031) #0b0b0c,
+    0 0 0 calc(var(--w) * 0.036) #b9b9bb,
+    0 0 0 calc(var(--w) * 0.048) #0b0b0c,
+    0 0.7rem 1.1rem calc(var(--w) * 0.045) #000;
+  object-position: center !important;
+}
+
+.ct-drawers[data-state="drawer"] [part~="plate"] {
+  --w: min(clamp(15rem, 46vh, 28rem), 100cqi);
+}
+
+.ct-drawers [part~="plate-caption"] {
+  margin-top: 1.5rem;
+}
+
+[part~="drawers-cabinet"] [part~="plate"] {
+  --w: min(12rem, 100cqi);
+  margin-block: 0.75rem 1.25rem;
+}
+
+/* On a narrow window the setting would stand on the tabs, so they go on a line of their own under it. */
+.ct-drawers[data-state="drawer"] > .ct-panel-page > [part~="panel-page-body"] {
+  container: drawer / inline-size;
+}
+
+@container drawer (max-width: 27rem) {
+  [part~="drawers-body"] > .ct-tabs > [part~="tabs-list"] {
+    padding-top: 2.25rem;
+  }
+}
+
+[part~="drawers-cabinet"] [part~="drawers-facts-line"] {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.ct-list-row, .ct-button)::after {
+    animation: none !important;
+  }
+}

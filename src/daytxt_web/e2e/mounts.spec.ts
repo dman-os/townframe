@@ -87,7 +87,9 @@ test("the shell and theme lab share one live theme but not the guest draft", asy
   await expect(page.locator("[data-dioxus-shadow]")).toHaveCount(0);
 
   const original = await editor.elementHandle();
-  const apply = page.getByRole("button", { name: "Apply this theme to the app" });
+  const apply = page.getByRole("button", {
+    name: "Apply this theme to the app",
+  });
   const preview = page.getByLabel("Preview the draft here");
   // Separate properties: inheritance from the frame is not evidence that the
   // guest adopted the theme. Disable the draft while checking the applied CSS.

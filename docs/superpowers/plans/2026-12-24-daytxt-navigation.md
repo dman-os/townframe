@@ -1,5 +1,7 @@
 # Datum-backed navigation implementation plan
 
+**Status (2026-12-24):** kept as a record. The profile and its adapter in `daytxt_core` were built, tried and withdrawn. Home and the sidebar list the installed panels. The address formats in `daytxt_views` stayed and the shell uses them; the profile, table, navigation, entry and view records are still registered but nothing reads them. See [ADR 092](../../adrs/092-places-openings-and-shells.md) §4.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A caller can save a personal navigation arrangement in Cabinet, read it back without the original panel catalog, and address its targets independently of labels.
