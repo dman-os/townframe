@@ -1,27 +1,370 @@
 {
-  "date": "2026-12-23",
-  "revision": "uncommitted on 5a30c5f06",
-  "note": "Local rehearsal: daytxt_web served from the worktree with the loopback web_fixture relay; producer is a native `day` node on the same relay; fresh headless Chromium profile. Static renders of the published records were screenshotted separately because the browser could not be admitted (see failures).",
-  "steps": [
-    "1. cold profile boots the shell and its node: connected",
-    "2. before any grant, Intxt shows Not granted yet",
-    "3. operator grants the Lab everything it declares",
-    "4. Lab opens the invite and asks to join: Asked to join; the drawer is not openable yet",
-    "5. native operator lists pending bids: none from the browser (a native reader's bid on the same invite is listed within 5 s)"
-  ],
-  "observations": {
-    "beforeGrant": "Not granted yet",
-    "producerReachable": "the browser reads the invite document from the native producer over the relay (Check invite answers)",
-    "browserBid": "never listed by the producer; its log shows `no keyhive round: we hold no contact card of the peer` then `our own policy denied a pull; retrying` until the browser's connection ends",
-    "loopbackOnlyProducer": "a producer bound to loopback only cannot be dialed by the browser (dial timed out); with loopbackOnly false the dial succeeds",
-    "staticRender": {
-      "records": "the published intxt's accepted records (day dump drawer), rendered through the reader's own view code",
-      "horizontalOverflow": false,
-      "consoleErrors": 0,
-      "note": "the diff widget is virtualized and lays out only in the guest runtime; diff-widget-runtime.png shows it in the live shell"
+  "date": "2026-12-24",
+  "revision": "56c9b5a2f",
+  "note": "daytxt_web built from this tree and served on loopback with its own relay; the producer is a native `day` node on that relay; headless Chromium, a new profile and a new invite for the first visit, the same profile for the return.",
+  "visits": [
+    {
+      "visit": "first",
+      "ok": true,
+      "reopenedAfterResize": 2,
+      "steps": [
+        {
+          "step": "open the invite",
+          "status": "ok",
+          "ms": 27942
+        },
+        {
+          "step": "the invite is gone from the URL",
+          "status": "ok",
+          "ms": 1,
+          "detail": {
+            "path": "/",
+            "query": ""
+          }
+        },
+        {
+          "step": "invitation preview",
+          "status": "ok",
+          "ms": 1408
+        },
+        {
+          "step": "send the request",
+          "status": "ok",
+          "ms": 1425
+        },
+        {
+          "step": "the owner admits the request",
+          "status": "ok",
+          "ms": 3057
+        },
+        {
+          "step": "the drawer arrives without a refresh",
+          "status": "ok",
+          "ms": 2055,
+          "detail": {
+            "standing": "Can read",
+            "documents": 4
+          }
+        },
+        {
+          "step": "enable Layout and Intxt",
+          "status": "ok",
+          "ms": 705,
+          "detail": {
+            "dayframe.layout": "turned on",
+            "dayframe.intxt": "turned on"
+          }
+        },
+        {
+          "step": "grant Intxt its three reads and the drawer",
+          "status": "ok",
+          "ms": 2014,
+          "detail": {
+            "granted": [
+              "List the intxt drawers shared with Intxt",
+              "Read an intxt's published records",
+              "Find an intxt's turns and commits",
+              "the joined drawer"
+            ],
+            "held": 4
+          }
+        },
+        {
+          "step": "list of shared intxts",
+          "status": "ok",
+          "ms": 2464,
+          "detail": {
+            "intxts": 1,
+            "refreshes": 0
+          }
+        },
+        {
+          "step": "open the intxt",
+          "status": "ok",
+          "ms": 188,
+          "detail": {
+            "title": "Cap Retry-After waits at maxDelayMs"
+          }
+        },
+        {
+          "step": "read it at 1280x800",
+          "status": "ok",
+          "ms": 2621,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 856,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 856,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "read it at 420x860",
+          "status": "ok",
+          "ms": 2685,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 276,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 276,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "view source",
+          "status": "ok",
+          "ms": 1894,
+          "detail": {
+            "records": 9,
+            "bytes": 43892
+          }
+        },
+        {
+          "step": "reload and reopen",
+          "status": "ok",
+          "ms": 10389,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 856,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 856,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ]
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "visit": "return",
+      "ok": true,
+      "reopenedAfterResize": 2,
+      "steps": [
+        {
+          "step": "return visit",
+          "status": "ok",
+          "ms": 12495,
+          "detail": {
+            "held": 4
+          }
+        },
+        {
+          "step": "list of shared intxts",
+          "status": "ok",
+          "ms": 2797,
+          "detail": {
+            "intxts": 1,
+            "refreshes": 0
+          }
+        },
+        {
+          "step": "open the intxt",
+          "status": "ok",
+          "ms": 518,
+          "detail": {
+            "title": "Cap Retry-After waits at maxDelayMs"
+          }
+        },
+        {
+          "step": "read it at 1280x800",
+          "status": "ok",
+          "ms": 2864,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 856,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 856,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "read it at 420x860",
+          "status": "ok",
+          "ms": 3854,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 276,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 276,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "view source",
+          "status": "ok",
+          "ms": 2205,
+          "detail": {
+            "records": 9,
+            "bytes": 43892
+          }
+        },
+        {
+          "step": "reload and reopen",
+          "status": "ok",
+          "ms": 18396,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 856,
+                "rows": 21,
+                "added": 3,
+                "removed": 3,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 246,
+                "widthPx": 856,
+                "rows": 8,
+                "added": 5,
+                "removed": 0,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ]
+          }
+        }
+      ],
+      "errors": []
     }
-  },
-  "failures": [
-    "browser bid not pulled by the native issuer: nodules-lane contract gap, reproducer = native producer + relay, browser Lab Ask to join, `day exec org.example.daybook.drawers.listInvites --get`"
   ]
 }

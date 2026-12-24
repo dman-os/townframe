@@ -2,7 +2,7 @@
 
 Status: Active. Operator decisions, proposed implementation and evidence are distinguished below.
 Owner: intxt implements the product; claytxt marshals the MVP integration; nodules owns Cabinet and node contracts.
-Updated: 2026-12-23
+Updated: 2026-12-24
 Scope: The first intxt delivery on the drawer MVP. Continues D1–D101 from `8e6700d2:docs/scratch/intxt-ledger.md`. Read this before the November handoff.
 
 ## Thursday 2026-12-24 — review one real agent session
@@ -44,7 +44,7 @@ Start 1 and 2 immediately and in parallel. Use the same small, safe example acro
 
 **5. Rehearse the published example (Dec 23).**
 
-- [ ] Freeze the selected material: done (below). Cold delivery from the audience link is **blocked** by a host contract: a browser's invite bid is never pulled by a native issuer (evidence and reproducer in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json)). Everything before and after admission was rehearsed locally; the browser-side read of the published intxt was verified on the real records through the reader's own render instead, and must be repeated in the browser once the bid pull is fixed. Document the manual admission step: the native operator runs `day exec org.example.daybook.drawers.listInvites --get …` and `manageInvite` with `action: admitBid` (the Lab's Admit button does the same for a browser owner).
+- [x] Freeze the selected material and rehearse the audience link from a clean profile. Done on 2026-12-24 after merging claytxt's Thursday drawers (below): the link, admission by a native operator, grants, reading, reload and a return visit all pass on one machine over a loopback relay. A second machine or a public relay is not covered.
 
 ### Thursday progress evidence (2026-12-20, uncommitted)
 
@@ -87,23 +87,30 @@ The first reading of our own published session could not answer "what command wa
 
 - **Guide (experimental): cut for Thursday (D113).** No guide renderer was built; the immutable patch renders in file order through the reader. Revisit only if the hunk-grouping experiment can show actual hunks from different files by purpose without blocking session review.
 - **Direct route to a specific turn:** not implemented. The micro guest has no page-URL routing today; the reviewer opens Sessions, selects the single published intxt, and sees its turn. A deep link to a particular turn/intxt remains open for the next slice.
-- **Cold audience link: blocked at admission (2026-12-23).** A browser node opens an invite issued by a native producer and asks to join, but the producer never lists the bid: its log shows `no keyhive round: we hold no contact card of the peer` and then `our own policy denied a pull; retrying` until the browser's connection ends, while a native reader's bid on the same invite is listed within seconds. This is a nodules-lane contract gap, not a reader issue; the reproducer is in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json). Until it is fixed, a browser reviewer cannot be admitted by a native operator, and the pre-admitted contingency is not available either (nothing can admit the browser). A browser owner admitting a browser (the Lab e2e path) is unaffected.
+- **Cold audience link: fixed by the claytxt merge (2026-12-24).** On 2026-12-23 a native issuer never listed a browser's bid. With `2ab7b5ce1` merged it does, and `day` admits the browser in about 3 s.
 - **Peer/withdrawal coverage:** this proves native producer → relay → fresh browser reader and scoped denial of private capture ids on one node pair; it does not prove withdrawal-after-share or historical-head retention.
 
-### Thursday demo material and reader rehearsal (2026-12-23, uncommitted)
+### Thursday demo material and rehearsal (2026-12-24, `integration/intxt-claytxt-thursday`)
 
-**Material.** A disposable two-file repository (`retry-after.mjs` and its test, `node --test`), recorded through `day intxt record acp -- agy acp` on a dedicated node with `day intxt record intents >> AGENTS.md`. Two published intxts, each one turn with explicit `--turn`, `--input`, `--output` and `--diff` selections; routine `ls`/`read` calls stay withheld (9 withheld markers per intxt), paths read as `repository/…`, and the public records contain no private session id, turn id, working directory or capture drawer id (`day dump drawer` of both intxt drawers, audited against those markers).
+**Merge.** `98bdf2631` merges `origin/demo/claytxt-thursday` (`2ab7b5ce1`); `demo/intxt-pre-claytxt` keeps the tree from before it. Publication now founds the excerpt whole in one command-keyed call and shares it into the intxt, so its records name each other through `self` and not by the document's id.
 
-- **Honor Retry-After: HTTP dates and malformed values.** Request to make five failing tests pass; six tool calls; the failing `node --test`, the verification and the commit keep their input and output, the edit keeps its harness diff. One-line commit `164a660`.
-- **Cap Retry-After waits at maxDelayMs** (the Thursday example). A review question with a real decision: honor or cap a `Retry-After` above `maxDelayMs`. Nine tool calls, five intent lines; the decision line carries the *why* ("this helper has no abort return value and must enforce the caller's delay ceiling against misconfigured headers or clock skew"), the agent added the pinning test first and saw it fail (`120000 !== 30000`), then changed the source, verified and committed both files together (`880a04a`, two files). The reply is Markdown with authored `file://` links, rendered inert with the list below the prose.
+**Material: Cap Retry-After waits at maxDelayMs.** A disposable two-file repository (`retry-after.mjs` and its test), recorded through `day intxt record acp -- agy acp` with `day intxt record intents >> AGENTS.md`. The request asks for a decision: honour or cap a `Retry-After` above `maxDelayMs`. One turn, eight tool calls, five intent lines. The agent added a test and saw it fail (`3600000 !== 30000`), changed the source, ran everything and committed both files (`94f0d0e`). Published by explicit `--turn`, `--input`, `--output` and `--diff`; the first look around the repository stays withheld and says so. A dump of the published drawer holds no private session or turn id, working directory, capture drawer id or absolute path. The material of 2026-12-23 was lost with its temporary node; this replaces it.
 
-Intent lines earn their place on this example: a reviewer can answer "why is the wait capped?" from the intent heading alone, and the step list under each heading shows what was done about it. Keep them for Thursday.
+**Reader.** The panel opens on the shared intxts and mounts the forge browser only when **Pull requests** is pressed. Turns count from one with a time to the minute in UTC; the ordinary `end_turn` and the record's turn id are left to View source. Diffs follow the shell's colour scheme: their element asks for `light dark` on its host, which follows the operating system, so a light desktop drew white diffs in a dark shell.
 
-**Reader UI.** The panel now renders Markdown prose (`pulldown-cmark`, only `clay_surface`-admitted tags, authored links as inert text and a labeled list), the committed patch through `pierre_diffs_dioxus::FileDiffView` (Unified by default, Split optional; `<pre>` fallback off-wasi), per-file filter chips for multi-file commits, All/Session/Changes tabs that keep the reviewer's place, smart tool collapse (failed calls, calls with diffs and `execute` calls open; routine reads compact) and a token-only feature stylesheet (`src/micro_intxt/styles.css`, admitted by `clay_surface::refuse_fetching_stylesheet`). Screenshots of the real published records are in `docs/scratch/intxt-evidence/` (`reader-loaded`, `reader-intent`, `reader-changes`, `reader-file-filter`, `reader-source`); `diff-widget-runtime.png` shows the diff widget laid out in the live guest. The static renders cannot lay out the virtualized diff widget, which is why that one is from the live shell.
+**Rehearsal.** The site built from this tree with its loopback relay, a native producer on that relay, headless Chromium with a new profile and a new invite. Both visits passed with no page error; step results are in [intxt-evidence/browser-proof.json](intxt-evidence/browser-proof.json), with screenshots beside it.
 
-**Rehearsal.** Local run: `daytxt_web` built from this tree and served with the loopback `web_fixture` relay; a native producer node on the same relay; a fresh headless Chromium profile. Observed: cold boot; **Not granted yet** before any grant; Lab granted; invite opened from the native producer (so the browser reaches the producer through the relay); **Asked to join**; and then the admission gap above. Two producer-side facts pinned on the way: a producer bound to loopback only cannot be dialed by a browser node (the dial times out), and a `day node start --bg` server launched from a finished shell was gone later without a recorded reason, so the producer was re-run as a foreground process under a tracked shell.
+1. The invite leaves the address bar, the preview shows the title and summary, and nothing is sent before **Request to join**.
+2. The native operator admits the request, and the drawer arrives as **Can read** without a refresh.
+3. The reviewer enables Layout and Intxt, then grants Intxt its three reads and the one drawer. **Grant everything it declares** is not that: it adds the forge's reads and leaves the drawer out.
+4. The intxt is listed and opens with no record missing. Both committed files lay out at 1280 and 420 px wide with no overlapping row and no sideways page scroll. View source holds 9 records and no absolute path.
+5. A reload, and a second visit in the same profile, reopen it with no new invite or grant.
 
-**Verification.** `cargo nextest run -p micro_intxt` 46 passed (Markdown/inert-link/XSS, Pierre diff and `<pre>` fallback, filter chips, tabs, smart collapse, stylesheet policy, 16-seed `dioxus_storm`); `guardrails check-matrix --package micro_intxt` native and `wasm32-wasip3` clean with `-D warnings`; `guardrails lint`, `api --all --check` and `doctor` pass; the `wasm32-wasip3` guest and the `daytxt_web` site build from this tree.
+**Known rough edges.**
+
+- Node access lists drawers by id only, and a fresh node lists its own beside the joined one. The reviewer has to be told which to grant.
+- Crossing the shell's compact breakpoint (a resize, perhaps a phone's rotation) puts the reader back on its list. The cause is not confirmed; a remount of the panel is the likely one.
+- A site built without `BIG_NDK_TS_RUNTIME` ships no forge service, so **Pull requests** answers *Node unavailable*. The rehearsed site is such a build, and `src/daytxt_web/e2e/intxt.spec.ts` has passed there only up to that point.
 
 ### Why this changed — separate experiment, not a Thursday dependency
 
