@@ -204,7 +204,8 @@
 .ct-intxt-prose th,
 .ct-intxt-prose td {
   padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-2);
-  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--ct-color-border);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid
+    var(--ct-color-border);
   text-align: left;
 }
 

@@ -139,9 +139,36 @@ async function grantEverything(page: Page, cartridge: string, granted: string) {
       exact: true,
     }),
   ).toBeVisible({ timeout: 60_000 });
+  // A drawer is only ever granted by name, so the node's own stays ungranted here.
   await expect(
-    access.getByRole("button", { name: new RegExp(`^Grant ${cartridge}: `) }),
+    access.getByRole("button", {
+      name: new RegExp(`^Grant ${cartridge}: (?!Drawer )`),
+    }),
   ).toHaveCount(0);
+}
+
+/// Shows the panel's forge browser. The panel opens on the shared sessions and keeps whichever view
+/// was last shown while it stays mounted, so the browser may be the one on screen already. The view
+/// that is not shown stays in the page hidden, where a role lookup does not find it: exactly one
+/// of the two buttons is there.
+async function showForgeBrowser(intxt: Locator) {
+  const pulls = intxt.getByRole("button", {
+    name: "Show pull requests",
+    exact: true,
+  });
+  const sessions = intxt.getByRole("button", {
+    name: "Show sessions",
+    exact: true,
+  });
+  await expect(pulls.or(sessions)).toBeVisible({ timeout: 60_000 });
+  if (await pulls.isVisible()) await pulls.click({ timeout: 30_000 });
+  await expect(sessions).toBeVisible({ timeout: 60_000 });
+}
+
+/// `text` in the view on screen. The sessions and the forge browser share notice titles, and a
+/// text lookup finds the hidden view's too.
+function shown(intxt: Locator, text: string): Locator {
+  return intxt.getByText(text).filter({ visible: true });
 }
 
 /// Asks the panel for the repository its field holds, and waits until the read is answered.
@@ -203,35 +230,58 @@ test("intxt browses open changes on a phone once the operator grants it, and say
 
   await page.goto("/?enable=all");
 
-  // Denied: intxt declares two forge reads and holds neither, so its first listing is refused
-  // before anything reaches the forge. No request left the browser.
+  // The panel opens on the shared sessions, where someone who followed an invitation arrives with
+  // nothing granted: it says what to grant for reading them, and names nothing of the forge. The
+  // forge browser is not in the page yet, so it has asked for nothing.
   let intxt = await openIntxt(page);
-  await expect(intxt.getByText("Not granted yet")).toBeVisible({
+  await expect(
+    intxt.getByRole("heading", { name: "Intxts", exact: true }),
+  ).toBeVisible({ timeout: 60_000 });
+  await expect(shown(intxt, "Not granted yet")).toBeVisible({
     timeout: 60_000,
   });
   await expect(
-    intxt.getByText("Grant it in Settings, under Node access"),
+    shown(
+      intxt,
+      "Open Settings, then Node access. Under dayframe.intxt, grant the three intxt reads and the one drawer you joined.",
+    ),
+  ).toBeVisible();
+  await expect(intxt.getByText(/forge/i)).toHaveCount(0);
+  await expect(intxt.getByLabel("Repository", { exact: true })).toHaveCount(0);
+  expect(requests).toEqual([]);
+
+  // Denied: intxt declares two forge reads and holds neither, so the browser's first listing is
+  // refused before anything reaches the forge. No request left the browser.
+  await showForgeBrowser(intxt);
+  await expect(shown(intxt, "Not granted yet")).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(
+    shown(intxt, "Grant it in Settings, under Node access"),
   ).toBeVisible();
   expect(requests).toEqual([]);
 
-  // The operator grants intxt its two reads. The forge service itself still holds no network
-  // grant, which is a different thing to grant and is said as such.
+  // The operator grants intxt every read it declares, its two forge reads among them. The forge
+  // service itself still holds no network grant, which is a different thing to grant and is said
+  // as such.
   await grantEverything(
     page,
     "dayframe.intxt",
     "List open changes from the forge",
   );
   intxt = await openIntxt(page);
+  await showForgeBrowser(intxt);
   await refresh(intxt, "Refresh changes");
-  await expect(intxt.getByText("Forge access not granted")).toBeVisible({
+  await expect(shown(intxt, "Forge access not granted")).toBeVisible({
     timeout: 60_000,
   });
-  await expect(intxt.getByText("no network grant")).toBeVisible();
+  await expect(shown(intxt, "no network grant")).toBeVisible();
   expect(requests).toEqual([]);
 
   // With the service's network grant too, the open changes arrive.
   await grantEverything(page, "forges", "Network api.github.com:443");
   intxt = await openIntxt(page);
+  await showForgeBrowser(intxt);
   await refresh(intxt, "Refresh changes");
   const changes = intxt.getByRole("list", {
     name: "Open changes of dman-os/townframe",
@@ -285,14 +335,14 @@ test("intxt browses open changes on a phone once the operator grants it, and say
     .click({ timeout: 30_000 });
   await repository(intxt, "dman-os/empty");
   await refresh(intxt, "Refresh changes");
-  await expect(
-    intxt.getByText("No open changes in dman-os/empty."),
-  ).toBeVisible({ timeout: 60_000 });
+  await expect(shown(intxt, "No open changes in dman-os/empty.")).toBeVisible({
+    timeout: 60_000,
+  });
 
   // Unavailable: the forge cannot be reached, and nothing is shown as if it were empty.
   await repository(intxt, "dman-os/down");
   await refresh(intxt, "Refresh changes");
-  await expect(intxt.getByText("Forge unavailable")).toBeVisible({
+  await expect(shown(intxt, "Forge unavailable")).toBeVisible({
     timeout: 60_000,
   });
   await expect(intxt.getByText("No open changes")).toHaveCount(0);
