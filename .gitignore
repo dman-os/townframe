@@ -29,6 +29,9 @@ src/samod/
 
 **/*/.terragrunt-cache
 
+# packed releases of the web app (x/daytxt-release.ts)
+.releases
+
 play.*
 jniLibs
 .gradle-local

@@ -390,6 +390,36 @@ _: {
         // ghjkMainEnv
       );
 
+      # The web server of a daytxt release: the official binary, because it is static and nixpkgs'
+      # is linked against glibc, and the image has nothing in it but this file and the site
+      # (`x/daytxt-deploy.ts`). It is for the cluster's machine, whatever machine deploys.
+      deployedCaddy =
+        pkgs.runCommand "caddy-static-2.11.9"
+          {
+            src = pkgs.fetchurl {
+              url = "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz";
+              sha512 = "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75";
+            };
+          }
+          ''
+            mkdir -p $out/bin
+            tar -xzf $src -C $out/bin caddy
+          '';
+
+      # Deploying the web app needs no Rust, so it can be done from a machine that built nothing.
+      deployShell = pkgs.mkShell {
+        name = "deploy";
+        buildInputs = with pkgs; [
+          deno
+          caddy
+          crane
+          openssh
+          opentofu
+          terragrunt
+        ];
+        DAYTXT_CADDY = "${deployedCaddy}/bin/caddy";
+      };
+
       # The default dev shell, or (`android = true`) the same plus Android and the Kotlin tools
       # with the toolchain that has the Android targets. The default uses CI's toolchain
       # (rustRust), so the two share one store path.
@@ -482,6 +512,7 @@ _: {
         default = devShell;
         dev = devShell;
         android = mkDevShell { android = true; };
+        deploy = deployShell;
         ci-rust = ciRustShell;
         ci-android = ciAndroidShell;
         ci-desktop = ciDesktopShell;

@@ -11,6 +11,7 @@
 //   deno run --allow-all x/daytxt-web.ts --ui          rebuild all but the node, for a running server
 //   deno run --allow-all x/daytxt-web.ts --serve-only  serve an already-built site on HOST:PORT
 
+import { contentSecurityPolicy } from "./daytxt-csp.ts";
 import { prepareDaytxtPackages } from "./daytxt-packages.ts";
 import { $ } from "./utils.ts";
 
@@ -139,33 +140,7 @@ if (!buildOnly && !uiOnly) {
     })()
     : "";
 
-  // Backstop for the guest surface vocabulary (`clay_surface` value policy): if a URL-bearing value
-  // ever slips past validation, the browser still refuses to fetch or run it. `img-src` also governs
-  // CSS `url()` images, so a `style:` value that reached the DOM fetches nothing foreign.
-  // `'wasm-unsafe-eval'` is what `WebAssembly.compile` of the host and every guest component needs.
-  // `style-src-attr 'unsafe-inline'` is for the Dioxus interpreter writing per-property styles.
-  // `form-action` and `base-uri` do not fall back to `default-src`, so they are set explicitly.
-  // `connect-src` admits `'self'`, the local Iroh relay port so the node worker can sync across
-  // browser origins, and GitHub's API for the bundled forge service's browser `#net` requests
-  // (each is still admitted only by an explicit `#net` grant on the node). Every other origin
-  // remains blocked.
-  const contentSecurityPolicy = [
-    "default-src 'none'",
-    "script-src 'self' 'wasm-unsafe-eval'",
-    `connect-src 'self'${relayAllow} https://api.github.com`,
-    "img-src 'self' blob: data:",
-    "font-src 'self'",
-    "style-src 'self'",
-    "style-src-elem 'self'",
-    "style-src-attr 'unsafe-inline'",
-    "form-action 'none'",
-    "base-uri 'none'",
-    "object-src 'none'",
-    "frame-src 'none'",
-    "frame-ancestors 'none'",
-    "worker-src 'self' blob:",
-    "manifest-src 'self'",
-  ].join("; ");
+  const policy = contentSecurityPolicy(relayAllow);
 
   const types: Record<string, string> = {
     ".css": "text/css; charset=utf-8",
@@ -178,7 +153,7 @@ if (!buildOnly && !uiOnly) {
   };
   const headersFor = (contentType: string) => ({
     "content-type": contentType,
-    "content-security-policy": contentSecurityPolicy,
+    "content-security-policy": policy,
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   });
