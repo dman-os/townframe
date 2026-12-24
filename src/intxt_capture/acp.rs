@@ -1,5 +1,5 @@
 //! An ACP (Agent Client Protocol) connection into the work-capture ADR's session datums: the
-//! `agentSession`, one `promptTurn` per `session/prompt`, and the latest `plan`.
+//! `agentSession`, one `promptTurn` per `session/prompt`, and each `plan` update in event order.
 //!
 //! ACP is JSON-RPC 2.0, one message per line, between a client (an editor) and an agent. A
 //! [`Recorder`] watches both directions of one connection: [`Recorder::feed`] takes the bytes of
@@ -8,8 +8,10 @@
 //!
 //! - a session starts (the `session/new` or `session/load` response): the `agentSession`, so the
 //!   caller can take its worktree's baseline;
-//! - a prompt turn ends (the `session/prompt` response): the turn, with the plan and the session
-//!   title when they changed in it;
+//! - a `plan` update arrives during a live turn: the plan as its own window, so A → B → A
+//!   switches inside one turn keep their order relative to tool calls;
+//! - a prompt turn ends (the `session/prompt` response): the turn and the session title when they
+//!   changed in it;
 //! - [`Recorder::finish`], when the connection ends: a turn still open (the agent died or the
 //!   client left mid-turn, so it has no stop reason) and a title not yet emitted.
 //!
@@ -25,9 +27,17 @@
 //! | `agent_message_chunk` | `agentMessage`, consecutive chunks concatenated |
 //! | `agent_thought_chunk` | `agentThought`, only when [`Recorder::recording_thinking`] |
 //! | `tool_call`, `tool_call_update` | one `toolCall`: the latest title, kind, status and locations |
+//! | `tool_call` `name`, `rawInput` | `toolCall.name`, `toolCall.input` |
 //! | `diff` content | `toolCall.diffs`, as a unified patch |
 //! | text content, else `rawOutput` | `toolCall.output` |
-//! | `plan` | `plan`, replaced whole |
+//! | `plan` | one `plan` window per update, replaced whole |
+//! | `token_usage` (draft) | `promptTurn.models`, added up per model |
+//! | the `model` config option, else `models.currentModelId` | `promptTurn.models`, when no usage names one |
+//!
+//! `usage_update` is the session's context window and cost and is not recorded. Neither is the
+//! `usage` of a prompt's answer: agents fill it with the turn's, the session's or the last call's
+//! count and do not say which. An intent line in the agent's text becomes a message of its own
+//! when the turn ends ([`crate::intent`]).
 //!
 //! A message and a tool call share the turn's `seq` order. ACP has no turn ids, so a turn is
 //! named by a UUIDv7 and its `parentTurn` is the session's previous turn.
@@ -52,10 +62,15 @@
 //!   from the session id and its index, so a replay recorded twice writes the same slots.
 //!
 //! In a live connection `user_message_chunk` is dropped: the prompt request is the turn's user
-//! message. `fs/*`, `terminal/*` and `session/request_permission` are not recorded; terminal
+//! message. An answered request of any other kind (`authenticate`, `session/set_mode`) is let
+//! through. `fs/*`, `terminal/*` and `session/request_permission` are not recorded; terminal
 //! content is a `terminalId`, whose output only the client sees.
 
 use crate::Error;
+use crate::intent;
+use crate::turn::count;
+use crate::turn::message_to_extend;
+use crate::turn::next_message_id;
 use big_cabinet_core::datum::Extra;
 use intxt_core::capture::Cause;
 use intxt_core::capture::Imported;
@@ -63,6 +78,7 @@ use intxt_core::capture::SessionBatch;
 use intxt_core::work::AgentSession;
 use intxt_core::work::Message;
 use intxt_core::work::MessageKind;
+use intxt_core::work::ModelUse;
 use intxt_core::work::Plan;
 use intxt_core::work::PlanEntry;
 use intxt_core::work::PromptTurn;
@@ -119,6 +135,10 @@ pub enum Window {
     /// opening, one op per segment; a segment with several calls open has no cause, as on the
     /// hook path for parallel `PreToolUse` and `PostToolUse`.
     Close(ToolWindow),
+    /// A `plan` update arrived inside a live turn: record the plan in event order. The window
+    /// observes no worktree and leaves any open tool call windows as they are, so a plan switch
+    /// between a call's open and close does not end that call's pre-snapshot.
+    Plan,
 }
 
 /// The tool call of a window.
@@ -168,9 +188,63 @@ enum SessionUpdate {
         /// `null` and absent both leave the title as it was.
         title: Option<String>,
     },
+    ConfigOptionUpdate {
+        config_options: Vec<ConfigOption>,
+    },
+    TokenUsage {
+        model: Option<String>,
+        usage: Usage,
+    },
     /// `available_commands_update`, `usage_update` and the rest say nothing of the conversation.
     #[serde(other)]
     Other,
+}
+
+/// What names the session's model in `session/new`, `session/load`, `session/set_config_option`
+/// and `session/set_model` exchanges.
+#[derive(Deserialize)]
+struct ConfigOption {
+    category: Option<String>,
+    #[serde(rename = "currentValue")]
+    current: Value,
+}
+
+/// The model `options` select, when one of them is the model's.
+fn selected_model(options: &[ConfigOption]) -> Option<String> {
+    options
+        .iter()
+        .find(|option| option.category.as_deref() == Some("model"))
+        .and_then(|option| option.current.as_str())
+        .map(str::to_owned)
+}
+
+/// The model an answer that describes the session selects: `configOptions`, or the `models` an
+/// older agent sends.
+fn answered_model(result: &Value) -> Result<Option<String>, Error> {
+    if let Some(options) = result
+        .get("configOptions")
+        .filter(|options| !options.is_null())
+    {
+        let options: Vec<ConfigOption> = serde_json::from_value(options.clone())
+            .map_err(|error| Error::Acp(format!("configOptions: {error}")))?;
+        if let Some(model) = selected_model(&options) {
+            return Ok(Some(model));
+        }
+    }
+    Ok(result
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+/// A `token_usage` report's counts: what was used since the last report.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Usage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cached_read_tokens: Option<u64>,
+    cached_write_tokens: Option<u64>,
 }
 
 /// A `tool_call` or `tool_call_update`: an update carries only what changed, and a field it
@@ -180,10 +254,12 @@ enum SessionUpdate {
 struct Call {
     tool_call_id: String,
     title: Option<String>,
+    name: Option<String>,
     kind: Option<ToolKind>,
     status: Option<ToolStatus>,
     locations: Option<Vec<ToolLocation>>,
     content: Option<Vec<ToolContent>>,
+    raw_input: Option<Value>,
     raw_output: Option<Value>,
 }
 
@@ -261,11 +337,25 @@ enum Request {
     Prompt {
         session_id: String,
     },
+    /// `session/set_config_option`, whose answer has every option's current value.
+    Configure {
+        session_id: String,
+    },
+    /// `session/set_model`, which older agents take; the answer is empty.
+    SetModel {
+        session_id: String,
+        model: String,
+    },
+    /// Any other request: its answer says nothing to record, but it is not an unknown one.
+    Unrecorded,
 }
 
-/// The tool call's pieces that decide `output`: content text outranks `rawOutput`.
+/// What the recorder keeps of a tool call beside its record.
 #[derive(Default)]
 struct CallState {
+    /// The call's place in the turn's `tool_calls`.
+    index: usize,
+    /// The output came from content text, which outranks `rawOutput`.
     from_content: bool,
     /// The call's window is open: a pre-snapshot was requested and no close was.
     windowed: bool,
@@ -274,6 +364,7 @@ struct CallState {
 struct OpenTurn {
     id: String,
     turn: PromptTurn,
+    /// The latest call under each `toolCallId`.
     calls: BTreeMap<String, CallState>,
 }
 
@@ -309,13 +400,15 @@ impl Resume {
 
 struct Session {
     datum: AgentSession,
+    /// The model selected for the session, when the agent says.
+    model: Option<String>,
     cwd: PathBuf,
     doc: Option<String>,
     /// Turns started: the next turn's `seq`.
     turns: u64,
     last_turn: Option<String>,
     open: Option<OpenTurn>,
-    /// The plan as it was last updated, until a turn emits it.
+    /// The latest plan a replayed load collected, until the load's answer emits it.
     plan: Option<Plan>,
     /// The session datum changed (its title) and has not been emitted.
     dirty: bool,
@@ -407,7 +500,7 @@ impl Recorder {
                 continue;
             }
             if session.open.is_some() {
-                emits.push(Self::close_turn(session, None));
+                emits.push(Self::close_turn(session, None, None));
             } else if session.dirty {
                 emits.push(Self::emit(session, None, BTreeMap::new()));
             }
@@ -436,7 +529,7 @@ impl Recorder {
                     return Err(Error::Acp("a response without an id".to_owned()));
                 };
                 match self.requests.remove(&id.to_string()) {
-                    Some(request) => self.response(request, message.result, message.error),
+                    Some(request) => self.response(request, message.result, message.error, at),
                     None => Err(Error::Acp(format!("a response to unknown request {id}"))),
                 }
             }
@@ -517,8 +610,16 @@ impl Recorder {
                 Self::begin_turn(session, at, text);
                 Request::Prompt { session_id }
             }
-            // `session/cancel` and the rest: nothing to wait for or to record.
-            _ => return Ok(()),
+            "session/set_config_option" => Request::Configure {
+                session_id: required("sessionId")?,
+            },
+            "session/set_model" => Request::SetModel {
+                session_id: required("sessionId")?,
+                model: required("modelId")?,
+            },
+            // `session/cancel` and the other notifications: nothing to wait for or to record.
+            _ if id.is_none() => return Ok(()),
+            _ => Request::Unrecorded,
         };
         let id = id.ok_or_else(|| Error::Acp(format!("{method} is a notification")))?;
         self.requests.insert(id.to_string(), request);
@@ -549,10 +650,13 @@ impl Recorder {
         let mut turn = PromptTurn {
             seq: session.turns,
             at,
+            ended_at: None,
             parent_turn: session.last_turn.clone(),
             stop_reason: None,
+            models: Vec::new(),
             messages: Vec::new(),
             tool_calls: Vec::new(),
+            withheld: Vec::new(),
             extra: Extra::default(),
         };
         session.turns += 1;
@@ -593,7 +697,8 @@ impl Recorder {
     }
 
     fn end_replayed_turn(session: &mut Session) {
-        if let Some(open) = session.open.take() {
+        if let Some(mut open) = session.open.take() {
+            intent::separate(&mut open.turn);
             session
                 .replay
                 .as_mut()
@@ -607,6 +712,7 @@ impl Recorder {
         request: Request,
         result: Option<Value>,
         error: Option<Value>,
+        at: Timestamp,
     ) -> Result<Option<Emit>, Error> {
         let result = result.unwrap_or_default();
         match request {
@@ -631,7 +737,8 @@ impl Recorder {
                         Error::Acp("session/new answered without a sessionId".to_owned())
                     })?
                     .to_owned();
-                Ok(Some(self.start(session_id, cwd, additional, None)))
+                let model = answered_model(&result)?;
+                Ok(Some(self.start(session_id, cwd, additional, None, model)))
             }
             Request::Load {
                 session_id,
@@ -651,7 +758,8 @@ impl Recorder {
                     }
                     return Ok(None);
                 }
-                Ok(Some(self.start(session_id, cwd, additional, resume)))
+                let model = answered_model(&result)?;
+                Ok(Some(self.start(session_id, cwd, additional, resume, model)))
             }
             Request::Prompt { session_id } => {
                 let session = self
@@ -666,8 +774,25 @@ impl Recorder {
                             .map_err(|error| Error::Acp(format!("stopReason: {error}")))
                     })
                     .transpose()?;
-                Ok(Some(Self::close_turn(session, stop)))
+                Ok(Some(Self::close_turn(session, stop, Some(at))))
             }
+            Request::Configure { session_id } => {
+                if let Some(session) = self.sessions.get_mut(&session_id)
+                    && let Some(model) = answered_model(&result)?
+                {
+                    session.model = Some(model);
+                }
+                Ok(None)
+            }
+            Request::SetModel { session_id, model } => {
+                if error.is_none()
+                    && let Some(session) = self.sessions.get_mut(&session_id)
+                {
+                    session.model = Some(model);
+                }
+                Ok(None)
+            }
+            Request::Unrecorded => Ok(None),
         }
     }
 
@@ -680,12 +805,16 @@ impl Recorder {
         cwd: String,
         additional: Vec<String>,
         resume: Option<Resume>,
+        model: Option<String>,
     ) -> Emit {
         if !self.sessions.contains_key(&session_id) {
             let session = self.new_session(&session_id, &cwd, additional, resume);
             self.sessions.insert(session_id.clone(), session);
         }
         let session = self.sessions.get_mut(&session_id).expect("inserted above");
+        if model.is_some() {
+            session.model = model;
+        }
         Self::end_replayed_turn(session);
         let turns = session.replay.take().unwrap_or_default();
         let datum = session.datum.clone();
@@ -708,8 +837,10 @@ impl Recorder {
                 cwd: cwd.to_owned(),
                 additional_directories: additional,
                 parent: None,
+                withheld: Vec::new(),
                 extra: Extra::default(),
             },
+            model: None,
             cwd: PathBuf::from(cwd),
             doc: resume.doc,
             turns: resume.turns,
@@ -721,9 +852,22 @@ impl Recorder {
         }
     }
 
-    fn close_turn(session: &mut Session, stop: Option<StopReason>) -> Emit {
+    /// End the open turn at `at`, which is unknown when the connection ended under it.
+    fn close_turn(session: &mut Session, stop: Option<StopReason>, at: Option<Timestamp>) -> Emit {
         let mut open = session.open.take().expect("a turn is open");
         open.turn.stop_reason = stop;
+        open.turn.ended_at = at;
+        intent::separate(&mut open.turn);
+        // The selected model is not always the one that answered, so it only stands in where
+        // the agent's own counts name none.
+        if open.turn.models.iter().all(|used| used.model.is_none())
+            && let Some(model) = &session.model
+        {
+            open.turn.models.push(ModelUse {
+                model: Some(model.clone()),
+                ..ModelUse::default()
+            });
+        }
         Self::emit(session, None, BTreeMap::from([(open.id, open.turn)]))
     }
 
@@ -784,8 +928,7 @@ impl Recorder {
             .get_mut(session_id)
             .ok_or_else(|| Error::Acp(format!("an update for unknown session {session_id}")))?;
         if session.replay.is_some() {
-            // The first update of a replay may not be a user's, and the tool calls of a replay
-            // have no worktree windows.
+            // The first update of a replay may not be a user's.
             if let SessionUpdate::UserMessageChunk { content } = &update {
                 Self::replay_user(session, at, content);
                 return Ok(None);
@@ -800,13 +943,33 @@ impl Recorder {
             if session.open.is_none() && conversational {
                 Self::begin_turn(session, at, String::new());
             }
-            if let SessionUpdate::ToolCall(call) | SessionUpdate::ToolCallUpdate(call) = update {
-                Self::tool_call(session, call)?;
-                return Ok(None);
-            }
         }
+        let announced = matches!(update, SessionUpdate::ToolCall(_));
         match update {
             SessionUpdate::UserMessageChunk { .. } | SessionUpdate::Other => Ok(None),
+            SessionUpdate::ConfigOptionUpdate { config_options } => {
+                if let Some(model) = selected_model(&config_options) {
+                    session.model = Some(model);
+                }
+                Ok(None)
+            }
+            SessionUpdate::TokenUsage { model, usage } => {
+                // Counts reported between turns (the agent's own housekeeping) belong to none.
+                if let Some(open) = &mut session.open {
+                    count(
+                        &mut open.turn.models,
+                        ModelUse {
+                            model,
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cached_read_tokens: usage.cached_read_tokens,
+                            cached_write_tokens: usage.cached_write_tokens,
+                            extra: Extra::default(),
+                        },
+                    );
+                }
+                Ok(None)
+            }
             SessionUpdate::SessionInfoUpdate { title } => {
                 if let Some(title) =
                     title.filter(|title| session.datum.title.as_ref() != Some(title))
@@ -817,11 +980,30 @@ impl Recorder {
                 Ok(None)
             }
             SessionUpdate::Plan { entries } => {
-                session.plan = Some(Plan {
+                let plan = Plan {
                     entries,
                     extra: Extra::default(),
-                });
-                Ok(None)
+                };
+                // A replay's plan rides the load's answer; a live update is its own window so
+                // every A → B → A switch keeps its place in the event order.
+                if session.replay.is_some() {
+                    session.plan = Some(plan);
+                    return Ok(None);
+                }
+                Ok(Some(Emit {
+                    cwd: session.cwd.clone(),
+                    session: SessionBatch {
+                        session_id: session.datum.session_id.clone(),
+                        doc: session.doc.clone(),
+                        imported: Imported {
+                            plan: Some(plan),
+                            ..Imported::default()
+                        },
+                        subagents: Vec::new(),
+                        extra: Extra::default(),
+                    },
+                    window: Window::Plan,
+                }))
             }
             SessionUpdate::AgentMessageChunk {
                 content,
@@ -837,7 +1019,10 @@ impl Recorder {
             }
             SessionUpdate::AgentThoughtChunk { .. } => Ok(None),
             SessionUpdate::ToolCall(call) | SessionUpdate::ToolCallUpdate(call) => {
-                Ok(Self::tool_call(session, call)?.map(|window| Emit {
+                // A replay's calls have no worktree windows.
+                let live = session.replay.is_none();
+                let window = Self::tool_call(session, call, announced, live.then_some(at))?;
+                Ok(window.filter(|_| live).map(|window| Emit {
                     cwd: session.cwd.clone(),
                     session: SessionBatch {
                         session_id: session.datum.session_id.clone(),
@@ -860,7 +1045,8 @@ impl Recorder {
             .ok_or_else(|| Error::Acp(format!("session {id} updated outside a prompt turn")))
     }
 
-    /// Add a chunk to the turn: to the message it names, or else to the turn's last item when
+    /// Add a chunk to the turn: to the message it names (a new message when a tool call ran since,
+    /// so the turn keeps the order things happened in), or else to the turn's last item when
     /// that is a message of the same kind, or else to a message of its own.
     fn chunk(
         session: &mut Session,
@@ -876,7 +1062,7 @@ impl Recorder {
         let turn = &mut open.turn;
         let seq = (turn.messages.len() + turn.tool_calls.len()) as u64;
         let target = match &message_id {
-            Some(id) => turn.messages.iter().position(|message| &message.id == id),
+            Some(id) => message_to_extend(turn, id),
             None => turn
                 .messages
                 .last()
@@ -886,7 +1072,10 @@ impl Recorder {
         match target {
             Some(index) => turn.messages[index].text.push_str(text),
             None => turn.messages.push(Message {
-                id: message_id.unwrap_or_else(|| format!("{}.{seq}", open.id)),
+                id: match message_id {
+                    Some(id) => next_message_id(turn, &id, seq),
+                    None => format!("{}.{seq}", open.id),
+                },
                 seq,
                 at,
                 kind,
@@ -901,46 +1090,75 @@ impl Recorder {
     /// window: the call's first report opens it, a terminal status closes it. A call first
     /// reported already finished has no window: nothing was snapshotted before it ran, so its
     /// changes stay with the turn-end observation.
-    fn tool_call(session: &mut Session, call: Call) -> Result<Option<Window>, Error> {
+    ///
+    /// A `tool_call` (`announced`) under the id of a call that already finished is another call:
+    /// agy gives parallel calls of one model response the same id. It is recorded under an id of
+    /// its own, since folding it into the finished one would lose that one. `at` is none in a replay, which says when the
+    /// history was read and not when the call ran.
+    fn tool_call(
+        session: &mut Session,
+        call: Call,
+        announced: bool,
+        at: Option<Timestamp>,
+    ) -> Result<Option<Window>, Error> {
         let open = Self::open_turn(session)?;
         let turn = &mut open.turn;
-        let first = !turn
-            .tool_calls
-            .iter()
-            .any(|held| held.id == call.tool_call_id);
-        let index = match turn
-            .tool_calls
-            .iter()
-            .position(|held| held.id == call.tool_call_id)
-        {
-            Some(index) => index,
-            None => {
-                let title = call.title.clone().ok_or_else(|| {
-                    Error::Acp(format!(
-                        "tool call {} has no title (an update of a call not seen)",
-                        call.tool_call_id
-                    ))
-                })?;
-                let seq = (turn.messages.len() + turn.tool_calls.len()) as u64;
-                turn.tool_calls.push(ToolCall {
-                    id: call.tool_call_id.clone(),
-                    seq,
-                    title,
-                    kind: ToolKind::Other,
-                    status: ToolStatus::Pending,
-                    cwd: None,
-                    locations: Vec::new(),
-                    diffs: Vec::new(),
-                    output: None,
-                    extra: Extra::default(),
-                });
-                turn.tool_calls.len() - 1
-            }
-        };
-        let state = open.calls.entry(call.tool_call_id).or_default();
-        let held = &mut turn.tool_calls[index];
+        let ended =
+            |status: &ToolStatus| matches!(status, ToolStatus::Completed | ToolStatus::Failed);
+        let known = open
+            .calls
+            .get(&call.tool_call_id)
+            .is_some_and(|state| !(announced && ended(&turn.tool_calls[state.index].status)));
+        if !known {
+            let title = call.title.clone().ok_or_else(|| {
+                Error::Acp(format!(
+                    "tool call {} has no title (an update of a call not seen)",
+                    call.tool_call_id
+                ))
+            })?;
+            let seq = (turn.messages.len() + turn.tool_calls.len()) as u64;
+            turn.tool_calls.push(ToolCall {
+                id: if open.calls.contains_key(&call.tool_call_id) {
+                    format!("{}.{seq}", call.tool_call_id)
+                } else {
+                    call.tool_call_id.clone()
+                },
+                seq,
+                at,
+                ended_at: None,
+                title,
+                name: None,
+                kind: ToolKind::Other,
+                status: ToolStatus::Pending,
+                input: None,
+                cwd: None,
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                output: None,
+                withheld: Vec::new(),
+                extra: Extra::default(),
+            });
+            open.calls.insert(
+                call.tool_call_id.clone(),
+                CallState {
+                    index: turn.tool_calls.len() - 1,
+                    ..CallState::default()
+                },
+            );
+        }
+        let state = open
+            .calls
+            .get_mut(&call.tool_call_id)
+            .expect("held or inserted above");
+        let held = &mut turn.tool_calls[state.index];
         if let Some(title) = call.title {
             held.title = title;
+        }
+        if let Some(name) = call.name {
+            held.name = Some(name);
+        }
+        if let Some(input) = call.raw_input {
+            held.input = Some(input.to_string());
         }
         if let Some(kind) = call.kind {
             held.kind = kind;
@@ -962,6 +1180,9 @@ impl Recorder {
                     } => Some(ToolDiff {
                         path: path.clone(),
                         patch: unified(old_text.as_deref().unwrap_or(""), new_text),
+                        // ACP does not say whether the old text is the whole file or the part
+                        // that changed, and agents send either. A new file has no old text.
+                        lines_unknown: old_text.is_some(),
                         extra: Extra::default(),
                     }),
                     ToolContent::Content { .. } | ToolContent::Other => None,
@@ -987,7 +1208,10 @@ impl Recorder {
                 other => other.to_string(),
             });
         }
-        let finished = matches!(held.status, ToolStatus::Completed | ToolStatus::Failed);
+        let finished = ended(&held.status);
+        if finished && held.ended_at.is_none() {
+            held.ended_at = at;
+        }
         let tool = || ToolWindow {
             cause: Cause {
                 agent_id: None,
@@ -1001,7 +1225,7 @@ impl Recorder {
                 .map(|location| PathBuf::from(&location.path))
                 .collect(),
         };
-        Ok(if first && !finished {
+        Ok(if !known && !finished {
             state.windowed = true;
             Some(Window::Open(tool()))
         } else if state.windowed && finished {

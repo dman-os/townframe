@@ -2,6 +2,7 @@ version = 1
 role = "plugin"
 dependency_reason = "Native intxt authoring uses the registry, Cabinet and the typed index. The in-process node is test-only."
 allowed_dependencies = [
+    "big_blobs_core",
     "big_cabinet_core",
     "big_cartridges_core",
     "big_ndk_testing",

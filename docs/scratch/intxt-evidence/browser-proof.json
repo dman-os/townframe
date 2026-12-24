@@ -1,0 +1,356 @@
+{
+  "date": "2026-12-24",
+  "revision": "e91239991 on integration/intxt-claytxt-thursday (merge 669153378 of origin/demo/claytxt-thursday 5e47da557)",
+  "note": "daytxt_web built from this tree and served on loopback with its own relay; producer is a native `day` node on that relay; headless Chromium. First visit: new profile, new invite with ?enable=all. Return visit: the earlier reh5 profile (joined and granted in its first visit) reopened. The offline step sets the browser context offline and refreshes the open intxt against this device's node.",
+  "visits": [
+    {
+      "visit": "first",
+      "ok": true,
+      "reopenedAfterResize": 2,
+      "steps": [
+        {
+          "step": "open the invite",
+          "status": "ok",
+          "ms": 4927
+        },
+        {
+          "step": "the invite is gone from the URL",
+          "status": "ok",
+          "ms": 0,
+          "detail": {
+            "path": "/",
+            "query": "?enable=all"
+          }
+        },
+        {
+          "step": "invitation preview",
+          "status": "ok",
+          "ms": 1120
+        },
+        {
+          "step": "send the request",
+          "status": "ok",
+          "ms": 2686
+        },
+        {
+          "step": "the owner admits the request",
+          "status": "ok",
+          "ms": 5645
+        },
+        {
+          "step": "the drawer arrives without a refresh",
+          "status": "ok",
+          "ms": 2322,
+          "detail": {
+            "standing": "Can read",
+            "documents": 4
+          }
+        },
+        {
+          "step": "enable Layout and Intxt",
+          "status": "ok",
+          "ms": 716,
+          "detail": {
+            "dayframe.layout": "turned on",
+            "dayframe.intxt": "turned on"
+          }
+        },
+        {
+          "step": "grant Intxt its three reads and the drawer",
+          "status": "ok",
+          "ms": 3492,
+          "detail": {
+            "granted": [
+              "List the intxt drawers shared with Intxt",
+              "Read an intxt's published records",
+              "Find an intxt's turns and commits",
+              "the joined drawer"
+            ],
+            "held": 4
+          }
+        },
+        {
+          "step": "list of shared intxts",
+          "status": "ok",
+          "ms": 2523,
+          "detail": {
+            "intxts": 1,
+            "refreshes": 0
+          }
+        },
+        {
+          "step": "open the intxt",
+          "status": "ok",
+          "ms": 319,
+          "detail": {
+            "title": "Cap Retry-After waits at maxDelayMs"
+          }
+        },
+        {
+          "step": "read it offline",
+          "status": "ok",
+          "ms": 340
+        },
+        {
+          "step": "read it at 1280x800",
+          "status": "ok",
+          "ms": 2810,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 896,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "read it at 420x860",
+          "status": "ok",
+          "ms": 3004,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 356,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 356,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "view source",
+          "status": "ok",
+          "ms": 2058,
+          "detail": {
+            "records": 9,
+            "bytes": 45037
+          }
+        },
+        {
+          "step": "reload and reopen",
+          "status": "ok",
+          "ms": 7771,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 896,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ]
+          }
+        }
+      ],
+      "errors": []
+    },
+    {
+      "visit": "return",
+      "ok": true,
+      "reopenedAfterResize": 2,
+      "steps": [
+        {
+          "step": "return visit",
+          "status": "ok",
+          "ms": 5687,
+          "detail": {
+            "held": 4
+          }
+        },
+        {
+          "step": "list of shared intxts",
+          "status": "ok",
+          "ms": 2562,
+          "detail": {
+            "intxts": 1,
+            "refreshes": 1
+          }
+        },
+        {
+          "step": "open the intxt",
+          "status": "ok",
+          "ms": 367,
+          "detail": {
+            "title": "Cap Retry-After waits at maxDelayMs"
+          }
+        },
+        {
+          "step": "read it offline",
+          "status": "ok",
+          "ms": 333
+        },
+        {
+          "step": "read it at 1280x800",
+          "status": "ok",
+          "ms": 2860,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 896,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "read it at 420x860",
+          "status": "ok",
+          "ms": 3007,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 356,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 356,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ],
+            "pageOverflowPx": 0
+          }
+        },
+        {
+          "step": "view source",
+          "status": "ok",
+          "ms": 2057,
+          "detail": {
+            "records": 9,
+            "bytes": 45037
+          }
+        },
+        {
+          "step": "reload and reopen",
+          "status": "ok",
+          "ms": 6738,
+          "detail": {
+            "diffs": [
+              {
+                "heightPx": 554,
+                "widthPx": 896,
+                "rows": 21,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              },
+              {
+                "heightPx": 306,
+                "widthPx": 896,
+                "rows": 11,
+                "rowHeightPx": [
+                  20,
+                  20
+                ],
+                "overlappingPairs": 0,
+                "worstOverlapPx": 0,
+                "spillPx": 0
+              }
+            ]
+          }
+        }
+      ],
+      "errors": []
+    }
+  ]
+}

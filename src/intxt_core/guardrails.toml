@@ -18,3 +18,7 @@ features = []
 # `JsonSchema` from the `schemars` feature and the records that hold them derive it always.
 [builds.native]
 required_features = ["schemars"]
+
+# The browser shell installs intxt's record schemas on a fresh webnode before it can decode a
+# shared intxt's records and patch blobs.
+[builds.wasm32-unknown-unknown]

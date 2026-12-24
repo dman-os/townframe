@@ -167,6 +167,28 @@ async fn install_bundled(
         .map_err(|error| format!("{error:#}"))
 }
 
+/// Installs intxt's record schemas on the node as a record-only cartridge, so a fresh browser
+/// node admits intxt's published records and patch blobs. The version and contents come from the
+/// records themselves, exactly as native `day intxt install` computes them.
+async fn install_intxt_records(operator: &clay_node::Operator) -> Result<(), String> {
+    let schemas = intxt_core::cartridge::record_schemas();
+    let version = schemas
+        .version()
+        .parse()
+        .expect("a hex build makes a semver label");
+    operator
+        .install_records(
+            "intxt",
+            Some("org.example.intxt".to_owned()),
+            version,
+            schemas.lexicons,
+            schemas.sidecars,
+        )
+        .await
+        .map(drop)
+        .map_err(|error| format!("{error:#}"))
+}
+
 /// Installs one bundled service cartridge on the node through its recipe and component. A service
 /// already installed at the recipe's version is left as it is, so a reload does not fetch its
 /// component again; a bumped version upgrades the install, preserving enablement and config.
@@ -675,6 +697,11 @@ async fn node_catalog(
         }
     };
     let operator = node.composition.operator();
+    if let Err(error) = install_intxt_records(&operator).await {
+        errors.push(format!(
+            "installing intxt's records on the node: {error}"
+        ));
+    }
     for entry in bundled {
         if let Err(error) = install_bundled(&operator, entry).await {
             errors.push(format!(
@@ -725,6 +752,7 @@ async fn node_catalog(
         operator.clone(),
         browser_host,
     ));
+    catalog.push(daytxt_core::browser::documents_micro());
     catalog.push(crate::access::micro(operator));
     NODE.with_borrow_mut(|slot| *slot = Some(node));
     mark_node(true);

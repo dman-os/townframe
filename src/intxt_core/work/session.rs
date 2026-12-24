@@ -23,8 +23,41 @@ pub struct AgentSession {
     /// The spawning or continued session. ACP has no subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<DatumReference>,
+    /// What the author left out of a published copy; empty on the private original.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// Something the private original held that its author left out of the published copy, named
+/// after the field that is empty because of it. Only that it existed is said: not what it was,
+/// nor how large. An empty field without a marker is one the harness reported nothing for, so a
+/// reader never has to guess which of the two an absence is.
+#[macros::datum(open_string)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Withheld {
+    /// Other turns of the session.
+    #[serde(rename = "turns")]
+    Turns,
+    /// The session this one was spawned from or continues.
+    #[serde(rename = "parent")]
+    Parent,
+    /// The turn this one follows.
+    #[serde(rename = "parentTurn")]
+    ParentTurn,
+    /// A tool call's own title, which repeated the withheld input; the published title is the
+    /// tool's name.
+    #[serde(rename = "title")]
+    Title,
+    #[serde(rename = "input")]
+    Input,
+    #[serde(rename = "output")]
+    Output,
+    #[serde(rename = "diffs")]
+    Diffs,
+    #[datum(other)]
+    Unknown(String),
 }
 
 /// One prompt turn (`promptTurn/<harness turn id>`): a prompt and everything until its stop
@@ -35,13 +68,49 @@ pub struct AgentSession {
 pub struct PromptTurn {
     pub seq: u64,
     pub at: Timestamp,
+    /// When the last thing recorded in the turn happened. Absent when nobody watched it happen
+    /// (a replayed history) or it never finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Timestamp>,
     /// The turn this one follows, so rewinds and forks form a tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_turn: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<StopReason>,
+    /// The models that served the turn and what each used, one entry per model. A turn without
+    /// one is not a claim that no model was involved, only that the harness did not name it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelUse>,
     pub messages: Vec<Message>,
     pub tool_calls: Vec<ToolCall>,
+    /// What the author left out of a published copy; empty on the private original.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What one model did in a turn. The counts take the names and meanings of ACP's draft token
+/// usage: `inputTokens` is all input, cached or not, and the two cache counts are parts of it.
+/// Harnesses that count cached input apart are normalized at capture, so two harnesses' numbers
+/// can be compared. A count the harness did not report is absent, never zero. Subagents are
+/// sessions of their own and are not counted here.
+#[macros::datum]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUse {
+    /// The model's identifier as the harness gave it; absent when it counted tokens without
+    /// saying whose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_write_tokens: Option<u64>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -88,6 +157,11 @@ pub enum MessageKind {
     AgentMessage,
     #[serde(rename = "agentThought")]
     AgentThought,
+    /// The agent's own one-line statement of what it is about to do and why, written as it
+    /// worked. It opens a section: what follows it in the turn, up to the next one, is what the
+    /// agent did under it. A claim by the agent, like every other message of its own.
+    #[serde(rename = "intent")]
+    Intent,
     #[serde(rename = "notification")]
     Notification,
     #[serde(rename = "localCommand")]
@@ -115,9 +189,25 @@ pub enum MessageKind {
 pub struct ToolCall {
     pub id: String,
     pub seq: u64,
+    /// When the call was first reported and when it finished, waits for permission included.
+    /// Absent when nobody watched it happen (a replayed history).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<Timestamp>,
+    /// A line for people, which may be the agent's description of the call rather than what ran:
+    /// `input` holds that.
     pub title: String,
+    /// The tool as the harness names it (`Bash`, `read_file`). `kind` is only its category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub kind: ToolKind,
     pub status: ToolStatus,
+    /// What the tool was called with: any JSON value, as JSON text. It is text because the shape
+    /// is each tool's own: a structured value would have to meet Cabinet's data model, which
+    /// refuses `$`-prefixed keys and integers past 2^53 and does not keep `1.0` apart from `1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
     /// The working directory the call ran in, when it differs from the session's `cwd`: what
     /// resolves a shell call to the worktree it changed (the capture-adapter ADR §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +222,9 @@ pub struct ToolCall {
     /// applied included and none of ours added (ledger D37).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// What the author left out of a published copy; empty on the private original.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld: Vec<Withheld>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -196,6 +289,10 @@ pub struct ToolLocation {
 pub struct ToolDiff {
     pub path: String,
     pub patch: String,
+    /// The harness gave the changed text without saying where in the file it is, so the patch's
+    /// line numbers count from the start of that text and are not the file's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lines_unknown: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }

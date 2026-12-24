@@ -1,6 +1,6 @@
-//! The intxt panel: the open changes of a repository on a forge, and one change opened from
-//! them. Everything it shows came from the forge service's typed reads; nothing here is recorded,
-//! so browsing leaves no intxt behind.
+//! The panel's forge browser: the open changes of a repository on a forge, and one change opened
+//! from them. Everything it shows came from the forge service's typed reads; nothing here is
+//! recorded, so browsing leaves no intxt behind.
 //!
 //! The workflow is [`State`] and its pure transition ([`crate::state`]); this module draws a
 //! state and runs the requests a transition asks for.
@@ -51,9 +51,13 @@ impl From<ClientError<ForgeReadError>> for Notice {
     }
 }
 
-/// The panel. `initially` is the state it starts in: nothing, except under test.
+/// The forge browser. `on_sessions` switches back to the shared sessions; `initially` is the state
+/// it starts in: nothing, except under test.
 #[component]
-pub(crate) fn Browse(#[props(default = State::initial())] initially: State) -> Element {
+pub(crate) fn Browse(
+    #[props(default = State::initial())] initially: State,
+    #[props(default)] on_sessions: EventHandler<()>,
+) -> Element {
     let node = Node {
         #[cfg(target_os = "wasi")]
         context: use_context::<Context>(),
@@ -103,6 +107,12 @@ pub(crate) fn Browse(#[props(default = State::initial())] initially: State) -> E
                     }
                 }),
                 trailing: rsx! {
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        label: "Show sessions",
+                        onclick: move |()| on_sessions.call(()),
+                        "Sessions"
+                    }
                     Button {
                         variant: ButtonVariant::Secondary,
                         label: refresh_label,

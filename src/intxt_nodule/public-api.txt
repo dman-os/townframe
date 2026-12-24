@@ -10,8 +10,15 @@ pub impl intxt_nodule::Native < H >::async fn list (& self ,) -> Result < Vec < 
 pub impl intxt_nodule::Native < H >::async fn read_ops (& self , capture : DrawerId , doc : & DocId , worktree : & str , range : std :: ops :: Range < u64 > ,) -> Result < Vec < WorktreeOp > , Error >
 pub impl intxt_nodule::Native < H >::async fn recent (& self , capture : DrawerId , limit : u32) -> Result < Vec < Activity > , Error >
 pub impl intxt_nodule::Native < H >::async fn select_op (& self , capture : DrawerId , selector : & str ,) -> Result < (Worktree , WorktreeOp) , Error >
+pub impl intxt_nodule::Native < H >::async fn sessions (& self , capture : DrawerId) -> Result < Vec < SessionHeader > , Error >
+pub impl intxt_nodule::Native < H >::async fn turns (& self , capture : DrawerId , doc : & DocId) -> Result < Vec < TurnRecord > , Error >
 pub impl intxt_nodule::Native < H >::fn new (transport : H) -> Self
 pub struct intxt_nodule::Native< H >  {  }
 pub use intxt_nodule::association :: Association
 pub use intxt_nodule::association :: Entry
 pub use intxt_nodule::association :: Selection
+pub use intxt_nodule::session :: CommitExcerpt
+pub use intxt_nodule::session :: MAX_EXCERPT_TEXT_OCTETS
+pub use intxt_nodule::session :: SessionAssociation
+pub use intxt_nodule::session :: SessionExcerpt
+pub use intxt_nodule::session :: TurnExcerpt

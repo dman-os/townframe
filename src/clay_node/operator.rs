@@ -422,6 +422,73 @@ impl Operator {
         Ok(id)
     }
 
+    /// Installs a record-only cartridge the host bundles under the node's own publisher DID, with
+    /// its record schemas admitted and its nodule component enabled, and answers its id.
+    ///
+    /// `lexicons` and `sidecars` are the JSON objects a service recipe carries. The same version
+    /// already installed is left exactly as it is; another version moves the install and keeps
+    /// its enablement and config document, like [`Self::install_package`].
+    pub async fn install_records(
+        &self,
+        name: &str,
+        authority: Option<String>,
+        version: Version,
+        lexicons: BTreeMap<Nsid, serde_json::Value>,
+        sidecars: BTreeMap<Nsid, serde_json::Value>,
+    ) -> Res<CartridgeId> {
+        let (id, installed) = self.bundled_cartridge(name).await?;
+        if installed
+            .as_ref()
+            .is_some_and(|installed| installed == &version)
+        {
+            return Ok(id);
+        }
+        let newly_installed = installed.is_none();
+        let object = |value: serde_json::Value| {
+            serde_json::from_value(value).wrap_err("a record schema is not an object")
+        };
+        let lexicons = lexicons
+            .into_iter()
+            .map(|(nsid, file)| Ok((nsid, object(file)?)))
+            .collect::<Res<BTreeMap<_, _>>>()?;
+        let sidecars = sidecars
+            .into_iter()
+            .map(|(nsid, document)| Ok((nsid, object(document)?)))
+            .collect::<Res<BTreeMap<_, _>>>()?;
+        let staged = self
+            .call(StageCartridgeVersion {
+                id: id.clone(),
+                version: version.clone(),
+                lexicons,
+                sidecars,
+                components: BTreeMap::new(),
+            })
+            .await;
+        match staged {
+            Ok(mut envelope) => {
+                envelope.authority = authority;
+                envelope.name = Some(name.to_owned());
+                envelope.nodule = Some(big_cartridges_core::Nodule::default());
+                envelope
+                    .validate()
+                    .wrap_err("the record cartridge is not valid")?;
+                self.call(PublishCartridgeVersion { envelope })
+                    .await
+                    .wrap_err("publishing the record cartridge")?;
+            }
+            Err(ClientError::Method(CartridgesError::AlreadyPublished { .. })) => {}
+            Err(error) => return Err(error).wrap_err("staging the record cartridge"),
+        }
+        self.install_published(
+            &id,
+            &version,
+            big_cartridges_core::config::Component::Nodule,
+            newly_installed,
+        )
+        .await?;
+        Ok(id)
+    }
+
     /// The node's publisher id for `name` and the version of its install, when installed.
     async fn bundled_cartridge(&self, name: &str) -> Res<(CartridgeId, Option<Version>)> {
         let publisher = self

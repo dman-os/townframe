@@ -20,7 +20,7 @@ big_cabinet_core = { workspace = true, optional = true }
 big_cartridges_core = { workspace = true, optional = true }
 method_core = { workspace = true, optional = true }
 clay_mdk = { workspace = true, features = ["contract"] }
-micro_layout_manifest = { workspace = true }
+micro_shell_manifest = { workspace = true }
 
 #
 # misc

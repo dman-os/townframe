@@ -12,6 +12,7 @@
 //! [`big_cabinet_core::Location`].
 
 pub mod capture;
+pub mod cartridge;
 pub mod client;
 pub mod generic;
 pub mod work;

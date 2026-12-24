@@ -100,11 +100,44 @@ schemas:
     links:
       /content: presentation
       /details: presentation
+  - id: org.example.dayframe.shell.openerKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.shell.openerKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.shell.opener
+    document:
+      defs:
+        main:
+          properties:
+            title:
+              type: string
+            view:
+              type: unknown
+          required:
+            - title
+            - view
+          type: object
+      id: org.example.dayframe.shell.opener
+      lexicon: 1
+    links:
+      /view: presentation
 collection_contracts:
   - id: org.example.dayframe.shell.panels
     selector_schema: org.example.dayframe.shell.panelSelector
     key_schema: org.example.dayframe.shell.panelKey
     value_schema: org.example.dayframe.shell.panel
+    write_context_schema: ~
+    offered:
+      - read
+      - register
+  - id: org.example.dayframe.shell.openers
+    selector_schema: org.example.dayframe.shell.openerSelector
+    key_schema: org.example.dayframe.shell.openerKey
+    value_schema: org.example.dayframe.shell.opener
     write_context_schema: ~
     offered:
       - read

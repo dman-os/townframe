@@ -5,7 +5,12 @@ default drawer. A `post-rewrite` hook that is not capture's is never touched: en
 installs nothing, so rewrites are not seen exactly (a session's observation still records the moves
 it finds). An independent `post-commit` hook is treated the same way.
 
+The text that asks an agent for intent lines goes into a repository, so it needs no node.
+
 ```console
+$ sh -c '"$DAY" intxt record intents | grep -c "^Intent: "'
+1
+
 $ day node init
 initialized node [..] at [..]/node
 

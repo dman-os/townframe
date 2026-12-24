@@ -249,6 +249,24 @@ fn a_failed_listing_is_kept_as_the_notice_it_is_shown_as() {
 }
 
 #[test]
+fn a_cabinet_read_that_is_not_granted_is_the_readers_own_notice() {
+    let missing = |permbind: &str| ContextError::MissingAuthority {
+        cartridge: OWN.into(),
+        permbind: permbind.into(),
+        request: None,
+    };
+    // The method and the drawer are granted apart, and either one missing says to grant both.
+    for permbind in ["listDrawers", "drawers"] {
+        let error = ClientError::Method(DrawersError::Context(missing(permbind)));
+        assert_eq!(Notice::from(error), Notice::READER_NOT_GRANTED);
+    }
+    for permbind in ["readDatums", "listDatums", "drawers"] {
+        let error = ClientError::Method(DocsError::Context(missing(permbind)));
+        assert_eq!(Notice::from(error), Notice::READER_NOT_GRANTED);
+    }
+}
+
+#[test]
 fn every_failure_is_shown_as_the_notice_it_is() {
     let of = Notice::of;
     let method = |error: ForgeReadError| ClientError::Method(error);

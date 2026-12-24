@@ -266,7 +266,7 @@ impl<H: HttpTransport> Caller<H> {
         Ok(ops)
     }
 
-    async fn read_capture_key(
+    pub(super) async fn read_capture_key(
         &self,
         doc: &DocId,
         key: &DatumKey,
@@ -286,7 +286,7 @@ impl<H: HttpTransport> Caller<H> {
             .await?)
     }
 
-    async fn capture_headers<const N: usize>(
+    pub(super) async fn capture_headers<const N: usize>(
         &self,
         capture: DrawerId,
         keys: [DatumKey; N],

@@ -2,16 +2,21 @@
 //! the intxts the node holds, over the node's own XRPC surface.
 
 mod association;
+mod session;
 
 pub use association::Association;
 pub use association::Entry;
 pub use association::Selection;
+pub use session::CommitExcerpt;
+pub use session::MAX_EXCERPT_TEXT_OCTETS;
+pub use session::SessionAssociation;
+pub use session::SessionExcerpt;
+pub use session::TurnExcerpt;
 
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Rights;
-use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Universe;
 use big_cabinet_core::doc::At;
@@ -63,10 +68,13 @@ use intxt_core::client::Activity;
 use intxt_core::client::Caller;
 use intxt_core::client::Index;
 use intxt_core::client::IntxtError;
+use intxt_core::client::SessionHeader;
+use intxt_core::client::TurnRecord;
 use intxt_core::generic::Body;
 use intxt_core::generic::Intxt;
 use intxt_core::generic::Title;
 use intxt_core::work::AgentSession;
+use intxt_core::work::PromptTurn;
 use intxt_core::work::Worktree;
 use intxt_core::work::WorktreeOp;
 use serde_json::Value;
@@ -138,6 +146,24 @@ impl<H: HttpTransport + Clone> Native<H> {
             .capture_reader(capture, [Worktree::ID, WorktreeOp::ID, AgentSession::ID])
             .await?
             .recent(capture, limit)
+            .await?)
+    }
+
+    /// List recorded session headers in private capture without reading turn text.
+    pub async fn sessions(&self, capture: DrawerId) -> Result<Vec<SessionHeader>, Error> {
+        Ok(self
+            .capture_reader(capture, [AgentSession::ID])
+            .await?
+            .sessions(capture)
+            .await?)
+    }
+
+    /// Read the turns of one named private session document.
+    pub async fn turns(&self, capture: DrawerId, doc: &DocId) -> Result<Vec<TurnRecord>, Error> {
+        Ok(self
+            .capture_reader(capture, [PromptTurn::ID])
+            .await?
+            .turns(doc)
             .await?)
     }
 
@@ -326,48 +352,31 @@ impl<H: HttpTransport + Clone> Native<H> {
         &self,
         records: &Universe,
     ) -> Result<(StageCartridgeVersion, Option<bool>), Error> {
-        fn declares_storage(value: &Value) -> bool {
-            match value {
-                Value::Object(map) => {
-                    map.contains_key("x-automerge") || map.values().any(declares_storage)
-                }
-                Value::Array(items) => items.iter().any(declares_storage),
-                _ => false,
-            }
-        }
         let client = self.client();
         let publisher = client
             .call(RequestContext::root(), GetPublisher {})
             .await?
             .publisher;
-        let bundle = Bundle::new(records, Vec::new());
-        let nsid = |id: &str| id.parse().expect("a record id is an NSID");
+        let schemas = intxt_core::cartridge::RecordSchemas::new(records);
+        let version = schemas
+            .version()
+            .parse()
+            .expect("a hex build makes a semver label");
+        let build = schemas.build.clone();
         let object = |value: Value| serde_json::from_value(value).expect("a schema is an object");
-        let lexicons: BTreeMap<_, _> = bundle
-            .lexicons()
-            .expect("intxt's records are lexicon-aligned")
+        let lexicons: BTreeMap<_, _> = schemas
+            .lexicons
             .into_iter()
-            .map(|lexicon| (nsid(&lexicon.id), object(lexicon.file)))
+            .map(|(nsid, file)| (nsid, object(file)))
             .collect();
-        let sidecars: BTreeMap<_, _> = records
-            .datums
-            .iter()
-            .filter_map(|datum| {
-                let document = Value::from(
-                    bundle
-                        .document(&datum.name)
-                        .expect("every declared record renders its document"),
-                );
-                declares_storage(&document).then(|| (nsid(&datum.id), object(document)))
-            })
+        let sidecars: BTreeMap<_, _> = schemas
+            .sidecars
+            .into_iter()
+            .map(|(nsid, document)| (nsid, object(document)))
             .collect();
-        let published = serde_json::to_vec(&(&lexicons, &sidecars)).expect("schemas serialize");
-        let build = &blake3::hash(&published).to_hex()[..16];
         let staging = StageCartridgeVersion {
             id: CartridgeId::new(&publisher, "intxt").expect("`intxt` is a cartridge name"),
-            version: format!("0.1.0+{build}")
-                .parse()
-                .expect("a hex build makes a semver label"),
+            version,
             lexicons,
             sidecars,
             components: Default::default(),

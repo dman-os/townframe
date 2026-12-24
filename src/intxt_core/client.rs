@@ -2,9 +2,12 @@
 
 mod recent;
 mod record;
+mod session;
 
 pub use recent::Activity;
 pub use record::Recorder;
+pub use session::SessionHeader;
+pub use session::TurnRecord;
 
 use crate::generic::Body;
 use crate::generic::Intxt;

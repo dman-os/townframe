@@ -12,8 +12,9 @@
 //! it records would not be transparent. A closed tee is the signal that recording ended; it is not
 //! an error of the forwarding.
 //!
-//! The recorder emits when a session starts, when a prompt turn ends, and when a tool call's window
-//! opens and closes. Each is recorded the way `day intxt capture git-rewrite` records a batch
+//! The recorder emits when a session starts, when a plan update arrives, when a prompt turn ends,
+//! and when a tool call's window opens and closes. Each is recorded the way
+//! `day intxt capture git-rewrite` records a batch
 //! ([`capture::record_prepared`]), after observing the session's `cwd` worktree (and those its tool
 //! calls named) — but only worktrees the operator enabled. The drain task records emits one at a
 //! time in the order they were teed, so a window's ops reach the node before the turn-end ops that
@@ -68,6 +69,13 @@ pub(crate) enum RecordCommands {
         #[arg(required = true, trailing_var_arg = true)]
         agent: Vec<String>,
     },
+    /// Print the text that asks an agent to say why it does what it does
+    ///
+    /// For the instructions file the agent reads, such as AGENTS.md. The agent then writes intent
+    /// lines among its messages, and a recording keeps each as the heading of what follows it. An
+    /// agent that was not asked is recorded all the same, without them.
+    #[command(after_long_help = "Example:\n  day intxt record intents >> AGENTS.md")]
+    Intents,
     /// Pause recording: every capture invocation and ACP proxy runs unrecorded
     Pause,
     /// Resume recording
@@ -78,10 +86,17 @@ impl RecordCommands {
     pub(crate) async fn run(self) -> Res<ExitCode> {
         match self {
             Self::Acp { thinking, agent } => acp(agent, thinking).await,
+            Self::Intents => unreachable!("handled before the node is looked up"),
             Self::Pause => pause().await,
             Self::Resume => resume().await,
         }
     }
+}
+
+/// `day intxt record intents`, which needs no node.
+pub(crate) fn intents() -> Res<ExitCode> {
+    write!(out(), "{}", intxt_capture::intent::INSTRUCTION)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Forward `from` to `to` until `from` ends, teeing each chunk before it is forwarded. A peer

@@ -52,6 +52,11 @@ fn assert_all_round_trip(imported: &Imported) {
     }
 }
 
+/// A tool's input as a call holds it.
+fn input(value: Value) -> String {
+    value.to_string()
+}
+
 #[test]
 fn main_transcript_becomes_session_turns_and_plan() {
     let imported = import_once(None, MAIN);
@@ -87,6 +92,7 @@ fn main_transcript_becomes_session_turns_and_plan() {
         json!({
             "seq": 0,
             "at": "2026-11-10T10:00:00Z",
+            "endedAt": "2026-11-10T10:00:20Z",
             "stopReason": "end_turn",
             "messages": [
                 message("u1", 0, "2026-11-10T10:00:00Z", "userMessage", "Fix the parser bug"),
@@ -98,36 +104,51 @@ fn main_transcript_becomes_session_turns_and_plan() {
             ],
             "toolCalls": [
                 {
-                    "id": "t1", "seq": 3, "title": "Read /work/repo/src/parser.rs", "kind": "read",
+                    "id": "t1", "seq": 3, "at": "2026-11-10T10:00:04Z", "endedAt": "2026-11-10T10:00:05Z",
+                    "name": "Read", "input": input(json!({"file_path": "/work/repo/src/parser.rs", "offset": 10})),
+                    "title": "Read /work/repo/src/parser.rs", "kind": "read",
                     "status": "completed",
                     "locations": [{"path": "/work/repo/src/parser.rs", "line": 10}],
                     "output": "fn parse() {}"
                 },
                 {
-                    "id": "t2", "seq": 4, "title": "Edit parser.rs: replace", "kind": "edit",
+                    "id": "t2", "seq": 4, "at": "2026-11-10T10:00:06Z", "endedAt": "2026-11-10T10:00:07Z",
+                    "name": "Edit", "input": input(json!({"file_path": "/work/repo/src/parser.rs", "old_string": "a", "new_string": "b"})),
+                    "title": "Edit parser.rs: replace", "kind": "edit",
                     "status": "completed", "cwd": "/work/repo/src",
                     "locations": [{"path": "/work/repo/src/parser.rs"}],
                     "diffs": [{"path": "/work/repo/src/parser.rs", "patch": "@@ -3,2 +3,2 @@\n c\n-a\n+b"}],
                     "output": "updated"
                 },
                 {
-                    "id": "t3", "seq": 5, "title": "Bash Run tests", "kind": "execute",
+                    "id": "t3", "seq": 5, "at": "2026-11-10T10:00:08Z", "endedAt": "2026-11-10T10:00:09Z",
+                    "name": "Bash", "input": input(json!({"command": "cargo test", "description": "Run tests"})),
+                    "title": "Bash Run tests", "kind": "execute",
                     "status": "failed",
                     "output": "test parser::it_parses ... FAILED\n1 failure"
                 },
                 {
-                    "id": "t4", "seq": 6, "title": "TodoWrite", "kind": "other",
+                    "id": "t4", "seq": 6, "at": "2026-11-10T10:00:10Z", "endedAt": "2026-11-10T10:00:11Z",
+                    "name": "TodoWrite", "input": input(json!({"todos": [
+                        {"content": "Fix parser", "status": "in_progress", "activeForm": "Fixing parser"},
+                        {"content": "Run tests", "status": "pending", "activeForm": "Running tests"},
+                    ]})),
+                    "title": "TodoWrite", "kind": "other",
                     "status": "completed", "output": "Todos have been modified"
                 },
                 {
-                    "id": "t5", "seq": 7, "title": "Write notes.txt: write", "kind": "edit",
+                    "id": "t5", "seq": 7, "at": "2026-11-10T10:00:12Z", "endedAt": "2026-11-10T10:00:13Z",
+                    "name": "Write", "input": input(json!({"file_path": "/work/repo/notes.txt", "content": "l1\nl2\n"})),
+                    "title": "Write notes.txt: write", "kind": "edit",
                     "status": "completed",
                     "locations": [{"path": "/work/repo/notes.txt"}],
                     "diffs": [{"path": "/work/repo/notes.txt", "patch": "@@ -0,0 +1,2 @@\n+l1\n+l2"}],
                     "output": "created"
                 },
                 {
-                    "id": "t6", "seq": 8, "title": "Agent Explore the lexer", "kind": "other",
+                    "id": "t6", "seq": 8, "at": "2026-11-10T10:00:14Z", "endedAt": "2026-11-10T10:00:16Z",
+                    "name": "Agent", "input": input(json!({"description": "Explore the lexer", "prompt": "Find the lexer"})),
+                    "title": "Agent Explore the lexer", "kind": "other",
                     "status": "completed", "output": "The lexer is in lex.rs"
                 },
             ]
@@ -138,6 +159,7 @@ fn main_transcript_becomes_session_turns_and_plan() {
         json!({
             "seq": 1,
             "at": "2026-11-10T10:00:21Z",
+            "endedAt": "2026-11-10T10:00:22Z",
             "parentTurn": "u1",
             "stopReason": "end_turn",
             "messages": [
@@ -167,6 +189,7 @@ fn subagent_transcript_is_its_own_session_with_a_parent() {
         json!({"sc1": {
             "seq": 0,
             "at": "2026-11-10T10:00:15Z",
+            "endedAt": "2026-11-10T10:00:16Z",
             "stopReason": "end_turn",
             "messages": [
                 {"id": "sc1", "seq": 0, "at": "2026-11-10T10:00:15Z", "kind": "spawnPrompt", "text": "Find the lexer"},
@@ -174,6 +197,8 @@ fn subagent_transcript_is_its_own_session_with_a_parent() {
             ],
             "toolCalls": [{
                 "id": "st1", "seq": 1, "title": "Grep Lexer in /work/repo/src", "kind": "search",
+                "at": "2026-11-10T10:00:16Z", "endedAt": "2026-11-10T10:00:16Z",
+                "name": "Grep", "input": r#"{"path":"/work/repo/src","pattern":"Lexer"}"#,
                 "status": "completed",
                 "locations": [{"path": "/work/repo/src"}],
                 "output": "src/lex.rs:1:struct Lexer"
@@ -356,5 +381,187 @@ fn thinking_is_recorded_only_when_asked() {
             .messages
             .iter()
             .all(|m| m.kind != MessageKind::AgentThought)
+    );
+}
+
+/// Records of one transcript: `(type, message, toolUseResult)`, one second apart.
+fn transcript(records: &[(&str, Value, Value)]) -> String {
+    let mut lines = String::new();
+    for (index, (kind, message, result)) in records.iter().enumerate() {
+        let record = json!({
+            "type": kind, "uuid": format!("r{index}"), "cwd": "/work", "sessionId": "s",
+            "timestamp": format!("2026-12-21T10:00:{index:02}Z"),
+            "message": message, "toolUseResult": result,
+        });
+        lines.push_str(&format!("{record}\n"));
+    }
+    lines
+}
+
+fn assistant(id: &str, model: &str, usage: Value, block: Value) -> (&'static str, Value, Value) {
+    let message = json!({"id": id, "model": model, "usage": usage, "content": [block]});
+    ("assistant", message, Value::Null)
+}
+
+/// An API message comes as one record per content block, each with the message's usage so far.
+#[test]
+fn a_turns_models_count_each_api_message_once_with_cached_input_included() {
+    let usage = |input: u64, output: u64, read: u64, write: u64| {
+        json!({"input_tokens": input, "output_tokens": output,
+            "cache_read_input_tokens": read, "cache_creation_input_tokens": write})
+    };
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let records = transcript(&[
+        ("user", json!({"content": "Go"}), Value::Null),
+        assistant("m1", "big", usage(2, 1, 100, 10), text("One")),
+        assistant("m1", "big", usage(2, 40, 100, 10), text("Two")),
+        assistant("m2", "big", usage(3, 5, 200, 0), text("Three")),
+        assistant("m3", "small", usage(7, 9, 0, 0), text("Four")),
+        assistant("m4", "<synthetic>", usage(0, 0, 0, 0), text("API error")),
+        ("user", json!({"content": "Again"}), Value::Null),
+        assistant("m5", "big", json!(null), text("Five")),
+    ]);
+    let imported = import_once(None, &records);
+    assert_all_round_trip(&imported);
+    assert_eq!(
+        serde_json::to_value(&imported.turns["r0"].models).unwrap(),
+        json!([
+            {"model": "big", "inputTokens": 315, "outputTokens": 45,
+             "cachedReadTokens": 300, "cachedWriteTokens": 10},
+            {"model": "small", "inputTokens": 7, "outputTokens": 9,
+             "cachedReadTokens": 0, "cachedWriteTokens": 0},
+        ])
+    );
+    // A model that reported no counts is named without any.
+    assert_eq!(
+        serde_json::to_value(&imported.turns["r6"].models).unwrap(),
+        json!([{"model": "big"}])
+    );
+    // The count survives the state being stored between two records of one message.
+    let split = records.match_indices('\n').nth(1).unwrap().0 + 1;
+    let mut importer = TranscriptImporter::new(None);
+    let mut merged = importer.import(&records.as_bytes()[..split]).unwrap();
+    let mut importer: TranscriptImporter =
+        serde_json::from_str(&serde_json::to_string(&importer).unwrap()).unwrap();
+    merge(
+        &mut merged,
+        importer.import(&records.as_bytes()[split..]).unwrap(),
+    );
+    assert_eq!(merged, imported);
+}
+
+/// Text, intent lines and calls keep the order they came in, even inside one API message.
+#[test]
+fn an_intent_line_is_a_message_of_its_own_where_it_was_written() {
+    let none = Value::Null;
+    let block = |block| assistant("m1", "big", Value::Null, block);
+    let bash = |id: &str| json!({"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "ls"}});
+    let imported = import_once(
+        None,
+        &transcript(&[
+            (
+                "user",
+                json!({"content": "Intent: is mine to write too"}),
+                none,
+            ),
+            block(
+                json!({"type": "text", "text": "Sure.\n\nIntent: List the files, to find the parser."}),
+            ),
+            block(bash("t1")),
+            block(json!({"type": "text", "text": "Found it."})),
+            block(json!({"type": "text", "text": "It is small."})),
+            block(bash("t2")),
+        ]),
+    );
+    let turn = &imported.turns["r0"];
+    let messages: Vec<_> = turn
+        .messages
+        .iter()
+        .map(|message| {
+            (
+                message.seq,
+                message.id.as_str(),
+                &message.kind,
+                message.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (
+                0,
+                "r0",
+                &MessageKind::UserMessage,
+                "Intent: is mine to write too"
+            ),
+            (1, "m1", &MessageKind::AgentMessage, "Sure."),
+            (
+                2,
+                "m1.2",
+                &MessageKind::Intent,
+                "List the files, to find the parser."
+            ),
+            (
+                4,
+                "m1.4",
+                &MessageKind::AgentMessage,
+                "Found it.\n\nIt is small."
+            ),
+        ]
+    );
+    assert_eq!(
+        turn.tool_calls
+            .iter()
+            .map(|call| call.seq)
+            .collect::<Vec<_>>(),
+        [3, 5]
+    );
+}
+
+#[test]
+fn an_edit_without_its_place_in_the_file_says_so() {
+    let edit = |id: &str, old: &str, new: &str| {
+        assistant(
+            "m",
+            "big",
+            Value::Null,
+            json!({"type": "tool_use", "id": id, "name": "Edit",
+            "input": {"file_path": "/work/a", "old_string": old, "new_string": new}}),
+        )
+    };
+    let result = |id: &str, structured: Value| {
+        (
+            "user",
+            json!({"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}),
+            structured,
+        )
+    };
+    let imported = import_once(
+        None,
+        &transcript(&[
+            ("user", json!({"content": "Go"}), Value::Null),
+            edit("t1", "a", "b"),
+            result("t1", Value::Null),
+            edit("t2", "b", "c"),
+            result(
+                "t2",
+                json!({"structuredPatch": [
+                    {"oldStart": 9, "oldLines": 1, "newStart": 9, "newLines": 1, "lines": ["-b", "+c"]}
+                ]}),
+            ),
+        ]),
+    );
+    let diffs: Vec<_> = imported.turns["r0"]
+        .tool_calls
+        .iter()
+        .map(|call| (call.diffs[0].patch.as_str(), call.diffs[0].lines_unknown))
+        .collect();
+    assert_eq!(
+        diffs,
+        [
+            ("@@ -1,1 +1,1 @@\n-a\n+b", true),
+            ("@@ -9,1 +9,1 @@\n-b\n+c", false),
+        ]
     );
 }

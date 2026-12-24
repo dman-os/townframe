@@ -17,6 +17,9 @@ use std::rc::Rc;
 pub(crate) const THEMES: &str = "org.example.dayframe.themes.open.v1";
 /// An editor on a theme that is not stored yet.
 pub(crate) const THEME_EDITOR: &str = "org.example.dayframe.themelab.editor.v1";
+/// What shows a whole document of any kind: the documents panel finds the opener for the
+/// address's datum kind or reports that nothing here can show it.
+pub(crate) const DOCUMENT: &str = "org.example.dayframe.documents.open.v1";
 
 #[derive(Clone)]
 pub(crate) struct Tools(Rc<[Tool]>);
@@ -63,6 +66,12 @@ impl Tools {
                 THEME_EDITOR,
                 crate::browser::THEMES_ID,
                 crate::browser::THEMES_VIEW,
+            ),
+            bind(
+                "Document",
+                DOCUMENT,
+                crate::browser::DOCUMENTS_ID,
+                crate::browser::DOCUMENTS_VIEW,
             ),
             bind(
                 "Cabinet",

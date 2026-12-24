@@ -8,6 +8,8 @@ use crate::protocol::ForgeReadError;
 use crate::protocol::PullRequestChange;
 use crate::protocol::PullRequestSummary;
 use crate::protocol::RepoLocator;
+use big_cabinet_core::doc::DocsError;
+use big_cabinet_core::drawer::service::DrawersError;
 use clay_dioxus_kit::Status;
 use clay_mdk::ClientError;
 use clay_mdk::method_core::ContextError;
@@ -37,7 +39,7 @@ impl Notice {
         }
     }
 
-    /// Intxt declares this read and the operator has not granted it. It is not a denial:
+    /// Intxt declares this forge read and the operator has not granted it. It is not a denial:
     /// granting it is all that is missing.
     pub(crate) const NOT_GRANTED: Self = Self::new(
         Status::Warning,
@@ -101,6 +103,39 @@ impl Notice {
         "That did not work",
         "The read could not be completed. Refresh to try again.",
     );
+    /// A Cabinet read the session reader needs is not granted, or no drawer is: the node answers
+    /// both as missing authority. Most readers see this first, because following an invitation
+    /// joins the drawer and grants intxt nothing. It names what Node access lists for reading
+    /// sessions, and nothing of the forge, whose grants this does not need.
+    pub(crate) const READER_NOT_GRANTED: Self = Self::new(
+        Status::Warning,
+        "Not granted yet",
+        "Open Settings, then Node access. Under dayframe.intxt, grant the three intxt reads and the one drawer you joined. Then come back and refresh.",
+    );
+    /// The node refused a Cabinet read this device holds no right to make.
+    pub(crate) const DENIED: Self = Self::new(
+        Status::Danger,
+        "Access denied",
+        "This device is not allowed to read that content.",
+    );
+    /// A drawer lists a document whose content has not reached this node yet.
+    pub(crate) const NOT_HERE_YET: Self = Self::new(
+        Status::Info,
+        "Not on this device yet",
+        "This content is listed in the drawer and its data has not arrived yet.",
+    );
+    /// The node did not answer a Cabinet read.
+    pub(crate) const READER_UNAVAILABLE: Self = Self::new(
+        Status::Warning,
+        "Node unavailable",
+        "This device's node did not answer the read. Refresh to try again.",
+    );
+    /// An addressed intxt came from a link whose document or datum is not a Cabinet address.
+    pub(crate) const BAD_ADDRESS: Self = Self::new(
+        Status::Warning,
+        "Not an intxt address",
+        "This link does not name an intxt document. Open the intxt from a shared drawer instead.",
+    );
 
     /// The one notice a failed read is shown as. A missing grant names the cartridge that lacks
     /// it, which is not always the caller: intxt's own ungranted read and the forge service's
@@ -126,6 +161,36 @@ impl Notice {
             ClientError::Method(ForgeReadError::Moved { .. }) => Self::MOVED,
             ClientError::Method(ForgeReadError::Unavailable | ForgeReadError::Upstream { .. }) => {
                 Self::UNAVAILABLE
+            }
+            ClientError::Method(_) => Self::FAILED,
+        }
+    }
+}
+
+impl From<ClientError<DrawersError>> for Notice {
+    fn from(error: ClientError<DrawersError>) -> Self {
+        match error {
+            ClientError::Transport { .. } => Self::READER_UNAVAILABLE,
+            ClientError::Method(DrawersError::Context(ContextError::MissingAuthority {
+                ..
+            })) => Self::READER_NOT_GRANTED,
+            ClientError::Method(DrawersError::Denied) => Self::DENIED,
+            ClientError::Method(DrawersError::UnknownDrawer(_)) => Self::NOT_HERE_YET,
+            ClientError::Method(_) => Self::FAILED,
+        }
+    }
+}
+
+impl From<ClientError<DocsError>> for Notice {
+    fn from(error: ClientError<DocsError>) -> Self {
+        match error {
+            ClientError::Transport { .. } => Self::READER_UNAVAILABLE,
+            ClientError::Method(DocsError::Context(ContextError::MissingAuthority { .. })) => {
+                Self::READER_NOT_GRANTED
+            }
+            ClientError::Method(DocsError::Denied) => Self::DENIED,
+            ClientError::Method(DocsError::DocNotFound { .. } | DocsError::UnknownHeads { .. }) => {
+                Self::NOT_HERE_YET
             }
             ClientError::Method(_) => Self::FAILED,
         }

@@ -4525,6 +4525,7 @@ dependencies = [
  "daytxt_core",
  "dioxus",
  "futures",
+ "intxt_core",
  "js-sys",
  "micro_counter_manifest",
  "micro_intxt_manifest",
@@ -7763,11 +7764,14 @@ dependencies = [
 name = "intxt_nodule"
 version = "0.1.0"
 dependencies = [
+ "big_blobs_core",
  "big_cabinet_core",
  "big_cartridges_core",
  "big_ndk_testing",
  "blake3",
  "intxt_core",
+ "jiff",
+ "serde",
  "serde_json",
  "service_client_core_rs",
  "service_core_rs",
@@ -9316,13 +9320,18 @@ dependencies = [
 name = "micro_intxt"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
  "clay_dioxus_kit",
  "clay_mdk",
+ "clay_surface",
  "dioxus",
  "dioxus-core",
  "dioxus-ssr",
  "dioxus_storm",
+ "jiff",
  "micro_intxt_manifest",
+ "pierre_diffs_dioxus",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -9337,7 +9346,7 @@ dependencies = [
  "clay_mdk",
  "insta",
  "method_core",
- "micro_layout_manifest",
+ "micro_shell_manifest",
  "serde_json",
 ]
 

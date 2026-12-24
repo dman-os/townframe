@@ -29,6 +29,9 @@ impl Resolver for Router {
             {
                 tools::THEMES.to_owned()
             }
+            // Any other datum is for the generic document panel, which finds an opener for its
+            // kind or reports that nothing here can show it.
+            Location::Datum(_) => tools::DOCUMENT.to_owned(),
             _ => return Err("Nothing on this device can show this address yet.".into()),
         };
         let key = self.0.tools.resolve(&contract, panels)?;

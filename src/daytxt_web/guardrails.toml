@@ -13,6 +13,7 @@ allowed_dependencies = [
     "clay_rt_wcmp_web",
     "clay_store",
     "daytxt_core",
+    "intxt_core", # intxt's record schemas, so a fresh node admits the published records.
     "micro_counter_manifest",
     "micro_intxt_manifest", # The node access the bundled intxt declares.
     "micro_slides_manifest", # The node access the bundled slides declares.

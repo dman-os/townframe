@@ -39,16 +39,20 @@ This document contains the help content for the `day` command-line program.
 * [`day intxt ls`↴](#day-intxt-ls)
 * [`day intxt show`↴](#day-intxt-show)
 * [`day intxt associate`↴](#day-intxt-associate)
+* [`day intxt associate-session`↴](#day-intxt-associate-session)
 * [`day intxt unfollow`↴](#day-intxt-unfollow)
 * [`day intxt capture`↴](#day-intxt-capture)
 * [`day intxt capture enable`↴](#day-intxt-capture-enable)
 * [`day intxt capture disable`↴](#day-intxt-capture-disable)
 * [`day intxt capture status`↴](#day-intxt-capture-status)
 * [`day intxt capture recent`↴](#day-intxt-capture-recent)
+* [`day intxt capture sessions`↴](#day-intxt-capture-sessions)
+* [`day intxt capture turns`↴](#day-intxt-capture-turns)
 * [`day intxt capture git-commit`↴](#day-intxt-capture-git-commit)
 * [`day intxt capture git-rewrite`↴](#day-intxt-capture-git-rewrite)
 * [`day intxt record`↴](#day-intxt-record)
 * [`day intxt record acp`↴](#day-intxt-record-acp)
+* [`day intxt record intents`↴](#day-intxt-record-intents)
 * [`day intxt record pause`↴](#day-intxt-record-pause)
 * [`day intxt record resume`↴](#day-intxt-record-resume)
 * [`day dump`↴](#day-dump)
@@ -531,6 +535,7 @@ Make intxts on this node and find them again
 * `ls` — List the intxts this node holds
 * `show` — Show an intxt's title, description and entries
 * `associate` — Associate a recorded Git range with an intxt
+* `associate-session` — Publish selected turns of a captured agent session into an intxt
 * `unfollow` — Stop future updates to one association without withdrawing previously shared revisions
 * `capture` — Enable capture, list private activity, or record Git observations
 * `record` — Record an agent session, or pause and resume recording
@@ -618,6 +623,41 @@ Shares only the Git object IDs, the repository label and the optional result you
 
 
 
+## `day intxt associate-session`
+
+Publish selected turns of a captured agent session into an intxt
+
+Reads one private session document, keeps only the named turns and explicitly selected tool outputs/diffs, remaps local identifiers and paths, and optionally publishes one commit range with its patch and metadata. The private capture is never shared.
+
+**Usage:** `day intxt associate-session [OPTIONS] --turn <TURNS> <INTXT> <SESSION>`
+
+###### **Arguments:**
+
+* `<INTXT>` — The intxt's id, or a prefix that names one intxt
+* `<SESSION>` — The private session document id from `day intxt capture sessions`
+
+###### **Options:**
+
+* `--turn <TURNS>` — Turn id from `day intxt capture turns`; repeatable and explicit
+* `--input <INPUTS>` — Publish what one tool call was called with, such as its command, named `<turn-id>:<tool-id>`
+
+   Inputs, outputs and diffs that are not named are left out. The published call says they were withheld, so a reader can tell them from ones the agent's tool never reported.
+* `--output <OUTPUTS>` — Keep one tool call's output, named `<turn-id>:<tool-id>`
+* `--diff <DIFFS>` — Keep one tool call's harness-reported diffs, named `<turn-id>:<tool-id>`
+* `--public-session-id <PUBLIC_SESSION_ID>` — Public session id; defaults to a digest of the private one
+* `--public-cwd <PUBLIC_CWD>` — Public working-directory label used for paths in the excerpt
+
+  Default value: `repository`
+* `--title <TITLE>` — Optional public title for the session
+* `--checkout <CHECKOUT>` — Checkout holding the commit to publish; required with `--tip`
+* `--repo <REPO>` — Public repository label for the commit range
+* `--tip <TIP>` — Full commit object ID to publish with its patch and metadata
+* `--base <BASE>` — Full ancestor commit ID; defaults to the tip's parent
+* `--author-name <AUTHOR_NAME>` — Replace the commit author and committer name in published metadata
+* `--author-email <AUTHOR_EMAIL>` — Replace the commit author and committer email in published metadata
+
+
+
 ## `day intxt unfollow`
 
 Stop future updates to one association without withdrawing previously shared revisions
@@ -645,6 +685,8 @@ Nothing is written into a clone until `capture enable` is run for one of its wor
 * `disable` — Disable capture in this worktree
 * `status` — Say whether capture is enabled here and what it holds
 * `recent` — List recent private capture on this node, without observing the current checkout
+* `sessions` — List recorded agent session documents and their headers
+* `turns` — List the turns of one recorded agent session document
 * `git-commit` — Record an observation after a Git commit (called by the managed post-commit hook)
 * `git-rewrite` — Record the commits git's `post-rewrite` hook reports as replaced (stdin: `<old> <new>` per line) in this worktree's capture
 
@@ -697,6 +739,38 @@ List recent private capture on this node, without observing the current checkout
 
 
 
+## `day intxt capture sessions`
+
+List recorded agent session documents and their headers
+
+Prints each private document id, harness, harness session id and title. The document id names the session for `day intxt capture turns` and `day intxt associate-session`.
+
+**Usage:** `day intxt capture sessions [OPTIONS]`
+
+###### **Options:**
+
+* `--json` — Print JSON instead of text
+
+
+
+## `day intxt capture turns`
+
+List the turns of one recorded agent session document
+
+Reads the private session's turn records, printing their ids and a summary. The turn ids are the explicit `--turn` selections of `day intxt associate-session`.
+
+**Usage:** `day intxt capture turns [OPTIONS] <SESSION>`
+
+###### **Arguments:**
+
+* `<SESSION>` — The private session document id from `day intxt capture sessions`
+
+###### **Options:**
+
+* `--json` — Print the complete private turn values as JSON
+
+
+
 ## `day intxt capture git-commit`
 
 Record an observation after a Git commit (called by the managed post-commit hook)
@@ -734,6 +808,7 @@ Record an agent session, or pause and resume recording
 ###### **Subcommands:**
 
 * `acp` — Record an ACP agent session through a transparent stdio proxy
+* `intents` — Print the text that asks an agent to say why it does what it does
 * `pause` — Pause recording: every capture invocation and ACP proxy runs unrecorded
 * `resume` — Resume recording
 
@@ -757,6 +832,19 @@ Example:
 ###### **Options:**
 
 * `--thinking` — Record `agent_thought_chunk`s as `agentThought` messages (off by default)
+
+
+
+## `day intxt record intents`
+
+Print the text that asks an agent to say why it does what it does
+
+For the instructions file the agent reads, such as AGENTS.md. The agent then writes intent lines among its messages, and a recording keeps each as the heading of what follows it. An agent that was not asked is recorded all the same, without them.
+
+**Usage:** `day intxt record intents`
+
+Example:
+  day intxt record intents >> AGENTS.md
 
 
 

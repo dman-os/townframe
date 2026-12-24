@@ -5,6 +5,7 @@ use big_ndk_testing::TestNode;
 
 mod record;
 mod retries;
+mod session;
 
 fn title() -> Title {
     Title {

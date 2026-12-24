@@ -49,7 +49,9 @@ async fn captured_private_ids(node: &TestNode) -> [DocId; 5] {
 
 /// The node's capture drawer and the operator's actor URL (`gitClone.machine`), as the CLI finds
 /// them: a drawer the operator's realm owns, and the actor a minted handle is bound to.
-async fn capture_drawer(node: &TestNode) -> (big_cabinet_core::drawer::node::DrawerId, ActorUrl) {
+pub(super) async fn capture_drawer(
+    node: &TestNode,
+) -> (big_cabinet_core::drawer::node::DrawerId, ActorUrl) {
     let drawer = node
         .caller()
         .call(CreateDrawer {
@@ -83,7 +85,7 @@ async fn capture_drawer(node: &TestNode) -> (big_cabinet_core::drawer::node::Dra
 }
 
 /// The accepted value of `tag/slot` in `doc`, read as the operator.
-async fn read_datum(node: &TestNode, doc: &DocId, tag: &str, slot: &str) -> Value {
+pub(super) async fn read_datum(node: &TestNode, doc: &DocId, tag: &str, slot: &str) -> Value {
     let key = DatumKey::from_text(tag, slot).unwrap();
     let capability = node
         .caller()
@@ -120,13 +122,13 @@ fn batch(value: Value) -> Batch {
     serde_json::from_value(value).unwrap()
 }
 
-fn doc(text: &str) -> Result<DocId, String> {
+pub(super) fn doc(text: &str) -> Result<DocId, String> {
     text.parse::<DocId>().map_err(|error| error.to_string())
 }
 
 /// A session with one turn holding the tool call `t1`, and a worktree whose first op is that
 /// call's edit, beside a commit and a ref.
-fn first_batch() -> Batch {
+pub(super) fn first_batch() -> Batch {
     batch(json!({
         "session": {
             "sessionId": "s1",

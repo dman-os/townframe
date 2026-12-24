@@ -7,7 +7,7 @@
 //!
 //! The harnesses: [`acp`] follows an Agent Client Protocol connection and needs nothing of the
 //! agent but its protocol; [`hook`] and [`transcript`] are Claude Code's hook input and
-//! transcripts.
+//! transcripts. Both keep the intent lines an agent wrote ([`intent`]).
 //!
 //! "The capture-adapter ADR", "the work-capture ADR" and "the November FDR/ledger" in this crate
 //! are November's `039-intxt-capture-adapter`, `040-work-capture-datums`, `docs/fdrs` and
@@ -30,9 +30,11 @@ pub mod git_hooks;
 pub mod hook;
 pub mod host;
 pub mod identity;
+pub mod intent;
 pub mod observe;
 pub mod snapshot;
 pub mod transcript;
+mod turn;
 
 #[cfg(test)]
 mod testing;
