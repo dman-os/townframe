@@ -191,10 +191,11 @@ where
         }
     }
 
-    /// Replace the sessions that may serve `object`.
-    pub fn standing(&mut self, object: &K, eligible: BTreeMap<S, Tier>) {
+    /// Replace the sessions that may serve `object`. Returns whether they are other than they were,
+    /// which is `false` for an object nobody holds.
+    pub fn standing(&mut self, object: &K, eligible: BTreeMap<S, Tier>) -> bool {
         let Some(obj) = self.objects.get_mut(object) else {
-            return;
+            return false;
         };
         for session in obj.eligible.keys().filter(|s| !eligible.contains_key(*s)) {
             if let Some(set) = self.eligible_for.get_mut(session) {
@@ -210,7 +211,8 @@ where
                 .or_default()
                 .insert(object.clone());
         }
-        if obj.eligible != eligible {
+        let changed = obj.eligible != eligible;
+        if changed {
             obj.refused.clear();
         }
         #[cfg(test)]
@@ -226,6 +228,7 @@ where
         };
         obj.eligible = eligible;
         self.dirty.insert(object.clone());
+        changed
     }
 
     /// The remote will not serve `object` on `session`. Ignored for a session that is not

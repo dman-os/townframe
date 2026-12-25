@@ -82,33 +82,35 @@ fn member_value(live: i64, added_at: i64) -> Option<LogEntry> {
 /// or after `(rev, first[, second])` in the arm's own key order, and the row exactly there only
 /// if `with_tie`.
 ///
-/// A cursor names a row of the whole log (an object and a part), and an arm fixes one of the
-/// two, so the cursor's row is sometimes not the arm's own to skip: the arm's rows at the
-/// cursor's revision that equal its remaining key are after the cursor exactly when the fixed
-/// key is the greater one. A cursor ending its revision starts at the next revision, from the
-/// least key.
+/// The full key compares object before part. A part arm starts at the cursor's object and
+/// includes that object only if the fixed part sorts later. An object arm compares the fixed
+/// object first: if it differs, the entire cursor revision is either before or after the bound.
 struct Lower {
-    rev: i64,
+    rev: Rev,
     first: Vec<u8>,
     second: Vec<u8>,
     with_tie: i64,
 }
 
 impl Lower {
+    fn start_of(rev: Rev) -> Self {
+        Self {
+            rev,
+            first: Vec::new(),
+            second: Vec::new(),
+            with_tie: 1,
+        }
+    }
+
     fn of(arm: &Arm<'_>, cursor: &Cursor<LogKey>) -> Self {
         let Some(LogKey::Member {
             obj: at_obj,
             part: at_part,
         }) = &cursor.key
         else {
-            return Self {
-                rev: sql::rev_bound(cursor.rev.saturating_add(1)),
-                first: Vec::new(),
-                second: Vec::new(),
-                with_tie: 1,
-            };
+            return Self::start_of(cursor.rev.saturating_add(1));
         };
-        let rev = sql::rev_bound(cursor.rev);
+        let rev = cursor.rev;
         match arm {
             Arm::AllMembers => Self {
                 rev,
@@ -122,11 +124,15 @@ impl Lower {
                 second: Vec::new(),
                 with_tie: i64::from(*part > at_part),
             },
-            Arm::Object { obj, .. } | Arm::ObjectIn { obj, .. } => Self {
-                rev,
-                first: at_part.blob().to_vec(),
-                second: Vec::new(),
-                with_tie: i64::from(*obj > at_obj),
+            Arm::Object { obj, .. } | Arm::ObjectIn { obj, .. } => match (*obj).cmp(at_obj) {
+                Ordering::Less => Self::start_of(rev.saturating_add(1)),
+                Ordering::Greater => Self::start_of(rev),
+                Ordering::Equal => Self {
+                    rev,
+                    first: at_part.blob(),
+                    second: Vec::new(),
+                    with_tie: 0,
+                },
             },
         }
     }
@@ -146,16 +152,20 @@ async fn fetch(
         Some(bound) if bound.cmp(after) == Ordering::Greater => bound,
         _ => after,
     };
-    if lo.rev > hi {
+    let from = Lower::of(arm, lo);
+    if from.rev > hi {
         return Ok(Vec::new());
     }
-    let from = Lower::of(arm, lo);
-    let (hi, limit) = (sql::rev_bound(hi), sql::limit(limit));
+    let (from_rev, hi, limit) = (
+        sql::rev_to_sql(from.rev),
+        sql::rev_bound(hi),
+        sql::limit(limit),
+    );
     Ok(match arm {
         Arm::AllMembers => queries::all_member_rows(
             x,
             ns,
-            from.rev,
+            from_rev,
             from.first,
             from.second,
             from.with_tie,
@@ -177,7 +187,7 @@ async fn fetch(
             x,
             ns,
             part.blob(),
-            from.rev,
+            from_rev,
             from.first,
             from.with_tie,
             hi,
@@ -198,7 +208,7 @@ async fn fetch(
             x,
             ns,
             obj.blob(),
-            from.rev,
+            from_rev,
             from.first,
             from.with_tie,
             hi,
@@ -219,13 +229,13 @@ async fn fetch(
             );
             query.bind(ns).push(" AND obj_key = ").bind(obj.blob());
             query.push(" AND (rev, part_key) >= (");
-            query.bind(from.rev);
+            query.bind(from_rev);
             query.push(", ");
             query.bind(from.first.clone());
             query.push(") AND (");
             query.bind(from.with_tie);
             query.push(" OR (rev, part_key) != (");
-            query.bind(from.rev);
+            query.bind(from_rev);
             query.push(", ");
             query.bind(from.first);
             query.push(")) AND rev <= ");

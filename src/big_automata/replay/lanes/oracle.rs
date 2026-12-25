@@ -20,6 +20,10 @@ pub(super) struct ORound {
 struct OLane {
     /// The call in flight, the routes it names and its row limit.
     flight: Option<(CallId, Vec<Route>, usize)>,
+    /// When it went out, and which of its routes were dropped since: one of those that is
+    /// acknowledged again is another target, which the round does not name.
+    sent: Option<Instant>,
+    gone: Vec<Route>,
     /// Consecutive failures since the last answer.
     fails: u32,
     /// A failure waits for the next flush to read the clock.
@@ -37,6 +41,10 @@ pub(super) struct Oracle {
     last_flush: Option<Instant>,
     /// When `Bulk` first had a round with fewer than `bulk_batch` rows to send.
     bulk_waiting: Option<Instant>,
+    /// `Live` rounds abandoned in a row.
+    abandoned: u32,
+    /// Whether a route joined since the `Live` round was built, or was left out of it.
+    joined: bool,
 }
 
 impl Oracle {
@@ -49,6 +57,8 @@ impl Oracle {
             next_call: 0,
             last_flush: None,
             bulk_waiting: None,
+            abandoned: 0,
+            joined: false,
         }
     }
 
@@ -82,11 +92,16 @@ impl Oracle {
         } else {
             Lane::Bulk
         };
+        let in_live = |(_, routes, _): &(CallId, Vec<Route>, usize)| routes.contains(&route);
+        if lane == Lane::Live || self.live.flight.as_ref().is_some_and(in_live) {
+            self.joined = true;
+        }
         self.members.push((route, lane));
     }
 
     pub fn dropped(&mut self, route: &Route) {
         self.members.retain(|(member, _)| member != route);
+        self.live.gone.push(route.clone());
     }
 
     pub fn reset(&mut self) {
@@ -94,6 +109,8 @@ impl Oracle {
         self.live = default();
         self.bulk = default();
         self.bulk_waiting = None;
+        self.abandoned = 0;
+        self.joined = false;
     }
 
     fn call_lane(&self, call: CallId) -> Option<Lane> {
@@ -111,6 +128,9 @@ impl Oracle {
         state.fails = 0;
         state.unarmed = false;
         state.open_at = None;
+        if lane == Lane::Live {
+            self.abandoned = 0;
+        }
         for (_, route, outcome) in outcomes {
             if self.lane_of(route).is_none() {
                 continue;
@@ -122,6 +142,9 @@ impl Oracle {
                         let to = if *drained { Lane::Live } else { Lane::Bulk };
                         for (member, lane) in &mut self.members {
                             if member == route {
+                                if to == Lane::Live && *lane == Lane::Bulk {
+                                    self.joined = true;
+                                }
                                 *lane = to;
                             }
                         }
@@ -162,14 +185,56 @@ impl Oracle {
         !state.unarmed && state.open_at.is_none_or(|at| at <= now)
     }
 
-    /// `acked` is what the client holds acknowledged; `cursor_of` the parent's cursors.
+    /// `regroup` doubled once per round abandoned in a row, capped at the hold.
+    fn regroup_at(&self) -> Option<Instant> {
+        self.live.flight.as_ref()?;
+        let hold = Duration::from_millis(self.config.hold_ms.into());
+        let mut wait = self.config.regroup.min(hold);
+        for _ in 0..self.abandoned {
+            wait = (wait * 2).min(hold);
+        }
+        self.joined.then(|| self.live.sent.unwrap() + wait)
+    }
+
+    /// The `Live` call to abandon: it has been out long enough, and a route that a round could
+    /// name if it were gone is not named by it.
+    fn regroup(
+        &mut self,
+        now: Instant,
+        window: usize,
+        cursor_of: &dyn Fn(&Route) -> Option<Cursor<LogKey>>,
+    ) -> Option<CallId> {
+        if self.regroup_at()? > now {
+            return None;
+        }
+        let (call, named, _) = self.live.flight.clone()?;
+        let (bulk, bulk_limit) = match self.bulk.flight.clone() {
+            Some((_, routes, limit)) => (routes, limit),
+            None => (vec![], 0),
+        };
+        let waits = self.members.iter().any(|(route, lane)| {
+            let again = self.live.gone.contains(route);
+            let served = named.contains(route) && !again;
+            let blocked = *lane == Lane::Live || named.contains(route);
+            blocked && !served && !bulk.contains(route) && cursor_of(route).is_some()
+        });
+        if !waits || window <= bulk_limit {
+            return None;
+        }
+        self.live.flight = None;
+        self.abandoned += 1;
+        Some(call)
+    }
+
+    /// `acked` is what the client holds acknowledged; `cursor_of` the parent's cursors. Returns
+    /// the call to abandon, if any, and the rounds to send.
     pub fn flush(
         &mut self,
         now: Instant,
         acked: &[Route],
         window: usize,
         cursor_of: &dyn Fn(&Route) -> Option<Cursor<LogKey>>,
-    ) -> Vec<ORound> {
+    ) -> (Option<CallId>, Vec<ORound>) {
         self.last_flush = Some(now);
         for lane in [Lane::Live, Lane::Bulk] {
             if self.lane(lane).unarmed {
@@ -179,6 +244,7 @@ impl Oracle {
                 state.open_at = Some(now + delay);
             }
         }
+        let abandoned = self.regroup(now, window, cursor_of);
         let mut rounds = vec![];
         let mut used = 0;
         for lane in [Lane::Live, Lane::Bulk] {
@@ -235,6 +301,13 @@ impl Oracle {
             self.next_call += 1;
             let routes = targets.iter().map(|(route, _)| route.clone()).collect();
             used += limit;
+            if lane == Lane::Live {
+                self.joined = self.members.iter().any(|(route, have)| {
+                    *have == Lane::Live && !targets.iter().any(|(named, _)| named == route)
+                });
+                self.live.sent = Some(now);
+                self.live.gone.clear();
+            }
             self.lane_mut(lane).flight = Some((call, routes, limit));
             rounds.push(ORound {
                 call,
@@ -253,7 +326,7 @@ impl Oracle {
                 },
             });
         }
-        rounds
+        (abandoned, rounds)
     }
 
     pub fn next_due(&self) -> Option<Instant> {
@@ -268,6 +341,7 @@ impl Oracle {
                     .filter(|_| self.bulk.flight.is_none())
                     .map(|since| since + self.config.bulk_linger),
             )
+            .chain(self.regroup_at())
             .filter(|at| *at > last)
             .min()
     }

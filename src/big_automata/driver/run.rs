@@ -129,6 +129,8 @@ impl DriverConfig {
                 // the linger only covers long fetches holding the window (lanes law 9)
                 bulk_batch: (self.window / 4).max(1),
                 bulk_linger: Duration::from_millis(50),
+                // a round trip on most links, so an answer on its way is rarely thrown away
+                regroup: Duration::from_millis(100),
                 min_backoff: backoffs.0,
                 max_backoff: backoffs.1,
             },
