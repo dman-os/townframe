@@ -263,6 +263,7 @@ pub enum NoduleResolution {
     Admitted {
         installed: InstalledNodule,
         desired_grants: BTreeMap<DrawerId, DrawerAccess>,
+        desired_drawer_steward: bool,
         desired_operations: DispatchScope,
         desired_nets: BTreeSet<NetTarget>,
     },
@@ -750,6 +751,9 @@ impl CartridgeConfig {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResolvedGrants {
     pub drawers: BTreeMap<DrawerId, DrawerAccess>,
+    /// UNSTABLE whole-cartridge drawer stewardship, effective only where a component uses its
+    /// permbind. The grant alone deliberately confers no handle.
+    pub drawer_steward: bool,
     /// Data of other cartridges the cartridge may use, at an access. Nothing enforces these yet.
     pub cartridges: BTreeMap<CartridgeId, DrawerAccess>,
     /// Hosts the cartridge may use the network to reach: what a routine's `#net` permbind is
@@ -822,6 +826,9 @@ impl ResolvedGrants {
             }
             GrantKey::Authority(prefix) => {
                 self.operations.authorities.insert(prefix.clone());
+            }
+            GrantKey::UnstableDrawerSteward => {
+                self.drawer_steward = true;
             }
         }
         Ok(())
@@ -1711,6 +1718,7 @@ fn resolve_entry(
 
     let ResolvedGrants {
         drawers: desired_grants,
+        drawer_steward: desired_drawer_steward,
         operations: mut desired_operations,
         nets: desired_nets,
         ..
@@ -1747,6 +1755,7 @@ fn resolve_entry(
     Some(NoduleResolution::Admitted {
         installed,
         desired_grants,
+        desired_drawer_steward,
         desired_operations,
         desired_nets,
     })

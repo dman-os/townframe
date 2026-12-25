@@ -24,13 +24,27 @@
 //! the destination's), must take a `#net` permbind that matches the scheme's port, host and
 //! method, and the cartridge must hold the matching `grant/net`. The executor then performs the
 //! request itself with its own HTTP client.
+//!
+//! What a `#net` permbind allows is the same on every node, but how a node performs it is not: a
+//! native node dials addresses itself, while a webnode has nothing but the page's `fetch`. So the
+//! permbind says which of the two it needs ([`big_cartridges_core::PermbindNet::browser`]), and
+//! [`authorize_net`] answers with the [`NetProfile`] the request is held to. A
+//! [`NetProfile::Browser`] request is held to what a browser's `fetch` can perform on every
+//! platform: HTTPS only, no forbidden request header, no forbidden verb, redirects followed by
+//! the host (a browser never shows a page a `3xx` or its `Location`) and `Set-Cookie` hidden from
+//! the guest. A [`NetProfile::Native`] request is whatever the permbind and the grant allow, and
+//! on a [`NetPlatform::Browser`] node a permbind that states `browser: false` is not a way out at
+//! all: a request is answered as if the routine took only its browser-workable permbinds, and is
+//! refused as unperformable when it takes none that match.
 
 use crate::authority::MissingAuthorityLookup;
+use crate::authority::NetRefusal;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cartridges_core::PermbindNet;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
 use big_dispatch_core::DispatchProtocol;
@@ -38,10 +52,20 @@ use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::Origin;
+use bytes::Bytes;
+use futures::StreamExt;
 use http::HeaderMap;
+use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Uri;
+use http_body::Frame;
+use http_body_util::BodyExt;
+use http_body_util::Full;
+use http_body_util::Limited;
+use http_body_util::StreamBody;
+use http_body_util::combinators::UnsyncBoxBody;
+use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Method as _;
 use serde_json::Value;
@@ -55,6 +79,16 @@ use service_core_rs::xrpc::NODULE_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_token;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
+use url::Url;
+
+/// Message bodies larger than this fail the call, in both directions: a handler's response and a
+/// guest's outgoing request into dispatch. Either is a JSON value held in memory (several times
+/// its encoded size once parsed) and carried over a service call, so it is capped at 4 MiB;
+/// anything bigger belongs in a blob that the operation passes or returns an id for.
+pub const MAX_MESSAGE_OCTETS: usize = 4 * 1024 * 1024;
+
+/// The body of a guest's request or of dispatch's answer, as an executor's transport carries it.
+pub type HttpBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
 fn json_response(status: StatusCode, body: Value) -> (StatusCode, XrpcBody) {
     (
@@ -63,14 +97,113 @@ fn json_response(status: StatusCode, body: Value) -> (StatusCode, XrpcBody) {
     )
 }
 
+/// [`call`] for an executor whose transport speaks `http` types: reads `request`'s body (a JSON
+/// body in full, under [`MAX_MESSAGE_OCTETS`]; any other as the pull-based byte stream ADR 042 §2
+/// describes) and takes its method, target and headers. Every executor adapts its request this
+/// one way, so the body rules are not restated per transport.
+pub async fn call_http<B>(
+    dispatch: &Client<DispatchProtocol>,
+    caller: Option<&WorkloadCaller>,
+    request: http::Request<B>,
+) -> (StatusCode, XrpcBody)
+where
+    B: http_body::Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let (parts, body) = request.into_parts();
+    let content_type = parts
+        .headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let is_json =
+        parts.method == Method::GET || content_type.is_some_and(method_core::is_json_content_type);
+    let body = if is_json {
+        let Ok(body) = Limited::new(body, MAX_MESSAGE_OCTETS).collect().await else {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({
+                    "error": "InvalidRequest",
+                    "message": "the request body failed or is too large"
+                }),
+            );
+        };
+        XrpcBody::Json(body.to_bytes().to_vec())
+    } else {
+        let mut bytes = ByteBody::new(
+            body.into_data_stream()
+                .map(|chunk| chunk.map_err(|error| std::io::Error::other(format!("{error:?}")))),
+        );
+        if let Some(mime) = content_type {
+            bytes = bytes.with_mime(mime.to_owned());
+        }
+        if let Some(length) = parts
+            .headers
+            .get(http::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+        {
+            bytes = bytes.with_length(length);
+        }
+        XrpcBody::Bytes(bytes)
+    };
+    call(
+        dispatch,
+        caller,
+        &parts.method,
+        parts
+            .uri
+            .path_and_query()
+            .map_or(parts.uri.path(), |target| target.as_str()),
+        &parts.headers,
+        body,
+    )
+    .await
+}
+
+/// [`call`]'s answer as an `http` response: a JSON answer in full, a byte answer as a stream
+/// that keeps its MIME and known length.
+pub fn http_response(status: StatusCode, body: XrpcBody) -> http::Response<HttpBody> {
+    let (body, mime, length) = match body {
+        XrpcBody::Json(body) => {
+            let length = body.len() as u64;
+            (
+                Full::new(Bytes::from(body))
+                    .map_err(|never| match never {})
+                    .boxed_unsync(),
+                Some("application/json".to_owned()),
+                Some(length),
+            )
+        }
+        XrpcBody::Bytes(body) => {
+            let (mime, length) = (body.mime.clone(), body.length);
+            (
+                StreamBody::new(body.map(|chunk| chunk.map(Frame::data))).boxed_unsync(),
+                mime,
+                length,
+            )
+        }
+    };
+    let mut builder = http::Response::builder().status(status);
+    if let Some(mime) = mime {
+        builder = builder.header(http::header::CONTENT_TYPE, mime);
+    }
+    if let Some(length) = length {
+        builder = builder.header(http::header::CONTENT_LENGTH, length);
+    }
+    builder.body(body).expect("a well-formed response")
+}
+
 /// Who a handler's outgoing calls are made as, from the executor's table: never anything the
 /// handler said.
 #[derive(Clone)]
 pub struct WorkloadCaller {
     /// The calling workload's own actor capability.
     pub signer: CapId,
-    /// What refines a refused call of one of its routines (see [`call`]).
-    pub missing_authority: MissingAuthorityLookup,
+    /// What refines a refused call of one of its routines (see [`call`]). `None` for a workload
+    /// that is not a cartridge's routine (an interim non-cartridge Clay micro): it has no `uses`
+    /// to refine against, so its refusals go out as dispatch gave them, and it has no `#net`
+    /// permbinds, so every non-dispatch request is refused as undeclared.
+    pub missing_authority: Option<MissingAuthorityLookup>,
 }
 
 /// Runs a handler's outgoing request through dispatch. A malformed request is answered like an
@@ -224,7 +357,10 @@ pub async fn call(
             ),
         },
         Err(ClientError::Method(error)) => {
-            dispatch_error_response(caller.missing_authority.refine(authority, &called, error))
+            dispatch_error_response(match &caller.missing_authority {
+                Some(lookup) => lookup.refine(authority, &called, error),
+                None => error,
+            })
         }
         Err(ClientError::Transport { message, .. }) => {
             panic!("in-process dispatch transport failed: {message}")
@@ -241,10 +377,12 @@ async fn grant_created_drawer(
     request_context: &RequestContext,
     output: &Value,
 ) -> Result<(), (StatusCode, XrpcBody)> {
+    let Some(lookup) = &caller.missing_authority else {
+        return Ok(());
+    };
     let created: DrawerRef = serde_json::from_value(output.clone())
         .expect("dispatch validated createDrawer's output against its Lexicon");
-    match caller
-        .missing_authority
+    match lookup
         .drawer_created(request_context, DocId::new(created.drawer.node().0))
         .await
     {
@@ -263,18 +401,96 @@ async fn grant_created_drawer(
     }
 }
 
+/// The client that performs a `#net` request on this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetPlatform {
+    /// The node's own HTTP client, which resolves and dials every address itself.
+    Native,
+    /// The page's `fetch`, in a worker: the only client a webnode has.
+    Browser,
+}
+
+/// The rules one `#net` request is held to, from the permbind that allows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetProfile {
+    /// A permbind that states `browser: false`: whatever its host, port and verbs allow, and the
+    /// guest itself follows any redirect.
+    Native,
+    /// A permbind that states `browser: true`: what a browser's `fetch` can perform, enforced on
+    /// every platform so that such a permbind means the same thing on each.
+    Browser,
+}
+
+/// How many redirects a [`NetProfile::Browser`] request may follow before it fails, as a browser's
+/// `fetch` does: a request whose redirect count passes twenty is a network error.
+pub const MAX_REDIRECTS: usize = 20;
+
+/// The request-header names a browser's `fetch` never lets a page set (WHATWG fetch, "forbidden
+/// request-header"): the user agent stays in control of them, so on the web a guest's value is
+/// dropped without a word. Every node refuses such a request instead of sending something the
+/// guest did not write.
+const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+/// The response-header names a browser's `fetch` never exposes to a page (WHATWG fetch, "forbidden
+/// response-header name").
+const FORBIDDEN_RESPONSE_HEADERS: &[&str] = &["set-cookie", "set-cookie2"];
+
+/// The header names that describe a request's body, which a redirect that turns the request into
+/// a `GET` drops with it (WHATWG fetch, "request-body-header name").
+const REQUEST_BODY_HEADERS: &[&str] = &[
+    "content-encoding",
+    "content-language",
+    "content-location",
+    "content-type",
+];
+
+/// The header names that carry a method override, which a browser refuses only when the method
+/// they name is a forbidden one.
+const METHOD_OVERRIDE_HEADERS: &[&str] = &[
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
 /// Whether the workload's handler may send `method` to `uri`, a URL that is not `dispatch.local`
-/// (see the module docs). `Err` is the answer to give the handler instead of sending: a
-/// declared but ungranted request is the cartridge's `MissingAuthority` (403, decoded by the
-/// guest's typed client), an undeclared one `Denied` (403), and a URL that is not `http` or
-/// `https` with a host is a 400. `caller` is `None` when the workload has been stopped (see
-/// [`call`]).
+/// (see the module docs), and the [`NetProfile`] it may do so under. `Err` is the answer to give
+/// the handler instead of sending: a declared but ungranted request is the cartridge's
+/// `MissingAuthority` (403, decoded by the guest's typed client), an undeclared one `Denied`
+/// (403), and a URL that is not `http` or `https` with a host is a 400. `caller` is `None` when
+/// the workload has been stopped (see [`call`]). On a [`NetPlatform::Browser`] node a request that
+/// only a `browser: false` permbind allows is `Denied` too, and the message says why.
+///
+/// Every hop of a redirect chain is put through this again: a browser follows a redirect without
+/// showing it to the page, so a hop the routine has no permbind or grant for must never be made.
 pub fn authorize_net(
     caller: Option<&WorkloadCaller>,
+    platform: NetPlatform,
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-) -> Result<(), (StatusCode, XrpcBody)> {
+) -> Result<NetProfile, (StatusCode, XrpcBody)> {
     let Some(caller) = caller else {
         return Err(json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -304,10 +520,28 @@ pub fn authorize_net(
     else {
         return Err(dispatch_error_response(DispatchError::Denied));
     };
-    caller
-        .missing_authority
-        .authorize_net(capability, method.as_str(), host, port)
-        .map_err(dispatch_error_response)
+    let Some(lookup) = &caller.missing_authority else {
+        return Err(dispatch_error_response(DispatchError::Denied));
+    };
+    let profile = lookup
+        .authorize_net(platform, capability, method.as_str(), host, port)
+        .map_err(|refusal| match refusal {
+            NetRefusal::MissingAuthority(error) => dispatch_error_response(error),
+            NetRefusal::Denied => net_refused(),
+            // A node whose only client is the page's `fetch` never performs what a native-profile
+            // permbind allows, granted or not: it says so here rather than answering
+            // `MissingAuthority` for a grant nobody could give on this node.
+            NetRefusal::Unperformable => net_denied(
+                "this node reaches the network only through the page's `fetch`, and the `#net` \
+                 permbind that allows this request states `browser: false`",
+            ),
+        })?;
+    if profile == NetProfile::Browser
+        && let Some(reason) = browser_cannot_send(method, uri, headers)
+    {
+        return Err(net_denied(&reason));
+    }
+    Ok(profile)
 }
 
 /// The answer for a request [`authorize_net`] allowed but whose destination the executor refused
@@ -315,6 +549,160 @@ pub fn authorize_net(
 /// a private range): the same `Denied` as an undeclared host, since no grant could change it.
 pub fn net_refused() -> (StatusCode, XrpcBody) {
     dispatch_error_response(DispatchError::Denied)
+}
+
+/// The answer for a request no grant could make sendable: a browser-workable permbind does not
+/// reach plain HTTP, and a node with only the page's `fetch` does not perform a native-profile
+/// permbind at all.
+fn net_denied(message: &str) -> (StatusCode, XrpcBody) {
+    json_response(
+        StatusCode::FORBIDDEN,
+        json!({ "error": "Denied", "message": message }),
+    )
+}
+
+/// Why a browser's `fetch` cannot perform this request as it stands, or `None` when it can.
+fn browser_cannot_send(method: &Method, uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    if uri.scheme_str() != Some("https") {
+        return Some("a browser-workable `#net` permbind reaches HTTPS only".to_owned());
+    }
+    // `fetch` refuses to construct a request from a URL that carries credentials, so what a
+    // native client would turn into a Basic `authorization` header is a request the web cannot
+    // make at all.
+    if uri
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Some("a browser never sends the credentials in a URL".to_owned());
+    }
+    if !PermbindNet::browser_allows_method(method.as_str()) {
+        return Some(format!("a browser never sends `{method}`"));
+    }
+    for name in headers.keys() {
+        let name = name.as_str();
+        if FORBIDDEN_REQUEST_HEADERS
+            .iter()
+            .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+            || name.starts_with("proxy-")
+            || name.starts_with("sec-")
+        {
+            return Some(format!(
+                "a browser never sends the `{name}` header, so a browser-workable `#net` \
+                 permbind does not reach a request that sets it"
+            ));
+        }
+        if METHOD_OVERRIDE_HEADERS
+            .iter()
+            .any(|override_name| name.eq_ignore_ascii_case(override_name))
+            && headers
+                .get_all(name)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .any(|method| !PermbindNet::browser_allows_method(method.trim()))
+        {
+            return Some(format!(
+                "the `{name}` header names a verb a browser never sends"
+            ));
+        }
+    }
+    None
+}
+
+/// What a `3xx` answer means for the next hop of a [`NetProfile::Browser`] request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedirectHop {
+    /// The verb of the next request.
+    pub method: Method,
+    /// Where the next request goes, resolved against the request the answer came from.
+    pub uri: Uri,
+    /// The headers of the next request.
+    pub headers: HeaderMap,
+    /// Whether the body is carried to the next hop; a redirect that turns the request into a
+    /// `GET` drops it.
+    pub keeps_body: bool,
+}
+
+/// The next hop of a [`NetProfile::Browser`] request after `status` answered it, as a browser's
+/// `fetch` would make it (WHATWG fetch, "HTTP-redirect fetch"), or `None` when the answer is not a
+/// redirect to follow: another status, or a redirect with no `Location`. `Err` is why the hop
+/// cannot be made, which fails the request as a transport failure.
+///
+/// `method`, `uri` and `headers` are those of the request the answer came from, with the node's
+/// own headers already removed. A `301` or `302` answering a `POST`, and a `303` answering
+/// anything but a `GET` or a `HEAD`, become a `GET` with the body and its headers dropped; a hop
+/// to another origin loses its `Authorization`, as the moment another origin is seen does.
+pub fn redirect_hop(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    status: StatusCode,
+    location: Option<&HeaderValue>,
+) -> Result<Option<RedirectHop>, String> {
+    if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = location else {
+        return Ok(None);
+    };
+    let location = location
+        .to_str()
+        .map_err(|_| "the redirect's `Location` is not text a URL can be made of".to_owned())?;
+    // The browser's own URL parser resolves the reference, so a relative `Location` lands where a
+    // page's `fetch` would send it and nowhere else.
+    let from = Url::parse(&uri.to_string())
+        .map_err(|error| format!("the request's URL cannot be redirected from: {error}"))?;
+    let to = from
+        .join(location)
+        .map_err(|error| format!("the redirect's `Location` is not a URL: {error}"))?;
+    let target: Uri = to.as_str().parse().map_err(|error| {
+        format!("the redirect's target `{to}` is not a request target: {error}")
+    })?;
+    let mut headers = headers.clone();
+    let mut method = method.clone();
+    let mut keeps_body = true;
+    if (matches!(status.as_u16(), 301 | 302) && method == Method::POST)
+        || (status == StatusCode::SEE_OTHER && method != Method::GET && method != Method::HEAD)
+    {
+        method = Method::GET;
+        keeps_body = false;
+        for name in REQUEST_BODY_HEADERS {
+            headers.remove(*name);
+        }
+    }
+    if !same_origin(&from, &to) {
+        headers.remove(http::header::AUTHORIZATION);
+    }
+    Ok(Some(RedirectHop {
+        method,
+        uri: target,
+        headers,
+        keeps_body,
+    }))
+}
+
+/// Removes from a response to a [`NetProfile::Browser`] request what a browser never exposes to a
+/// page: `Set-Cookie` and `Set-Cookie2`. The guest sees what a page's `fetch` would hand it.
+pub fn hide_browser_response_headers(headers: &mut HeaderMap) {
+    for name in FORBIDDEN_RESPONSE_HEADERS {
+        headers.remove(*name);
+    }
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Copies the node's own headers — the routine's capability, which [`authorize_net`] names the
+/// routine by — from `from` onto `to`, the hop a redirect produced, so that hop is authorized as
+/// the same routine's. [`strip_node_headers`] takes them off again before the hop is sent: they
+/// are the node's and never the destination's.
+pub fn carry_node_headers(from: &HeaderMap, to: &mut HeaderMap) {
+    if let Some(value) = from.get(NODULE_CAPABILITY_HEADER) {
+        to.insert(NODULE_CAPABILITY_HEADER, value.clone());
+    }
 }
 
 /// Removes from the headers of a request [`authorize_net`] allowed what is the node's and never
@@ -379,3 +767,6 @@ fn dispatch_error_response(error: DispatchError) -> (StatusCode, XrpcBody) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

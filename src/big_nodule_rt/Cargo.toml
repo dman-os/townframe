@@ -51,6 +51,27 @@ webpki-roots = "1"
 #
 # misc
 send_wrapper = { workspace = true, features = ["futures"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+# The worker's `fetch`, which performs a nodule's `#net` requests in a browser.
+web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
+    "Headers",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReadableStreamReadResult",
+    "ReferrerPolicy",
+    "Request",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "RequestRedirect",
+    "Response",
+    "WorkerGlobalScope",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 #
