@@ -1,0 +1,17 @@
+version = 1
+role = "foundation"
+dependency_reason = "claytxt microkernel layering: the host's document collections (ADR 054) sit on the collection waist and speak the node cabinet's own request types"
+allowed_dependencies = [
+    "big_cabinet_core",
+    "clay_collection",
+]
+allow_external_api_types = false
+
+# Native hosts and the browser host (ADR 018) lease rows from it; the Daytxt shell does both.
+# `fake` stays native: it is the cabinet tests feed collections from.
+[builds.native]
+features = ["fake"]
+
+[builds.wasm32-unknown-unknown]
+
+[builds.wasm32-wasip3]
