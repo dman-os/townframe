@@ -1,0 +1,387 @@
+/*
+ * The drawer browser's own stylesheet (a micro's rules sit above the kit and the user's theme, so
+ * this sets layout, and takes the one field it draws from the kit's tokens). Parts are local to
+ * this micro: `.ct-drawers` and its `part`s.
+ */
+.ct-drawers {
+  height: 100%;
+  min-height: 0;
+}
+
+.ct-drawers [part~="drawers-body"] {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 100%;
+  gap: var(--ct-dimension-spacing-4);
+  /* The body scrolls, and what scrolls clips: the space above keeps a focus ring whole. */
+  padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4)
+    var(--ct-dimension-spacing-8);
+}
+
+.ct-drawers [part~="tabs-panel"][data-state="active"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-drawers [part~="drawers-actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+/* A word that is a button has its hit area around it, so in the page's flow it is pulled out by its
+ * own padding: the words line up with the text above and below. */
+.ct-drawers [part~="drawers-body"] [part~="drawers-actions"] {
+  margin-inline: calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+/* How the notes are laid out is a setting of the list, so it shares the line of the tabs above. */
+.ct-drawers .ct-tabs {
+  position: relative;
+}
+
+.ct-drawers [part~="drawers-layout"] {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  gap: 0;
+}
+
+/* In a list too narrow for both, it goes on a line of its own under them. */
+.ct-drawers {
+  container-type: inline-size;
+}
+
+@container (max-width: 19.5rem) {
+  .ct-drawers [part~="drawers-layout"] {
+    position: static;
+  }
+}
+
+/* A row's highlight reaches out past its text by the row's own inline padding, so that the text
+ * lines up with the text around the list. */
+.ct-drawers [part~="drawers-rows"] {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+.ct-drawers [part~="drawers-rows"] > .ct-list-row {
+  padding-inline: var(--ct-dimension-spacing-2);
+}
+
+/* The cabinet: a drawer is known by its plate, with its name and its facts under it. A plate is one
+ * size however many drawers there are, so that making or losing one doesn't redraw the others. */
+.ct-drawers [part~="drawers-cabinet"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(13rem, 42%), 1fr));
+  gap: var(--ct-dimension-spacing-8) var(--ct-dimension-spacing-4);
+  margin-inline: calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+.ct-drawers [part~="drawers-cabinet"] > .ct-list-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="drawers-cabinet"] [part~="plate-image"] {
+  height: 18rem;
+}
+
+.ct-drawers [part~="drawers-cabinet"] [part~="drawers-row"] {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.ct-drawers [part~="drawers-cabinet"] [part~="drawers-row"] > :first-child {
+  font-size: var(--ct-dimension-font-size-lg);
+}
+
+/* On the page of an open drawer the plate is at the foot, and one size however long the list above
+ * it is: the list takes the room between them first, and then moves it down. */
+.ct-drawers [part~="plate"] {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+  margin: auto 0 0;
+}
+
+.ct-drawers [part~="plate-image"] {
+  width: 100%;
+  height: clamp(14rem, 52vh, 34rem);
+  object-fit: contain;
+  object-position: center bottom;
+}
+
+.ct-drawers [part~="plate-caption"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+/* Tiles are the names alone, in columns, as in an index at the back of a book: many fit at once.
+ * They are pulled out by a row's padding for the same reason rows are. */
+.ct-drawers [part~="drawers-tiles"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  column-gap: var(--ct-dimension-spacing-3);
+  margin-inline: calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+.ct-drawers [part~="drawers-tiles"] > .ct-list-row {
+  border: var(--ct-card-border);
+  border-radius: var(--ct-card-radius);
+}
+
+.ct-drawers [part~="drawers-tiles"] > .ct-list-row:not([data-state="current"]) {
+  background: var(--ct-card-fill);
+}
+
+.ct-drawers
+  [part~="drawers-tiles"]
+  > .ct-list-row:not([data-state="current"]):hover {
+  background: var(--ct-color-surface-raised);
+}
+
+/* A row is one line: the name, then the facts about it at the end, joined by a leader as in a
+ * table of contents, which carries the eye across a wide pane without drawing the row. It wraps
+ * only when the pane is too narrow for both. */
+.ct-drawers [part~="drawers-row"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--ct-dimension-spacing-2);
+  min-width: 0;
+}
+
+.ct-drawers [part~="drawers-row"] > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers
+  [part~="drawers-rows"]
+  [part~="drawers-row"]:has(> :nth-child(2))::after {
+  content: "";
+  flex: 1 1 1rem;
+  order: 1;
+  min-width: 1rem;
+  border-bottom: 1px dotted var(--ct-color-border);
+}
+
+.ct-drawers [part~="drawers-rows"] [part~="drawers-row"] > :nth-child(n + 2) {
+  order: 2;
+}
+
+.ct-drawers [part~="drawers-facts-line"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-drawers [part~="drawers-detail"] {
+  font-weight: var(--ct-font-weight-regular);
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="drawers-source"] {
+  margin: 0;
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="drawers-source"][data-kind="data"] {
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="drawers-field"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 14rem;
+  field-sizing: content;
+  resize: none;
+  padding: var(--ct-dimension-spacing-1) 0 var(--ct-dimension-spacing-4);
+  border: var(
+    --ct-input-border,
+    var(--ct-dimension-border-width-hairline) solid var(--ct-color-border)
+  );
+  border-radius: var(--ct-input-radius, var(--ct-button-radius));
+  background: var(--ct-input-fill, var(--ct-color-surface-sunken));
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+  line-height: 1.6;
+}
+
+.ct-drawers [part~="drawers-field"]:focus-visible {
+  outline: var(
+    --ct-input-outline,
+    var(--ct-dimension-border-width-thick) solid var(--ct-color-focus)
+  );
+}
+
+.ct-drawers [part~="drawers-facts"] {
+  display: grid;
+  gap: var(--ct-dimension-spacing-3);
+  margin: 0;
+}
+
+.ct-drawers [part~="drawers-facts"] dt {
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="drawers-facts"] dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="people-section"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="people-section-head"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-2);
+  font-size: var(--ct-dimension-font-size-sm);
+  font-weight: 600;
+  color: var(--ct-color-text-muted);
+  margin: 0;
+}
+
+.ct-drawers [part~="people-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-2);
+}
+
+.ct-drawers [part~="people-row"] {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-3);
+  padding: var(--ct-dimension-spacing-1) 0;
+  border: var(--ct-card-border);
+  border-radius: var(--ct-card-radius);
+  background: var(--ct-card-fill);
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-row-button"] {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-dimension-spacing-3);
+  width: 100%;
+  padding: var(--ct-dimension-spacing-1) 0;
+  border: var(--ct-card-border);
+  border-radius: var(--ct-card-radius);
+  background: var(--ct-card-fill);
+  color: var(--ct-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-row-button"]:hover {
+  background: var(--ct-color-surface-raised);
+}
+
+.ct-drawers [part~="people-row-button"]:focus-visible {
+  outline: var(--ct-dimension-border-width-thick) solid var(--ct-color-focus);
+}
+
+.ct-drawers [part~="people-glyph"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--ct-color-text-muted);
+}
+
+.ct-drawers [part~="people-main"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ct-drawers [part~="people-name"] {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ct-drawers [part~="people-card"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+  border: var(--ct-card-border);
+  border-radius: var(--ct-card-radius);
+  background: var(--ct-card-fill);
+}
+
+.ct-drawers [part~="people-banner"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-3);
+  border: var(--ct-alert-border);
+  border-radius: var(--ct-alert-radius);
+  background: var(--ct-alert-fill, var(--ct-color-info-container));
+}
+
+.ct-drawers [part~="people-input"] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--ct-dimension-spacing-2) 0;
+  border: var(
+    --ct-input-border,
+    var(--ct-dimension-border-width-hairline) solid var(--ct-color-border)
+  );
+  border-radius: var(--ct-input-radius, var(--ct-button-radius));
+  background: var(--ct-input-fill, var(--ct-color-surface-sunken));
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+  font-size: var(--ct-dimension-font-size-md);
+}
+
+.ct-drawers [part~="people-input"][data-kind="mono"] {
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-drawers [part~="people-input"]:focus-visible {
+  outline: var(
+    --ct-input-outline,
+    var(--ct-dimension-border-width-thick) solid var(--ct-color-focus)
+  );
+}
+
+.ct-drawers [part~="people-field-label"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  font-size: var(--ct-dimension-font-size-sm);
+  color: var(--ct-color-text-muted);
+}
