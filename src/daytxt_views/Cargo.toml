@@ -1,0 +1,37 @@
+[package]
+name = "daytxt_views"
+version.workspace = true
+edition.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[features]
+default = ["schemars"]
+# `#[macros::datum]` emits an open vocabulary's JSON Schema under the `schemars` feature of the
+# crate it is used in, and a vocabulary crate always needs its schemas.
+schemars = []
+# `registration`: the schema group a node launcher boots with. Off for a reader of the vocabulary,
+# which has no use for the node's schema repository.
+registration = ["dep:big_cabinet"]
+
+[dependencies]
+#
+# internal
+big_cabinet = { workspace = true, optional = true }
+big_cabinet_core = { workspace = true, features = ["schemars"] }
+macros.workspace = true
+
+#
+# misc
+schemars = "1.2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+automerge.workspace = true

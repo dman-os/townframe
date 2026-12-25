@@ -1,0 +1,19 @@
+version = 1
+role = "domain"
+dependency_reason = "The shell's stored queries and presentations are Cabinet datums, and lower to Cabinet's own predicate; the registration feature hands their schemas to a node launcher."
+allowed_dependencies = [
+    "big_cabinet", # The `registration` feature only: the schema group type a node boots with.
+    "big_cabinet_core",
+    "macros",
+]
+allow_external_api_types = false
+
+# The vocabulary does not build without its schemas: the open string vocabularies get their
+# `JsonSchema` from the `schemars` feature and the records that hold them derive it always.
+[builds.native]
+features = ["registration"]
+required_features = ["schemars"]
+
+[builds.wasm32-unknown-unknown]
+features = ["registration"]
+required_features = ["schemars"]
