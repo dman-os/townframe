@@ -133,7 +133,7 @@ fn view(host: Host) -> Element {
     // until it does the fields must not fall back to the text they had before.
     let mut saved = use_signal(|| None::<Sheet>);
     use_effect(use_reactive((&supplied,), move |_arrived| saved.set(None)));
-    let mut preview = use_signal(|| true);
+    let preview = use_signal(|| true);
     let mut status = use_signal(|| Status::Idle);
 
     use_pane_rack(rsx! { PresentationSlot { reference: host.navigation_rack.clone() } });
@@ -251,68 +251,93 @@ fn view(host: Host) -> Element {
             div { class: "ct-theme-lab",
                 Navigator { selection }
                 Canvas { selection: selection(), frame, scheme }
-                aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
-                    section { "part": "theme-lab-editor", "aria-label": "Theme",
-                        label { "part": "theme-lab-heading", r#for: "theme-name", "Name" }
-                        input {
-                            id: "theme-name",
-                            "part": "theme-lab-name",
-                            value: "{sheet.title}",
-                            oninput: move |event| {
-                                let value = event.value();
-                                edit_title(&|sheet| sheet.title = value.clone());
-                            },
-                        }
-                        label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
-                        textarea {
-                            id: "theme-css",
-                            "part": "theme-lab-field",
-                            spellcheck: "false",
-                            rows: "14",
-                            value: "{sheet.css}",
-                            oninput: move |event| {
-                                let value = event.value();
-                                edit_css(&|sheet| sheet.css = value.clone());
-                            },
-                        }
-                        div { "part": "theme-lab-actions",
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                disabled: busy || unnamed,
-                                onclick: move |()| save_copy(true),
-                                "Save as new theme"
-                            }
-                            Button {
-                                variant: ButtonVariant::Outline,
-                                label: "Revert to the saved theme".to_owned(),
-                                disabled: !dirty || busy,
-                                onclick: move |()| {
-                                    draft.set(None);
-                                    status.set(Status::Idle);
-                                },
-                                "Revert"
-                            }
-                            label { "part": "theme-lab-toggle",
-                                input {
-                                    r#type: "checkbox",
-                                    checked: preview(),
-                                    onchange: move |event| {
-                                        preview.set(event.checked());
-                                    },
-                                }
-                                "Preview the draft here"
-                            }
-                        }
-                        match status() {
-                            Status::Idle | Status::Busy => rsx! {},
-                            Status::Done(done) => rsx! {
-                                Alert { status: Tone::Success, "{done}" }
-                            },
-                            Status::Failed(act, reason) => rsx! {
-                                Alert { status: Tone::Danger, "{act}: {reason}" }
-                            },
-                        }
+                ThemeInspector {
+                    sheet,
+                    dirty,
+                    busy,
+                    unnamed,
+                    preview,
+                    status: status(),
+                    on_edit_title: move |value: String| edit_title(&|sheet| sheet.title = value.clone()),
+                    on_edit_css: move |value: String| edit_css(&|sheet| sheet.css = value.clone()),
+                    on_save_copy: move |()| save_copy(true),
+                    on_revert: move |()| {
+                        draft.set(None);
+                        status.set(Status::Idle);
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The inspector sidebar: draft name/CSS fields, save-as-new/revert actions, preview toggle and
+/// status banner.
+#[component]
+fn ThemeInspector(
+    sheet: Sheet,
+    dirty: bool,
+    busy: bool,
+    unnamed: bool,
+    mut preview: Signal<bool>,
+    status: Status,
+    on_edit_title: EventHandler<String>,
+    on_edit_css: EventHandler<String>,
+    on_save_copy: EventHandler<()>,
+    on_revert: EventHandler<()>,
+) -> Element {
+    rsx! {
+        aside { "part": "theme-lab-inspector", "aria-label": "Inspector",
+            section { "part": "theme-lab-editor", "aria-label": "Theme",
+                label { "part": "theme-lab-heading", r#for: "theme-name", "Name" }
+                input {
+                    id: "theme-name",
+                    "part": "theme-lab-name",
+                    value: "{sheet.title}",
+                    oninput: move |event| on_edit_title.call(event.value()),
+                }
+                label { "part": "theme-lab-heading", r#for: "theme-css", "Theme CSS" }
+                textarea {
+                    id: "theme-css",
+                    "part": "theme-lab-field",
+                    spellcheck: "false",
+                    rows: "14",
+                    value: "{sheet.css}",
+                    oninput: move |event| on_edit_css.call(event.value()),
+                }
+                div { "part": "theme-lab-actions",
+                    Button {
+                        variant: ButtonVariant::Outline,
+                        disabled: busy || unnamed,
+                        onclick: move |()| on_save_copy.call(()),
+                        "Save as new theme"
                     }
+                    Button {
+                        variant: ButtonVariant::Outline,
+                        label: "Revert to the saved theme".to_owned(),
+                        disabled: !dirty || busy,
+                        onclick: move |()| on_revert.call(()),
+                        "Revert"
+                    }
+                    label { "part": "theme-lab-toggle",
+                        input {
+                            r#type: "checkbox",
+                            checked: preview(),
+                            onchange: move |event| {
+                                preview.set(event.checked());
+                            },
+                        }
+                        "Preview the draft here"
+                    }
+                }
+                match status {
+                    Status::Idle | Status::Busy => rsx! {},
+                    Status::Done(done) => rsx! {
+                        Alert { status: Tone::Success, "{done}" }
+                    },
+                    Status::Failed(act, reason) => rsx! {
+                        Alert { status: Tone::Danger, "{act}: {reason}" }
+                    },
                 }
             }
         }
