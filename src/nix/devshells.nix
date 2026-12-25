@@ -58,6 +58,10 @@ _: {
         CARGO_BUILD_JOBS = "8";
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
+        # The aarch64 build machine (mothership) links with mold too; without these it falls
+        # back to GNU ld, which is several times slower and holds gigabytes per link.
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
       };
 
       ghjkDevEnv = {
@@ -65,7 +69,7 @@ _: {
       };
 
       # Every shell that drives a browser (the dev shell, and `ci-desktop` for the
-      # dayframe web e2e) points playwright at the farm above instead of letting
+      # daytxt web e2e) points playwright at the farm above instead of letting
       # it download its own builds.
       playwrightEnv = {
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
@@ -173,10 +177,13 @@ _: {
         curl
         mold
         deno
+        b3sum
 
         pnpm
         nodejs_24
         biome
+        # The kit's bundle check (`x/check-kit-bundle.ts`) regenerates the stylesheet.
+        tailwindcss_4
         playwright-driver
         playwrightBrowsers
 
@@ -244,7 +251,6 @@ _: {
         wasm-tools
         cargo-leptos
         trunk
-        tailwindcss_4
         watchexec
 
         # maestro
@@ -255,8 +261,6 @@ _: {
         # did an llm strip comments?
         # go
         # (pkgs.android-studio.withSdk androidSdkOnly.androidsdk)
-        v4l-utils
-        libv4l
         gh
       ];
 
@@ -359,8 +363,7 @@ _: {
               wasmBindgenCli
             ];
           shellHook = ''
-            # bindgen (v4l2-sys-mit under daybook_ffi's nokhwa) searches the host's LLVM installs
-            # when LIBCLANG_PATH is unset, and a GitHub runner's /usr/lib/llvm-* libclang cannot
+            # bindgen searches the host's LLVM installs when LIBCLANG_PATH is unset, and a GitHub runner's /usr/lib/llvm-* libclang cannot
             # load inside this shell (it misses the host libstdc++). Point it at the flake's.
             export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
@@ -386,6 +389,36 @@ _: {
         }
         // ghjkMainEnv
       );
+
+      # The web server of a daytxt release: the official binary, because it is static and nixpkgs'
+      # is linked against glibc, and the image has nothing in it but this file and the site
+      # (`x/daytxt-deploy.ts`). It is for the cluster's machine, whatever machine deploys.
+      deployedCaddy =
+        pkgs.runCommand "caddy-static-2.11.9"
+          {
+            src = pkgs.fetchurl {
+              url = "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz";
+              sha512 = "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75";
+            };
+          }
+          ''
+            mkdir -p $out/bin
+            tar -xzf $src -C $out/bin caddy
+          '';
+
+      # Deploying the web app needs no Rust, so it can be done from a machine that built nothing.
+      deployShell = pkgs.mkShell {
+        name = "deploy";
+        buildInputs = with pkgs; [
+          deno
+          caddy
+          crane
+          openssh
+          opentofu
+          terragrunt
+        ];
+        DAYTXT_CADDY = "${deployedCaddy}/bin/caddy";
+      };
 
       # The default dev shell, or (`android = true`) the same plus Android and the Kotlin tools
       # with the toolchain that has the Android targets. The default uses CI's toolchain
@@ -479,6 +512,7 @@ _: {
         default = devShell;
         dev = devShell;
         android = mkDevShell { android = true; };
+        deploy = deployShell;
         ci-rust = ciRustShell;
         ci-android = ciAndroidShell;
         ci-desktop = ciDesktopShell;
