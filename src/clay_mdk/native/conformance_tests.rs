@@ -59,7 +59,7 @@ impl Incarnations for InProcess {
             // A guest engine is told what its package declares through `context.publications`
             // and admits against that, so this does too: the scenarios that make the two
             // disagree get the refusal a guest's sidecar mismatch gets.
-            let declared = declared_publications(&manifest);
+            let declared = declared_endpoints(&manifest);
             let capabilities =
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             capabilities.attach_activator(
@@ -120,6 +120,7 @@ impl Incarnations for InProcess {
                 requirements,
                 collections: slots,
                 requests: manifest.collection_requests.clone(),
+                endpoints: manifest.endpoints.clone(),
                 declared,
                 calls: calls.clone(),
             }
@@ -197,6 +198,7 @@ conformance! {
     undeclared_publications_fail_initialization,
     overlapping_calls_complete_out_of_order,
     many_overlapping_calls_complete,
+    view_props_callback_dispatch,
     calls_reenter_their_provider,
     disable_with_calls_in_flight_revokes_callers,
     shutdown_with_calls_in_flight_revokes_callers,
