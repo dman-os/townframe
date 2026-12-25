@@ -49,14 +49,35 @@ function render() {
 }
 
 let worker;
-function failed(message) {
+function failed(message, detail) {
   worker?.terminate();
   alert.textContent = message;
+  if (detail) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Technical details";
+    const pre = document.createElement("pre");
+    pre.textContent = detail;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy details";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(detail);
+        copy.textContent = "Copied";
+      } catch {
+        copy.textContent = "Select and copy above";
+      }
+    };
+    details.append(summary, pre, copy);
+    alert.append(details);
+  }
   retry.hidden = false;
 }
 
 export function storageFailed(reason) {
-  failed(`Daytxt couldn’t open this browser’s storage. ${reason}`);
+  console.error("[daytxt] storage failed:", reason);
+  failed("Daytxt couldn’t open this browser’s storage.", String(reason));
 }
 
 // Start the worker before importing the shell. A fast failure (including a
@@ -75,9 +96,18 @@ const connected = new Promise((resolve, reject) => {
     }
   };
 });
-connected.catch(() =>
-  failed("Daytxt couldn’t open your cabinet on this device."),
-);
+connected.catch((error) => {
+  console.error("[daytxt] node worker failed:", error);
+  const text = String(error?.message ?? error);
+  if (text.includes("the envelope does not open under this key and context")) {
+    failed(
+      "Daytxt couldn’t unlock the saved cabinet because this browser’s encryption key doesn’t match its stored data. Do not clear site data if you have unsynced local notes—close other Daytxt tabs and try again, or inspect the technical details below before resetting storage.",
+      text,
+    );
+  } else {
+    failed("Daytxt couldn’t open your cabinet on this device.", text);
+  }
+});
 
 // Rust owns the two channels and the worker from here until the shell closes.
 export async function connectNode(operatorPort, guestPort) {

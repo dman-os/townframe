@@ -118,8 +118,43 @@
   font: inherit;
 }
 
-#opening button:focus-visible {
+#opening button:focus-visible,
+#opening summary:focus-visible {
   outline: 2px solid var(--rule);
+}
+
+#opening details {
+  margin: 0.75rem 0;
+  text-align: start;
+  color: var(--graphite);
+  font-size: 0.9375rem;
+}
+
+#opening summary {
+  cursor: pointer;
+  color: var(--rule);
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 0.25rem;
+  padding: 0.25rem;
+}
+
+#opening details pre {
+  margin: 0.5rem 0 0;
+  padding: 0.625rem;
+  background: color-mix(in oklab, var(--ink) 6%, transparent);
+  color: var(--ink);
+  font: 0.8125rem / 1.4 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+#opening details button {
+  display: block;
+  margin: 0.25rem auto 0;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.875rem;
 }
 
 #opening:has([role="alert"]:not(:empty)) :is(p, progress) {
