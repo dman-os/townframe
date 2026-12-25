@@ -51,12 +51,14 @@ use dioxus_html::SerializedKeyboardData;
 use dioxus_html::SerializedResizeData;
 use dioxus_html::geometry::PixelsSize;
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::Duration;
 
 /// How many dispatched events a failure report quotes.
@@ -126,6 +128,9 @@ impl Storm {
             .start_paused(true)
             .build()
             .expect("a current-thread runtime builds");
+        note_panics();
+        // What an earlier seed left was reported with that seed.
+        drop(PANIC.take());
         let mut trace = VecDeque::new();
         let mut counts = BTreeMap::new();
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -194,10 +199,40 @@ impl Storm {
             }
             let window = Duration::from_millis(*rng.pick(&SETTLE_WINDOWS_MS).expect("non-empty"));
             settle(&mut vdom, &mut listeners, window).await;
+            fail_on_a_render_panic();
         }
         // Let every outstanding animation and task finish: a panic in the tail of a settle is
         // still the storm's finding.
         settle(&mut vdom, &mut listeners, Duration::from_secs(2)).await;
+        fail_on_a_render_panic();
+    }
+}
+
+thread_local! {
+    /// The first panic on this thread since the seed began. A seed runs on one thread.
+    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Keeps every panic of a thread for its storm to find, whoever catches it.
+fn note_panics() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            PANIC.with_borrow_mut(|first| {
+                first.get_or_insert_with(|| panic.to_string());
+            });
+            report(panic);
+        }));
+    });
+}
+
+/// Dioxus catches a panic in a component's render and renders an error in its place, so nothing
+/// unwinds to the storm. A build that aborts on panic, as every wasm one does, has no such catch:
+/// there the same render ends the application.
+fn fail_on_a_render_panic() {
+    if let Some(panic) = PANIC.take() {
+        panic!("a component's render: {panic}");
     }
 }
 
@@ -603,6 +638,19 @@ mod tests {
                 "{kind}: {dispatched:?}"
             );
         }
+    }
+
+    /// The render after a press panics, which Dioxus catches: the storm has to see it anyway.
+    fn broken_after_a_press() -> Element {
+        let mut pressed = use_signal(|| 0_usize);
+        let shown = ["once"][pressed()];
+        rsx! { button { onclick: move |_| pressed += 1, "{shown}" } }
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn a_panic_in_a_render_fails_the_storm() {
+        Storm::of(broken_after_a_press).run(0);
     }
 
     #[test]

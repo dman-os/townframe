@@ -176,7 +176,6 @@ world micro-client {
     import documents;
     import collections;
     import collection-registration;
-    import capability-bank;
     export document-events;
     export micro-lifecycle;
 }

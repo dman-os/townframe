@@ -40,6 +40,7 @@ use clay_host::Lifecycle;
 use clay_host::LocalFuture;
 use clay_host::MicroId;
 use clay_host::MicroState;
+use clay_host::Necessity;
 use clay_host::Requirement;
 use clay_host::Root;
 use clay_host::StartError;
@@ -53,6 +54,7 @@ use crate::capabilities::CapabilityLimits;
 use crate::capabilities::CapabilityPublication;
 use crate::capabilities::CapabilityRef;
 use crate::capabilities::CapabilitySession;
+use crate::capabilities::Contract;
 use crate::capabilities::DeclaredPublication;
 use crate::capabilities::InFlightCalls;
 use crate::capabilities::PublicationEndpoint;
@@ -60,7 +62,6 @@ use crate::capabilities::PublicationKind;
 use crate::capabilities::PublishedCapability;
 use crate::capabilities::RefStatus;
 use crate::capabilities::RowAttachment;
-use crate::capabilities::presentation_component;
 use crate::collections::BytesRegistrations;
 use crate::collections::CollectionSession;
 use crate::collections::bytes_registrations;
@@ -204,6 +205,50 @@ pub trait GuestIncarnations: Incarnations {
     /// Mount the presentation the runtime published as `publication` into an engine-owned
     /// sink and check that the guest rendered into it. Dropping the result unmounts.
     fn mount(runtime: &Self::Runtime, publication: &str) -> Result<Box<dyn Any>, String>;
+    fn mount_inputs(
+        runtime: &Self::Runtime,
+        input: clay_surface::PropsSnapshot,
+    ) -> (clay_surface::SurfaceSession, Box<dyn Fn() -> String>);
+}
+
+pub async fn view_props_engine<E: GuestIncarnations>(engine: E) {
+    let host = Host::new();
+    let engine = Rc::new(engine);
+    let start = |name: &str| {
+        Rc::clone(&engine).initialize(
+            host.clone(),
+            host.start(name),
+            InitialContext {
+                publications: ContextWorld::declared(),
+                ..InitialContext::default()
+            },
+        )
+    };
+    let (runtime, _driver) = start("props").await.unwrap();
+    let (other, _other_driver) = start("other").await.unwrap();
+    let before = E::inspect(&runtime).references;
+    let snapshot = |text: &str| {
+        clay_surface::PropsSnapshot::new(crate::collections::CollectionValue::plain(cbor_text(
+            text,
+        )))
+    };
+    let (session, rendered) = E::mount_inputs(&runtime, snapshot("first"));
+    assert_eq!(rendered(), "first");
+    session.update_props(snapshot("next")).unwrap();
+    assert_eq!(rendered(), "next");
+    drop(session);
+    assert_eq!(E::inspect(&runtime).references, before);
+    let (failed, _) = E::mount_inputs(&runtime, snapshot("ok"));
+    assert!(failed.update_props(snapshot("trap")).is_err());
+    assert!(failed.update_props(snapshot("after")).is_err());
+    drop(failed);
+    let (surviving, rendered) = E::mount_inputs(&other, snapshot("still here"));
+    assert_eq!(rendered(), "still here");
+    drop(surviving);
+    let (closed, residue) = E::close(other).await;
+    closed.unwrap();
+    assert_eq!(residue, GuestResidue::NONE);
+    host.close();
 }
 
 /// The consumer requires `provider`'s presentation and redeems it while initializing, and keeps
@@ -239,7 +284,7 @@ pub async fn provider_consumer_graph<E: Incarnations>(engine: E) {
     );
     let observed = harness.observe(&lease);
     assert!(
-        observed.redeem_presentation().await.is_ok(),
+        observed.redeem_presentation(None).await.is_ok(),
         "a committed publication is visible outside its incarnation"
     );
     // The consumer's own initialization already called the provider's `echo` from its
@@ -274,7 +319,7 @@ pub async fn provider_consumer_graph<E: Incarnations>(engine: E) {
     assert_eq!(harness.host.lifecycle(&provider), Lifecycle::Closed);
     assert!(lease.is_revoked());
     assert_eq!(
-        observed.redeem_presentation().await.err(),
+        observed.redeem_presentation(None).await.err(),
         Some(CapabilityFailure::Revoked)
     );
     drop((observed, lease));
@@ -290,11 +335,11 @@ pub async fn lazy_references_activate_retain_and_release<E: Incarnations>(engine
     let harness = Harness::new(engine);
     let supervisor = harness.supervisor(false);
     let provider_id = MicroId::new("provider");
-    let lazy = |publication: &str, contract: Nsid| {
+    let lazy = |publication: &str, contract: Contract| {
         harness.lazy_ref(&supervisor, provider_id.as_str(), publication, contract)
     };
-    let echo = lazy(ECHO, echo_contract());
-    let view = lazy(PUBLICATION, presentation_component());
+    let echo = lazy(ECHO, Contract::Call(echo_contract()));
+    let view = lazy(PUBLICATION, Contract::Presentation);
     let closed = |closes: usize| {
         let mut expected = Vec::new();
         for _ in 0..closes {
@@ -348,7 +393,7 @@ pub async fn lazy_references_activate_retain_and_release<E: Incarnations>(engine
             idle(closed(2)).await;
 
             // A redeemed presentation retains it too, for as long as it is held.
-            let component = view.redeem_presentation().await.unwrap();
+            let component = view.redeem_presentation(None).await.unwrap();
             assert!(component.component().is_ok());
             stays_up(3).await;
             drop(component);
@@ -369,10 +414,10 @@ pub async fn undeclared_publications_fail_initialization<E: Incarnations>(engine
     let engine = Rc::new(engine);
     let declared = ContextWorld::declared();
     let mut wrong_kind = declared.clone();
-    wrong_kind.get_mut(ECHO).unwrap().kind = PublicationKind::Presentation;
+    wrong_kind.get_mut(ECHO).unwrap().contract = Contract::Presentation;
     let mut wrong_contract = declared.clone();
     wrong_contract.get_mut(ECHO).unwrap().contract =
-        Nsid::literal("org.example.clay.test.context.echoV2");
+        Contract::Call(Nsid::literal("org.example.clay.test.context.echoV2"));
     let mut undeclared = declared;
     undeclared.remove(ECHO);
     for (publications, refusal) in [
@@ -424,7 +469,7 @@ pub async fn leased_provider_closes_when_idle<E: Incarnations>(engine: E) {
             assert_eq!(harness.log(), ["initialize provider"]);
             let instance = supervisor.instance(&provider_id).unwrap();
             let observed = harness.observe(&lease);
-            assert!(observed.redeem_presentation().await.is_ok());
+            assert!(observed.redeem_presentation(None).await.is_ok());
             drop(lease);
             settle(&supervisor, || {
                 supervisor.state(&provider_id) == MicroState::Idle
@@ -433,7 +478,7 @@ pub async fn leased_provider_closes_when_idle<E: Incarnations>(engine: E) {
             assert_eq!(harness.log(), ["initialize provider", "close provider"]);
             assert_eq!(harness.host.lifecycle(&instance), Lifecycle::Closed);
             assert_eq!(
-                observed.redeem_presentation().await.err(),
+                observed.redeem_presentation(None).await.err(),
                 Some(CapabilityFailure::Revoked)
             );
         } => {}
@@ -563,15 +608,17 @@ impl<E: Incarnations> Harness<E> {
                 (
                     "presentation".to_owned(),
                     Requirement {
-                        provider: MicroId::new("provider"),
+                        provider: Some(MicroId::new("provider")),
                         publication: PUBLICATION.to_owned(),
+                        necessity: Necessity::Required,
                     },
                 ),
                 (
                     "service".to_owned(),
                     Requirement {
-                        provider: MicroId::new("provider"),
+                        provider: Some(MicroId::new("provider")),
                         publication: ECHO.to_owned(),
+                        necessity: Necessity::Required,
                     },
                 ),
             ]),
@@ -622,7 +669,7 @@ impl<E: Incarnations> Harness<E> {
         supervisor: &Supervisor<CapabilityPublication>,
         micro: &str,
         publication: &str,
-        contract: Nsid,
+        contract: Contract,
     ) -> CapabilityRef {
         // The observer's instance, with this scenario's supervisor behind its lazy references.
         let session = CapabilitySession::new(
@@ -766,7 +813,7 @@ impl<E: Incarnations> Factory<CapabilityPublication> for Fixture<E> {
                 // Staged until the supervisor commits this initialization (ADR 030 §5).
                 let staged = shared.observer.mint(publication).unwrap();
                 let outcome = match publication.kind() {
-                    PublicationKind::Presentation => staged.redeem_presentation().await.err(),
+                    PublicationKind::Presentation => staged.redeem_presentation(None).await.err(),
                     PublicationKind::Call => match staged.call(Vec::new()).await {
                         Err(CallError::Capability(failure)) => Some(failure),
                         other => panic!("staged call {name} answered {other:?}"),
@@ -822,4 +869,24 @@ impl<E: Incarnations> Root for FixtureRoot<E> {
             closed
         })
     }
+}
+/// A request to the shared authoring fixture that binds a handler after activation,
+/// calls it through the owner driver, retires it and reports the retained handle's status.
+pub async fn view_props_callback_dispatch<E: Incarnations>(engine: E) {
+    let harness = Harness::new(engine);
+    let supervisor = harness.supervisor(false);
+    let echo = harness.lazy_ref(
+        &supervisor,
+        "provider",
+        ECHO,
+        Contract::Call(echo_contract()),
+    );
+    tokio::select! {
+        never = supervisor.drive() => never,
+        () = async {
+            assert_eq!(echo.call(cbor_text("bind-callback")).await, Ok(cbor_text("42:revoked")));
+        } => {}
+    }
+    drop(echo);
+    harness.finish(supervisor).await;
 }

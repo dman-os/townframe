@@ -29,6 +29,9 @@ const RANDOM_INSECURE_SEED: &str = "wasi:random/insecure-seed@0.3.0";
 pub(super) fn define_monotonic_clock<T: 'static>(linker: &mut Linker<T>) -> Result<(), Error> {
     let mut clock = linker.instance(&identifier(MONOTONIC_CLOCK));
     clock.func_wrap("now", |_, (): ()| Ok((monotonic_nanos(),)))?;
+    // componentize-qjs retains the complete interface. Report a conservative millisecond
+    // granularity for the shared timer host, including the browser's clamped clock.
+    clock.func_wrap("get-resolution", |_, (): ()| Ok((1_000_000u64,)))?;
     clock.func_wrap_concurrent(
         "wait-for",
         |_: &wcmp::Accessor<T>, (how_long,): (u64,)| async move {
