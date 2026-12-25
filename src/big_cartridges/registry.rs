@@ -13,10 +13,9 @@
 //! the document, so it is the same whether the change was synced in or found at boot.
 //!
 //! The state is owned by one task and reached by message ([`Registry::query`]), never shared.
-//! State changes only through the follower: a publish or a removal writes the drawer and then
-//! waits for the follower to fold the write in, so what a caller reads back is what every other
-//! reader of the drawer will derive, and a write this node made is never believed before the
-//! drawer's own event stream confirms it.
+//! The follower establishes membership; import can refresh an already claimed document. A publish
+//! or removal waits for the follower to fold its write in, so what a caller reads back is what
+//! every other reader of the drawer will derive.
 
 use crate::docs_error;
 use crate::store;
@@ -121,6 +120,7 @@ enum CachedResolution {
 #[derive(Debug, Clone, PartialEq)]
 struct DocView {
     id: CartridgeId,
+    heads: Vec<ChangeHash>,
     versions: BTreeMap<Version, VersionState>,
     unreadable: BTreeMap<String, String>,
 }
@@ -166,6 +166,7 @@ fn fold_doc(read: &DatumsRead, first_seen: &FirstSeenMap) -> Option<(DocView, Ve
         .id;
     let mut view = DocView {
         id: id.clone(),
+        heads: read.heads.clone(),
         versions: BTreeMap::new(),
         unreadable: BTreeMap::new(),
     };
@@ -287,6 +288,30 @@ impl State {
             unreadable: view.unreadable.clone(),
             duplicate_docs: claims.iter().skip(1).cloned().collect(),
         })
+    }
+
+    /// The follower can claim a local document on creation, before the author adds envelopes.
+    /// If its fold differs from the import read, fold current heads under our own authority:
+    /// the caller's read may be scoped, and a later write may already have superseded its heads.
+    async fn imported_record(
+        &mut self,
+        doc: &DocId,
+        id: &CartridgeId,
+        heads: &[ChangeHash],
+    ) -> Result<CartridgeRecord, CartridgesError> {
+        if let Some(view) = self.views.get(doc)
+            && view.id == *id
+            && view.heads != heads
+        {
+            let current = read_doc(&self.docs, self.capability, doc).await?;
+            self.apply(doc.clone(), Some(&current)).await?;
+        }
+        if !self.claims.get(id).is_some_and(|docs| docs.contains(doc)) {
+            return Err(CartridgesError::Rejected(format!(
+                "document {doc} no longer claims cartridge {id}"
+            )));
+        }
+        Ok(self.record(id).expect("a claimed cartridge has a record"))
     }
 
     fn version(
@@ -593,6 +618,13 @@ fn pin_for(doc: &DocId, key: DatumKey, heads: &[ChangeHash]) -> DatumPin {
 enum Command {
     /// Run a closure against the state; the closure sends its own reply.
     Run(Box<dyn FnOnce(&mut State) + Send>),
+    /// Complete an import against the fold of the document the caller identified.
+    ImportedRecord {
+        doc: DocId,
+        id: CartridgeId,
+        heads: Vec<ChangeHash>,
+        reply: oneshot::Sender<Result<CartridgeRecord, CartridgesError>>,
+    },
     /// Fold in the documents a poll page named: `left` leave, `touched` are re-read.
     Fold {
         touched: BTreeSet<DocId>,
@@ -656,6 +688,16 @@ impl Registry {
                     match command {
                         None => return,
                         Some(Command::Run(run)) => run(&mut state),
+                        Some(Command::ImportedRecord {
+                            doc,
+                            id,
+                            heads,
+                            reply,
+                        }) => {
+                            let record = state.imported_record(&doc, &id, &heads).await;
+                            // As for queries, the caller may have cancelled its request.
+                            drop(reply.send(record));
+                        }
                         Some(Command::Fold {
                             touched,
                             left,
@@ -1352,10 +1394,10 @@ impl Registry {
     /// Enters an existing document in the registry drawer, after checking through the caller's
     /// `read` handle that it is a cartridge document and that `permitted` accepts its cartridge id.
     /// The version contents are not looked at: the follower folds the document like any other that
-    /// arrives in the drawer, which is where each version's signature is verified. The document is
-    /// supplied into the drawer's Shared role: it stays the author's, the registry serves it, and
-    /// who may read it is the authority graph's to say. Returns once the registry serves the
-    /// document.
+    /// arrives in the drawer, which is where each version's signature is verified. The caller's
+    /// handle does not grant the registry device standing: to supply a document from another
+    /// drawer, that device must already be able to read it. Add preserves a Read ceiling.
+    /// Returns once the registry serves the document.
     pub(crate) async fn import_document(
         &self,
         doc: &DocId,
@@ -1393,10 +1435,19 @@ impl Registry {
                 .is_some_and(|docs| docs.contains(&waited.1))
         })
         .await;
-        Ok(self
-            .record(&id)
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::ImportedRecord {
+                doc: doc.clone(),
+                id,
+                heads: read.heads,
+                reply,
+            })
             .await
-            .expect("a cartridge whose document was just folded in has a record"))
+            .expect("the registry task outlives the calls it serves");
+        answer
+            .await
+            .expect("the registry task answers every call it accepts")
     }
 
     /// Drops one version from every document claiming the cartridge, and forgets what the node first

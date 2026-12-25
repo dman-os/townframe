@@ -51,6 +51,7 @@ pub use manifest::PermbindDatum;
 pub use manifest::PermbindDrawers;
 pub use manifest::PermbindMethod;
 pub use manifest::PermbindNet;
+pub use manifest::PermbindUnstableDrawerSteward;
 pub use manifest::RevisionedStore;
 pub use manifest::Routine;
 pub use manifest::RoutineImpl;
@@ -202,7 +203,10 @@ impl Cartridge {
         self.validate_routine_uses()
     }
 
-    /// A `#net` permbind names a host the grant datum can be keyed by, and HTTP verbs.
+    /// A `#net` permbind names a host the grant datum can be keyed by, and HTTP verbs. A permbind
+    /// that claims to be browser-workable claims it of everything it declares, so it cannot
+    /// declare what a browser's `fetch` never performs: a forbidden verb, or the machine's own
+    /// loopback, which only the node's own HTTP client reaches.
     fn validate_net(binding: &str, net: &PermbindNet) -> Result<(), CartridgeError> {
         let path = format!("permbinds.{binding}");
         match net.target() {
@@ -225,6 +229,35 @@ impl Cartridge {
                 return Err(CartridgeError::invalid(
                     path,
                     format!("`{method}` is not an upper-case HTTP method"),
+                ));
+            }
+        }
+        if net.browser {
+            if let Some(method) = net
+                .methods
+                .iter()
+                .flatten()
+                .find(|method| !PermbindNet::browser_allows_method(method))
+            {
+                return Err(CartridgeError::invalid(
+                    path,
+                    format!(
+                        "`{method}` is a verb a browser's `fetch` never sends, so a permbind that \
+                         lists it is not browser-workable: state `browser: false`"
+                    ),
+                ));
+            }
+            if net
+                .host
+                .eq_ignore_ascii_case(config::NetTarget::HOST_LOOPBACK)
+            {
+                return Err(CartridgeError::invalid(
+                    path,
+                    format!(
+                        "`{}` is reached by the node's own HTTP client over plain HTTP, which no \
+                         browser performs: state `browser: false`",
+                        config::NetTarget::HOST_LOOPBACK
+                    ),
                 ));
             }
         }
@@ -295,7 +328,10 @@ impl Cartridge {
                 (usage.create, value.create.as_ref()),
                 (usage.delete, value.delete.as_ref()),
             ],
-            Permbind::Method(_) | Permbind::Net(_) | Permbind::Unknown(_) => [
+            Permbind::Method(_)
+            | Permbind::Net(_)
+            | Permbind::UnstableDrawerSteward(_)
+            | Permbind::Unknown(_) => [
                 (usage.read, None),
                 (usage.write, None),
                 (usage.create, None),
@@ -355,6 +391,13 @@ impl ResolvedCartridge {
         }
     }
 }
+
+/// The description schema of a micro contribution built from Clay's manifest. Following ADR 028
+/// (compatibility lives in the NSID), this NSID is the manifest format's identity: a breaking
+/// manifest change mints a new NSID rather than bumping a revision. Clay's older manifests also
+/// carry an integer `schema` member; it is not read, and stays in the description if present.
+/// A micro host loads a contribution only when its `schema` is this one.
+pub const CLAY_MICRO_MANIFEST_SCHEMA: &str = "org.example.clay.micro.manifestV2";
 
 /// `org.example.daybook.cartridge.micro`: the package's one GUI contribution. It has no key of its own:
 /// the micro's identity is the cartridge id it is installed as.

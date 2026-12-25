@@ -20,6 +20,7 @@ use big_blobs_core::Jwk;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
 use big_cabinet::index::DatumSetStore;
+use big_cabinet::keyline_drawers::host::HostError;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
@@ -197,7 +198,13 @@ async fn retention(config: &WorkerConfig, metadata: &MetadataCapabilities) -> Re
                 let Some(drawer) = drawers.inventory_drawer(&inventory).await? else {
                     return Ok(false);
                 };
-                let writer = drawers.realm(drawer).await?.device;
+                // Dismissal forgets the realm independently of the inventory listing.
+                // Even a previously queued inventory has no local writer once it is gone.
+                let writer = match drawers.realm(drawer).await {
+                    Ok(realm) => realm.device,
+                    Err(HostError::NoRealm(_)) => return Ok(false),
+                    Err(error) => return Err(error.into()),
+                };
                 let inventory = Identifier::from_bytes(inventory.to_bytes32()?)?;
                 Ok(hive
                     .agent_access_on(Identifier::from(writer), inventory)

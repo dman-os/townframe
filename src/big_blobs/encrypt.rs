@@ -83,6 +83,7 @@ pub use params::EncodingParams;
 pub use params::Padding;
 pub use params::RECORD_SIZE;
 pub use serve::CipherBlobProvider;
+pub(crate) use serve::PairRefusal;
 pub use store::PROVIDER_NAME;
 pub use store::TAG_CT_PREFIX;
 pub use store::TAG_PT_PREFIX;
@@ -97,5 +98,7 @@ pub use windowed::CipherReader;
 // Crate-internal plumbing, reachable under the umbrella path (tests read it
 // through `use super::*`; sibling blob modules use it directly).
 
+#[cfg(test)]
+pub(crate) use store::tests::import_prefix;
 #[cfg(test)]
 mod tests;

@@ -774,6 +774,8 @@ async fn coverage_waits_for_publication_effects_and_wakes_after_atomic_settlemen
         admission.available(&doc(20), digest, true).await?;
         assert!(!changes.has_changed()?);
         stop.stop().await;
+        drop(parts);
+        hive.stop().await;
     }
     Ok(())
 }

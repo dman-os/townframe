@@ -162,6 +162,53 @@ fn an_unseen_version_is_first_seen_and_a_document_without_identity_is_no_cartrid
     assert!(fold_doc(&anonymous, &pins(&[])).is_none());
 }
 
+#[tokio::test]
+async fn importing_an_already_claimed_document_includes_the_later_envelope() {
+    struct CurrentDoc(DatumsRead);
+    impl InlineRoute<DocsProtocol> for CurrentDoc {
+        fn route_inline(self: Arc<Self>, message: DocsMessage) -> BoxFuture<'static, ()> {
+            Box::pin(async move {
+                let DocsMessage::ReadDatums(message) = message else {
+                    panic!("the registry reads the claimed document")
+                };
+                assert_eq!(message.inner.params.at, At::Current);
+                assert_eq!(message.inner.params.capability, CapId::from_bytes([7; 16]));
+                message.tx.send(Ok(self.0.clone().into())).await.unwrap();
+            })
+        }
+    }
+
+    let doc = DocId::new([40; 32]);
+    let envelope = cartridge("1.0.0", "Photos");
+    let mut current = document(vec![("1.0.0", datum(&envelope))]);
+    current.heads = vec![ChangeHash([2; 32])];
+    let heads = current.heads.clone();
+    let docs = Client::new(Transport::direct(
+        Arc::new(CurrentDoc(current)),
+        CallOrigin::LocalNode,
+    ));
+    let mut state = projection_state(docs, CapId::from_bytes([7; 16]));
+    store::migrate(&state.sql).await.unwrap();
+
+    // The follower saw creation, but the envelope's poll event hasn't arrived at import yet.
+    let mut created = document(vec![]);
+    created.heads = vec![ChangeHash([1; 32])];
+    state.apply(doc.clone(), Some(&created)).await.unwrap();
+    assert!(state.claims[&envelope.id].contains(&doc));
+    let record = state
+        .imported_record(&doc, &envelope.id, &heads)
+        .await
+        .unwrap();
+    assert_eq!(record.versions.len(), 1, "{record:?}");
+    assert_eq!(
+        state
+            .version(&envelope.id, &envelope.version)
+            .unwrap()
+            .envelope,
+        envelope
+    );
+}
+
 #[test]
 fn a_changed_datum_is_conflicted_and_the_first_seen_envelope_is_served() {
     let seen = cartridge("1.0.0", "Photos");
