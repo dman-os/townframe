@@ -19,45 +19,40 @@ impl InventoryMirrors {
     pub async fn drive_routes(&self, sink: &impl RouteSink) -> Res<()> {
         let mut changes = self.admission.subscribe_changes();
         let mut transport = self.downloads.subscribe();
-        let mut previous_parts = HashSet::new();
-        let mut previous_peers = HashSet::new();
+        let mut previous_parts = std::collections::HashMap::<PeerKey, HashSet<PartKey>>::new();
         loop {
             changes.borrow_and_update();
-            let peers: HashSet<_> = transport
-                .borrow_and_update()
-                .as_ref()
-                .map(|peers| peers.addresses.keys().cloned().collect())
-                .unwrap_or_default();
-            let mut parts: HashSet<PartKey> = HashSet::new();
-            for inventory in self.admission.selected_inventories().await? {
-                if self.projection.readable(&inventory).await? {
-                    parts.insert(crate::workers::inventory_part(&inventory));
+            let snapshot = transport.borrow_and_update().clone();
+            let mut current = std::collections::HashMap::new();
+            if let Some(routes) = snapshot {
+                let inventories = self.admission.selected_inventories().await?;
+                for peer in routes.addresses.keys() {
+                    let mut parts = HashSet::new();
+                    for inventory in &inventories {
+                        if routes
+                            .permits(&self.projection.hive, peer, inventory, None)
+                            .await
+                            && self.projection.readable(inventory).await?
+                        {
+                            parts.insert(crate::workers::inventory_part(inventory));
+                        }
+                    }
+                    let old = previous_parts.remove(peer).unwrap_or_default();
+                    let update = RouteUpdate {
+                        added_parts: parts.difference(&old).cloned().collect(),
+                        removed_parts: old.difference(&parts).cloned().collect(),
+                        ..Default::default()
+                    };
+                    if !update.added_parts.is_empty() || !update.removed_parts.is_empty() {
+                        sink.update(peer.clone(), update).await?;
+                    }
+                    current.insert(peer.clone(), parts);
                 }
             }
-            for peer in previous_peers.difference(&peers) {
-                sink.remove_peer(peer.clone()).await?;
+            for peer in previous_parts.into_keys() {
+                sink.remove_peer(peer).await?;
             }
-            for peer in &peers {
-                // A peer new to us takes every part; a known one only what changed.
-                let update = if previous_peers.contains(peer) {
-                    RouteUpdate {
-                        added_parts: parts.difference(&previous_parts).cloned().collect(),
-                        removed_parts: previous_parts.difference(&parts).cloned().collect(),
-                        ..Default::default()
-                    }
-                } else {
-                    RouteUpdate {
-                        added_parts: parts.iter().cloned().collect(),
-                        ..Default::default()
-                    }
-                };
-                if !update.added_parts.is_empty() || !update.removed_parts.is_empty() {
-                    tracing::info!(target: "instr", ?peer, added = update.added_parts.len(), removed = update.removed_parts.len(), "INSTR inventory part routes of a peer"); // INSTR
-                    sink.update(peer.clone(), update).await?;
-                }
-            }
-            previous_parts = parts;
-            previous_peers = peers;
+            previous_parts = current;
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return Ok(()); },
                 changed = transport.changed() => if changed.is_err() { return Ok(()); },

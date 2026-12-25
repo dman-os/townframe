@@ -875,3 +875,270 @@ async fn an_upload_the_store_lost_answers_lost() -> Res<()> {
     stop.stop().await;
     Ok(())
 }
+
+struct ScopedReadAuthority {
+    namespace_id: Uuid7,
+    actor_id: Uuid7,
+    capability: CapId,
+    scope: std::sync::Mutex<BlobsScope>,
+}
+
+impl InlineRoute<AuthorityProtocol> for ScopedReadAuthority {
+    fn route_inline(self: Arc<Self>, message: AuthorityMessage) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            match message {
+                AuthorityMessage::InspectCapability(message) => {
+                    let answer = if message.inner.params.capability == self.capability {
+                        let scope = self.scope.lock().expect("scope lock").clone();
+                        let bound = serde_json::json!({
+                            "scope": scope,
+                            "originatingActor": null,
+                        });
+                        Ok(Capability {
+                            capability_id: self.capability,
+                            object: format!("{SCOPE_PREFIX}{bound}"),
+                            rights: Rights::USE,
+                            issuer_id: self.namespace_id,
+                            subject: Some(self.actor_id),
+                        }
+                        .into())
+                    } else {
+                        Err(AuthorityServiceError::InvalidCapability)
+                    };
+                    message.tx.send(answer).await.unwrap();
+                }
+                AuthorityMessage::ResolveActor(message) => {
+                    let answer = if message.inner.params.actor_id == self.actor_id {
+                        Ok(big_cabinet_core::authority::Actor {
+                            actor_id: self.actor_id,
+                            url: "actor://test".to_owned(),
+                            public_key: big_cabinet_core::dmeta::MultibaseKey::try_from(
+                                [3u8; 32].as_slice(),
+                            )
+                            .expect("32-byte test key"),
+                            certificate: big_cabinet_core::dmeta::Bytes::default(),
+                            parent_actor_id: None,
+                        }
+                        .into())
+                    } else {
+                        Err(AuthorityServiceError::ActorNotFound)
+                    };
+                    message.tx.send(answer).await.unwrap();
+                }
+                AuthorityMessage::RetractCapability(message) => {
+                    message.tx.send(Ok(().into())).await.unwrap();
+                }
+                _ => panic!("ReadBlob authorization only inspects capabilities and actors"),
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_chunk_stored_and_virtual_blobs_stream_and_slice_in_read_chunks() -> Res<()> {
+    let directory = tempfile::tempdir()?;
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let tail = 137_913usize;
+    let stored_len = 2 * READ_CHUNK_OCTETS + tail;
+    let stored_bytes: Vec<u8> = (0..stored_len)
+        .map(|index| ((index.wrapping_mul(31) ^ (index >> 11)) & 0xff) as u8)
+        .collect();
+    let plain_bytes: Vec<u8> = (0..(2 * READ_CHUNK_OCTETS + 49_151))
+        .map(|index| ((index.wrapping_mul(17) ^ (index >> 9) ^ 0x5a) & 0xff) as u8)
+        .collect();
+
+    for (case, storage) in [
+        ("memory", Storage::memory()?),
+        (
+            "filesystem",
+            filesystem_storage(directory.path().join("store")).await?,
+        ),
+    ] {
+        let sql = runtime.ephemeral(&[])?;
+        let namespace_id = Uuid7::new();
+        let capability = CapId::from_bytes([19; 16]);
+        let authority = Arc::new(ScopedReadAuthority {
+            namespace_id,
+            actor_id: Uuid7::new(),
+            capability,
+            scope: std::sync::Mutex::new(BlobsScope::default()),
+        });
+        let (blobs, stop) = boot(Config {
+            upload_hold_grace: None,
+            storage,
+            sql,
+            authority: Client::new(Transport::direct(
+                Arc::clone(&authority),
+                CallOrigin::LocalNode,
+            )),
+            namespace: Namespace {
+                namespace_id,
+                capability: CapId::from_bytes([7; 16]),
+            },
+        })
+        .await?;
+
+        let stored = blobs
+            .service
+            .put(
+                ByteBody::from_bytes(Bytes::from(stored_bytes.clone())),
+                MAX_PUT_OCTETS,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored.length_octets, stored_bytes.len() as u64, "{case}");
+
+        let (plain_tag, plain_hash) = crate::encrypt::ensure_stored(
+            &blobs.service.store,
+            futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from(plain_bytes.clone()))]),
+        )
+        .await?;
+        let plain_id = BlobId::new(*plain_hash.as_bytes());
+        blobs
+            .service
+            .ownership
+            .claim("document:plaintext", &[plain_id])
+            .await?;
+        let key = MasterKey::random();
+        let padding = Padding::Padme;
+        let encoding = EncodingParams::new(4096, padding)?;
+        let expected_cipher = encrypt_with_rs(&key, &plain_bytes, encoding.record_size, padding);
+        assert!(expected_cipher.len() > 2 * READ_CHUNK_OCTETS, "{case}");
+        let cipher_hash = Hash::new(&expected_cipher);
+        let cipher_id = BlobId::new(*cipher_hash.as_bytes());
+        let pair = VirtualPair {
+            cipher: cipher_hash,
+            plaintext: plain_hash,
+            key,
+            encoding,
+            source: serde_json::json!({
+                "kind": "accepted-cipher-blob",
+                "document": "fixture-document",
+                "datum": "fixture-cipher",
+                "heads": ["accepted-head"],
+                "inventory": "selected-inventory",
+            })
+            .to_string(),
+            claimed_by: Some(("fixture-document".into(), "main".into())),
+        };
+        blobs
+            .service
+            .provider
+            .register_local_pair(&blobs.service.store, &blobs.service.roots, pair)
+            .await?
+            .expect("the fixture's claim describes its own pair");
+        drop(plain_tag);
+        assert!(
+            blobs
+                .service
+                .store
+                .blobs()
+                .sync_reader(cipher_hash)
+                .await?
+                .is_none(),
+            "{case}: virtual ciphertext holds no raw stored bytes"
+        );
+        assert!(
+            blobs.service.provider.reader_for(&cipher_hash).is_some(),
+            "{case}"
+        );
+
+        authority.scope.lock().expect("scope lock").read =
+            std::collections::BTreeSet::from([stored.blob_id, cipher_id]);
+
+        for (label, blob_id, expected) in [
+            ("stored", stored.blob_id, stored_bytes.as_slice()),
+            ("virtual", cipher_id, expected_cipher.as_slice()),
+        ] {
+            // `read_all` enforces `max_octets` and reads multi-chunk stored and virtual blobs whole.
+            assert!(
+                blobs
+                    .service
+                    .read_all(&blob_id, (expected.len() - 1) as u64)
+                    .await
+                    .is_err(),
+                "{case}/{label}"
+            );
+            assert_eq!(
+                blobs
+                    .service
+                    .read_all(&blob_id, expected.len() as u64)
+                    .await?
+                    .as_deref(),
+                Some(expected),
+                "{case}/{label}"
+            );
+
+            // Full `ReadBlob` streams `READ_CHUNK_OCTETS` chunks plus the trailing remainder.
+            let mut body = blobs
+                .read(RequestContext::root(), capability, blob_id, None)
+                .await
+                .unwrap();
+            assert_eq!(body.length, Some(expected.len() as u64), "{case}/{label}");
+            assert_eq!(body.span, None, "{case}/{label}");
+            let mut chunks = Vec::new();
+            while let Some(chunk) = body.next().await {
+                chunks.push(chunk?);
+            }
+            let mut expected_sizes = vec![READ_CHUNK_OCTETS; expected.len() / READ_CHUNK_OCTETS];
+            if expected.len() % READ_CHUNK_OCTETS != 0 {
+                expected_sizes.push(expected.len() % READ_CHUNK_OCTETS);
+            }
+            assert_eq!(
+                chunks.iter().map(Bytes::len).collect::<Vec<_>>(),
+                expected_sizes,
+                "{case}/{label}"
+            );
+            let mut assembled = Vec::with_capacity(expected.len());
+            for chunk in &chunks {
+                assembled.extend_from_slice(chunk);
+            }
+            assert_eq!(assembled, expected, "{case}/{label}");
+
+            // Byte-range `ReadBlob` across chunk and record boundaries streams exact window slices.
+            let start = (READ_CHUNK_OCTETS - 4_321) as u64;
+            let range_len = READ_CHUNK_OCTETS + 8_765;
+            let end = start + range_len as u64 - 1;
+            let mut ranged = blobs
+                .read(
+                    RequestContext::root(),
+                    capability,
+                    blob_id,
+                    Some(method_core::ByteRange::Between { start, end }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ranged.length, Some(range_len as u64), "{case}/{label}");
+            assert_eq!(
+                ranged.span,
+                Some(ByteSpan {
+                    start,
+                    total: expected.len() as u64,
+                }),
+                "{case}/{label}"
+            );
+            let mut range_chunks = Vec::new();
+            while let Some(chunk) = ranged.next().await {
+                range_chunks.push(chunk?);
+            }
+            assert_eq!(
+                range_chunks.iter().map(Bytes::len).collect::<Vec<_>>(),
+                vec![READ_CHUNK_OCTETS, 8_765],
+                "{case}/{label}"
+            );
+            let mut range_assembled = Vec::with_capacity(range_len);
+            for chunk in &range_chunks {
+                range_assembled.extend_from_slice(chunk);
+            }
+            assert_eq!(
+                range_assembled,
+                &expected[start as usize..=end as usize],
+                "{case}/{label}"
+            );
+        }
+
+        drop(blobs);
+        stop.stop().await;
+    }
+    Ok(())
+}

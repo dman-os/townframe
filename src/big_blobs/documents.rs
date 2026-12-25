@@ -766,8 +766,17 @@ impl DocumentBlobs {
                 },
             )
             .await?;
-        if registered.is_err() {
-            return Ok(Err(DeferralReason::RepresentationMismatch));
+        if let Err(refusal) = registered {
+            return Ok(Err(match refusal {
+                crate::encrypt::PairRefusal::DownloadPending => DeferralReason::BytesUnavailable {
+                    plaintext: *plaintext,
+                    ciphertext: Some(ciphertext),
+                },
+                crate::encrypt::PairRefusal::DigestMismatch
+                | crate::encrypt::PairRefusal::BindingConflict => {
+                    DeferralReason::RepresentationMismatch
+                }
+            }));
         }
         eyre::ensure!(
             self.ciphertext_length(c_hash).await? == cipher.representation.length_octets,

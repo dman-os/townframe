@@ -78,6 +78,9 @@ pub(crate) enum PairRefusal {
     /// This node already holds the claimed digest bound to a different
     /// `(key, plaintext, framing)`.
     BindingConflict,
+    /// Inventory is still receiving the stored representation. A partial file
+    /// is neither a usable source nor evidence against the document's claim.
+    DownloadPending,
 }
 
 impl PairRefusal {
@@ -90,6 +93,7 @@ impl PairRefusal {
                 eyre::eyre!("reconstructed ciphertext differs from accepted digest")
             }
             Self::BindingConflict => eyre::eyre!("virtual ciphertext binding changed"),
+            Self::DownloadPending => eyre::eyre!("ciphertext download is incomplete"),
         }
     }
 }
@@ -372,7 +376,12 @@ impl CipherBlobProvider {
         }
         // Held until the named tags root the entry in `register_pair_recorded`.
         let _installed = match prepared {
-            Some(prepared) => Some(prepared.install(store).await?),
+            Some(prepared) => {
+                let Some(tag) = prepared.install(store).await? else {
+                    return Ok(Err(PairRefusal::DownloadPending));
+                };
+                Some(tag)
+            }
             None => None,
         };
         self.register_pair_recorded(store, &pair, reader).await?;
@@ -408,7 +417,12 @@ impl CipherBlobProvider {
                     prepared.hash == pair.cipher,
                     "reconstructed ciphertext differs from accepted digest"
                 );
-                Some(prepared.install(store).await?)
+                // The provenance can survive a restart during a download. Don't
+                // publish a pair until the document worker can read all its bytes.
+                let Some(tag) = prepared.install(store).await? else {
+                    continue;
+                };
+                Some(tag)
             } else {
                 None
             };
@@ -629,6 +643,62 @@ mod tests {
     use super::super::encrypt_with_rs;
 
     use super::super::Padding;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn prepared_pair_keeps_and_roots_ciphertext_downloaded_before_install() -> Res<()> {
+        let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+        let roots = PairRoots::boot(runtime.ephemeral(&[])?).await?;
+        let (memory, virtuals) =
+            iroh_blobs::store::mem::MemStore::new_with_virtuals(Default::default());
+        let store = Store::from(memory);
+        let provider = Arc::new(CipherBlobProvider::new());
+        provider.register(&virtuals)?;
+        let plain = vec![0x37; 40_000];
+        let key = MasterKey::random();
+        let encoding = EncodingParams::new(4096, Padding::Padme)?;
+        let expected = encrypt_with_rs(&key, &plain, 4096, Padding::Padme);
+        let source = store.blobs().add_bytes(plain).temp_tag().await?;
+        let plaintext = source.hash();
+        let prepared = prepare_virtual_encrypted(&store, &key, plaintext, encoding).await?;
+        let cipher = prepared.hash;
+        assert!(!store.blobs().has(cipher).await?);
+        // Inventory finishes after preparation but before the document claim is installed.
+        let download = store.blobs().add_bytes(expected.clone()).temp_tag().await?;
+        assert_eq!(download.hash(), cipher);
+        let pair = VirtualPair {
+            cipher,
+            plaintext,
+            key,
+            encoding,
+            source: serde_json::json!({"kind": "local"}).to_string(),
+            claimed_by: None,
+        };
+        provider
+            .register_prepared_pair(&store, &roots, pair, Some(prepared))
+            .await?
+            .unwrap();
+        drop((source, download));
+        for (prefix, hash) in [("ct", cipher), ("pt", plaintext)] {
+            assert_eq!(
+                store
+                    .tags()
+                    .get(format!("{prefix}:{cipher}"))
+                    .await?
+                    .unwrap()
+                    .hash,
+                hash
+            );
+        }
+        assert!(
+            store.sync_reader(cipher).await?.is_some(),
+            "must remain stored, not virtual"
+        );
+        assert_eq!(store.get_bytes(cipher).await?.as_ref(), expected.as_slice());
+        assert!(provider.pairs.read().unwrap().contains_key(&cipher));
+        store.shutdown().await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn provenance_failure_never_registers_or_roots_a_virtual_pair() -> Res<()> {
         for rejected_table in ["big_blobs_virtual_pairs", "blob_pair_root"] {
