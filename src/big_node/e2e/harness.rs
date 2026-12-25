@@ -26,11 +26,13 @@ use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Standing;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_crypto::identifier::Identifier;
@@ -48,6 +50,8 @@ pub(super) enum Topology {
     /// Node 0 dials node 1, which dials node 2: the ends reach each other only through the
     /// middle node.
     Line,
+    /// Node 0 dials every other node; the others meet each other only through it.
+    Star,
     /// Every pair, the lower index dialing.
     Mesh,
 }
@@ -63,6 +67,7 @@ impl Topology {
                 assert_eq!(nodes, 3, "a line is three nodes");
                 vec![(0, 1), (1, 2)]
             }
+            Self::Star => (1..nodes).map(|to| (0, to)).collect(),
             Self::Mesh => (0..nodes)
                 .flat_map(|from| (from + 1..nodes).map(move |to| (from, to)))
                 .collect(),
@@ -84,6 +89,7 @@ impl Nicknames {
 }
 
 struct Running {
+    sql: Database,
     node: BigNode,
     stop: StopToken,
     /// Tasks that wake [`Cluster::until`] on peer, hive, datum index, or drawer listing changes.
@@ -94,6 +100,7 @@ struct Running {
 struct Member {
     nickname: &'static str,
     seed: u8,
+    accept_anchoring: bool,
     secrets: Arc<SecretStore>,
     home: PathBuf,
     running: Option<Running>,
@@ -214,6 +221,9 @@ pub(super) struct Cluster {
     drawer_realms: std::sync::Mutex<BTreeMap<DrawerId, BTreeSet<usize>>>,
     nicknames: Nicknames,
     commands: AtomicU64,
+    /// The port the first node binds; node `i` binds `ports + i`, so a node keeps its address
+    /// across a restart and an invite issued before one still names its issuer.
+    ports: u16,
     /// Rung by every node's pumps. One waiter, so a ring that finds nobody waiting is kept as a
     /// permit and the next wait returns at once: a change between a check and the wait is not lost.
     wake: Arc<tokio::sync::Notify>,
@@ -222,6 +232,10 @@ pub(super) struct Cluster {
 impl Cluster {
     /// Boots one durable node per nickname, each in a directory of its own, unconnected.
     pub(super) async fn boot(nicknames: &[&'static str]) -> Self {
+        Self::boot_with_host(nicknames, None).await
+    }
+
+    pub(super) async fn boot_with_host(nicknames: &[&'static str], host: Option<usize>) -> Self {
         utils_rs::testing::setup_tracing_once();
         let directory = tempfile::tempdir().unwrap();
         let runtime = Arc::new(SqliteRuntime::new(Default::default()));
@@ -235,6 +249,7 @@ impl Cluster {
             drawer_realms: Default::default(),
             nicknames: Nicknames::default(),
             commands: AtomicU64::new(0),
+            ports: network::free_port(),
             wake: Arc::default(),
             _directory: directory,
             runtime,
@@ -242,6 +257,7 @@ impl Cluster {
         for (index, nickname) in nicknames.iter().enumerate() {
             cluster.members.push(Member {
                 nickname,
+                accept_anchoring: host == Some(index),
                 seed: 100 + u8::try_from(index).unwrap(),
                 secrets: secrets().await,
                 home: cluster._directory.path().join(nickname),
@@ -257,10 +273,14 @@ impl Cluster {
         let bindings = Bindings::in_directory(&self.runtime, &member.home)
             .await
             .unwrap();
-        let mut cfg = config(Arc::clone(&member.secrets), bindings.sql);
+        let sql = bindings.sql;
+        let mut cfg = config(Arc::clone(&member.secrets), sql.clone());
         cfg.blob_storage = bindings.blobs;
         cfg.identity_seed = [member.seed; 32];
-        cfg.peers = network::peers();
+        cfg.peers = network::peers(self.ports.saturating_add(u16::try_from(index).unwrap()));
+        if let Some(peers) = &mut cfg.peers {
+            peers.accept_anchoring = member.accept_anchoring;
+        }
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
             &Identifier::from(node.core.contact_card().await.id()),
@@ -306,10 +326,15 @@ impl Cluster {
             }
         });
         member.running = Some(Running {
+            sql,
             node,
             stop,
             pumps: vec![events, index, hive, listing],
         });
+    }
+
+    pub(super) fn sql(&self, index: usize) -> &Database {
+        &self.members[index].running.as_ref().unwrap().sql
     }
 
     pub(super) fn node(&self, index: usize) -> &BigNode {
@@ -318,6 +343,11 @@ impl Cluster {
             .as_ref()
             .unwrap_or_else(|| panic!("{} is stopped", self.members[index].nickname))
             .node
+    }
+
+    /// Node `index`'s name, for a failure across interleaved logs.
+    pub(super) fn nickname(&self, index: usize) -> &'static str {
+        self.members[index].nickname
     }
 
     /// The directory node `index` keeps all of its durable state in.
@@ -338,7 +368,7 @@ impl Cluster {
         }
     }
 
-    async fn link(&mut self, from: usize, to: usize) {
+    pub(super) async fn link(&mut self, from: usize, to: usize) {
         network::link(self.node(from), self.node(to)).await;
         self.links.insert((from, to));
         self.dial_realms().await;
@@ -368,7 +398,13 @@ impl Cluster {
             .lock()
             .unwrap()
             .retain(|(follower, _)| *follower != index);
-        let Running { node, stop, pumps } = self.members[index].running.take().unwrap();
+        let Running {
+            node,
+            stop,
+            pumps,
+            sql,
+        } = self.members[index].running.take().unwrap();
+        drop(sql);
         for pump in pumps {
             pump.abort();
             // Aborted is expected; a pump that died of its own accord is a failure.
@@ -408,7 +444,7 @@ impl Cluster {
 
     /// A handle on node `index`'s drawer host narrowed to `drawers` at `access`, minted and
     /// presented as the operator.
-    async fn drawer_capability(
+    pub(super) async fn drawer_capability(
         &self,
         index: usize,
         drawer: DrawerId,
@@ -421,6 +457,7 @@ impl Cluster {
                 &RequestContext::root(),
                 operator(node),
                 HostScope {
+                    drawer_steward: false,
                     drawers: BTreeMap::from([(drawer, access)]),
                     create: false,
                 },
@@ -429,6 +466,67 @@ impl Cluster {
             .await
             .unwrap()
             .capability_id
+    }
+
+    /// `owner` removes `who` from the drawer: the member loses its standing, which its own node
+    /// sees as a lapsed drawer to dismiss.
+    pub(super) async fn revoke(&self, owner: usize, drawer: &SharedDrawer, who: GroupKey) {
+        let capability = self
+            .drawer_capability(owner, drawer.id(), DrawerAccess::Admin)
+            .await;
+        let node = self.node(owner);
+        node.core
+            .drawers
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator(node).metadata(),
+                ChangeMembers {
+                    capability,
+                    drawer: drawer.reference.clone(),
+                    change: MemberChange::RemoveMember { who },
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Whether node `index` sees `drawer` as lapsed: the member lost its standing but has not
+    /// dismissed the drawer yet, so it is kept with the reason.
+    pub(super) async fn lapsed(&self, index: usize, drawer: &SharedDrawer) -> bool {
+        self.node(index)
+            .core
+            .drawers
+            .drawers
+            .list_drawers()
+            .await
+            .unwrap()
+            .into_iter()
+            .any(|view| {
+                view.drawer.drawer == drawer.id() && matches!(view.standing, Standing::Lapsed)
+            })
+    }
+
+    /// Node `index` stops showing a drawer it lost standing in: the listing entry goes and the
+    /// realm is given up, which is the user's answer to a lapsed drawer.
+    pub(super) async fn dismiss(&self, index: usize, drawer: &SharedDrawer) {
+        let capability = self
+            .drawer_capability(index, drawer.id(), DrawerAccess::Write)
+            .await;
+        let node = self.node(index);
+        node.core
+            .drawers
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator(node).metadata(),
+                DismissDrawer {
+                    capability,
+                    drawer: drawer.id(),
+                },
+            )
+            .await
+            .unwrap();
     }
 
     /// `owner` creates a drawer and admits `members` to it at the edit level. Safe to call before
@@ -444,6 +542,7 @@ impl Cluster {
                 RequestContext::root(),
                 operator(node).metadata(),
                 CreateDrawer {
+                    command: self.command("share-drawer"),
                     capability: None,
                     accepts: None,
                 },
