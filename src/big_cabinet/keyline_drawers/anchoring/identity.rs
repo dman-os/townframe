@@ -1,0 +1,374 @@
+//! A hosted realm is not installed in the human realm table. Its durable binding
+//! lives with the commitment; boot must not start the ordinary drawer follower.
+use super::Enrollment;
+use super::Error;
+use super::Phase;
+use super::Store;
+use crate::hive::document_id;
+use crate::keyline_drawers::found;
+use crate::keyline_drawers::host::Admission;
+use crate::keyline_drawers::host::HostError;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::invites::doc_ops;
+use crate::keyline_drawers::listing::sqlite;
+use crate::keyline_drawers::members::DrawerError;
+use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::realm::Realm;
+use crate::keyline_drawers::realm::realm_of;
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::RoleKind;
+use big_hive::Plan;
+use big_hive::Reach;
+use big_hive::coordinator::PlanError;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+use std::sync::Arc;
+
+/// The node's hosting actor owns this coordinator and serializes provisioning.
+/// Conditional rows also fence retries against another process or withdrawal.
+pub struct Hosting {
+    drawers: Arc<KeylineDrawers>,
+    store: Store,
+}
+
+fn failed(error: PlanError<Error, Error>) -> Error {
+    match error {
+        PlanError::Rows(err) => err,
+        other => Error::Identity(format!("{other:?}")),
+    }
+}
+
+impl Hosting {
+    pub fn new(drawers: Arc<KeylineDrawers>) -> Self {
+        Self {
+            store: Store::for_drawers(&drawers),
+            drawers,
+        }
+    }
+
+    async fn slot(&self, row: &Enrollment, now: i64) -> Result<sqlite::AnchorRealmRow, Error> {
+        let current = self.store.status(row.caller, row.id, now).await?;
+        if &current != row || matches!(row.phase, Phase::Expired | Phase::Withdrawn) {
+            return Err(Error::Conflict);
+        }
+        sqlite::anchor_realm(
+            &self.store.db,
+            row.request.reference.drawer.node().0.to_vec(),
+        )
+        .await?
+        .filter(|slot| slot.realm == row.realm)
+        .ok_or(Error::Conflict)
+    }
+
+    /// The caller publishes only this device, in restricted mode. Minting standalone
+    /// keys with `served=false` also keeps them off the ordinary boot-time serve list.
+    pub async fn offer(&mut self, row: &Enrollment, now: i64) -> Result<Admission, Error> {
+        let slot = self.slot(row, now).await?;
+        let hive = self.drawers.hive();
+        let drawer = row.request.reference.drawer;
+        let realm = if let Some(proxy) = slot.proxy {
+            realm_of(
+                &drawer.node().0,
+                &proxy,
+                &slot.steward.unwrap(),
+                &slot.device.unwrap(),
+            )
+        } else {
+            let realms = self.drawers.realms();
+            let steward = realms
+                .mint_invite_individual(hive, false)
+                .await
+                .map_err(HostError::from)
+                .map_err(Box::new)?;
+            let device = realms
+                .mint_invite_individual(hive, false)
+                .await
+                .map_err(HostError::from)
+                .map_err(Box::new)?;
+            let reservation = hive.reserve_group();
+            let group = found::key(reservation.id());
+            let mut plan = Plan::<_, Error>::new(hive);
+            plan.memberships(
+                steward,
+                found::proxy_membership(&reservation, steward, device),
+            );
+            let realm = row.realm;
+            plan.with_rows(move |tx| {
+                Box::pin(async move {
+                    let changed = sqlite::found_anchor_proxy(
+                        tx,
+                        group.0.to_vec(),
+                        Identifier::from(steward).to_bytes().to_vec(),
+                        Identifier::from(device).to_bytes().to_vec(),
+                        realm.to_vec(),
+                    )
+                    .await?;
+                    if changed.rows_affected != 1 {
+                        return Err(Error::Conflict);
+                    }
+                    Ok(())
+                })
+            });
+            hive.write_docs(plan).await.map_err(failed)?;
+            Realm {
+                drawer,
+                group,
+                steward,
+                device,
+            }
+        };
+        self.drawers.register_steward(realm.steward);
+        // Only export the founding graph once, while this realm is still
+        // unreachable. Later the same export would also follow drawer grants.
+        if let Some(proof) = slot.proof {
+            return Ok(Admission {
+                group: realm.group,
+                card: hive.local_keyhive_contact_card(realm.device).await,
+                proof: serde_json::from_str(&proof).unwrap(),
+            });
+        }
+        let admission = Admission::of(hive, &realm).await;
+        let saved = sqlite::keep_anchor_proof(
+            &self.store.db,
+            serde_json::to_string(&admission.proof).unwrap(),
+            row.realm.to_vec(),
+        )
+        .await?;
+        if saved.rows_affected == 0 {
+            return Err(Error::Conflict);
+        }
+        Ok(admission)
+    }
+
+    /// A last withdrawal must shorten the announcement too. Check the signed
+    /// records under the writer lock: replay can deliver one party's ending
+    /// before another party's still-live reason for the very same proxy.
+    pub async fn retire(&mut self, realm: [u8; 16], now: i64) -> Result<(), Error> {
+        use big_cabinet_core::DatumKey;
+        use big_cabinet_core::anchoring::DrawerAnchor;
+        use big_cabinet_core::datum::DatumMember;
+        let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
+        let Some(slot) = sqlite::anchor_publication(&self.store.db, realm.to_vec()).await? else {
+            return Ok(());
+        };
+        let doc = DocId::new(slot.service);
+        let Some(mut anchor) = doc_ops::read_hydrated(self.drawers.hive(), &doc, |history| {
+            doc_ops::read_datum::<DrawerAnchor>(history, "main")
+        })
+        .await
+        .map_err(Box::new)?
+        .flatten() else {
+            return Ok(());
+        };
+        if anchor.expires_at.as_millisecond() <= now
+            || self
+                .store
+                .live(now)
+                .await?
+                .iter()
+                .any(|row| row.realm == realm && row.phase == Phase::Active)
+        {
+            return Ok(());
+        }
+        anchor.expires_at = jiff::Timestamp::from_millisecond(now).map_err(|_| Error::Terms)?;
+        let key = DatumKey::from_text(DrawerAnchor::ID, "main").unwrap();
+        crate::keyline_drawers::signed::edit(
+            self.drawers.hive(),
+            crate::keyline_drawers::realm::individual_of(&slot.device),
+            &doc,
+            vec![(key, serde_json::to_value(anchor).unwrap())],
+        )
+        .await
+        .map_err(Error::Identity)
+    }
+
+    /// Only take this drawer's listed entries, not everything reachable with Relay.
+    /// The main inventory must be a direct metadata root, not just a readable ID.
+    pub async fn history(
+        &self,
+        row: &Enrollment,
+        device: Identifier,
+        service: &DocId,
+    ) -> Result<(std::collections::BTreeSet<[u8; 32]>, DocId), Error> {
+        use big_cabinet_core::drawer::node::DrawerDescriptor;
+        use big_cabinet_core::drawer::node::MAIN_INVENTORY;
+        let hive = self.drawers.hive();
+        let reference = &row.request.reference;
+        let descriptor = doc_ops::read_hydrated(hive, &reference.descriptor, |doc| {
+            doc_ops::read_datum::<DrawerDescriptor>(doc, "main")
+        })
+        .await
+        .map_err(Box::new)?
+        .flatten()
+        .ok_or(Error::Standing)?;
+        if descriptor.drawer != reference.drawer.node() {
+            return Err(Error::Standing);
+        }
+        let main = descriptor.inventory(MAIN_INVENTORY).ok_or(Error::Terms)?;
+        let mut documents = std::collections::BTreeSet::new();
+        for doc in [
+            &reference.descriptor,
+            service,
+            main,
+            &descriptor.member_list,
+        ] {
+            let id = document_id(doc).map_err(|_| Error::Terms)?;
+            documents.insert(id.to_bytes());
+        }
+        let meta = Identifier::from_bytes(descriptor.role(&RoleKind::Meta).ok_or(Error::Terms)?.0)
+            .map_err(|_| Error::Terms)?;
+        let supplies = hive.supplies_into(meta).await;
+        for doc in [main, &descriptor.member_list] {
+            let resource = Identifier::from(document_id(doc).map_err(|_| Error::Terms)?);
+            if !supplies.iter().any(|edge| {
+                edge.issuer == resource
+                    && edge.subject == resource
+                    && edge.conveys == Some(Power::Edit)
+            }) || hive.agent_access_on(device, resource).await != Some(Power::Read)
+            {
+                return Err(Error::Standing);
+            }
+        }
+        for subject in self
+            .drawers
+            .listing()
+            .hosted_documents(&descriptor)
+            .await
+            .ok_or(Error::Terms)?
+        {
+            if hive.agent_access_on(device, subject).await != Some(Power::Relay) {
+                return Err(Error::Standing);
+            }
+            // Return the verified read scope even over quota. The runtime
+            // compares its cardinality with each agreement before constructing
+            // a pull budget, including after restart without any cached scope.
+            documents.insert(subject.to_bytes());
+        }
+        Ok((documents, main.clone()))
+    }
+
+    /// Called on grant delivery and recovery, not driven by the completion RPC.
+    /// None means bootstrap has not supplied the descriptor or its standing yet.
+    pub async fn reconcile(
+        &mut self,
+        row: &Enrollment,
+        routes: &[String],
+        now: i64,
+        expires_at_ms: i64,
+    ) -> Result<Option<DocId>, Error> {
+        let slot = self.slot(row, now).await?;
+        let Some(proxy) = slot.proxy else {
+            return Ok(None);
+        };
+        let reference = &row.request.reference;
+        let realm = realm_of(
+            &reference.drawer.node().0,
+            &proxy,
+            &slot.steward.unwrap(),
+            &slot.device.unwrap(),
+        );
+        let hive = self.drawers.hive();
+        let drawer = match OpenDrawer::open(hive, realm, reference.clone()).await {
+            Ok(drawer) => drawer,
+            Err(DrawerError::Absent | DrawerError::Unreadable) => return Ok(None),
+            Err(e) => return Err(Error::Host(Box::new(e.into()))),
+        };
+        verify(&drawer).await?;
+        if routes.is_empty() || routes.iter().any(String::is_empty) {
+            return Err(Error::Terms);
+        }
+        let expires_at =
+            jiff::Timestamp::from_millisecond(expires_at_ms).map_err(|_| Error::Terms)?;
+        let doc = super::discovery::announce_hosted(
+            &drawer,
+            slot.service.map(DocId::new),
+            routes.to_vec(),
+            expires_at,
+            row.realm,
+        )
+        .await?;
+        if row.phase == Phase::Reserved {
+            self.store
+                .activate(row, || jiff::Timestamp::now().as_millisecond())
+                .await?;
+        }
+        Ok(Some(doc))
+    }
+}
+
+/// An effective Read on metadata alone could come from an unrelated direct
+/// grant. Check the exact role edge and both local keys as well as the group.
+pub(in crate::keyline_drawers) async fn verify(drawer: &OpenDrawer) -> Result<Identifier, Error> {
+    let realm = drawer.acting();
+    verify_relay(
+        drawer,
+        Identifier::from_bytes(realm.group.0).unwrap(),
+        realm.device.into(),
+        Some(realm.steward.into()),
+    )
+    .await
+}
+
+// Both parties must see the same restricted standing. Only the host knows
+// which of the proxy's administrators is its local steward.
+pub(super) async fn verify_relay(
+    drawer: &OpenDrawer,
+    proxy: Identifier,
+    device: Identifier,
+    steward: Option<Identifier>,
+) -> Result<Identifier, Error> {
+    let hive = drawer.hive();
+    let role = |kind| {
+        drawer
+            .role_node(kind)
+            .ok()
+            .and_then(|key| Identifier::from_bytes(key.0).ok())
+            .ok_or(Error::Standing)
+    };
+    let relays = role(RoleKind::Relays)?;
+    let meta = role(RoleKind::Meta)?;
+    let managers = role(RoleKind::ManagerMeta)?;
+    let root =
+        Identifier::from_bytes(drawer.reference().drawer.node().0).map_err(|_| Error::Standing)?;
+    let descriptor =
+        Identifier::from(document_id(&drawer.reference().descriptor).map_err(|_| Error::Standing)?);
+    let custody =
+        Identifier::from(document_id(drawer.manager_meta_doc()).map_err(|_| Error::Standing)?);
+    let mut principals = vec![proxy, device];
+    principals.extend(steward);
+    let direct = hive
+        .members_of(&[proxy, relays, root, meta], Reach::Direct)
+        .await;
+    let edge = |resource, subject| {
+        direct
+            .get(&resource)
+            .and_then(|members| members.get(&subject))
+            .copied()
+    };
+    if edge(proxy, device) != Some(Power::Edit)
+        || steward.is_some_and(|key| edge(proxy, key) != Some(Power::Admin))
+        || edge(relays, proxy) != Some(Power::Read)
+        || edge(root, relays) != Some(Power::Relay)
+        || edge(root, descriptor) != Some(Power::Relay)
+        || edge(meta, relays) != Some(Power::Read)
+    {
+        return Err(Error::Standing);
+    }
+    for (resource, expected) in [
+        (root, Some(Power::Relay)),
+        (descriptor, Some(Power::Read)),
+        (meta, Some(Power::Read)),
+        (managers, None),
+        (custody, None),
+    ] {
+        if hive
+            .standing(resource, &principals)
+            .await
+            .into_iter()
+            .any(|power| power != expected)
+        {
+            return Err(Error::Standing);
+        }
+    }
+    Ok(meta)
+}
