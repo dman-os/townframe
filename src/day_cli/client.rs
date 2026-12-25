@@ -17,11 +17,13 @@
 //! fact they can report, not a branch they take. The untyped calls exist for `day exec`, which
 //! takes any NSID and JSON from its caller, and for tests of the wire itself.
 
-use crate::context::Booted;
-use crate::context::LockRole;
-use crate::context::NodeDir;
-use crate::context::SocketState;
 use crate::interlude::*;
+
+use day_node::Booted;
+use day_node::LockRole;
+use day_node::NodeDir;
+use day_node::Reached;
+use day_node::SocketState;
 
 use big_cabinet_core::authority::Authorization;
 use big_dispatch::Anonymous;
@@ -36,14 +38,32 @@ use big_dispatch::Edge;
 use method_core::HttpMethod;
 use method_core::Unary;
 use serde_json::Value;
+use service_client_core_rs::xrpc::HttpTransport;
+use service_client_core_rs::xrpc::HttpTransportError;
+use service_client_core_rs::xrpc::XrpcBody;
+use service_client_core_rs::xrpc::XrpcRequest;
+use service_client_core_rs::xrpc::XrpcResponse;
 use tower::ServiceExt;
+
+/// Raw exec takes JSON on argv and prints the entire result, both unsafe for these
+/// methods. Even a schema mismatch diagnostic can quote the offending JSON value.
+pub(crate) fn carries_invite_link(nsid: &str) -> bool {
+    use big_cabinet_core::drawer::service::IssueInvite;
+    use big_cabinet_core::drawer::service::OpenInvite;
+    use big_cabinet_core::drawer::service::SubmitInviteBid;
+    use method_core::Method;
+    [IssueInvite::XRPC, OpenInvite::XRPC, SubmitInviteBid::XRPC]
+        .iter()
+        .any(|method| method.nsid == nsid)
+}
 
 /// The bound on one request or response body, the same as the listener's.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long a client waits for a node another process is booting, or is shutting down, before it
-/// gives up.
-pub const CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+/// `day` supplies no extra datum schemas when it boots a node for a command or a server.
+pub fn empty_schemas() -> Res<Arc<big_cabinet::SchemaRepo>> {
+    Ok(Arc::new(big_cabinet::SchemaRepo::open(std::iter::empty())?))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,15 +150,15 @@ impl<E> CallError<E> {
 }
 
 enum Transport {
-    /// One HTTP/1 connection to the holder's socket, opened in [`NodeClient::acquire`] and never
-    /// idled out. The holder counts it, and a holder that has finished its own command accepts
-    /// no new connection, so every call goes over this one. Commands call one operation at a
-    /// time; a call made while another is in flight would open a second connection, which a
-    /// draining holder refuses (an error, not a hang).
+    /// The one connection to the holder's socket, kept for every call (see
+    /// [`day_node::Attached::http`]). Commands call one operation at a time.
     Socket(reqwest::Client),
     /// The booted node and the router that serves it. They are dropped together on stop: the
     /// router holds the dispatch client, which must not outlive the node it calls.
-    Holder(Box<(Booted, axum::Router)>),
+    Holder {
+        booted: Box<Booted>,
+        router: axum::Router,
+    },
 }
 
 pub struct NodeClient {
@@ -155,95 +175,39 @@ pub struct NodeClient {
 }
 
 impl NodeClient {
-    /// Reaches the node in `dir`: through the socket of the process that holds it, or, if none
-    /// does, by booting it here. Finding the node held by a process that is still booting waits
-    /// for its socket, and finding it held by one that is shutting down waits for the lock, both
-    /// bounded by `deadline`.
+    /// Reaches the node in `dir` ([`NodeDir::find_or_hold`]): through the socket of the process
+    /// that holds it, or, if none does, by booting it here and serving its router to ourselves.
     pub async fn connect(dir: &NodeDir, deadline: std::time::Duration) -> Res<Self> {
-        let found = dir.probe_socket().await?;
-        tokio::time::timeout(deadline, Self::acquire(dir, found))
-            .await
-            .map_err(|_| {
-                eyre::eyre!(
-                    "the node at {} stayed held by another process for {deadline:?}",
-                    dir.root().display()
+        match dir
+            .find_or_hold(LockRole::Command, empty_schemas()?, deadline)
+            .await?
+        {
+            Reached::Held { booted, found } => {
+                let router = big_dispatch::xrpc_router(
+                    booted.node().core.dispatch.client.clone(),
+                    Anonymous::Acts(Authorization::identity(booted.node().core.authority.root)),
+                    Edge::Embedded,
                 )
-            })?
-    }
-
-    async fn acquire(dir: &NodeDir, found: SocketState) -> Res<Self> {
-        loop {
-            let held = match dir.try_lock(LockRole::Command)? {
-                Ok(lock) => {
-                    let booted = Booted::boot(dir, lock, LockRole::Command).await?;
-                    let router = big_dispatch::xrpc_router(
-                        booted.node.core.dispatch.client.clone(),
-                        Anonymous::Acts(Authorization::identity(booted.node.core.authority.root)),
-                        Edge::Embedded,
-                    )
-                    .into_router();
-                    return Ok(Self {
-                        transport: Transport::Holder(Box::new((booted, router))),
-                        mode: Mode::InProcess,
-                        socket: found,
-                        #[cfg(unix)]
-                        fd_socket: None,
-                    });
-                }
-                Err(held) => held,
-            };
-            // The holder's socket is up once its boot lock is released.
-            let waiting = dir.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_until_serving())
-                .await
-                .expect(ERROR_TOKIO)?;
-            let socket = match &held.socket {
-                Some(socket) => socket.clone(),
-                None => dir.socket_path()?,
-            };
-            // A holder that has finished its own command closes its socket and exits once the
-            // connections it accepted have ended. So this client opens one connection before
-            // anything else, proves the holder accepted it by having it answer a request (a
-            // connect alone can sit in the backlog of a listener about to close), and makes
-            // every call over it. A refusal or a reset means the holder is on its way out.
-            let http = reqwest::Client::builder()
-                .unix_socket(socket.as_path())
-                .pool_max_idle_per_host(1)
-                .pool_idle_timeout(None)
-                .build()?;
-            match http
-                .get(format!(
-                    "http://localhost/xrpc/{}",
-                    big_node_core::GET_NODE_INFO
-                ))
-                .send()
-                .await
-            {
-                Ok(_) => {
-                    return Ok(Self {
-                        transport: Transport::Socket(http),
-                        mode: if held.role == Some(LockRole::Serve) {
-                            Mode::Serving
-                        } else {
-                            Mode::InProcess
-                        },
-                        #[cfg(unix)]
-                        fd_socket: Some(dir.fd_socket_path()?),
-                        socket: SocketState::Live,
-                    });
-                }
-                Err(error) if error.is_connect() => {}
-                Err(error) => {
-                    return Err(error)
-                        .wrap_err_with(|| format!("connecting to {}", socket.display()));
-                }
+                .into_router();
+                Ok(Self {
+                    transport: Transport::Holder { booted, router },
+                    mode: Mode::InProcess,
+                    socket: found,
+                    #[cfg(unix)]
+                    fd_socket: None,
+                })
             }
-            // No socket: the holder is shutting down, or it was only a process probing the lock.
-            // Either way the lock is the signal, so wait for it to be free and try again.
-            let waiting = dir.clone();
-            tokio::task::spawn_blocking(move || waiting.wait_for_lock_release())
-                .await
-                .expect(ERROR_TOKIO)?;
+            Reached::Attached(attached) => Ok(Self {
+                transport: Transport::Socket(attached.http),
+                mode: if attached.role == Some(LockRole::Serve) {
+                    Mode::Serving
+                } else {
+                    Mode::InProcess
+                },
+                #[cfg(unix)]
+                fd_socket: Some(attached.fd_socket),
+                socket: SocketState::Live,
+            }),
         }
     }
 
@@ -265,22 +229,23 @@ impl NodeClient {
             .call_untyped(M::XRPC.nsid, M::XRPC.method, &input)
             .await
             .map_err(CallError::Transport)?;
+        let unexpected = |shape: &str, error: serde_json::Error| -> ! {
+            if carries_invite_link(M::XRPC.nsid) {
+                panic!("{} answered an unexpected {shape}", M::XRPC.nsid);
+            }
+            panic!("{} answered an unexpected {shape}: {error}", M::XRPC.nsid)
+        };
         if reply.is_success() {
-            return Ok(serde_json::from_value(reply.body).unwrap_or_else(|error| {
-                panic!("{} answered an unexpected shape: {error}", M::XRPC.nsid)
-            }));
+            return Ok(serde_json::from_value(reply.body)
+                .unwrap_or_else(|error| unexpected("shape", error)));
         }
         let name = reply.body["error"].as_str().unwrap_or_default().to_owned();
         match reply.body.get(DOMAIN_ERROR_FIELD) {
             Some(typed) => Err(CallError::Method {
                 status: reply.status,
                 name,
-                error: serde_json::from_value(typed.clone()).unwrap_or_else(|error| {
-                    panic!(
-                        "{} answered an unexpected error shape: {error}",
-                        M::XRPC.nsid
-                    )
-                }),
+                error: serde_json::from_value(typed.clone())
+                    .unwrap_or_else(|error| unexpected("error shape", error)),
             }),
             None => Err(CallError::Refused {
                 status: reply.status,
@@ -308,8 +273,7 @@ impl NodeClient {
                     body: response.json().await?,
                 })
             }
-            Transport::Holder(running) => {
-                let router = running.1.clone();
+            Transport::Holder { router, .. } => {
                 let request = match verb {
                     HttpMethod::Post => http::Request::post(format!("/xrpc/{nsid}"))
                         .header(http::header::CONTENT_TYPE, "application/json")
@@ -321,6 +285,7 @@ impl NodeClient {
                     .body(axum::body::Body::empty())?,
                 };
                 let response = router
+                    .clone()
                     .oneshot(request)
                     .await
                     .unwrap_or_else(|never| match never {});
@@ -392,7 +357,7 @@ impl NodeClient {
                         .boxed(),
                 )
             }
-            Transport::Holder(running) => {
+            Transport::Holder { router, .. } => {
                 let mut request = http::Request::builder()
                     .method(match verb {
                         HttpMethod::Post => http::Method::POST,
@@ -413,8 +378,7 @@ impl NodeClient {
                     }
                     None => axum::body::Body::empty(),
                 };
-                let response = running
-                    .1
+                let response = router
                     .clone()
                     .oneshot(request.body(body)?)
                     .await
@@ -502,20 +466,19 @@ impl NodeClient {
             .map(std::fs::File::open)
             .map(|file| file.map(Into::into))
             .collect::<Result<Vec<std::os::fd::OwnedFd>, _>>()?;
-        let Transport::Holder(running) = &self.transport else {
+        let Transport::Holder { booted, .. } = &self.transport else {
             unreachable!("transport was checked above");
         };
         let envelope = service_utils_rs::Envelope::with_metadata(
             service_utils_rs::RequestContext::root(),
-            Authorization::identity(running.0.node.core.authority.root).metadata(),
+            Authorization::identity(booted.node().core.authority.root).metadata(),
             Invoke::json(operation, parameters.clone(), InvocationContext::default()),
         )
         .with_body(Body::Descriptors(
             service_utils_rs::descriptor::DescriptorBody::from_fds(descriptors),
         ));
-        let response = running
-            .0
-            .node
+        let response = booted
+            .node()
             .core
             .dispatch
             .client
@@ -535,26 +498,91 @@ impl NodeClient {
     pub async fn stop(self) -> Res<()> {
         match self.transport {
             Transport::Socket(_) => Ok(()),
-            Transport::Holder(running) => {
-                let (booted, router) = *running;
+            Transport::Holder { booted, router } => {
                 drop(router);
                 // No new client is accepted from here on; the ones already connected finish.
                 #[cfg(unix)]
                 booted
-                    .node
+                    .node()
                     .fd_clients
                     .as_ref()
                     .expect("a holder boots with its descriptor socket attached")
                     .drain()
                     .await?;
                 booted
-                    .node
+                    .node()
                     .unix_clients
                     .as_ref()
                     .expect("a holder boots with its socket attached")
                     .drain()
                     .await?;
                 booted.stop().await
+            }
+        }
+    }
+}
+
+/// The node's XRPC surface as a typed service client takes it (`service_client_core_rs::Client`),
+/// for a command that drives a library written against that client rather than calling one method.
+/// It carries the request as encoded, headers included, which [`NodeClient::call`] does not.
+///
+/// A type of its own, which such a library can clone. Implementing the trait on `&NodeClient`
+/// instead makes rustc stop reporting dead code among `NodeClient`'s own methods.
+#[derive(Clone)]
+pub struct NodeXrpc(pub Arc<NodeClient>);
+
+impl HttpTransport for NodeXrpc {
+    async fn send(&self, request: XrpcRequest) -> Result<XrpcResponse, HttpTransportError> {
+        let XrpcBody::Json(body) = request.body else {
+            unimplemented!("a byte body goes through `call_untyped_bytes`");
+        };
+        let failed = |message: String| HttpTransportError { message };
+        match &self.0.transport {
+            Transport::Socket(http) => {
+                let response = http
+                    .request(request.method, format!("http://localhost/{}", request.path))
+                    .headers(request.headers)
+                    .body(body)
+                    .send()
+                    .await
+                    .map_err(|error| failed(error.to_string()))?;
+                Ok(XrpcResponse {
+                    status: response.status(),
+                    headers: response.headers().clone(),
+                    body: XrpcBody::json(
+                        response
+                            .bytes()
+                            .await
+                            .map_err(|error| failed(error.to_string()))?,
+                    ),
+                })
+            }
+            Transport::Holder { router, .. } => {
+                let mut outgoing = http::Request::builder()
+                    .method(request.method)
+                    .uri(format!("/{}", request.path));
+                *outgoing
+                    .headers_mut()
+                    .expect("a method and a path make a request") = request.headers;
+                let response = router
+                    .clone()
+                    .oneshot(
+                        outgoing
+                            .body(axum::body::Body::from(body))
+                            .expect("a method and a path make a request"),
+                    )
+                    .await
+                    .unwrap_or_else(|never| match never {});
+                let (parts, body) = response.into_parts();
+                Ok(XrpcResponse {
+                    status: parts.status,
+                    headers: parts.headers,
+                    body: XrpcBody::json(
+                        axum::body::to_bytes(body, MAX_BODY_BYTES)
+                            .await
+                            .map_err(|error| failed(error.to_string()))?,
+                    ),
+                })
             }
         }
     }

@@ -14,12 +14,14 @@ Error: `nonsense` is not a node ticket: no contact card
 
 $ day peers ls
 bootstrap 0
+relays 0
 connected none attached (only a server attaches peers)
 
 $ day peers ls --json
 {
   "bootstrap": [],
-  "peers": null
+  "peers": null,
+  "relays": []
 }
 
 ```
