@@ -11,6 +11,7 @@ use big_hive::PrekeyBundle;
 use big_hive::Seed;
 use futures::FutureExt;
 use futures::future::BoxFuture;
+use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use secret_utils_rs::SecretStore;
@@ -233,6 +234,9 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
             drawer(40),
             drawer(41),
             &DocId::new([42; 32]),
+            &DocId::new([52; 32]),
+            realms.mint_invite_individual(&hive, true).await.unwrap(),
+            None,
             [43; 32],
             [44; 32],
         )
@@ -244,6 +248,42 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
         .await
         .unwrap();
     let bid_device = realms.mint_invite_individual(&hive, true).await.unwrap();
+    // The invite document locates all destinations; no endpoint copies in custody.
+    let expiring = realms
+        .mint_unbound(
+            GroupKey([35; 32]),
+            drawer(45),
+            drawer(46),
+            &DocId::new([47; 32]),
+            &DocId::new([53; 32]),
+            bid_device,
+            Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap()),
+            [48; 32],
+            [49; 32],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        realms.unbound_realm(unbound.group).await.unwrap().as_ref(),
+        Some(&unbound)
+    );
+    assert_eq!(
+        realms.unbound_realm(expiring.group).await.unwrap().as_ref(),
+        Some(&expiring)
+    );
+    assert_eq!(expiring.bid_device, bid_device);
+    assert_eq!(expiring.invite_doc, DocId::new([53; 32]));
+    assert!(matches!(
+        realms
+            .bind_unbound(expiring.group, drawer(50), &DocId::new([51; 32]))
+            .await,
+        Err(RealmError::Expired)
+    ));
+    assert_eq!(
+        expiring.expires_at,
+        Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap())
+    );
+    realms.discard_unbound(expiring.group).await.unwrap();
 
     assert!(realms.all().await.unwrap().is_empty());
     assert_eq!(
@@ -271,7 +311,7 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
 
     hive.shutdown().await;
     let removed = Realms::delete_all(&db, &secrets, "node-i").await.unwrap();
-    assert_eq!(removed, 8);
+    assert_eq!(removed, 10); // Bound realm plus two bid devices and the usher.
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -10,7 +10,8 @@
 //!                    └ edit ▶ Meta ◀── Members, Curators, Relays (read)
 //! Shared, Delisted: empty nodes rooted in the Drawer (edit, read)
 //! Members, Curators ──edit──▶ Drawer      Relays ──relay──▶ Drawer
-//! Descriptor ──edit──▶ Meta               Drawer ──relay──▶ Descriptor (discovery edge)
+//! Descriptor, Member list ──edit──▶ Meta    Drawer ──relay──▶ Descriptor (discovery edge)
+//! MemberManagers ──edit──▶ Member list (revocable on rotation)
 //! ```
 //!
 //! Every edge a node holds from the moment it exists is a **root edge**, signed with the node's own
@@ -21,9 +22,8 @@
 //! Curators read Meta (unlike the ADR's first drawing, where only Members did) so that a curator
 //! can open the descriptor without also being a member.
 //!
-//! The founder is one individual today. Once realm proxy groups exist, it is the creator's realm
-//! proxy group that is the Admin member of Owners; `by` is then that realm's device individual and
-//! nothing else here changes.
+//! The founder's realm proxy group is the Admin member of Owners. Its steward signs the
+//! founding batch; the device signs the first record in the manager-written member list.
 //!
 //! # One plan, under reserved identities
 //!
@@ -107,6 +107,8 @@ pub enum FoundError<E: std::fmt::Debug> {
     /// The caller could not build the descriptor's content.
     #[error("the descriptor's content could not be built: {0:?}")]
     Content(E),
+    #[error("the founder's member record could not be signed: {0}")]
+    MemberList(String),
     #[error("the descriptor's content cannot be stored as commits")]
     Unstorable,
 }
@@ -124,6 +126,7 @@ pub struct Reserved {
     roles: [GroupReservation; 9],
     descriptor: DocReservation,
     manager_meta_doc: DocReservation,
+    member_list: DocReservation,
     main_inventory: DocReservation,
 }
 
@@ -135,6 +138,7 @@ impl Reserved {
             roles: std::array::from_fn(|_| hive.reserve_group()),
             descriptor: hive.reserve_doc(),
             manager_meta_doc: hive.reserve_doc(),
+            member_list: hive.reserve_doc(),
             main_inventory: hive.reserve_doc(),
         }
     }
@@ -202,6 +206,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             ],
         descriptor: descriptor_doc,
         manager_meta_doc,
+        member_list,
         main_inventory,
     } = reserved;
     let by = founder.steward;
@@ -238,6 +243,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         accepts: new.accepts,
         realm_default: new.realm_default,
         manager_meta: crate::hive::doc_id(manager_meta_doc.id()),
+        member_list: crate::hive::doc_id(member_list.id()),
         inventories: vec![InventoryEntry {
             name: MAIN_INVENTORY.into(),
             doc: crate::hive::doc_id(main_inventory.id()),
@@ -268,29 +274,41 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             &delisted,
         ],
         descriptor_doc.id(),
+        member_list.id(),
     );
+    let founder_history = super::signed::stage(
+        hive,
+        founder.device,
+        &descriptor.member_list,
+        vec![super::members::founder_entry(founder.group)],
+    )
+    .await
+    .map_err(FoundError::MemberList)?;
     let mut plan = Plan::<_, Infallible>::new(hive);
     plan.memberships(by, batch);
-    plan.found(
-        by,
-        // Meta is the root audience, so every role that reads metadata reads the descriptor.
-        // Owners is a root audience too, because keyhive lets a document's history be started
-        // only by an Admin of a root audience (the steward administers Owners through its
-        // group, not Meta). It adds no one: Owners already holds Edit over Meta, and never
-        // rotates.
-        Founding::new()
-            .rooted(vec![
-                (Principal::Founded(meta_ref), Power::Edit),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ])
-            .with_history(first_history)
-            .reserved(&descriptor_doc)
-            .into_new_doc(),
-    )
-    .map_err(|_| FoundError::Unstorable)?;
-    // The manager-only metadata doc is founded with the drawer: rooted in ManagerMeta and Owners
-    // so only Owners and MemberManagers hold standing over it, and named in the descriptor so any
-    // manager's follower pulls it without revealing invite counts or targets to Members or Relays.
+    // Every metadata reader sees these three docs. The steward administers Owners,
+    // not Meta, so Owners is also a root to let it start their histories. Manager
+    // Edit on the list is revocable, not a root: rotation cuts off the old generation.
+    for (reservation, history) in [
+        (&descriptor_doc, first_history),
+        (&member_list, founder_history),
+        (&main_inventory, crate::hive::seeded_history()),
+    ] {
+        plan.found(
+            by,
+            Founding::new()
+                .rooted(vec![
+                    (Principal::Founded(meta_ref), Power::Edit),
+                    (Principal::Founded(owners_ref), Power::Edit),
+                ])
+                .with_history(history)
+                .reserved(reservation)
+                .into_new_doc(),
+        )
+        .map_err(|_| FoundError::Unstorable)?;
+    }
+    // ManagerMeta stays separate: the descriptor names the doc for followers,
+    // but members and relays must not learn invite counts or targets.
     plan.found(
         by,
         Founding::new()
@@ -299,20 +317,6 @@ pub async fn found_drawer<E: std::fmt::Debug>(
                 (Principal::Founded(owners_ref), Power::Edit),
             ])
             .reserved(&manager_meta_doc)
-            .into_new_doc(),
-    )
-    .map_err(|_| FoundError::Unstorable)?;
-    // The main blob inventory is founded with the drawer: a doc rooted in Meta, like the
-    // descriptor (and Owners, for the same reason), that the descriptor names. It starts empty;
-    // the blob workers write it.
-    plan.found(
-        by,
-        Founding::new()
-            .rooted(vec![
-                (Principal::Founded(meta_ref), Power::Edit),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ])
-            .reserved(&main_inventory)
             .into_new_doc(),
     )
     .map_err(|_| FoundError::Unstorable)?;
@@ -350,6 +354,7 @@ fn build_founding_batch(
         delisted,
     ]: [&GroupReservation; 9],
     descriptor_doc: DocumentId,
+    member_list: DocumentId,
 ) -> FoundingBatch {
     let mut batch = MembershipBatch::new();
     let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
@@ -392,6 +397,7 @@ fn build_founding_batch(
     );
     batch
         .add(managers_ref, manager_meta_ref, Power::Edit)
+        .add(managers_ref, member_list, Power::Edit)
         .add(curators_ref, drawer_ref, Power::Edit)
         .add(members_ref, drawer_ref, Power::Edit)
         .add(members_ref, meta_ref, Power::Read)
@@ -435,15 +441,24 @@ pub async fn found_proxy_keys(
     steward: keyhive_core::principal::individual::id::IndividualId,
     device: keyhive_core::principal::individual::id::IndividualId,
 ) -> Result<(), PlanError<Infallible, Infallible>> {
+    let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.memberships(steward, proxy_membership(&reservation, steward, device));
+    hive.write_docs(plan).await.map(drop)
+}
+
+/// Hosting adds a conditional binding row to this same membership transaction.
+pub(super) fn proxy_membership(
+    reservation: &GroupReservation,
+    steward: keyhive_core::principal::individual::id::IndividualId,
+    device: keyhive_core::principal::individual::id::IndividualId,
+) -> MembershipBatch {
     let mut batch = MembershipBatch::new();
     let proxy = batch.found_group(
         Roots::Explicit(vec![(Principal::Id(steward.into()), Power::Admin)]),
-        Some(&reservation),
+        Some(reservation),
     );
     batch.add(device, proxy, Power::Edit);
-    let mut plan = Plan::<_, Infallible>::new(hive);
-    plan.memberships(steward, batch);
-    hive.write_docs(plan).await.map(drop)
+    batch
 }
 
 /// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself

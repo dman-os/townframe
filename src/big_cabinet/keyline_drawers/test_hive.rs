@@ -200,7 +200,15 @@ async fn open(seeds: &[u8]) -> (Arc<Hive>, Database, Arc<SecretStore>, Vec<Indiv
             .zip(seeds.iter().map(|seed| [*seed; 32]))
             .collect(),
     };
-    let hive = BigHive::open(Arc::new(storage), Config::default()).await;
+    // As in production, the gate takes the attribution issuer from the change's actor.
+    let hive = BigHive::open(
+        Arc::new(storage),
+        Config {
+            actor_base: Some(crate::doc::actor_base()),
+            ..Config::default()
+        },
+    )
+    .await;
     for individual in &who {
         hive.register_individual(*individual)
             .await
