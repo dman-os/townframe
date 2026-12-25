@@ -56,15 +56,27 @@ pub(super) const RESOURCES: Resources = Resources {
     base: 0,
 };
 
+/// Why an outgoing `wasi:http/client#send` did not reach an upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendError {
+    /// The runtime refused the request (`wasi:http/types.error-code::HTTP-request-denied`): no
+    /// egress is attached, or the request names an authority the guest is not permitted to reach.
+    Denied,
+    /// A transport failure (`wasi:http/types.error-code::internal-error`).
+    Internal(String),
+}
+
 /// A future the guest's egress answers with. `Send` where the polyfill's futures are, which is
 /// everywhere but the browser.
 #[cfg(not(target_arch = "wasm32"))]
-pub type EgressFuture = Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, String>> + Send>>;
+pub type EgressFuture =
+    Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, SendError>> + Send>>;
 #[cfg(target_arch = "wasm32")]
-pub type EgressFuture = Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, String>>>>;
+pub type EgressFuture = Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, SendError>>>>;
 
-/// Where a guest's `wasi:http/client#send` goes. An `Err` is a transport failure the guest sees
-/// as `internal-error`; a refusal or an HTTP error status is an ordinary response.
+/// Where a guest's `wasi:http/client#send` goes. [`SendError::Denied`] is reported as
+/// `HTTP-request-denied` and [`SendError::Internal`] as `internal-error`; an HTTP error status is
+/// an ordinary response.
 ///
 /// The request's [`Timeouts`] extension carries what the guest set in its `request-options`.
 pub trait Egress: MaybeSend + 'static {
@@ -235,9 +247,7 @@ pub fn define<T: HasHttp>(linker: &mut Linker<T>, component: &Component) -> Resu
                             })?;
                             Val::Result(Ok(Some(Box::new(Val::Resource(handle)))))
                         }
-                        Err(reason) => {
-                            Val::Result(Err(Some(Box::new(client::internal_error(&reason)))))
-                        }
+                        Err(error) => Val::Result(Err(Some(Box::new(client::error_val(&error))))),
                     };
                     Ok(vec![answer])
                 }
