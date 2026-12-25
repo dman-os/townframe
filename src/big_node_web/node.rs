@@ -77,6 +77,10 @@ struct WebComposition {
 
 #[async_trait]
 impl NodeComposition for WebComposition {
+    fn net_platform(&self) -> big_nodule_exec::egress::NetPlatform {
+        big_nodule_exec::egress::NetPlatform::Browser
+    }
+
     async fn boot_blobs(&mut self) -> Res<BlobsBackend> {
         Ok(BlobsBackend {
             storage: self.storage.take().expect("blobs boot once"),
@@ -112,6 +116,7 @@ impl NodeComposition for WebComposition {
             handlers,
             Arc::new(big_nodule_rt::DispatchEgress(deps.dispatch)),
             runtime as Arc<dyn wasm_rt::Runtime>,
+            deps.net_platform,
             false,
             None,
         );
@@ -161,15 +166,18 @@ fn to_hex(bytes: &[u8]) -> String {
 /// lock (OPFS's synchronous handles exist only there, and one worker owns the files).
 /// `ephemeral` is the page explicitly asking for a node that forgets everything on reload: memory
 /// databases and blob store, and a seed that is not kept. `core_component` is the fetched
-/// `micros_nodule_guest.wasm` asset for `<publisher>/core`. `relay_url` attaches the relay-only
-/// peers service when named (`None` leaves `Config::peers` off, per D53).
+/// `micros_nodule_guest.wasm` asset for `<publisher>/core`. `relay_url` overrides the Iroh
+/// transport relay URL; `default_mother_ticket` attaches a default ciphertext-hosting mother node
+/// (using Iroh's built-in default relays when `relay_url` is `None`). Leaving both `None` keeps
+/// `Config::peers` off.
 #[wasm_bindgen]
 pub async fn boot(
     ephemeral: bool,
     core_component: Vec<u8>,
     relay_url: Option<String>,
+    default_mother_ticket: Option<String>,
 ) -> Result<WebNode, JsError> {
-    assemble(ephemeral, core_component, relay_url)
+    assemble(ephemeral, core_component, relay_url, default_mother_ticket)
         .await
         .map_err(js_error)
 }
@@ -178,6 +186,7 @@ async fn assemble(
     ephemeral: bool,
     core_component: Vec<u8>,
     relay_url: Option<String>,
+    default_mother_ticket: Option<String>,
 ) -> Res<WebNode> {
     let kek = WebCryptoKek::open(KEK_DATABASE)
         .await
@@ -210,19 +219,34 @@ async fn assemble(
     } else {
         big_blobs_web::opfs(BLOBS_DIRECTORY, blob_db).await?
     };
-    let peers = match relay_url {
-        Some(url) => Some(big_node_core::peers::PeersConfig {
-            relays: vec![big_node_core::peers::parse_relay_url(&url)?],
-            ..Default::default()
+    let default_mother = match default_mother_ticket {
+        Some(ticket) => Some(big_node_core::peers::DefaultMotherConfig {
+            ticket: big_node_core::peers::parse_ticket(&ticket)?,
+            auto_anchor: true,
+            connect_on_boot: true,
         }),
         None => None,
+    };
+    let peers = match (relay_url, default_mother) {
+        (None, None) => None,
+        (relay_url, default_mother) => {
+            let relays = match relay_url {
+                Some(url) => vec![big_node_core::peers::parse_relay_url(&url)?],
+                None => Vec::new(),
+            };
+            Some(big_node_core::peers::PeersConfig {
+                relays,
+                default_mother,
+                ..Default::default()
+            })
+        }
     };
     let (core, stop) = CoreNode::boot(
         Config {
             identity_seed,
             hive: Default::default(),
             sql: node_sql,
-            schemas: Arc::new(schemas()?),
+            schemas: Arc::new(SchemaRepo::open([daytxt_views::registration()])?),
             secrets: Arc::clone(&secrets),
             index_concurrency: std::num::NonZeroUsize::new(2).expect("two is not zero"),
             peers,
@@ -267,6 +291,14 @@ impl WebNode {
             .peers
             .as_ref()
             .map(big_node_core::peers::Peers::endpoint_id)
+    }
+
+    /// Resolves once other nodes can reach this one through its relay. Pends while the relay is
+    /// unreachable, and answers at once with no peers attached.
+    pub async fn wait_online(&self) {
+        if let Some(peers) = &self.core.peers {
+            peers.wait_online().await;
+        }
     }
 
     /// Test-only cleartext secrets from the WebCrypto-sealed [`SecretStore`], so the e2e suite can
@@ -429,29 +461,24 @@ impl WebNode {
         });
         self.serving.push(abort);
     }
-}
 
-/// The datum type this test host registers so a page can write a document: a note with a string
-/// value. A real shell registers its own schemas.
-pub(crate) const NOTE: &str = "org.example.note";
-
-fn schemas() -> Res<SchemaRepo> {
-    Ok(SchemaRepo::open([
-        big_cabinet::SchemaRegistrationGroup::new(
-            None,
-            [big_cabinet::SchemaRegistration::new(
-                NOTE,
-                serde_json::json!({
-                    "lexicon": 1,
-                    "id": NOTE,
-                    "defs": {"main": {"type": "record", "key": "tid", "record": {
-                        "type": "object",
-                        "required": ["value"],
-                        "properties": {"value": {"type": "string"}}
-                    }}}
-                }),
-            )],
-            Vec::new(),
-        ),
-    ])?)
+    /// Serves this node's XRPC to a guest workload at the other end of `port`. Guest calls must
+    /// present their own capability, and the edge stamps them `Origin::Remote`: a message port does
+    /// not make a workload local to the node or let an anonymous call inherit the operator's root.
+    pub fn serve_guest_port(&mut self, port: web_sys::MessagePort) {
+        let router = big_dispatch::xrpc_router(
+            self.core.dispatch.client.clone(),
+            big_dispatch::Anonymous::Refused,
+            big_dispatch::Edge::Tcp,
+        )
+        .into_router();
+        let (sink, stream) = service_port_rs::web::node_end(port);
+        let (serve, abort) =
+            futures::future::abortable(service_port_host_rs::serve_port(sink, stream, router));
+        wasm_bindgen_futures::spawn_local(async move {
+            // aborted when the node stops
+            serve.await.ok();
+        });
+        self.serving.push(abort);
+    }
 }
