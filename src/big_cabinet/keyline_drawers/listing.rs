@@ -3,18 +3,18 @@
 //!
 //! # The rule
 //!
-//! A doc is **listed** in a drawer when a delegation about it into the drawer is live and its
-//! signer **currently stands in Curators** (member managers and owners count through nesting):
+//! Listing requires both an access route and a signature by someone who **currently stands in
+//! Curators** (member managers and owners count through nesting):
 //!
-//! - **Shared**: the doc is supplied into the Shared node by a curator;
-//! - **Owned**: the doc is rooted in the Drawer node (its own root edge) and a curator attested it
-//!   with a delegation to the Drawer node. Rooting alone never lists: a stranger can root a doc into
-//!   any drawer's node, and the drawer's members then reach it, but only curators list.
+//! - **Shared**: a current curator signed the live Read or Edit supply into Shared, and it
+//!   conveys at least Read. A separate attestation cannot qualify anyone else's supply.
+//! - **Owned**: a live Edit root in the Drawer node and a curator's attestation to that node.
+//!   Rooting alone never lists.
 //!
-//! A live delegation to the Delisted node by a current curator **hides** the doc ([`EntryState::Delisted`]).
-//! De-listing hides, it does not remove access.
+//! A current curator's delegation to Delisted **hides** the doc until a current curator reverses
+//! that exact occurrence. Neither attesting nor delisting supplies plaintext (ADR 079).
 //!
-//! When the signer stops standing in Curators (or loses standing over the doc), the entry does not
+//! When the signer stops standing in Curators or the access route lapses, the entry does not
 //! vanish: it becomes **lapsed**, with the last good signer and the certificate position the worker
 //! judged it at, so the UI can say why content disappeared, and stays until dismissed
 //! ([`Listing::dismiss`]). A curator re-signing, or a survivor signing in their place, lists it again.
@@ -29,8 +29,8 @@
 //! transaction, so a crash at any point resumes without skipping or double-applying (a rejudgement
 //! is idempotent). The mapping:
 //!
-//! - a delegation whose audience is a drawer's Drawer, Shared or Delisted node: that doc, in that
-//!   drawer;
+//! - a grant about a doc: every drawer with a delegation of that doc to Drawer, Shared or
+//!   Delisted. A grant to a supplier can make an earlier supply count for the first time;
 //! - a delegation or revocation whose subject is a drawer's Curators, MemberManagers or Owners node
 //!   (a curator joined or left): every doc of the drawer, because standing in Curators decides each
 //!   signer;
@@ -60,9 +60,11 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_hive::certificates::Delegated;
 use big_hive::certificates::Touched;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sqlite_rs::Database;
 
 use super::members::OpenDrawer;
@@ -96,6 +98,26 @@ pub struct Entry {
     pub signer: Identifier,
 }
 
+impl Entry {
+    fn decode(doc: DocId, kind: &str, state: &str, lapsed_at: Option<i64>, signer: &[u8]) -> Self {
+        Self {
+            doc,
+            kind: match kind {
+                "owned" => EntryKind::Owned,
+                "shared" => EntryKind::Shared,
+                other => unreachable!("the worker writes only owned or shared, not {other}"),
+            },
+            state: match (state, lapsed_at) {
+                ("listed", _) => EntryState::Listed,
+                ("delisted", _) => EntryState::Delisted,
+                ("lapsed", Some(0..)) => EntryState::Lapsed,
+                other => unreachable!("the worker writes only these states, not {other:?}"),
+            },
+            signer: identifier(signer),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ListingError {
     #[error("the listing's storage failed: {0}")]
@@ -104,14 +126,22 @@ pub enum ListingError {
     Index(String),
 }
 
-/// What the graph says of one doc in one drawer right now: the signer that lists it, if a current
-/// curator signed one, and whether a current curator hides it.
-struct Verdict {
+/// What the graph says of one doc in one drawer right now: the access route the drawer has to it,
+/// the signer that lists it, and each outstanding delisting. An Add needs the exact targets
+/// even when a route lapsed and the projected row no longer says Delisted.
+pub(super) struct Verdict {
     drawer: Vec<u8>,
+    curators: Identifier,
     doc: Identifier,
-    listed: Option<(EntryKind, Identifier)>,
-    hidden: bool,
+    pub(super) rooted: bool,
+    /// Strongest live supply, even from a non-curator. It limits how much a new
+    /// supply may grant, but is not itself evidence of a listing.
+    pub(super) shared: Option<Power>,
+    pub(super) listed: Option<(EntryKind, Identifier)>,
+    pub(super) hidden: Vec<Delegated>,
 }
+
+mod decisions;
 
 pub struct Listing {
     hive: Arc<Hive>,
@@ -145,6 +175,11 @@ fn doc_id(doc: Identifier) -> DocId {
 }
 
 impl Listing {
+    /// The projection whose frontier includes this listing's membership changes.
+    pub fn datum_set(&self) -> &Arc<DatumSetStore> {
+        &self.index
+    }
+
     /// A listing over `db`, the node's one database (the hive's own), applying its migrations.
     pub async fn open(
         hive: &Arc<Hive>,
@@ -195,6 +230,29 @@ impl Listing {
                 })
                 .collect(),
         )
+    }
+
+    /// A point lookup: adding a doc must not enumerate the drawer before and after each supply.
+    pub(super) async fn entry(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<Option<Entry>, ListingError> {
+        Ok(sqlite::entry(
+            &self.db,
+            bytes(node(drawer.node())),
+            doc.as_bytes().to_vec(),
+        )
+        .await?
+        .map(|row| {
+            Entry::decode(
+                doc.clone(),
+                &row.kind,
+                &row.state,
+                row.lapsed_at,
+                &row.signer,
+            )
+        }))
     }
 
     /// Whether this drawer currently lists the document, excluding historical lapsed rows.
@@ -272,15 +330,27 @@ impl Listing {
         Ok(())
     }
 
+    /// A peer may have learned of a rotation since it first tracked this drawer.
+    pub(super) async fn ensure_generation(&self, open: &OpenDrawer) -> Result<(), ListingError> {
+        let nodes = self.nodes(&open.reference().drawer.node().0).await?;
+        if nodes.get(CURATORS).copied() != open.descriptor().role(&RoleKind::Curators).map(node) {
+            self.track(open).await?;
+        }
+        Ok(())
+    }
+
     /// Rejudge every doc a drawer may list or has listed, as the graph stands now.
     pub async fn resync(&self, drawer: DrawerId) -> Result<(), ListingError> {
         let key = bytes(node(drawer.node()));
-        let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
-            .expect("a stored cursor is not negative");
-        // only the page's head is wanted: where the sequence stands as this rejudgement reads it
-        let at = self.hive.certificates_after(cursor, 1).await.head;
-        let verdicts = self.judge_drawer(&key).await?;
-        self.commit(verdicts, at, None).await
+        // If a page from beyond our snapshot beat us to publication, re-read
+        // this drawer: resync also covers rows no certificate in that page named.
+        loop {
+            let at = self.head().await?;
+            let verdicts = self.judge_drawer(&key).await?;
+            if self.commit(verdicts, at, None).await? {
+                return Ok(());
+            }
+        }
     }
 
     /// Walk one page of certificates. `true` if more remain past the cursor it committed.
@@ -289,44 +359,70 @@ impl Listing {
             .expect("a stored cursor is not negative");
         let page = self.hive.certificates_after(cursor, PAGE).await;
         let through = page.through(PAGE);
-        let mut single: BTreeSet<(Vec<u8>, Identifier)> = BTreeSet::new();
-        let mut whole: BTreeSet<Vec<u8>> = BTreeSet::new();
+        if through == cursor {
+            return Ok(false);
+        }
+        let mut changed = BTreeSet::new();
+        let mut whole = BTreeSet::new();
+        let mut partial = BTreeMap::<Vec<u8>, BTreeMap<Identifier, Vec<Delegated>>>::new();
         for entry in &page.entries {
-            let (subject, audience, revoked) = match entry.touched {
-                Touched::Delegation { subject, audience } => (subject, Some(audience), false),
+            let subject = match entry.touched {
+                Touched::Delegation { subject, .. } => subject,
                 Touched::Revocation {
                     subject: Some(subject),
                     ..
-                } => (subject, None, true),
+                } => {
+                    for drawer in sqlite::drawers_with_doc(&self.db, bytes(subject)).await? {
+                        partial
+                            .entry(drawer)
+                            .or_default()
+                            .entry(subject)
+                            .or_default();
+                    }
+                    subject
+                }
                 Touched::Revocation { subject: None, .. } => continue,
             };
-            if let Some(audience) = audience {
-                for row in sqlite::node_of(&self.db, bytes(audience)).await? {
-                    if matches!(row.role.as_str(), DRAWER | SHARED | DELISTED) {
-                        single.insert((row.drawer, subject));
+            if changed.insert(subject) {
+                for row in sqlite::node_of(&self.db, bytes(subject)).await? {
+                    if matches!(row.role.as_str(), CURATORS | MANAGERS | OWNERS) {
+                        whole.insert(row.drawer);
                     }
                 }
             }
-            for row in sqlite::node_of(&self.db, bytes(subject)).await? {
-                if matches!(row.role.as_str(), CURATORS | MANAGERS | OWNERS) {
-                    whole.insert(row.drawer);
-                }
-            }
-            if revoked {
-                for drawer in sqlite::drawers_with_doc(&self.db, bytes(subject)).await? {
-                    single.insert((drawer, subject));
+        }
+        // A supply seen before its issuer's grant may have no projection row. Look
+        // up all of the touched subjects' audiences once, not just the new edge's.
+        let mut by_audience = BTreeMap::<Identifier, Vec<Delegated>>::new();
+        for edge in self
+            .hive
+            .delegations_about(&Vec::from_iter(changed))
+            .await
+            .into_values()
+            .flatten()
+        {
+            by_audience.entry(edge.audience).or_default().push(edge);
+        }
+        for (audience, edges) in by_audience {
+            for row in sqlite::node_of(&self.db, bytes(audience)).await? {
+                if matches!(row.role.as_str(), DRAWER | SHARED | DELISTED) {
+                    let docs = partial.entry(row.drawer).or_default();
+                    for edge in &edges {
+                        docs.entry(edge.subject).or_default().push(*edge);
+                    }
                 }
             }
         }
         let mut verdicts = Vec::new();
-        for drawer in &whole {
-            verdicts.extend(self.judge_drawer(drawer).await?);
+        for drawer in whole {
+            partial.remove(&drawer);
+            verdicts.extend(self.judge_drawer(&drawer).await?);
         }
-        for (drawer, doc) in single.iter().filter(|(drawer, _)| !whole.contains(drawer)) {
-            verdicts.extend(self.judge(drawer, *doc).await?);
+        for (drawer, docs) in partial {
+            verdicts.extend(self.judge_docs(&drawer, docs).await?);
         }
-        self.commit(verdicts, through, Some(through)).await?;
-        Ok(through < page.head)
+        let committed = self.commit(verdicts, through, Some(cursor)).await?;
+        Ok(!committed || through < page.head)
     }
 
     /// Walk until the cursor reaches the head of the certificate sequence.
@@ -340,28 +436,20 @@ impl Listing {
         Ok(sqlite::entries(&self.db, bytes(node(drawer.node())))
             .await?
             .into_iter()
-            .map(|row| Entry {
-                doc: doc_id(identifier(&row.doc)),
-                kind: match row.kind.as_str() {
-                    "owned" => EntryKind::Owned,
-                    "shared" => EntryKind::Shared,
-                    other => unreachable!("the worker writes only owned or shared, not {other}"),
-                },
-                state: match (row.state.as_str(), row.lapsed_at) {
-                    ("listed", _) => EntryState::Listed,
-                    ("delisted", _) => EntryState::Delisted,
-                    ("lapsed", Some(at)) => EntryState::Lapsed {
-                        at: u64::try_from(at).expect("a stored position is not negative"),
-                    },
-                    other => unreachable!("the worker writes only these states, not {other:?}"),
-                },
-                signer: identifier(&row.signer),
+            .map(|row| {
+                Entry::decode(
+                    doc_id(identifier(&row.doc)),
+                    &row.kind,
+                    &row.state,
+                    row.lapsed_at,
+                    &row.signer,
+                )
             })
             .collect())
     }
 
     /// Where the certificate sequence stands, as the listing reads it now.
-    pub async fn head(&self) -> Result<u64, ListingError> {
+    pub(super) async fn head(&self) -> Result<u64, ListingError> {
         let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
             .expect("a stored cursor is not negative");
         Ok(self.hive.certificates_after(cursor, 1).await.head)
@@ -374,26 +462,41 @@ impl Listing {
         who: Identifier,
         drawer: DrawerId,
     ) -> Result<Option<Standing>, ListingError> {
-        let nodes = self.nodes(&bytes(node(drawer.node()))).await?;
-        if let Some(owners) = nodes.get(OWNERS)
-            && self.hive.standing(*owners, &[who]).await[0] >= Some(keyline::power::Power::Admin)
-        {
-            return Ok(Some(Standing::Owner));
-        }
-        let Some(drawer_node) = nodes.get(DRAWER) else {
+        Ok(self
+            .standing_and_generation(who, drawer)
+            .await?
+            .map(|(standing, _)| standing))
+    }
+
+    /// Also report if the tracked Curators have lost their fixed supply to the
+    /// drawer. A remote rotation retires that generation without rewriting its seats.
+    pub(super) async fn standing_and_generation(
+        &self,
+        who: Identifier,
+        drawer: DrawerId,
+    ) -> Result<Option<(Standing, bool)>, ListingError> {
+        let nodes = self.nodes(&drawer.node().0).await?;
+        let (Some(&drawer_node), Some(&curators)) = (nodes.get(DRAWER), nodes.get(CURATORS)) else {
             return Ok(None);
         };
-        Ok(match self.hive.standing(*drawer_node, &[who]).await[0] {
-            Some(keyline::power::Power::Read) => Some(Standing::Member {
-                level: MemberLevel::Read,
-            }),
-            Some(keyline::power::Power::Edit | keyline::power::Power::Admin) => {
-                Some(Standing::Member {
+        let powers = self.hive.standing(drawer_node, &[who, curators]).await;
+        let standing = if let Some(owners) = nodes.get(OWNERS)
+            && self.hive.standing(*owners, &[who]).await[0] == Some(Power::Admin)
+        {
+            Standing::Owner
+        } else {
+            match powers[0] {
+                Some(Power::Read) => Standing::Member {
+                    level: MemberLevel::Read,
+                },
+                Some(Power::Edit | Power::Admin) => Standing::Member {
                     level: MemberLevel::Edit,
-                })
+                },
+                Some(Power::Relay) => Standing::Relay,
+                None => return Ok(None),
             }
-            Some(keyline::power::Power::Relay) | None => None,
-        })
+        };
+        Ok(Some((standing, powers[1] < Some(Power::Edit))))
     }
 
     /// Drop a lapsed entry the user has seen. Another state is left alone.
@@ -419,91 +522,6 @@ impl Listing {
             .collect())
     }
 
-    /// Verdicts for every doc a drawer has a delegation into, or a row for.
-    async fn judge_drawer(&self, drawer: &[u8]) -> Result<Vec<Verdict>, ListingError> {
-        let nodes = self.nodes(drawer).await?;
-        let ours: BTreeSet<Identifier> = nodes.values().copied().collect();
-        let mut docs: BTreeSet<Identifier> = BTreeSet::new();
-        for role in [DRAWER, SHARED] {
-            if let Some(into) = nodes.get(role) {
-                for supplied in self.hive.supplies_into(*into).await {
-                    if !ours.contains(&supplied.subject) {
-                        docs.insert(supplied.subject);
-                    }
-                }
-            }
-        }
-        for row in sqlite::entries(&self.db, drawer.to_vec()).await? {
-            docs.insert(identifier(&row.doc));
-        }
-        let mut verdicts = Vec::new();
-        for doc in docs {
-            verdicts.extend(self.judge(drawer, doc).await?);
-        }
-        Ok(verdicts)
-    }
-
-    /// The graph's verdict on one doc in one drawer: `None` if the drawer's nodes are not followed.
-    async fn judge(&self, drawer: &[u8], doc: Identifier) -> Result<Option<Verdict>, ListingError> {
-        let nodes = self.nodes(drawer).await?;
-        let (Some(drawer_node), Some(curators)) = (nodes.get(DRAWER), nodes.get(CURATORS)) else {
-            return Ok(None);
-        };
-        let about = self
-            .hive
-            .delegations_about(&[doc])
-            .await
-            .remove(&doc)
-            .unwrap_or_default();
-        let live: Vec<_> = about
-            .iter()
-            .filter(|delegated| delegated.conveys.is_some())
-            .collect();
-        let issuers: Vec<Identifier> = live.iter().map(|delegated| delegated.issuer).collect();
-        let standing = self.hive.standing(*curators, &issuers).await;
-        let curator = |issuer: Identifier| {
-            issuers
-                .iter()
-                .position(|candidate| *candidate == issuer)
-                .is_some_and(|at| standing[at].is_some())
-        };
-        let rooted = about
-            .iter()
-            .any(|delegated| delegated.audience == *drawer_node && delegated.issuer == doc);
-        let mut signed: Vec<(EntryKind, Identifier)> = live
-            .iter()
-            .filter(|delegated| delegated.issuer != doc && curator(delegated.issuer))
-            .filter_map(|delegated| {
-                if delegated.audience == *drawer_node {
-                    Some((
-                        if rooted {
-                            EntryKind::Owned
-                        } else {
-                            EntryKind::Shared
-                        },
-                        delegated.issuer,
-                    ))
-                } else if nodes.get(SHARED) == Some(&delegated.audience) {
-                    Some((EntryKind::Shared, delegated.issuer))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        // every node decides the same way: the lowest signer
-        signed.sort_by_key(|(_, issuer)| *issuer);
-        let hidden = nodes.get(DELISTED).is_some_and(|delisted| {
-            live.iter()
-                .any(|delegated| delegated.audience == *delisted && curator(delegated.issuer))
-        });
-        Ok(Some(Verdict {
-            drawer: drawer.to_vec(),
-            doc,
-            listed: signed.into_iter().next(),
-            hidden,
-        }))
-    }
-
     /// Write the verdicts' rows and, if `cursor` is given, move the cursor, in one transaction.
     /// A doc with no curator's signature that was listed before lapses at `at`; one never listed
     /// leaves no row.
@@ -512,9 +530,29 @@ impl Listing {
         verdicts: Vec<Verdict>,
         at: u64,
         cursor: Option<u64>,
-    ) -> Result<(), ListingError> {
+    ) -> Result<bool, ListingError> {
         let mut moved = Vec::new();
         let mut tx = self.db.begin_write().await?;
+        // Several readers drive catch_up. If another reader already published this
+        // page, an older observation must not overwrite its rows or rewind the walk.
+        let position = u64::try_from(sqlite::position(&tx).await?.unwrap_or(0))
+            .expect("a stored cursor is not negative");
+        if position > at || cursor.is_some_and(|start| position != start) {
+            return Ok(false);
+        }
+        // Tracking a successor can change whose signatures count without advancing
+        // the certificate cursor. Validate each drawer once, under the same writer
+        // as track(), before publishing any rows from this observation.
+        for group in verdicts.chunk_by(|a, b| a.drawer == b.drawer && a.curators == b.curators) {
+            let first = &group[0];
+            if !sqlite::node_of(&tx, bytes(first.curators))
+                .await?
+                .iter()
+                .any(|row| row.drawer == first.drawer && row.role == CURATORS)
+            {
+                return Ok(false);
+            }
+        }
         for verdict in verdicts {
             let doc_id = doc_id(verdict.doc);
             let (drawer, doc) = (verdict.drawer, bytes(verdict.doc));
@@ -522,7 +560,11 @@ impl Listing {
             let (kind, state, signer, lapsed_at) = match (verdict.listed, before) {
                 (Some((kind, signer)), _) => (
                     kind,
-                    if verdict.hidden { "delisted" } else { "listed" },
+                    if verdict.hidden.is_empty() {
+                        "listed"
+                    } else {
+                        "delisted"
+                    },
                     bytes(signer),
                     None,
                 ),
@@ -562,12 +604,8 @@ impl Listing {
                 .await
                 .map_err(|error| ListingError::Index(format!("{error:#}")))?;
         }
-        if let Some(cursor) = cursor {
-            sqlite::set_position(
-                &tx,
-                i64::try_from(cursor).expect("a cursor fits an integer"),
-            )
-            .await?;
+        if cursor.is_some() {
+            sqlite::set_position(&tx, i64::try_from(at).expect("a cursor fits an integer")).await?;
         }
         tx.commit().await?;
         if written {
@@ -576,9 +614,12 @@ impl Listing {
             // Whoever follows the moves is not owed one: with no receiver there is nobody to tell.
             drop(self.moves.send(moved.into()));
         }
-        Ok(())
+        Ok(true)
     }
 }
+
+#[cfg(test)]
+mod inclusion;
 
 #[cfg(test)]
 mod tests {
@@ -758,18 +799,17 @@ mod tests {
                 .is_some()
         );
 
-        // Alice leaves Curators: what only she signed lapses, with her as the last good signer.
-        // Her attestation of the owned doc dies too, but Carla's de-listing stands, and it was only
-        // hers that listed it, so it lapses as well.
+        // Alice's Shared supply must not be adopted. The drawer owns the other
+        // document independently: preserve its acceptance and Carla's delisting.
         open.remove_curator(group(&alice)).await.unwrap();
         listing.catch_up().await.unwrap();
         let entries = listing.entries(reference.drawer).await.unwrap();
-        for doc in [alice_doc, owned] {
-            let entry = entries.iter().find(|e| e.doc == id(doc)).unwrap();
-            assert!(
-                matches!(entry.state, EntryState::Lapsed { .. }),
-                "{entry:?}"
-            );
+        let carried = entries.iter().find(|e| e.doc == id(owned)).unwrap();
+        assert_eq!(carried.state, EntryState::Delisted);
+        assert_eq!(carried.signer, Identifier::from(owner_realm.steward));
+        {
+            let entry = entries.iter().find(|e| e.doc == id(alice_doc)).unwrap();
+            assert_eq!(entry.state, EntryState::Lapsed, "{entry:?}");
             assert_eq!(
                 entry.signer,
                 Identifier::from(alice.device),

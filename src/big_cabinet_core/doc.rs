@@ -434,6 +434,11 @@ pub struct DocScope {
     pub write: BTreeMap<DocId, DatumKinds>,
     pub create: BTreeSet<String>,
     pub drawers: BTreeMap<DocId, DrawerReach>,
+    /// UNSTABLE: reach every current and future drawer at its actual standing, up to Admin, with
+    /// every datum kind. Drawer roots remain read-only. This is a capability wildcard, not a
+    /// standing grant; the document access policy remains the authority on each drawer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drawer_steward: bool,
 }
 
 impl DocScope {
@@ -487,6 +492,9 @@ pub struct CreateDoc {
     /// Deduplicates retries of this create on this node only. Another node given the same id
     /// creates its own, different document.
     pub command: CommandId,
+    /// `drawer <id>` shares the new document with the drawer; `owned <id>` creates a
+    /// drawer-owned document and requires a curator. Both use the drawer id written
+    /// as a [`DocId`], not the descriptor document's id.
     pub placement: String,
     pub datums: BTreeMap<DatumKey, Json>,
 }
@@ -519,6 +527,7 @@ pub struct BranchDoc {
     pub path: String,
     #[serde(default)]
     pub stealth: bool,
+    /// Only shared placement (`drawer <id>`) is supported for a branch.
     pub placement: String,
 }
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

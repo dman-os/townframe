@@ -69,6 +69,16 @@ pub trait DocAccess: Send + Sync + 'static {
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool>;
 
+    /// The realm device authorized to found and attest an owned document in this drawer.
+    /// Checked before reservation even for scoped handles: curation can lapse independently
+    /// of the handle. Policies without drawer ownership cannot grant it.
+    fn owned_founder<'a>(
+        &'a self,
+        _drawer: &'a DocId,
+    ) -> AccessFuture<'a, Option<keyhive_core::principal::individual::id::IndividualId>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Place a document `actor` just created. Called after the document's identity and initial
     /// content are durable and before the creation is acknowledged, and replayed after a crash
     /// between the two, so it must be idempotent for the same arguments.
@@ -106,11 +116,16 @@ pub trait DocAccess: Send + Sync + 'static {
         })
     }
 
+    /// Resolves the documents reachable through `drawers`. When `drawer_steward` is true, the
+    /// policy instead considers every current drawer at the caller's actual standing. `needed`
+    /// lets it include real drawer roots for reads without making those roots writable.
     fn scoped_docs<'a>(
         &'a self,
         _context: &'a RequestContext,
         _drawers: &'a BTreeMap<DocId, big_cabinet_core::drawer::DrawerAccess>,
+        _drawer_steward: bool,
         _documents: Option<&'a BTreeSet<DocId>>,
+        _needed: big_cabinet_core::drawer::DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, big_cabinet_core::drawer::DrawerAccess>> {
         Box::pin(async {
             Err(AccessError::Refused(
@@ -185,7 +200,7 @@ impl DocAccess for LedgerAccess {
             let Holder::Actor(actor) = holder else {
                 return Err(AccessError::Refused("document scope is not granted".into()));
             };
-            if !scope.drawers.is_empty() {
+            if scope.drawer_steward || !scope.drawers.is_empty() {
                 return Err(AccessError::Refused(
                     "drawers are not configured on this repository".into(),
                 ));
@@ -283,10 +298,13 @@ impl DocsService {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> Result<(), DocsError> {
         if let DomainAuthority::Scoped(scope) = authority {
-            let reaches = scope
-                .drawers
-                .get(&DocId::new(drawer.node().0))
-                .is_some_and(|reach| reach.access >= big_cabinet_core::drawer::DrawerAccess::Write);
+            let reaches = scope.drawer_steward
+                || scope
+                    .drawers
+                    .get(&DocId::new(drawer.node().0))
+                    .is_some_and(|reach| {
+                        reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
+                    });
             if !reaches && !scope.write.contains_key(doc) {
                 return Err(DocsError::Denied);
             }
@@ -334,6 +352,9 @@ impl DocsService {
                 .await
                 .map_err(super::access_error)?,
             DomainAuthority::Scoped(scope) => {
+                if request.scope.drawer_steward && !scope.drawer_steward {
+                    return Err(DocsError::Denied);
+                }
                 let write_docs: BTreeSet<_> = request.scope.write.keys().cloned().collect();
                 for doc in &write_docs {
                     self.authorize(context, &caller.authority, AccessRequest::Read(doc))
@@ -363,13 +384,17 @@ impl DocsService {
                         AccessRequest::Create { placement },
                     )
                     .await?;
+                    // A bare create grant admits every kind, even if the parent reached
+                    // this placement through a drawer with a narrower write ceiling.
+                    Self::require_all(Self::create_kinds(&caller.authority, placement))?;
                 }
                 for (drawer, needed) in &request.scope.drawers {
                     // Access and kinds are both held: a minted reach never widens either.
-                    if !scope
-                        .drawers
-                        .get(drawer)
-                        .is_some_and(|held| held.covers(needed))
+                    if !scope.drawer_steward
+                        && !scope
+                            .drawers
+                            .get(drawer)
+                            .is_some_and(|held| held.covers(needed))
                     {
                         return Err(DocsError::Denied);
                     }
@@ -416,6 +441,7 @@ mod tests {
 
     struct BoundedAccess {
         drawers: BTreeMap<DocId, DrawerAccess>,
+        expected_steward: bool,
         documents: BTreeSet<DocId>,
         result: BTreeMap<DocId, DrawerAccess>,
         calls: AtomicUsize,
@@ -454,11 +480,15 @@ mod tests {
             &'a self,
             _context: &'a RequestContext,
             drawers: &'a BTreeMap<DocId, DrawerAccess>,
+            drawer_steward: bool,
             documents: Option<&'a BTreeSet<DocId>>,
+            needed: DrawerAccess,
         ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
             Box::pin(async move {
                 assert_eq!(drawers, &self.drawers);
+                assert_eq!(drawer_steward, self.expected_steward);
                 assert_eq!(documents, Some(&self.documents));
+                assert!([DrawerAccess::Read, DrawerAccess::Write].contains(&needed));
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 Ok(self.result.clone())
             })
@@ -479,6 +509,48 @@ mod tests {
                 .into_keys()
                 .collect(),
         )
+    }
+
+    #[tokio::test]
+    async fn drawer_steward_reaches_documents_in_every_drawer_at_every_kind() {
+        let [member, other] = [31_u8, 32].map(|value| DocId::new([value; 32]));
+        let documents = BTreeSet::from([member.clone(), other.clone()]);
+        let policy = BoundedAccess {
+            drawers: BTreeMap::new(),
+            expected_steward: true,
+            documents: documents.clone(),
+            result: BTreeMap::from([
+                (member.clone(), DrawerAccess::Write),
+                (other.clone(), DrawerAccess::Read),
+            ]),
+            calls: AtomicUsize::new(0),
+        };
+        let authority = DomainAuthority::Scoped(DocScope {
+            read: BTreeMap::from([(
+                other.clone(),
+                big_cabinet_core::doc::DatumKinds::Only(BTreeSet::new()),
+            )]),
+            drawer_steward: true,
+            ..Default::default()
+        });
+        let context = RequestContext::root();
+        for needed in [DrawerAccess::Read, DrawerAccess::Write] {
+            let expected = if needed == DrawerAccess::Read {
+                BTreeMap::from([
+                    (member.clone(), big_cabinet_core::doc::DatumKinds::All),
+                    (other.clone(), big_cabinet_core::doc::DatumKinds::All),
+                ])
+            } else {
+                BTreeMap::from([(member.clone(), big_cabinet_core::doc::DatumKinds::All)])
+            };
+            assert_eq!(
+                DocsService::reach(&policy, &context, &authority, &documents, needed)
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        assert_eq!(policy.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -503,6 +575,7 @@ mod tests {
             .collect();
         let mut policy = BoundedAccess {
             drawers: drawers.clone(),
+            expected_steward: false,
             documents: BTreeSet::from([member.clone(), relay.clone(), denied.clone()]),
             result: BTreeMap::from([
                 (member.clone(), DrawerAccess::Write),

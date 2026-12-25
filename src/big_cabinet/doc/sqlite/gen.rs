@@ -6,6 +6,7 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_doc_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_commands.sql", sql: include_str!("migrations/001_commands.sql") },
+    Migration { version: 2, name: "002_drawer_commands.sql", sql: include_str!("migrations/002_drawer_commands.sql") },
 ];
 
 pub const ADVANCE_COMMAND_SQL: &str = include_str!("queries/advance_command.sql");
@@ -76,7 +77,7 @@ pub async fn set_command_timestamps(db: &impl crate::sqlite_rs_alias::Executor, 
 }
 
 pub const UNRESOLVED_COMMANDS_SQL: &str = include_str!("queries/unresolved_commands.sql");
-pub async fn unresolved_commands(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<crate::doc::sqlite::GetCommandRow>> {
-    let set = db.query(UNRESOLVED_COMMANDS_SQL, &[]).await?;
+pub async fn unresolved_commands(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawers: i64) -> SqlResult<Vec<crate::doc::sqlite::GetCommandRow>> {
+    let set = db.query(UNRESOLVED_COMMANDS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawers)]).await?;
     set.all_with(|row| Ok(crate::doc::sqlite::GetCommandRow { command_id: row.get::<String>("command_id")?, kind: row.get::<String>("kind")?, request_digest: row.get::<Vec<u8>>("request_digest")?, actor_uuid: row.get::<String>("actor_uuid")?, doc_id: row.get::<Option<String>>("doc_id")?, placement: row.get::<Option<String>>("placement")?, detail_json: row.get::<Option<String>>("detail_json")?, state: row.get::<String>("state")?, heads_json: row.get::<String>("heads_json")? }))
 }
