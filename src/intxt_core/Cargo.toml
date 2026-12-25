@@ -1,0 +1,34 @@
+[package]
+name = "intxt_core"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+# `#[macros::datum]` emits an open vocabulary's JSON Schema under the `schemars` feature of the
+# crate it is used in, and a vocabulary crate always needs its schemas.
+[features]
+default = ["schemars"]
+schemars = []
+
+[dependencies]
+#
+# internal
+big_cabinet_core = { workspace = true, features = ["schemars"] }
+macros.workspace = true
+service_client_core_rs.workspace = true
+service_core_rs.workspace = true
+
+blake3.workspace = true
+jiff.workspace = true
+schemars = "1.2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+automerge.workspace = true
