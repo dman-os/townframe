@@ -12,19 +12,41 @@
 //! `WriteMutations` writer from a batch, `tree` validates batches into the retained arena, and
 //! `render` projects that arena into a host `VirtualDom` and owns the static tag, attribute, and
 //! listener vocabulary a batch may name.
+mod props;
 mod render;
 mod replay;
+mod stylesheet;
 mod tree;
 mod wire;
+pub use props::MountTarget;
+pub use props::PropsFeed;
+pub use props::PropsSnapshot;
 
+pub use render::LightDomStylesheets;
+pub use render::MountTemplate;
+pub use render::admits_attribute;
+pub use render::admits_element;
+pub use render::render_diff_container;
 pub use replay::replay;
+pub use stylesheet::refuse_fetching_stylesheet;
+pub use stylesheet::wrap_in_media_query;
 pub use tree::SurfaceTree;
+pub use tree::listeners_named;
 pub use wire::AttributeValue;
+pub use wire::ELEMENT_REPLY;
+pub use wire::ElementAction;
+pub use wire::ElementCommand;
+pub use wire::ElementHandles;
+pub use wire::ElementRead;
 pub use wire::Event;
 pub use wire::EventResponse;
 pub use wire::Mutation;
 pub use wire::NodeId;
 pub use wire::PresentationError;
+pub use wire::ScrollAlign;
+pub use wire::ScrollBehavior;
+pub use wire::ScrollIntoView;
+pub use wire::ScrollOffsets;
 pub use wire::SurfaceEventHandler;
 pub use wire::SurfaceSession;
 pub use wire::SurfaceSink;
