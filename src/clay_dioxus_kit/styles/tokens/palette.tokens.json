@@ -1,0 +1,387 @@
+{
+  "$description": "claytxt palette (ADR 055). Twelve steps per ramp with Radix's jobs: 1-2 backgrounds, 3-5 element backgrounds, 6-8 borders, 9-10 solid fills, 11-12 text. Every value is written for both schemes and emitted as light-dark(light, dark). `contrast` is the text colour readable on step 9. The hues are a plate printer's, and each has one job: neutral is paper and iron-gall ink with a trace of green by day (never cream) and lamp black by night, with no hue of its own so that the only green is a leaf; primary is Prussian blue, for what can be pressed; accent is graphite, for what is selected; danger is madder, success is leaf green, warning is gamboge and info is indigo grey. x/design-tokens.ts checks the pairs at WCAG AA for each scheme and contrast level.",
+  "ramps": {
+    "neutral": {
+      "1": {
+        "light": "#F7F9F7",
+        "dark": "#1B1B1D"
+      },
+      "2": {
+        "light": "#F3F6F3",
+        "dark": "#1F1F21"
+      },
+      "3": {
+        "light": "#EFF2EF",
+        "dark": "#232325"
+      },
+      "4": {
+        "light": "#E9EDEA",
+        "dark": "#29292C"
+      },
+      "5": {
+        "light": "#E2E7E4",
+        "dark": "#343437"
+      },
+      "6": {
+        "light": "#C4CCC8",
+        "dark": "#505053"
+      },
+      "7": {
+        "light": "#77827D",
+        "dark": "#747576"
+      },
+      "8": {
+        "light": "#6B7671",
+        "dark": "#929394"
+      },
+      "9": {
+        "light": "#5E6964",
+        "dark": "#A4A5A6"
+      },
+      "10": {
+        "light": "#4F5A55",
+        "dark": "#B5B6B7"
+      },
+      "11": {
+        "light": "#46504C",
+        "dark": "#BBBBBC"
+      },
+      "12": {
+        "light": "#1A2123",
+        "dark": "#EAEAEC"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#1B1B1D"
+      },
+      "sunken": {
+        "light": "#E9EDEA",
+        "dark": "#151517"
+      }
+    },
+    "primary": {
+      "1": {
+        "light": "#EFF5F7",
+        "dark": "#0E171B"
+      },
+      "2": {
+        "light": "#E6EFF3",
+        "dark": "#12232B"
+      },
+      "3": {
+        "light": "#D5E5EC",
+        "dark": "#1B3947"
+      },
+      "4": {
+        "light": "#B9D1DC",
+        "dark": "#264E60"
+      },
+      "5": {
+        "light": "#9CBDCB",
+        "dark": "#35657A"
+      },
+      "6": {
+        "light": "#7FA7B8",
+        "dark": "#4B8099"
+      },
+      "7": {
+        "light": "#6191A6",
+        "dark": "#6499B2"
+      },
+      "8": {
+        "light": "#3F7690",
+        "dark": "#83B2C8"
+      },
+      "9": {
+        "light": "#17506B",
+        "dark": "#9BC7DA"
+      },
+      "10": {
+        "light": "#0F4159",
+        "dark": "#B5D9E8"
+      },
+      "11": {
+        "light": "#12425A",
+        "dark": "#C6E3EF"
+      },
+      "12": {
+        "light": "#0A2836",
+        "dark": "#E6F3F9"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#0A2836"
+      }
+    },
+    "accent": {
+      "1": {
+        "light": "#F1F4F2",
+        "dark": "#181819"
+      },
+      "2": {
+        "light": "#EBEFEC",
+        "dark": "#202022"
+      },
+      "3": {
+        "light": "#E3E8E5",
+        "dark": "#2B2B2D"
+      },
+      "4": {
+        "light": "#CCD4D0",
+        "dark": "#3D3D3F"
+      },
+      "5": {
+        "light": "#B4BEB9",
+        "dark": "#515153"
+      },
+      "6": {
+        "light": "#9AA5A0",
+        "dark": "#6D6D6E"
+      },
+      "7": {
+        "light": "#828E88",
+        "dark": "#878788"
+      },
+      "8": {
+        "light": "#6B7772",
+        "dark": "#A1A1A2"
+      },
+      "9": {
+        "light": "#4F5B56",
+        "dark": "#B7B8B9"
+      },
+      "10": {
+        "light": "#414C47",
+        "dark": "#CCCCCD"
+      },
+      "11": {
+        "light": "#38423E",
+        "dark": "#D5D5D7"
+      },
+      "12": {
+        "light": "#1B2321",
+        "dark": "#EDEDEE"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#1C1D1E"
+      }
+    },
+    "danger": {
+      "1": {
+        "light": "#FAF0F1",
+        "dark": "#220E12"
+      },
+      "2": {
+        "light": "#F7E7E9",
+        "dark": "#34131A"
+      },
+      "3": {
+        "light": "#F4D9DD",
+        "dark": "#3D1C23"
+      },
+      "4": {
+        "light": "#E9BAC1",
+        "dark": "#50262F"
+      },
+      "5": {
+        "light": "#DB99A3",
+        "dark": "#65333E"
+      },
+      "6": {
+        "light": "#CB7784",
+        "dark": "#B4606E"
+      },
+      "7": {
+        "light": "#B95667",
+        "dark": "#C97987"
+      },
+      "8": {
+        "light": "#A93B4E",
+        "dark": "#DD93A0"
+      },
+      "9": {
+        "light": "#98253A",
+        "dark": "#F0ADB7"
+      },
+      "10": {
+        "light": "#81172B",
+        "dark": "#F7C4CB"
+      },
+      "11": {
+        "light": "#74172A",
+        "dark": "#F9D5DA"
+      },
+      "12": {
+        "light": "#420A16",
+        "dark": "#FDEBED"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#4A0B18"
+      }
+    },
+    "success": {
+      "1": {
+        "light": "#F0F6F1",
+        "dark": "#0C140F"
+      },
+      "2": {
+        "light": "#E7F1E9",
+        "dark": "#11201A"
+      },
+      "3": {
+        "light": "#D8E9DC",
+        "dark": "#1A2F22"
+      },
+      "4": {
+        "light": "#B9D5C0",
+        "dark": "#233E2D"
+      },
+      "5": {
+        "light": "#9AC0A4",
+        "dark": "#2E4E3A"
+      },
+      "6": {
+        "light": "#7BAA88",
+        "dark": "#4A7E5B"
+      },
+      "7": {
+        "light": "#5D946C",
+        "dark": "#5F9771"
+      },
+      "8": {
+        "light": "#437F54",
+        "dark": "#77AF88"
+      },
+      "9": {
+        "light": "#2C6B3E",
+        "dark": "#8FC59E"
+      },
+      "10": {
+        "light": "#1F5A31",
+        "dark": "#A9D8B5"
+      },
+      "11": {
+        "light": "#1C4F2C",
+        "dark": "#C0E6CA"
+      },
+      "12": {
+        "light": "#0B2A15",
+        "dark": "#E2F5E7"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#0E2A17"
+      }
+    },
+    "warning": {
+      "1": {
+        "light": "#FBF7E8",
+        "dark": "#161306"
+      },
+      "2": {
+        "light": "#F8F1D6",
+        "dark": "#231D0B"
+      },
+      "3": {
+        "light": "#F5E9BC",
+        "dark": "#332B12"
+      },
+      "4": {
+        "light": "#EFDD98",
+        "dark": "#41371A"
+      },
+      "5": {
+        "light": "#E8CF73",
+        "dark": "#524623"
+      },
+      "6": {
+        "light": "#DFC04F",
+        "dark": "#8F7424"
+      },
+      "7": {
+        "light": "#D4AE2C",
+        "dark": "#A98A2C"
+      },
+      "8": {
+        "light": "#CDA31C",
+        "dark": "#C2A038"
+      },
+      "9": {
+        "light": "#C49812",
+        "dark": "#DCB74A"
+      },
+      "10": {
+        "light": "#AD8405",
+        "dark": "#EAC964"
+      },
+      "11": {
+        "light": "#4D3B00",
+        "dark": "#F4E1A6"
+      },
+      "12": {
+        "light": "#281E00",
+        "dark": "#FAF1D4"
+      },
+      "contrast": {
+        "light": "#1A2123",
+        "dark": "#1A2123"
+      }
+    },
+    "info": {
+      "1": {
+        "light": "#F1F5F6",
+        "dark": "#101719"
+      },
+      "2": {
+        "light": "#E8EFF1",
+        "dark": "#172225"
+      },
+      "3": {
+        "light": "#DCE7EB",
+        "dark": "#21313A"
+      },
+      "4": {
+        "light": "#C1D2D9",
+        "dark": "#2C4049"
+      },
+      "5": {
+        "light": "#A5BBC5",
+        "dark": "#3A515C"
+      },
+      "6": {
+        "light": "#88A3AF",
+        "dark": "#5B7683"
+      },
+      "7": {
+        "light": "#6C8B99",
+        "dark": "#748F9C"
+      },
+      "8": {
+        "light": "#527482",
+        "dark": "#8EA8B4"
+      },
+      "9": {
+        "light": "#3B5F6E",
+        "dark": "#A8C0CB"
+      },
+      "10": {
+        "light": "#2D4E5C",
+        "dark": "#C0D4DD"
+      },
+      "11": {
+        "light": "#2B4A57",
+        "dark": "#CFE0E7"
+      },
+      "12": {
+        "light": "#142A33",
+        "dark": "#E8F1F5"
+      },
+      "contrast": {
+        "light": "#FFFFFF",
+        "dark": "#13262E"
+      }
+    }
+  }
+}
