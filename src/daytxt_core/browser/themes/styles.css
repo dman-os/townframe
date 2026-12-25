@@ -1,0 +1,92 @@
+/*
+ * The Themes panel's own layout. A micro's rules sit above the kit and the user's theme, so this
+ * names no colour that is not a kit token and leaves the kit's parts alone.
+ */
+.ct-themes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-6);
+  box-sizing: border-box;
+  max-width: 76rem;
+  padding: 0 var(--ct-dimension-spacing-4) var(--ct-dimension-spacing-8);
+  color: var(--ct-color-text);
+  font-family: var(--ct-font-family);
+}
+
+.ct-themes :is(h2, h3, p) {
+  margin: 0;
+}
+
+.ct-themes h2 {
+  margin-bottom: var(--ct-dimension-spacing-3);
+  font-size: var(--ct-dimension-font-size-lg);
+  font-weight: var(--ct-font-weight-semibold);
+}
+
+.ct-themes h3 {
+  font-size: var(--ct-dimension-font-size-lg);
+  font-weight: var(--ct-font-weight-medium);
+}
+
+.ct-themes [part~="themes-lead"] {
+  max-width: 40rem;
+}
+
+.ct-themes [part~="themes-note"] {
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+.ct-themes [part~="themes-grid"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
+  gap: var(--ct-dimension-spacing-8) var(--ct-dimension-spacing-6);
+}
+
+.ct-themes [part~="theme"] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-1);
+  min-width: 0;
+}
+
+/* The picture's edge is a hairline: without one a theme of this page's own colour has no bounds. The
+ * containment keeps a fixed or oversized box of the previewed theme inside it. */
+.ct-themes [part~="theme-preview"] {
+  contain: layout paint;
+  margin-bottom: var(--ct-dimension-spacing-2);
+  overflow: hidden;
+  outline: var(--ct-dimension-border-width-thin) solid var(--ct-color-border);
+}
+
+.ct-themes [part~="theme-head"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-3);
+}
+
+.ct-themes [part~="theme-in-use"] {
+  color: var(--ct-color-text-muted);
+  font-size: var(--ct-dimension-font-size-sm);
+}
+
+/* A button's word lines up with the text above it. */
+.ct-themes [part~="theme-actions"] {
+  display: flex;
+  flex-wrap: wrap;
+  margin-inline-start: calc(-1 * var(--ct-dimension-spacing-2));
+}
+
+.ct-themes [part~="theme-source"] > summary {
+  width: max-content;
+  cursor: pointer;
+}
+
+.ct-themes [part~="theme-source"] > pre {
+  max-height: 20rem;
+  margin: var(--ct-dimension-spacing-2) 0 0;
+  overflow: auto;
+  font-family: var(--ct-font-family-mono);
+  font-size: var(--ct-dimension-font-size-sm);
+  line-height: 1.6;
+}
