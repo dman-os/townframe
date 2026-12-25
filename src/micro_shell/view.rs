@@ -1,28 +1,45 @@
 //! The shell's presentations: the frame that arranges the panels, the home panel and the
-//! sidebar/back button. The frame is the whole app: sidebar, list and details edge to edge, with
+//! navigation rack (ADR 058). The frame is the whole app: sidebar, list and details edge to edge, with
 //! sheets and (on a compact host) the sidebar drawer over them.
 use crate::HostInputs;
+use crate::Opening;
 use crate::Shell;
 use crate::State;
+use crate::locations::Locations;
+use crate::locations::Place;
 use crate::navigation::Entry;
 use crate::navigation::Overlay;
+use crate::plates::Plate;
+use crate::plates::PlateFigure;
 use clay_dioxus_kit::AppBar;
+use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonSize;
+use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Drawer;
-use clay_dioxus_kit::ListDetails;
+use clay_dioxus_kit::ListDetailsActions;
 use clay_dioxus_kit::NavButton;
-use clay_dioxus_kit::NavButtonMode;
+use clay_dioxus_kit::NavButtonKind;
+use clay_dioxus_kit::NavRack;
+use clay_dioxus_kit::PanelPage;
+use clay_dioxus_kit::Renderer;
 use clay_dioxus_kit::SectionPane;
 use clay_dioxus_kit::Sections;
 use clay_dioxus_kit::Sheet;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Split;
+use clay_dioxus_kit::ThemeMode;
 use clay_dioxus_kit::WidthClass;
+use clay_dioxus_kit::headless::list_details::ListDetailsPanes;
+use clay_dioxus_kit::use_pane_rack;
 use clay_mdk::FacetSnapshot;
 use clay_mdk::FacetState;
 use clay_mdk::Row;
 use clay_mdk::hooks::PresentationSlot;
+use clay_mdk::hooks::Stylesheet;
 use clay_mdk::hooks::use_facet;
 use clay_mdk::hooks::use_rows;
+use clay_mdk::host::MountTemplate;
+use clay_mdk::host::UserStylesheet;
 use dioxus::prelude::*;
 use micro_shell_manifest::NavigateRequest;
 use micro_shell_manifest::Panel;
@@ -52,54 +69,101 @@ const DETAILS_RULE: SizeRule = SizeRule {
     collapse_past: None,
 };
 
-const BUTTON: &str = "rounded-md border border-border px-4 py-2 text-left focus-visible:outline";
+/// The shell's own stylesheet: the layout of its frame, sidebar and home, which the kit has no
+/// component for. It names no colour, so a theme restyles the shell through the kit's tokens and
+/// parts.
+const STYLES: &str = include_str!("styles.css");
 
-/// Where in the arrangement a mounted panel sits. The sidebar/back button reads it: a details
-/// panel beside its list has no use for a second back button, but one over a compact list is the
-/// only way back that is not covered.
-#[derive(Clone, Copy, PartialEq)]
+/// Where in the arrangement a mounted panel sits. The navigation rack reads it: a details panel
+/// beside its list has no use for a second rack, but one over a compact list is the only way
+/// back that is not covered.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Placement {
     Main,
     Details,
 }
 
 /// Mounts a panel's presentation and provides its [`Placement`] to whatever the panel's tree
-/// puts the button in. It takes the reference, not children: a component that only forwards an
+/// puts the button in, and its [`Place`] to a trusted panel. It takes the reference, not children: a component that only forwards an
 /// `Element` prop does not re-render when the element inside it changes.
 ///
-/// The panel's own app bar carries the sidebar/back button, so while the panel has no
-/// presentation (its micro is disabled or still starting) the shell supplies a bar with the
-/// panel's title and the button; otherwise a compact window would show a placeholder with no way
+/// The panel's own tree carries the navigation rack, so while the panel has no presentation
+/// (its micro is disabled or still starting) the shell supplies a page with the panel's title and
+/// the rack beside its title; otherwise a compact window would show a placeholder with no way
 /// out of it.
 #[component]
 fn PlacedSlot(
     placement: Placement,
     reference: clay_mdk::Capability,
     title: String,
+    address: Option<Rc<str>>,
     shell: Shell,
 ) -> Element {
     use_context_provider(|| placement);
+    use_context_provider(|| Place {
+        address,
+        shell: shell.clone(),
+    });
     let placeholder_chrome = rsx! {
-        AppBar { title, leading: rsx! { NavigationButton { shell } } }
+        PanelPage {
+            rack: rsx! { Rack { shell } },
+            app_bar: rsx! { AppBar { title } },
+            ""
+        }
     };
     rsx! { PresentationSlot { reference, placeholder_chrome } }
 }
 
-/// `row`'s `attachment` mounted in `placement`, keyed by `key` (a different key is a fresh mount).
-fn placed_slot(
-    shell: &Shell,
-    placement: Placement,
-    key: String,
-    row: &Row<String, Panel>,
-    attachment: clay_mdk::Attachment,
+/// Makes the list rows below the calling component links of the page they are on, opened as rows of
+/// `panel`. The frame's own row actions preview, replacing the open row; a row *inside* that row
+/// would then replace the page it is on, and back could not return to it.
+fn use_links_of(shell: &Shell, panel: String, failure: Signal<Option<String>>) {
+    let opened = use_state(shell)
+        .navigation
+        .opened(&panel)
+        .map(str::to_owned);
+    ListDetailsActions::provide(
+        opened,
+        {
+            let shell = shell.clone();
+            move |row| open_panel(&shell, panel.clone(), Some(row), Opening::Follow, failure)
+        },
+        {
+            let shell = shell.clone();
+            move |()| {
+                shell.back();
+            }
+        },
+    );
+}
+
+/// The details position: a [`PlacedSlot`] whose list rows are links of the row it shows.
+#[component]
+fn DetailsSlot(
+    reference: clay_mdk::Capability,
+    title: String,
+    address: Option<Rc<str>>,
+    shell: Shell,
+    panel: String,
+    failure: Signal<Option<String>>,
 ) -> Element {
+    use_links_of(&shell, panel, failure);
+    rsx! { PlacedSlot { placement: Placement::Details, reference, title, address, shell } }
+}
+
+/// `row`'s content in the main position: a fresh mount for each panel and each address it shows. The
+/// key is on a loop because Dioxus reuses a lone component in a fixed slot even if its key changes.
+fn main_slot(shell: &Shell, row: &Row<String, Panel>, address: Option<Rc<str>>) -> Element {
     rsx! {
-        PlacedSlot {
-            key: "{key}",
-            placement,
-            reference: row.attachments[attachment.index()].clone(),
-            title: row.value.title.clone(),
-            shell: shell.clone(),
+        for key in [(&row.key, &address)] {
+            PlacedSlot {
+                key: "{key:?}",
+                placement: Placement::Main,
+                reference: row.links[row.value.content.index()].clone(),
+                title: row.value.title.clone(),
+                address: address.clone(),
+                shell: shell.clone(),
+            }
         }
     }
 }
@@ -112,13 +176,13 @@ pub(crate) fn home(shell: Shell) -> Element {
     rsx! { Home { shell } }
 }
 
-pub(crate) fn navigation_button(shell: Shell) -> Element {
-    rsx! { NavigationButton { shell } }
+pub(crate) fn navigation_rack(shell: Shell) -> Element {
+    rsx! { Rack { shell } }
 }
 
 /// The shell's device-local state at this render; the calling component re-renders whenever it
 /// changes.
-fn use_state(shell: &Shell) -> State {
+pub(super) fn use_state(shell: &Shell) -> State {
     let mut tick = use_signal(|| 0_u64);
     let changes = use_hook(|| shell.state.subscribe());
     use_future(move || {
@@ -176,8 +240,8 @@ fn with_inner_weights(config: ShellConfig, weights: &[f64]) -> ShellConfig {
     }
 }
 
-fn panel_slot(row: &Row<String, Panel>, attachment: clay_mdk::Attachment) -> Element {
-    rsx! { PresentationSlot { reference: row.attachments[attachment.index()].clone() } }
+fn panel_slot(row: &Row<String, Panel>, link: clay_mdk::Link) -> Element {
+    rsx! { PresentationSlot { reference: row.links[link.index()].clone() } }
 }
 
 /// The panels that are destinations: the home panel first, then every other list panel by
@@ -203,13 +267,70 @@ fn open_panel(
     shell: &Shell,
     panel: String,
     row: Option<String>,
+    opening: Opening,
     mut failure: Signal<Option<String>>,
 ) {
     let shell = shell.clone();
     spawn(async move {
-        let result = shell.navigate(NavigateRequest { panel, row }).await;
+        let result = shell
+            .navigate(NavigateRequest { panel, row }, opening)
+            .await;
         failure.set(result.err().map(|problem| problem.to_string()));
     });
+}
+
+/// The panel in the main position: the one `navigation`'s address resolves to, or the one it names.
+/// `None` is home; an address nothing here can show is the reason why.
+fn shown(
+    locations: Option<&Locations>,
+    frame: &crate::navigation::Frame<'_>,
+    panels: &[Row<String, Panel>],
+) -> Result<Option<String>, String> {
+    let Some(address) = frame.address else {
+        return Ok(frame.main.map(str::to_owned));
+    };
+    locations
+        .ok_or("Addresses are not available on this host.")?
+        .0
+        .resolve(address, panels)
+        .map(Some)
+}
+
+/// Every destination, in one order, on Home and in the sidebar alike. `current` is the panel on
+/// screen. A destination with an address goes there, so the URL says where the reader is.
+fn destination_buttons(
+    shell: &Shell,
+    locations: Option<&Locations>,
+    destinations: Vec<&Row<String, Panel>>,
+    current: Option<&str>,
+    (verb, variant): (&str, ButtonVariant),
+    failure: Signal<Option<String>>,
+) -> Element {
+    rsx! {
+        for row in destinations {
+            Button {
+                key: "{row.key}",
+                variant,
+                label: format!("{verb} {}", row.value.title),
+                current: current == Some(row.key.as_str()),
+                onclick: {
+                    let shell = shell.clone();
+                    let key = row.key.clone();
+                    let address = locations.and_then(|locations| locations.0.address(&row.key));
+                    move |()| match &address {
+                        Some(address) => {
+                            shell.edit(|state| {
+                                state.navigation.push(Entry::Address(address.clone()));
+                                true
+                            });
+                        }
+                        None => open_panel(&shell, key.clone(), None, Opening::Preview, failure),
+                    }
+                },
+                "{row.value.title}"
+            }
+        }
+    }
 }
 
 /// Wire the frame to the host (ADR 032 §3): the platform back gesture lands on the stack, and the
@@ -244,32 +365,53 @@ fn use_start(shell: &Shell, host: &HostInputs, failure: Signal<Option<String>>) 
             if let Some(spec) = start
                 && let Err(problem) = shell.start_on(&spec).await
             {
-                failure.set(Some(format!("DAYFRAME_SHELL_OPEN: {problem}")));
+                failure.set(Some(format!("DAYTXT_SHELL_OPEN: {problem}")));
             }
         }
     });
 }
 
-/// The sheet over the arrangement, if one is open.
+/// A sheet's content. A sheet belongs to the panel it was opened over (`owner`), so its list rows
+/// are links of that panel's page: following one dismisses the sheet and stacks over the page.
+#[component]
+fn SheetSlot(
+    reference: clay_mdk::Capability,
+    shell: Shell,
+    owner: String,
+    failure: Signal<Option<String>>,
+) -> Element {
+    use_links_of(&shell, owner, failure);
+    rsx! { PresentationSlot { reference } }
+}
+
+/// The sheet over the arrangement, if one is open. `owner` is the panel it is over.
 fn sheet_element(
     shell: &Shell,
     width: WidthClass,
     overlay: Option<Overlay<'_>>,
     panels: &[Row<String, Panel>],
+    owner: &str,
+    failure: Signal<Option<String>>,
 ) -> Option<Element> {
     let Some(Overlay::Sheet(key)) = overlay else {
         return None;
     };
     panels.iter().find(|row| row.key == key).map(|row| {
-        let shell = shell.clone();
+        let dismissed = shell.clone();
         rsx! {
             Sheet {
                 width,
                 name: row.value.title.clone(),
                 on_dismiss: move |()| {
-                    shell.close_sheet();
+                    dismissed.close_sheet();
                 },
-                {panel_slot(row, row.value.content)}
+                SheetSlot {
+                    key: "{row.key}/{owner}",
+                    reference: row.links[row.value.content.index()].clone(),
+                    shell: shell.clone(),
+                    owner: owner.to_owned(),
+                    failure,
+                }
             }
         }
     })
@@ -278,16 +420,22 @@ fn sheet_element(
 /// The details position's mounted panel and its accessible name.
 fn details_pane(
     shell: &Shell,
-    details: Option<(&Row<String, Panel>, Option<&str>, clay_mdk::Attachment)>,
+    details: Option<(&Row<String, Panel>, Option<&str>, clay_mdk::Link)>,
+    address: Option<Rc<str>>,
+    failure: Signal<Option<String>>,
 ) -> (Option<Element>, String) {
-    let slot = details.map(|(row_panel, row, attachment)| {
-        placed_slot(
-            shell,
-            Placement::Details,
-            format!("{}/{row:?}", row_panel.key),
-            row_panel,
-            attachment,
-        )
+    let slot = details.map(|(row_panel, row, link)| {
+        rsx! {
+            DetailsSlot {
+                key: "{row_panel.key}/{row:?}",
+                reference: row_panel.links[link.index()].clone(),
+                title: row_panel.value.title.clone(),
+                address,
+                shell: shell.clone(),
+                panel: row_panel.key.clone(),
+                failure,
+            }
+        }
     });
     let name = details.map_or_else(
         || "Details".to_owned(),
@@ -296,12 +444,135 @@ fn details_pane(
     (slot, name)
 }
 
+/// What the frame applies of the end user's theme, checked once per change.
+struct AppliedTheme {
+    /// The CSS the facet held when it was last checked.
+    raw: String,
+    /// The accepted CSS or an empty sheet when absent or refused.
+    accepted: Rc<str>,
+}
+
+/// A theme can arrive from another device. Check it once per change before
+/// supplying the shell's single shared sheet, including on reload.
+fn use_theme(shell: &Shell) -> Rc<str> {
+    let snapshot = use_facet(&shell.theme);
+    let raw = match &snapshot.state {
+        FacetState::Present(sheet) => sheet.css.as_str(),
+        FacetState::Loading | FacetState::Absent => "",
+    };
+    let applied = use_hook(|| {
+        Rc::new(std::cell::RefCell::new(AppliedTheme {
+            raw: String::new(),
+            accepted: Rc::from(""),
+        }))
+    });
+    let mut applied = applied.borrow_mut();
+    if applied.raw != raw {
+        applied.raw = raw.to_owned();
+        applied.accepted = if clay_mdk::host::refuse_fetching_stylesheet(raw).is_ok() {
+            Rc::from(raw)
+        } else {
+            Rc::from("")
+        };
+    }
+    Rc::clone(&applied.accepted)
+}
+
+/// The frame's two splits: the sidebar against the content, and, inside the content pane, the
+/// list against the details.
+fn splits(
+    config: &ShellConfig,
+    renderer: Renderer,
+    width_px: f64,
+    sidebar_visible: bool,
+) -> (Split, Split) {
+    let outer = Split::new(vec![config.sidebar, config.list + config.details], width_px)
+        .rule(0, SIDEBAR_RULE)
+        .renderer(renderer);
+    // The list/details split lays out inside the content pane, so its extent is that pane's.
+    let content_px = if sidebar_visible {
+        outer.sizes()[1]
+    } else {
+        width_px
+    };
+    let inner = Split::new(vec![config.list, config.details], content_px)
+        .rule(0, LIST_RULE)
+        .rule(1, DETAILS_RULE)
+        .renderer(renderer);
+    (outer, inner)
+}
+
+/// The shell owns the two panel values and their row actions; the scaffold owns
+/// the layout. On Blitz the same scaffold receives the panels at the outlets,
+/// since siblings of an inert `<slot>` would neither project nor fill its pane.
+#[component]
+fn PaneFrame(
+    width: WidthClass,
+    list_name: String,
+    list: Element,
+    details_name: String,
+    details: Option<Element>,
+    current: Option<String>,
+    split: Split,
+    on_resize: EventHandler<Vec<f64>>,
+    on_open: EventHandler<String>,
+    on_back: EventHandler<()>,
+) -> Element {
+    ListDetailsActions::provide(
+        current,
+        move |key| on_open.call(key),
+        move |()| on_back.call(()),
+    );
+    if split.renderer == Renderer::Blitz {
+        return rsx! { ListDetailsPanes { width, list_name, list, details_name, details, split, on_resize } };
+    }
+    static PANES: std::sync::LazyLock<MountTemplate> =
+        std::sync::LazyLock::new(|| MountTemplate::new(micro_shell_manifest::ID, "panes", &[]));
+    PANES.clone().render(
+        None,
+        rsx! {
+            ListDetailsPanes {
+                width, list_name, details_name, split, on_resize,
+                list: rsx! { slot { name: "list", p { role: "status", "No panel selected." } } },
+                details: details.as_ref().map(|_| rsx! { slot { name: "details" } }),
+            }
+            div { slot: "list", display: "contents", {list} }
+            if let Some(details) = details {
+                div { slot: "details", display: "contents", {details} }
+            }
+        },
+    )
+}
+
+/// The page of an address nothing here can show. The frame draws it, so it has no presentation of its
+/// own to be mounted; the shell's own mount keeps its layout out of the frame's stylesheet.
+fn unavailable(shell: &Shell, renderer: Renderer, reason: &str) -> Element {
+    static PAGE: std::sync::LazyLock<MountTemplate> = std::sync::LazyLock::new(|| {
+        MountTemplate::new(micro_shell_manifest::ID, "unavailable", &[])
+    });
+    let page = rsx! {
+        PanelPage {
+            rack: rsx! { Rack { shell: shell.clone() } },
+            app_bar: rsx! { AppBar { title: "Unavailable" } },
+            p { role: "alert", "{reason}" }
+        }
+    };
+    if renderer == Renderer::Blitz {
+        page
+    } else {
+        PAGE.clone().render(None, page)
+    }
+}
+
 #[component]
 fn Frame(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
+    let theme = use_theme(&shell);
     let width_px = *host.width.read();
     let width = WidthClass::from_px(width_px);
+    crate::history::use_history(&shell);
     let state = use_state(&shell);
+    let locations = try_consume_context::<Locations>();
     let panels = use_rows(&shell.panels);
     let config = arrangement(&use_facet(&shell.config));
     let failure = use_signal(|| None::<String>);
@@ -311,8 +582,10 @@ fn Frame(shell: Shell) -> Element {
 
     let frame = state.navigation.frame();
     let find = |key: &str| panels.iter().find(|row| row.key == key);
-    let Some(main) = frame
-        .main
+    let address = frame.address.map(Rc::<str>::from);
+    let shown = shown(locations.as_ref(), &frame, &panels);
+    let panel = shown.as_ref().map_or(frame.main, |key| key.as_deref());
+    let Some(main) = panel
         .and_then(find)
         .or_else(|| panels.iter().find(|row| row.value.home))
     else {
@@ -322,21 +595,24 @@ fn Frame(shell: Shell) -> Element {
             rsx! { p { role: "status", "Loading the shell…" } }
         };
     };
-    // A details entry whose panel is gone, or that no longer opens rows, shows nothing until
-    // the shell prunes it.
-    let details = frame.details.and_then(|(panel, row)| {
-        let row_panel = find(panel)?;
-        let attachment = match row {
+    // A winner can change before pruning catches up. Never mount its details
+    // against a stale private row, or alongside a rejected tool.
+    let details = frame.details.and_then(|(panel, row, stamp)| {
+        if shown.is_err() {
+            return None;
+        }
+        let row_panel = find(panel).filter(|current| &current.stamp == stamp)?;
+        let link = match row {
             Some(_) => row_panel.value.details?,
             None => row_panel.value.content,
         };
-        Some((row_panel, row, attachment))
+        Some((row_panel, row, link))
     });
 
     let on_open = {
         let shell = shell.clone();
         let panel = main.key.clone();
-        move |row: String| open_panel(&shell, panel.clone(), Some(row), failure)
+        move |row: String| open_panel(&shell, panel.clone(), Some(row), Opening::Preview, failure)
     };
     let on_back = {
         let shell = shell.clone();
@@ -347,28 +623,19 @@ fn Frame(shell: Shell) -> Element {
 
     let wide = width.fits_side_by_side();
     let sidebar_visible = wide && !state.sidebar_hidden;
-    let outer = Split::new(vec![config.sidebar, config.list + config.details], width_px)
-        .rule(0, SIDEBAR_RULE)
-        .renderer(host.renderer);
-    // The list/details split lays out inside the content pane, so its extent is that pane's.
-    let content_px = if sidebar_visible {
-        outer.sizes()[1]
-    } else {
-        width_px
-    };
-    let inner = Split::new(vec![config.list, config.details], content_px)
-        .rule(0, LIST_RULE)
-        .rule(1, DETAILS_RULE)
-        .renderer(host.renderer);
+    let (outer, inner) = splits(&config, host.renderer, width_px, sidebar_visible);
 
-    let main_slot = placed_slot(
-        &shell,
-        Placement::Main,
-        main.key.clone(),
-        main,
-        main.value.content,
-    );
-    let (details_slot, details_name) = details_pane(&shell, details);
+    let (list_name, main_slot) = match shown {
+        Ok(_) => (
+            main.value.title.clone(),
+            main_slot(&shell, main, address.clone()),
+        ),
+        Err(reason) => (
+            "Unavailable".to_owned(),
+            unavailable(&shell, host.renderer, &reason),
+        ),
+    };
+    let (details_slot, details_name) = details_pane(&shell, details, address, failure);
     let on_resize_inner = {
         let shell = shell.clone();
         move |weights: Vec<f64>| shell.write_config(with_inner_weights(config, &weights))
@@ -378,7 +645,7 @@ fn Frame(shell: Shell) -> Element {
         move |weights: Vec<f64>| shell.write_config(with_outer_weights(config, &weights))
     };
     // Dragging the sidebar shut and reopening it from the edge strip set the same state as the
-    // "Hide sidebar" button and the sidebar/back button; the weights stay, so it reopens at the
+    // "Hide sidebar" button and the navigation rack's toggle; the weights stay, so it reopens at the
     // width it had.
     let on_collapse_outer = {
         let shell = shell.clone();
@@ -389,11 +656,13 @@ fn Frame(shell: Shell) -> Element {
         move |()| shell.set_sidebar_hidden(false)
     };
 
-    let current = state.navigation.opened(&main.key).map(str::to_owned);
+    let current = details
+        .and_then(|(panel, row, _)| (panel.key == main.key).then_some(row).flatten())
+        .map(str::to_owned);
     let list_details = rsx! {
-        ListDetails {
+        PaneFrame {
             width,
-            list_name: main.value.title.clone(),
+            list_name,
             list: main_slot,
             details_name,
             details: details_slot,
@@ -404,14 +673,16 @@ fn Frame(shell: Shell) -> Element {
             on_back,
         }
     };
-    let sheet = sheet_element(&shell, width, frame.overlay, &panels);
+    let owner = details.map_or(&main.key, |(row_panel, ..)| &row_panel.key);
+    let sheet = sheet_element(&shell, width, frame.overlay, &panels, owner, failure);
     // The drawer shows itself only on a compact host (`Drawer` checks `width`): a window that grew
     // wide while it was open shows the sidebar instead.
     let drawer_open = matches!(frame.overlay, Some(Overlay::Sidebar));
 
     rsx! {
-        div {
-            style: "position:relative;width:100%;height:100%;min-width:0;min-height:0",
+        div { class: "ct-shell",
+            Stylesheet { css: STYLES }
+            UserStylesheet { css: theme }
             if let Some(problem) = failure() {
                 p { role: "alert", "{problem}" }
             }
@@ -454,8 +725,38 @@ fn Frame(shell: Shell) -> Element {
     }
 }
 
-/// The sidebar (FDR 006): navigation across micros. It offers every destination and mounts the
-/// panels that fill the sidebar socket.
+/// The app's mark, shown on the sidebar's hide button until it is hovered or focused.
+const APP_MARK: &str = "🌞";
+
+/// The sidebar's header while it is shown (ADR 058 §2.3): the rack's controls at the window's
+/// top-left, where the floating rack was. Docked, the rack's three: hide, back and forward (the
+/// last two disabled when there is nowhere to go, as in the floating rack). As the compact drawer,
+/// hide alone: back would pop the same entry, and forward is the footer's. The hide button
+/// carries the app's mark, which it shows at rest and swaps for the toggle glyph on hover and
+/// focus; there is no separate mark and no menu behind it yet.
+#[component]
+fn SidebarHeader(
+    wide: bool,
+    can_back: bool,
+    can_forward: bool,
+    on_hide: EventHandler<()>,
+    on_back: EventHandler<()>,
+    on_forward: EventHandler<()>,
+) -> Element {
+    rsx! {
+        header { "part": "shell-header",
+            NavRack {
+                NavButton { kind: NavButtonKind::HideSidebar, mark: APP_MARK, onclick: on_hide }
+                if wide && !crate::history::browser_controls() {
+                    NavButton { kind: NavButtonKind::Back, disabled: !can_back, onclick: on_back }
+                    NavButton { kind: NavButtonKind::Forward, disabled: !can_forward, onclick: on_forward }
+                }
+            }
+        }
+    }
+}
+
+/// The sidebar (FDR 006): every place, always in the same order, with the one on screen marked.
 #[component]
 fn Sidebar(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
@@ -463,138 +764,302 @@ fn Sidebar(shell: Shell) -> Element {
     let state = use_state(&shell);
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
-    let current = state
-        .navigation
-        .frame()
-        .main
-        .map(str::to_owned)
-        .or_else(|| {
-            panels
-                .iter()
-                .find(|row| row.value.home)
-                .map(|row| row.key.clone())
-        });
+    let theme_mode = try_consume_context::<Signal<ThemeMode>>();
+    let locations = try_consume_context::<Locations>();
+    let current = match shown(locations.as_ref(), &state.navigation.frame(), &panels) {
+        Ok(None) => panels
+            .iter()
+            .find(|row| row.value.home)
+            .map(|row| row.key.clone()),
+        Ok(key) => key,
+        Err(_) => None,
+    };
     rsx! {
-        nav { class: "flex flex-col gap-2", "aria-label": "Sidebar",
-            AppBar { title: "Dayframe" }
-            if wide {
-                button {
-                    class: "{BUTTON} mx-2",
-                    r#type: "button",
-                    "aria-label": "Hide sidebar",
-                    onclick: {
-                        let shell = shell.clone();
-                        move |_| shell.set_sidebar_hidden(true)
-                    },
-                    "Hide sidebar"
-                }
+        nav { "part": "shell-sidebar", "aria-label": "Sidebar",
+            SidebarHeader {
+                wide,
+                can_back: state.navigation.can_back(),
+                can_forward: state.navigation.can_forward(),
+                on_hide: {
+                    let shell = shell.clone();
+                    move |()| {
+                        // Docked, hiding is the setting; as the compact drawer it is the
+                        // navigation entry that opened it.
+                        if wide {
+                            shell.set_sidebar_hidden(true);
+                        } else {
+                            shell.back();
+                        }
+                    }
+                },
+                on_back: {
+                    let shell = shell.clone();
+                    move |()| {
+                        shell.back();
+                    }
+                },
+                on_forward: {
+                    let shell = shell.clone();
+                    move |()| {
+                        shell.forward();
+                    }
+                },
             }
-            for row in destinations(&panels) {
-                button {
-                    key: "{row.key}",
-                    class: "{BUTTON} mx-2",
-                    r#type: "button",
-                    "aria-label": "Show {row.value.title}",
-                    "aria-current": (current.as_deref() == Some(row.key.as_str())).then_some("page"),
-                    onclick: {
-                        let shell = shell.clone();
-                        let key = row.key.clone();
-                        move |_| open_panel(&shell, key.clone(), None, failure)
-                    },
-                    "{row.value.title}"
-                }
-            }
+            {destination_buttons(
+                &shell,
+                locations.as_ref(),
+                destinations(&panels),
+                current.as_deref(),
+                ("Show", ButtonVariant::Outline),
+                failure,
+            )}
             if let Some(problem) = failure() {
-                p { class: "px-2", role: "alert", "{problem}" }
+                p { "part": "shell-problem", role: "alert", "{problem}" }
             }
             for row in panels.iter().filter(|row| row.value.sockets.contains(&Socket::Sidebar)) {
-                div { key: "sidebar-{row.key}", class: "px-2", {panel_slot(row, row.value.content)} }
+                div { key: "sidebar-{row.key}", "part": "shell-slot", {panel_slot(row, row.value.content)} }
+            }
+            // Forward is the drawer's footer on a compact host; docked, the header holds it.
+            // The host's Light/Dark toggle shares the footer when a ThemeRoot provides one.
+            if (!wide && !crate::history::browser_controls()) || theme_mode.is_some() {
+                footer { "part": "shell-footer",
+                    if !wide && !crate::history::browser_controls() {
+                        NavButton {
+                            kind: NavButtonKind::Forward,
+                            disabled: !state.navigation.can_forward(),
+                            onclick: {
+                                let shell = shell.clone();
+                                move |()| {
+                                    shell.forward();
+                                }
+                            },
+                        }
+                    }
+                    if let Some(mut mode) = theme_mode {
+                        {
+                            let current_mode = mode();
+                            let (label, text) = match current_mode {
+                                ThemeMode::Dark => ("Switch to light theme", "Light mode"),
+                                ThemeMode::Light => ("Switch to dark theme", "Dark mode"),
+                            };
+                            rsx! {
+                                Button {
+                                    variant: ButtonVariant::Ghost,
+                                    size: ButtonSize::Sm,
+                                    label: label.to_owned(),
+                                    onclick: move |()| {
+                                        let next = mode().toggle();
+                                        mode.set(next);
+                                    },
+                                    "{text}"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-/// The home panel: a list of entry points, one row per destination other than itself. The
-/// tile grammar replaces the plain rows later (FDR 005).
+/// The home title page: the day's plate and date over every other place there is.
 #[component]
 fn Home(shell: Shell) -> Element {
     let panels = use_rows(&shell.panels);
     let failure = use_signal(|| None::<String>);
+    use_pane_rack(rsx! { Rack { shell: shell.clone() } });
+    let locations = try_consume_context::<Locations>();
+    let today = jiff::Zoned::now().date();
     rsx! {
-        // The frame's region already carries the panel's title as its accessible name.
-        div { class: "flex flex-col gap-4",
-            AppBar {
-                title: "Home",
-                leading: rsx! { NavigationButton { shell: shell.clone() } },
-            }
-            nav { class: "flex flex-col gap-2 px-4", "aria-label": "Entry points",
-                for row in destinations(&panels).into_iter().filter(|row| !row.value.home) {
-                    button {
-                        key: "{row.key}",
-                        class: BUTTON,
-                        r#type: "button",
-                        "aria-label": "Open {row.value.title}",
-                        onclick: {
-                            let shell = shell.clone();
-                            let key = row.key.clone();
-                            move |_| open_panel(&shell, key.clone(), None, failure)
-                        },
-                        "{row.value.title}"
+        div { class: "ct-home",
+            Stylesheet { css: STYLES }
+            // The frame's region already carries the panel's title as its accessible name.
+            PanelPage {
+                app_bar: rsx! { AppBar { title: "Home" } },
+                // The day as numbers, for a theme that draws it as something else than words: a dial
+                // turned to it, or `counter()` in the windows of a register.
+                div { "part": "home-page",
+                    style: "--home-day:{today.day()};--home-month:{today.month()};--home-year:{today.year()};--home-weekday:{today.weekday().to_monday_one_offset()};",
+                    PlateFigure { plate: Plate::of_day(today.weekday()), captioned: false }
+                    header { "part": "home-date",
+                        p { "part": "home-weekday", {today.strftime("%A").to_string()} }
+                        p { "part": "home-day", {today.strftime("%-d %B %Y").to_string()} }
+                    }
+                    nav { "part": "home-entries", "aria-label": "Entry points",
+                        {destination_buttons(
+                            &shell,
+                            locations.as_ref(),
+                            destinations(&panels).into_iter().filter(|row| !row.value.home).collect(),
+                            None,
+                            ("Open", ButtonVariant::Ghost),
+                            failure,
+                        )}
+                        if let Some(problem) = failure() {
+                            p { "part": "shell-problem", role: "alert", "{problem}" }
+                        }
                     }
                 }
-            }
-            if let Some(problem) = failure() {
-                p { class: "px-4", role: "alert", "{problem}" }
             }
         }
     }
 }
 
-/// The sidebar/back button (ADR 032 §5). **Back** while the current context can go back,
-/// **open the sidebar** otherwise. On a host wide enough to keep the sidebar beside the content
-/// there is nothing to open until the user hides it, so the button is absent rather than
-/// offering a no-op, and a details panel beside its list leaves the button to the list.
+/// What the rack is drawn from: the width class, the position it is mounted in, whether the
+/// sidebar is shown and what the stack can do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Situation {
+    wide: bool,
+    placement: Placement,
+    /// The sidebar is docked (wide, not folded) or open as the drawer (compact): its header
+    /// holds the controls, so no mounted rack draws any.
+    sidebar_shown: bool,
+    can_back: bool,
+    can_forward: bool,
+}
+
+/// The rack's buttons for one [`Situation`], the table of ADR 058 §2.1. A button's `Some` says
+/// whether it is enabled.
+#[derive(Debug, PartialEq)]
+struct Buttons {
+    toggle: bool,
+    back: Option<bool>,
+    forward: Option<bool>,
+}
+
+impl Buttons {
+    /// `None` when the rack draws nothing here.
+    fn of(situation: Situation) -> Option<Self> {
+        let Situation {
+            wide,
+            placement,
+            sidebar_shown,
+            can_back,
+            can_forward,
+        } = situation;
+        match (wide, placement) {
+            _ if sidebar_shown => None,
+            // The rack is the window's top-left corner, which is the main position's: a details
+            // pane beside its list has no use for a second one.
+            (true, Placement::Details) => None,
+            // Back and forward stay, disabled, when there is nowhere to go, so the rack keeps
+            // its shape.
+            (true, Placement::Main) => Some(Self {
+                toggle: true,
+                back: Some(can_back),
+                forward: Some(can_forward),
+            }),
+            // Forward is the sidebar's footer's on a compact host (ADR 058 §2.3).
+            (false, Placement::Main) => Some(Self {
+                toggle: true,
+                back: can_back.then_some(true),
+                forward: None,
+            }),
+            // A details page does not offer the sidebar: back leaves it for its list first.
+            (false, Placement::Details) => Some(Self {
+                toggle: false,
+                back: Some(true),
+                forward: None,
+            }),
+        }
+    }
+}
+
+/// The rack's presentation: [`Buttons`] for `situation`, reporting presses.
 #[component]
-fn NavigationButton(shell: Shell) -> Element {
+fn RackButtons(
+    situation: Situation,
+    on_toggle: EventHandler<()>,
+    on_back: EventHandler<()>,
+    on_forward: EventHandler<()>,
+) -> Element {
+    let Some(mut buttons) = Buttons::of(situation) else {
+        return rsx! {};
+    };
+    if crate::history::browser_controls() {
+        if !buttons.toggle {
+            return rsx! {};
+        }
+        buttons.back = None;
+        buttons.forward = None;
+    }
+    let controls = rsx! {
+        if buttons.toggle {
+            NavButton { kind: NavButtonKind::Sidebar, onclick: on_toggle }
+        }
+        if let Some(enabled) = buttons.back {
+            NavButton { kind: NavButtonKind::Back, disabled: !enabled, onclick: on_back }
+        }
+        if let Some(enabled) = buttons.forward {
+            NavButton { kind: NavButtonKind::Forward, disabled: !enabled, onclick: on_forward }
+        }
+    };
+    if try_consume_context::<clay_mdk::host::LightDomStylesheets>().is_some() {
+        return rsx! { NavRack { {controls} } };
+    }
+    // The panel still mounts the published navigation presentation where it wants.
+    // The group places a cluster; it does not interpret any of the shell's actions.
+    static CLUSTER: std::sync::LazyLock<MountTemplate> = std::sync::LazyLock::new(|| {
+        MountTemplate::new(micro_shell_manifest::ID, "rack-cluster", &[])
+    });
+    CLUSTER.clone().render(
+        None,
+        rsx! {
+            NavRack { slot {} }
+            span { slot: "", display: "contents", {controls} }
+        },
+    )
+}
+
+/// The navigation rack (ADR 058): separate buttons for the sidebar, back and forward, which ones
+/// depending on the width class and the position it is mounted in (see [`Buttons::of`]), acting
+/// on the shell's state.
+#[component]
+fn Rack(shell: Shell) -> Element {
     let host = use_context::<HostInputs>();
     let state = use_state(&shell);
     let wide = WidthClass::from_px(*host.width.read()).fits_side_by_side();
-    // Outside a frame's mount (a button mounted somewhere the shell did not place) the button
-    // belongs to the main position.
+    // Outside a frame's mount (a rack mounted somewhere the shell did not place) it belongs to
+    // the main position.
     let placement = try_use_context::<Placement>().unwrap_or(Placement::Main);
-    if placement == Placement::Details && wide {
-        return rsx! {};
-    }
-    // On a wide host the main position is never covered, so back there only has a use while
-    // details are open beside it; otherwise the button stays the way to bring a hidden sidebar
-    // back (the platform gesture still goes back).
-    let has_details = state.navigation.frame().details.is_some();
-    let mode =
-        if state.navigation.can_back() && !(wide && placement == Placement::Main && !has_details) {
-            NavButtonMode::Back
+    let situation = Situation {
+        wide,
+        placement,
+        sidebar_shown: if wide {
+            !state.sidebar_hidden
         } else {
-            NavButtonMode::Sidebar
-        };
-    if mode == NavButtonMode::Sidebar && wide && !state.sidebar_hidden {
-        return rsx! {};
-    }
+            matches!(state.navigation.frame().overlay, Some(Overlay::Sidebar))
+        },
+        can_back: state.navigation.can_back(),
+        can_forward: state.navigation.can_forward(),
+    };
     rsx! {
-        NavButton {
-            mode,
-            onclick: move |()| {
-                shell.edit(|state| match mode {
-                    NavButtonMode::Back => state.navigation.back(),
+        RackButtons {
+            situation,
+            on_toggle: {
+                let shell = shell.clone();
+                let width = host.width;
+                move |()| {
                     // The host's width is read when pressed, not captured: the window may have
                     // been resized since this rendered.
-                    NavButtonMode::Sidebar if wide => {
-                        state.sidebar_hidden = false;
+                    let wide = WidthClass::from_px(*width.peek()).fits_side_by_side();
+                    shell.edit(|state| {
+                        if wide {
+                            state.sidebar_hidden = false;
+                        } else {
+                            state.navigation.push(Entry::Sidebar);
+                        }
                         true
-                    }
-                    NavButtonMode::Sidebar => {
-                        state.navigation.push(Entry::Sidebar);
-                        true
-                    }
-                });
+                    });
+                }
+            },
+            on_back: {
+                let shell = shell.clone();
+                move |()| {
+                    shell.back();
+                }
+            },
+            on_forward: move |()| {
+                shell.forward();
             },
         }
     }
@@ -603,6 +1068,168 @@ fn NavigationButton(shell: Shell) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SIDEBAR: &str = "Open sidebar";
+    const BACK: &str = "Back";
+    const FORWARD: &str = "Forward";
+
+    // Blitz cannot distribute light children through a slot. At both widths the adapter
+    // must produce exactly the layout of passing the supplier elements to the kit directly,
+    // including the compact covered-list state and the wide separator. Compare rendered nodes,
+    // not just text: a sibling of an inert <slot> would still contribute the same text.
+    #[test]
+    fn light_dom_panes_match_the_direct_kit_layout() {
+        fn app((projected, width): (bool, f64)) -> Element {
+            use_context_provider(|| clay_mdk::host::LightDomStylesheets);
+            let split = Split::new(vec![1.0, 2.0], width).renderer(Renderer::Blitz);
+            let width = WidthClass::from_px(width);
+            let list = rsx! { button { "Open row" } };
+            let details = Some(rsx! { article { "Row contents" } });
+            if projected {
+                rsx! { PaneFrame { width, list_name: "List", list, details_name: "Details", details,
+                current: None, split, on_resize: |_| {}, on_open: |_| {}, on_back: |_| {} } }
+            } else {
+                rsx! { clay_dioxus_kit::ListDetails { width, list_name: "List", list, details_name: "Details", details,
+                current: None, split, on_resize: |_| {}, on_open: |_| {}, on_back: |_| {} } }
+            }
+        }
+        for width in [420.0, 1280.0] {
+            let render = |projected| {
+                let mut dom = VirtualDom::new_with_props(app, (projected, width));
+                dom.rebuild_in_place();
+                dioxus_ssr::render(&dom)
+            };
+            assert_eq!(render(true), render(false));
+        }
+    }
+
+    /// The rack's buttons as the page renders them, in order: each button's accessible name,
+    /// with a `!` after it when it is disabled. `None` when no rack is drawn at all.
+    fn rack(situation: Situation) -> Option<Vec<String>> {
+        fn app(situation: Situation) -> Element {
+            rsx! {
+                RackButtons {
+                    situation,
+                    on_toggle: |()| {},
+                    on_back: |()| {},
+                    on_forward: |()| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(app, situation);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        if !html.contains("ct-nav-rack") {
+            assert_eq!(html, "", "no rack means nothing at all");
+            return None;
+        }
+        let mut names = vec![];
+        for button in html.split("<button").skip(1) {
+            let tag = &button[..button.find('>').unwrap()];
+            let name = tag
+                .split("aria-label=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap();
+            let disabled = tag.contains("data-disabled");
+            names.push(format!("{name}{}", if disabled { "!" } else { "" }));
+        }
+        Some(names)
+    }
+
+    fn situation(
+        wide: bool,
+        placement: Placement,
+        sidebar_shown: bool,
+        can_back: bool,
+        can_forward: bool,
+    ) -> Situation {
+        Situation {
+            wide,
+            placement,
+            sidebar_shown,
+            can_back,
+            can_forward,
+        }
+    }
+
+    #[test]
+    fn a_wide_rack_with_the_sidebar_hidden_holds_the_toggle_back_and_forward() {
+        assert_eq!(
+            rack(situation(true, Placement::Main, false, true, true)),
+            Some(vec![SIDEBAR.into(), BACK.into(), FORWARD.into()])
+        );
+    }
+
+    #[test]
+    fn a_wide_rack_disables_back_and_forward_instead_of_hiding_them() {
+        assert_eq!(
+            rack(situation(true, Placement::Main, false, false, false)),
+            Some(vec![SIDEBAR.into(), "Back!".into(), "Forward!".into()])
+        );
+        assert_eq!(
+            rack(situation(true, Placement::Main, false, true, false)),
+            Some(vec![SIDEBAR.into(), BACK.into(), "Forward!".into()])
+        );
+        assert_eq!(
+            rack(situation(true, Placement::Main, false, false, true)),
+            Some(vec![SIDEBAR.into(), "Back!".into(), FORWARD.into()])
+        );
+    }
+
+    #[test]
+    fn a_wide_details_position_has_no_rack_of_its_own() {
+        // The window's top-left corner is the main position's.
+        assert_eq!(
+            rack(situation(true, Placement::Details, false, true, true)),
+            None
+        );
+    }
+
+    #[test]
+    fn every_rack_hides_while_the_sidebar_is_shown() {
+        for wide in [true, false] {
+            for placement in [Placement::Main, Placement::Details] {
+                for (can_back, can_forward) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    assert_eq!(
+                        rack(situation(wide, placement, true, can_back, can_forward)),
+                        None,
+                        "{wide} {placement:?} {can_back} {can_forward}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_compact_main_rack_holds_the_toggle_and_back_when_there_is_somewhere_to_go_back_to() {
+        assert_eq!(
+            rack(situation(false, Placement::Main, false, false, false)),
+            Some(vec![SIDEBAR.into()])
+        );
+        assert_eq!(
+            rack(situation(false, Placement::Main, false, true, false)),
+            Some(vec![SIDEBAR.into(), BACK.into()])
+        );
+    }
+
+    #[test]
+    fn a_compact_rack_never_holds_forward() {
+        for placement in [Placement::Main, Placement::Details] {
+            let names = rack(situation(false, placement, false, true, true)).unwrap();
+            assert!(!names.iter().any(|name| name.starts_with(FORWARD)));
+        }
+    }
+
+    #[test]
+    fn a_compact_details_rack_is_back_only() {
+        assert_eq!(
+            rack(situation(false, Placement::Details, false, true, false)),
+            Some(vec![BACK.into()])
+        );
+    }
 
     #[test]
     fn dragging_the_sidebar_handle_keeps_the_list_to_details_ratio() {
@@ -643,5 +1270,60 @@ mod tests {
             details: 1.0,
         };
         assert_eq!(arrangement(&present(fine)), fine);
+    }
+
+    /// The header's buttons as the page renders them, in order, `!` after a disabled one.
+    fn header(wide: bool, can_back: bool, can_forward: bool) -> Vec<String> {
+        fn app(props: (bool, bool, bool)) -> Element {
+            rsx! {
+                SidebarHeader {
+                    wide: props.0,
+                    can_back: props.1,
+                    can_forward: props.2,
+                    on_hide: |()| {},
+                    on_back: |()| {},
+                    on_forward: |()| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(app, (wide, can_back, can_forward));
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("part=\"nav-button-mark\"") && html.contains(APP_MARK),
+            "the hide button carries the mark: {html}"
+        );
+        html.split("<button")
+            .skip(1)
+            .map(|button| {
+                let tag = &button[..button.find('>').unwrap()];
+                let name = tag
+                    .split("aria-label=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap();
+                format!(
+                    "{name}{}",
+                    if tag.contains("data-disabled") {
+                        "!"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_docked_header_holds_the_racks_three_and_the_drawers_only_hide() {
+        assert_eq!(
+            header(true, true, false),
+            ["Hide sidebar", BACK, "Forward!"]
+        );
+        assert_eq!(
+            header(true, false, false),
+            ["Hide sidebar", "Back!", "Forward!"]
+        );
+        assert_eq!(header(false, true, true), ["Hide sidebar"]);
     }
 }
