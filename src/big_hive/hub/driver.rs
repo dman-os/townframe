@@ -346,8 +346,8 @@ pub enum Peering<P, L> {
     Refused { subject: Subject, session: (P, L) },
     /// An open session was lost, not closed by us.
     SessionLost { peer: P, principal: L },
-    /// Something the [`Network`] answers for moved (a part became synced, a route was refused):
-    /// the callers that wait on a subject look again ([`HubHandle::moves`]).
+    /// Something the [`Network`] answers for moved (a part became synced, a route was refused, a
+    /// peer's certificates were ingested): the callers that wait on a subject look again ([`HubHandle::moves`]).
     NetworkMoved,
     /// The admitted head of the keyhive moved ([`Hub::admission_advanced`]).
     AdmissionAdvanced(u64),
@@ -367,8 +367,9 @@ enum Input<O, P, L> {
     Epoch(Vec<DocId>),
     /// The heads scope changed ([`HubHandle::scope_moved`]).
     Scope,
-    /// The registered individuals changed ([`HubHandle::readers_moved`]).
-    Readers,
+    /// An individual that stands over these documents was registered
+    /// ([`HubHandle::readers_moved`]).
+    Readers(Vec<DocId>),
     Availability {
         subject: Subject,
         reply: oneshot::Sender<Availability>,
@@ -872,13 +873,15 @@ impl<O, P, L> HubHandle<O, P, L> {
         self.send(Input::Scope);
     }
 
-    /// The hive's set of registered individuals changed: a document is readable while some
+    /// The hive registered an individual that stands over `docs`: a document is readable while some
     /// registered individual reads it, and registering one that Keyline already lists as a member
-    /// makes documents readable with no epoch move. The loop reads where **every** document
-    /// stands again and gives the Hub an [`EpochMove`] each. Unlike a scope move, nothing is
-    /// retracted from the stores.
-    pub fn readers_moved(&self) {
-        self.send(Input::Readers);
+    /// makes documents readable with no epoch move. The loop reads where each stands again and
+    /// gives the Hub an [`EpochMove`] each. Unlike a scope move, nothing is retracted from the
+    /// stores, and only `docs` can have changed: a key that stands over nothing asks nothing.
+    pub fn readers_moved(&self, docs: Vec<DocId>) {
+        if !docs.is_empty() {
+            self.send(Input::Readers(docs));
+        }
     }
 
     pub fn peering(&self, input: Peering<P, L>) {
@@ -1047,7 +1050,7 @@ impl<O, P: std::fmt::Debug, L: std::fmt::Debug> std::fmt::Debug for Input<O, P, 
             Input::Release(subject) => write!(formatter, "Release({subject:?})"),
             Input::Epoch(docs) => write!(formatter, "Epoch({docs:?})"),
             Input::Scope => formatter.write_str("Scope"),
-            Input::Readers => formatter.write_str("Readers"),
+            Input::Readers(docs) => write!(formatter, "Readers({docs:?})"),
             Input::Availability { subject, .. } => write!(formatter, "Availability({subject:?})"),
             Input::DocAvailability { doc, .. } => write!(formatter, "DocAvailability({doc})"),
             Input::Writable { asks, .. } => write!(formatter, "Writable({asks:?})"),
@@ -1328,7 +1331,19 @@ where
                         .record("hub.report", &(doc, generation, &report));
                     match &report {
                         super::Report::Stopped => self.registry.remove(doc, generation),
-                        super::Report::Status(_) => self.dirty = true,
+                        super::Report::Status(next) => {
+                            // Opening the last handle and dropping it toggles evictability.
+                            // The Hub needs both reports for stopping, but publishing them
+                            // as moves makes a follower reading an unleased document wake
+                            // itself forever. Compare before applying this generation's report.
+                            if let Some(run) = self.hub.running_mut(doc, generation) {
+                                self.dirty |= run.status.as_ref().is_none_or(|prev| {
+                                    prev.consumed != next.consumed
+                                        || prev.catching_up != next.catching_up
+                                        || prev.blocked != next.blocked
+                                });
+                            }
+                        }
                         super::Report::StopRefused
                         | super::Report::NeedsActor { .. }
                         | super::Report::Evictable => {}
@@ -1432,16 +1447,18 @@ where
                     self.hub.epoch_moved(moved);
                 }
             }
-            Input::Readers => {
+            Input::Readers(docs) => {
                 self.dirty = true;
-                let docs = self.every_doc().await;
                 self.touched.extend(docs.iter().copied());
                 for moved in self.moves_of(docs).await {
                     self.hub.epoch_moved(moved);
                 }
             }
             Input::Peering(peering) => {
-                self.dirty = true;
+                // A node says who may serve each of its subjects again on every hint that it might
+                // have changed. Mostly it hasn't, and a wake for that has every follower of `moves()`
+                // look again, which cost a host of many drawers more than its work did.
+                let mut changed = true;
                 match peering {
                     Peering::Connected {
                         peer,
@@ -1460,7 +1477,9 @@ where
                     } => {
                         self.hub.peer_disconnected(&peer, &principal, connection);
                     }
-                    Peering::Standing { subject, eligible } => self.hub.standing(subject, eligible),
+                    Peering::Standing { subject, eligible } => {
+                        changed = self.hub.standing(subject, eligible);
+                    }
                     Peering::Refused { subject, session } => self.hub.refused(subject, session),
                     Peering::SessionLost { peer, principal } => {
                         self.hub.session_lost((self.clock)(), peer, principal);
@@ -1468,6 +1487,7 @@ where
                     Peering::AdmissionAdvanced(head) => self.hub.admission_advanced(head),
                     Peering::NetworkMoved => {}
                 }
+                self.dirty |= changed;
             }
             Input::Reconcile {
                 peer,

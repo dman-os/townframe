@@ -197,7 +197,7 @@ pub async fn standing_of<D: SqliteDb>(
 
 /// Every subject `audience` has positive standing over, through `tx`, a transaction the caller
 /// owns, for a caller that reads it beside rows of other stores in one snapshot (see
-/// [`SqliteKeyline::positive_reach_of`](crate::SqliteKeyline::positive_reach_of)).
+/// [`Keyline::positive_reach_of`](keyline::contract::Keyline::positive_reach_of)).
 pub async fn positive_reach_in(
     tx: &impl QueryExecutor,
     audience: Identifier,

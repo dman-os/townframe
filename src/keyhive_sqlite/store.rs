@@ -103,6 +103,21 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         Ok(registered)
     }
 
+    /// Forget `individual`'s registration row: the database no longer lists it as an individual
+    /// it holds secrets for, so [`registered_individuals`](Self::registered_individuals) and a
+    /// host loading them at open stop counting it. Its rows stay; this ends only the listing that
+    /// lets a hive act as it.
+    pub async fn forget_individual(db: &D, individual: IndividualId) -> Result<(), Error> {
+        let tx = db.begin_write().await?;
+        crate::sqlite::queries::individual_delete(
+            &tx,
+            Identifier::from(individual).to_bytes().to_vec(),
+        )
+        .await?;
+        D::commit(tx).await?;
+        Ok(())
+    }
+
     /// Whether `db` holds a CGKA operation of `doc`: it is a document whose group state this
     /// replica has begun to learn. A group, or a document this replica was only granted over, has
     /// none. A point read of `kh_doc_epoch` in a snapshot of its own.
@@ -111,6 +126,15 @@ impl<T: ContentRef, D: SqliteDb> SqliteKeyhiveStore<T, D> {
         let epoch = crate::sqlite::queries::doc_epoch(&tx, doc.to_bytes().to_vec()).await?;
         tx.end().await?;
         Ok(epoch.is_some())
+    }
+
+    /// The verified CGKA operations of `doc` in `tx`. These public rows are shared;
+    /// an audit need not unlock any individual's secrets to read them.
+    pub async fn cgka_ops_in(
+        tx: &impl sqlite_rs::QueryExecutor,
+        doc: DocumentId,
+    ) -> Result<Vec<Arc<Verified<CgkaOperation>>>, Error> {
+        crate::session::cgka_ops(tx, doc).await
     }
 
     /// The key epoch of each of `docs` ([`Session::doc_epoch`]), in the order asked, read in one

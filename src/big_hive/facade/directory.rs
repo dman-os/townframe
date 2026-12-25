@@ -48,8 +48,12 @@ use std::sync::Arc;
 use std::sync::RwLock;
 
 use big_automata_rpc_core::ObjKey;
+use future_form::Sendable;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
@@ -57,6 +61,8 @@ use crate::coordinator::DocId;
 use crate::sqlite::queries;
 use crate::translate::Directory;
 use crate::translate::DocNames;
+
+use super::ActorBase;
 
 /// The part-store object of a keyhive document: the object whose group-part membership the keyhive
 /// driver maintains from the document's readers, and whose payload is the tree's sedimentree heads.
@@ -74,6 +80,30 @@ pub(crate) fn names_of(keyhive: DocumentId) -> DocNames {
         frontier: crate::heads::key(keyhive),
         object: object_key(keyhive),
     }
+}
+
+/// The Hub's config a hive opens with, its actor base the embedder's (when it named one): the base
+/// is asked for an actor id per document and individual, and the directory is what resolves the
+/// document to the keyhive the base is asked about.
+pub(super) fn hub_config<D: SqliteDb>(
+    mut hub_config: crate::hub::driver::Config,
+    actor_base: Option<ActorBase>,
+    directory: &DocDirectory<D>,
+) -> crate::hub::driver::Config {
+    if let Some(ActorBase(base)) = actor_base {
+        assert!(
+            hub_config.hub.actor_base.is_none(),
+            "the hive's actor base is the facade's: the Hub's is set from it"
+        );
+        let directory = directory.clone();
+        hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
+            let keyhive = directory
+                .keyhive_of(doc)
+                .expect("a document the Hub starts is registered");
+            base(by, keyhive)
+        }));
+    }
+    hub_config
 }
 
 struct Index {
@@ -303,6 +333,22 @@ impl<D: SqliteDb> DocDirectory<D> {
             .keys()
             .copied()
             .filter(|doc| !index.reserved.contains(doc))
+            .collect()
+    }
+
+    /// The registered documents `who` stands over, by any live route. A read of the certificates
+    /// that reach `who`, whatever the number of documents held.
+    pub(crate) async fn standing_of(
+        &self,
+        keyline: &SqliteKeyline<(), D>,
+        who: IndividualId,
+    ) -> Vec<DocId> {
+        Keyline::<Sendable>::positive_reach_of(keyline, who.into())
+            .await
+            .expect("the Keyline reads")
+            .value
+            .into_iter()
+            .filter_map(|subject| self.lookup(subject.into()))
             .collect()
     }
 

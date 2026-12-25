@@ -94,34 +94,46 @@ where
         let me = Identifier::from(*who);
         let mut resources = BTreeSet::from([me]);
         resources.extend(
-            hive.routed_keyline
-                .positive_reach_of(me)
+            Keyline::<Sendable>::positive_reach_of(&hive.routed_keyline, me)
                 .await
-                .map_err(fault)?,
+                .map_err(fault)?
+                .value,
         );
         reach.insert(*who, resources);
     }
     Ok(reach)
 }
 
-/// The sibling index is rebuilt in the run that moved the Keyline (or when the driver's index does
-/// not cover `ours`), inside the run's own transaction, so the commit that lands it finds the index
-/// current. A refused run installs nothing.
+/// How a locked run updates the driver's sibling index when its commit lands: a full rebuild when
+/// the index did not yet cover every local individual, or an incremental delta for the subjects
+/// this run touched (positive reach is monotone, so entries are only ever added).
+pub(crate) enum ReachUpdate {
+    Full(BTreeMap<IndividualId, BTreeSet<Identifier>>),
+    Delta(Vec<(IndividualId, Identifier)>),
+}
+
+/// The sibling index is updated in the run that moved the Keyline (or rebuilt when the driver's
+/// index does not cover `ours`), inside the run's own transaction, so the commit that lands it
+/// finds the index current. A refused run installs nothing.
 pub(super) async fn rebuilt<D, S, R>(
     hive: &Hive<D, S, R>,
     version_before: keyline::contract::Version,
     index: &Index,
-) -> Result<Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>, Fail>
+    affected: &BTreeSet<keyhive_core::principal::document::id::DocumentId>,
+    touched: &super::Touched,
+) -> Result<Option<ReachUpdate>, Fail>
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
-    if index.known
-        && Keyline::<Sendable>::version(&hive.routed_keyline)
-            .await
-            .map_err(fault)?
-            == version_before
+    if !index.known {
+        return Ok(Some(ReachUpdate::Full(reach_of(hive, &index.ours).await?)));
+    }
+    if Keyline::<Sendable>::version(&hive.routed_keyline)
+        .await
+        .map_err(fault)?
+        == version_before
     {
         // The law of the index: a run that moved nothing leaves it as a rebuild from the Keyline
         // gives it (a test world passes what it holds; a hive outside one passes nothing).
@@ -134,19 +146,58 @@ where
         }
         return Ok(None);
     }
-    Ok(Some(reach_of(hive, &index.ours).await?))
+    let ours: BTreeSet<Identifier> = index
+        .ours
+        .iter()
+        .map(|who| Identifier::from(*who))
+        .collect();
+    let mut subjects: BTreeSet<Identifier> =
+        affected.iter().map(|doc| Identifier::from(*doc)).collect();
+    for (subject, reached) in &touched.reach {
+        subjects.insert(*subject);
+        subjects.extend(reached.iter().copied());
+    }
+    let mut delta = Vec::new();
+    for subject in subjects {
+        if ours.contains(&subject) {
+            delta.push((IndividualId::from(subject), subject));
+        }
+        for member in hive
+            .routed_keyline
+            .positive_members_of(subject)
+            .await
+            .map_err(fault)?
+        {
+            if ours.contains(&member) {
+                delta.push((IndividualId::from(member), subject));
+            }
+        }
+    }
+    if let Some(believed) = &index.believed {
+        let mut after = believed.clone();
+        for &(who, resource) in &delta {
+            after.entry(who).or_default().insert(resource);
+        }
+        assert_eq!(
+            after,
+            reach_of(hive, &index.ours).await?,
+            "the incremental sibling update equals a rebuild from the Keyline"
+        );
+    }
+    Ok(Some(ReachUpdate::Delta(delta)))
 }
 
-/// What a locked run leaves for the sibling index when its commit lands: the index it rebuilt (if
-/// the Keyline moved), whether the instance holds waiting events, and whether it applied events.
+/// What a locked run leaves for the sibling index when its commit lands: the index update (if
+/// the Keyline moved or the index was incomplete), whether the instance holds waiting events, and
+/// whether it applied events.
 pub(crate) struct Landed {
-    pub reach: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
+    pub reach: Option<ReachUpdate>,
     pub waiting: bool,
     pub applied: bool,
 }
 
 pub(super) fn landed<P, E>(
-    reach: Option<BTreeMap<IndividualId, BTreeSet<Identifier>>>,
+    reach: Option<ReachUpdate>,
     pending: &std::collections::HashSet<P>,
     durable: &[E],
 ) -> Landed {
