@@ -8,6 +8,98 @@ Updated: 2026-11-05 (S1, S2, S2b and S3 landed)
 Branch `feat/dayframe-shell`, stacked on PR #79 (`feat/better-collections`). Design: FDR 006
 (shell grammar) and ADR 032 (shell micro and component kit), both accepted 2026-11-05.
 
+## Drawer MVP (UNSTABLE, 2026-12-09)
+
+- The Lab guest may declare `#unstableDrawerSteward`, effective only with the operator's
+  `org.example.daybook.cartridges.grant.unstableDrawerSteward/main` grant. This is an explicitly
+  unstable whole-cartridge superpower over current and future drawers; ordinary `#drawers`
+  consent remains per drawer, and dispatch methods retain their separate `#method` admission.
+- Acceptance must distinguish missing authority, denial, empty content, local persistence, and
+  observed peer synchronization. Reload must restore realm sessions, and revocation must be
+  checked against an authorized online positive-control peer. Role-based cartridge access and
+  bid-as-promise semantics remain deferred to the nodule runtime ledger.
+
+### Consent regression (2026-12-12)
+
+`clay_node::e2e::scoped_drawers::per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_until_withdrawn`
+uses two populated drawers and the Lab's manifest. Method admission alone is not drawer access.
+With only the first drawer granted at Write, the guest can list, read and edit there. The second
+is neither listed nor readable; creating drawers and managing invites remain denied. Granting
+Every drawer widens access; withdrawing it restores the first grant, not a cached wider handle.
+Withdrawing the last drawer removes the handles (`MissingAuthority`, not a successful empty list).
+In the Lab, distinguish **Not granted yet** from **Access denied** and **No notes in this drawer**.
+
+### Browser acceptance and demo notes (2026-12-12)
+
+Use fresh profiles: the shell installs the bundled `dayframe.lab` 1.0.0 only if missing. A
+rebuild alone does not replace a previously installed 1.0.0. A second tab on the same origin
+in one profile waits for the leader lock; it is not a second node. For the three-origin
+[acceptance run](../../src/daytxt_web/gui/bench/README.md), each origin serves the same site
+and advertises the same loopback Iroh relay. Each node starts with a distinct own drawer.
+
+- **Asked to join** is a pending request, not membership. Refresh the owner's drawer to see
+  bids and the applicant's list after admission. **Admitted** does not say the applicant has
+  the content. **Not on this device yet** means a listed note is still missing its body.
+- **Saved on this device** acknowledges a local write. **Changed elsewhere** accompanies a
+  received change. The test checks the actual note text on the other nodes, including a
+  member's edit, the last of five owner edits and a new write after owner and member reload.
+- **Access ended** leaves the old text read-only until **Remove … from this device**. The
+  online control must show a new post-removal edit while the removed peer still shows the
+  old text after Refresh. An old bid's “was admitted” records history, not current standing.
+
+On the first release run over node-157, 17/18 standard Chromium cases passed. The
+three-origin case got through admission and initial delivery to both members, then Bob's
+textarea still held v1 after 60 seconds waiting for v2 (`drawers.spec.ts:968`). The first
+failing assertion alone says nothing about Carol's progress. On failure the spec now reports
+version labels, node state and frame counters for all three devices without their content.
+
+A second run reached revocation. The owner showed v6 and its local save status, the removed
+member showed v5 with an alert, and the still-authorized control also stayed on v5. All three
+reported connected workers and no page errors. Those are distinct observations from the earlier
+intermittent stall creating an invite during the owner's local `ManagerMeta` write, before a
+peer opened the invite. Dialing is not established as the cause.
+
+With `SQLITE_RS_WEB_RULES=1`, the native three-node invite test trapped a self-deadlock:
+`held_by_siblings` called the embedder's `keks` while holding a reader. Realm lookup attempted
+a second read behind a queued writer that needed the first reader to release. List siblings
+before key lookup and limit each read to one sibling's missing references. This is a confirmed
+locking defect, not a trace of the browser stalls. The next strict run reached a different
+failure: `big_blobs` still had a queued inventory when dismissal had already forgotten the
+realm. With no realm there is no local writer. The worker now treats only `NoRealm` as not
+writable and propagates storage and other errors. The native invite scenario checks in-place
+updates by owner and member and requires the remaining member to see the next edit after
+revocation, before dismissal.
+
+After both fixes, the [release sample](../../src/daytxt_web/gui/bench/README.md) passed all 18
+standard Chromium cases. Carol saw v6 after 1,310 ms; Bob retained read-only v5 after Refresh
+and dismissed it. The strict native run passed 23/23 on the same checkout:
+
+```sh
+SQLITE_RS_WEB_RULES=1 cargo nextest run --locked -p big_node -p big_hive -p big_blobs -E 'test(e2e::invites::) | test(sibling_keys::) | test(two_hives::interest::) | test(retention::tests::)'
+```
+
+Keep the full browser canary and don't retry invite creation in the UI. Owner-offline routing,
+attachment sync and bounded native `clay_rt_wasmtime` stdio are separate follow-ups.
+
+## Drawer MVP (2026-12-05)
+
+The next demo is **Lab → Drawers**, in the existing sandboxed `micro_lab`, not a new cartridge product. The test is whether two people can share a drawer, see a note change on the other node, and understand what revocation does. Pegboard, scrub-strip polish, the production review viewer (intxt's stack) and further Web Components work are out of this cut. The UI must not claim encrypted or synced on the strength of a local write receipt.
+
+- **Authority gate:** the same installed cartridge `uses`, operator-approved grants, core `micros.handles`/`awaitHandles`, actor binding and `dispatch.local` path as any other micro. The operator can install or consent, never perform a guest query on its behalf. Missing authority is a different UI state from a successfully empty drawer. Never put a bearer in the DOM, trace or URL. A Lab grant is for the entire Lab micro, not just one experiment.
+- **Handoff to nodules:** the Keyline drawer wire differs from main's. Pin the green commit and check method Lexicons, signed invitation flow, per-operation scopes and revocation there before implementing membership controls. The two-context scenario in `src/big_node_web/e2e/node.spec.ts` on node-149 is transport evidence; its operator-side test bridge is not the guest API. Blob mirroring is a gate for cross-peer attachments, not for a text note. No `/work` mount is needed for this demo.
+- **Acceptance:** use isolated browser storage and distinct node IDs. Drive the guest UI to share and edit, reload, then revoke; check the peer cannot read a *new* edit (not that already-read plaintext disappeared). Keep same-origin tab/leader-lock behavior as a separate test. Record edit-to-peer-visible latency, bytes for a small edit and a burst, idle CPU and memory, plus what a user actually sees while waiting or denied.
+- **Plugin cost:** baseline the packaged Lab before changing its mount. Compare repeated guest interactions on the same laptop, with the Wasm build, browser, and samples recorded. Separate host/renderer totals from guest memory. Conditional next experiment: ADR 059 layer 3's generated element and shared sheets, measured on the same workload; DSD, `exportparts`, slots and external embedding need not precede this demo.
+- **Open question: web events alongside collections?** Collect a concrete transient interaction (e.g. an invitation-completed notification) that does not fit a state map or an existing callback. Before adding an API, specify sender/receiver scope, what a late subscriber misses, and what happens at unmount or revocation. Do not implement a global event bus for the demo.
+
+### What the green handoff must supply
+
+| Boundary | Evidence now | Evidence needed for the demo |
+|---|---|---|
+| Publish and consent | `big_cartridges::import::micro_pair` publishes a standalone sidecar as `description`, with empty `micro.uses`. Adding permissions to the description does not change this. | Publish the actual Lab bytes and author declarations in the staged `Cartridge` envelope; resolve its pin and inspect its `#method` and read `#drawers` uses. Independently consent to one drawer and not a second. |
+| Browser egress | Frozen-main wcmp declines `wasi:http/client.send`. Node-149 has `wcmp_wasi::http::Egress`; its browser test uses a page bridge. | Bind the published guest's requests through the shared egress and worker port. The mounted guest, not a page helper, must see only its granted drawer, and lose it after withdrawal. |
+| Discovery and sharing | At `c36f22b72` the node test calls `introduceTicket`, `connectTicket`, `realmCard`, `introduceRealm`, `welcomeRealm` on its bridge. `PrepareAdmission` and member changes are drawer methods. | Confirm the five peer/realm functions' guest-callable equivalents or the non-guest setup they legitimately require. Check effective powers and a truthful roster separately from `ListDrawers`: Keyline returns standing, not a grant to administer the drawer. |
+| Confidentiality | The webnode test checks a sealed endpoint key and two-way transfer; neither demonstrates that a relay cannot read the note. | Record the protection boundary for the actual note and what the relay can observe. After revoke and a new edit, keep an authorized peer online as a positive control so a disconnected receiver does not count as denial. |
+
 ## Operator decisions (2026-11-05)
 
 - Most micros ship as Wasm; native only where needed. Wasmtime runs on Android.
@@ -647,3 +739,24 @@ Step 6 handoff (not started; reasons and findings):
 - RISK to check first: adding `#[serde(flatten)] extra: Extra` makes the CBOR row maps indefinite-length, which would change the row hex snapshots (settings/toolbar/layout/shell `*_row_wire_shape_*`). Decide with the user whether row hex may change or whether those rows stay closed objects.
 - Then `DeclaredCollection` VALUE_SCHEMA/KEY_SCHEMA/SELECTOR_SCHEMA can become `<T as DatumMember>::ID` (assert equal to the current consts, they match the lowerCamel name rule: section, sectionKey, sectionSelector), and a native-only `schemas()` per manifest crate built with big_plugs_core `Declaration::of` / `Universe::collect`, carried in the sidecar as a flat `lexicons` member.
 - Not run: dayframe_web Playwright suite, check-matrix. Verified: clippy --all-targets and nextest (250+ tests incl. clay_rt_wasmtime, clay_rt_wcmp_wasmi, dayframe_composition, dayframe_desktop 62) with prepared guest fixtures; `guardrails lint` 0 diagnostics; `api --all --check` clean.
+## E2 notes: micro egress P0 (`feat/dayframe-egress`)
+
+Source: the E1 audit (`/run/media/asdf/p3N/tmp/e1/egress-audit.md`). Decisions applied: guests never name a URL the renderer fetches; links are http/https/mailto only; no overlays (each presentation is contained); raw `style` closed.
+
+### Done (commits on `feat/dayframe-egress`, each with tests)
+
+1. **Value policy** (`clay_surface/render.rs` `attribute_value_policy`, called from `tree/validate.rs` `validate_attribute`; a refusal faults the presentation like an unknown name). Names removed from the vocabulary: raw `style`, `src`, `srcset`, `sizes`, `action`, `method`, `enctype`, `accept-charset`, `form`, `target`, `download`, `crossorigin`, `referrerpolicy`, `accesskey`, `autofocus`, `xlink:href`. Values refused: `href` unless it starts (byte 0, ASCII case-insensitive) with `http://`, `https://` or `mailto:` and has no control characters (so `javascript:`, `data:`, `blob:`, `file:`, `//host`, relative, ` javascript:`, `java<TAB>script:` all fail); non-text `href`/`autocomplete`; `autocomplete` other than `off`; svg `fill`/`stroke`/`clip-path` containing `url(`; any `style:` value containing `url(`, `image-set(`, `image(`, `src(`, `element(`, `cross-fade(`, `paint(`, `attr(`, `expression`, `@import`, a backslash, `/*`, or a control character; `style:position` of `fixed`/`sticky`. One byte scan per value, no allocation, no regex. Tests: `hostile_attribute_values_and_removed_names_fault_the_presentation` (50 hostile cases), `benign_link_and_style_values_are_admitted`. Existing call sites moved to per-property attributes: `clay_dioxus_kit` headless parts (app_bar, drawer, sheet, sections, list_details), `micro_shell/view.rs`, `clay_mdk/hooks.rs` slot placeholder; the kit's `Page::style` helper now reads `style:<prop>` attributes; `touch-action` joined the `style:` list (the Sections handle needs it). The Sections drag-capture overlay was `position:fixed`; it is now `absolute` inside the contained presentation, so a drag that leaves the presentation box no longer keeps its capture surface (unverified in a browser: needs a look with the e2e layout spec).
+2+3. **Boundary and containment.** `SurfaceTree::render(dispatch, component, nested)` wraps every presentation in a host `div[data-clay-presentation]` with `display:flex;flex-direction:column;flex:1 1 auto;width:100%;height:100%;min-width:0;min-height:0;position:relative;contain:layout paint;overflow:clip`. A nested presentation (`MountedSurface` under another surface, `!path.surfaces.is_empty()`) also spreads a `stop_propagation` listener for every bubbling event name (generated from the same event table; `mounted` excluded, ~100 listener attributes per nested box). Test `a_parent_presentation_never_receives_events_that_began_in_a_child_presentation` (clay_dioxus): fails with the barrier disabled (checked), passes with it; the parent still receives events on its own elements. The wrapper adds a layout box that did not exist; its flex-fill style is my best guess at preserving guest roots' `height:100%`, and layout regressions are unverified (no browser run, see below). Blitz (pinned fork `ffaf2bd`): `stylo_taffy convert.rs:318-345` makes `contain: layout|paint` establish the fixed/absolute containing block, `convert.rs:418-431` maps it into taffy, and `blitz-paint render.rs:327-356` clips to the padding box for `contain: paint`; so no Blitz patch is needed for containment (unverified at runtime on Blitz).
+4. **CSP** in `x/dayframe-web.ts` (header on every response, plus `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`): `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' blob: data:; font-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; worker-src 'self' blob:; manifest-src 'self'`. The inline boot module moved to `boot.js` so `script-src` needs no `'unsafe-inline'`. Spec `src/dayframe_web/e2e/egress.spec.ts` (boots under CSP with no console errors, DOM-injected remote img/css url()/`javascript:` href fetch and run nothing, no request to the foreign origin, `securitypolicyviolation` for `img-src` and `script-src*`; and a DOM-injected `position:fixed;inset:0` node stays inside the smallest presentation box and does not hit-test outside it). **This spec and the CSP have not been run** (unverified): see Blocked.
+5. **Wasmtime WASI grants** pinned: new `clay_mdk` example `egress` (`egress_fixture.rs`, built by `x/dayframe-packages.ts`, env `DAYFRAME_EGRESS_COMPONENT`) probes TCP connect, UDP bind, name lookup, read_dir, absolute and relative open, env, args from its async `initialize` and renders the outcomes. Test `guest_wasi_context_grants_no_network_filesystem_or_environment` passes: `tcp=err(Permission denied)`, `udp=err(Permission denied)`, `dns=err(failed to lookup address information)`, `read_dir/open/open_relative=err(No such file or directory)`, `env=0`, `args=0`. The component really imports `wasi:sockets/types@0.3.0` and `wasi:filesystem` (strings of the built component), so the host answered. A probe from the sync `mount` export first trapped (`Revoked`, no recorded fault): async socket/fs imports cannot be awaited there; hence `initialize`. **Stderr not done**: `inherit_stderr()` (`clay_rt_wasmtime/lib.rs:355`) needs a bounded, labelled `StdoutStream` implementation per micro; not trivial, left for P1 with the bespoke linker.
+
+### Blocked / not run
+
+The disk fell to 4 GB (threshold 5) during the cold wasm32 web build, so I stopped. Not run: the dayframe_web Playwright suite (items 3 and 4 browser verification; the server build was killed by PID group, no leftovers), `nextest` for `clay_guest_session`, `clay_rt_wcmp_wasmi` and the micro crates, `cargo x guardrails lint`, `clippy` on `clay_dioxus`/`clay_rt_wasmtime`/`clay_mdk` after the later commits (clippy ran clean on `clay_surface`, `clay_dioxus_kit`, `clay_mdk`, `micro_shell` after commit 1). Passed: `nextest -p clay_surface -p clay_dioxus` (46 tests), `-p clay_dioxus_kit` (66), `-p clay_rt_wasmtime guest_wasi_context`.
+Note: `agent-build.ts` derives the target dir from the cwd name, so starting the server "from src/dayframe_web" builds into a `dayframe_web` target dir, not the worktree's; start it from the worktree root.
+
+### Next lane (not started)
+
+- Link confirmation UI: the host intercepts `a` clicks, shows the real destination in a host-drawn confirmation, opens externally (never navigates the shell). Until then a web click on an allowed `http(s)` href navigates the tab (audit A7).
+- Blob images: guest-held bytes become host blob/object URLs (`img src`); later an opt-in approved-origins capability. `src` is out of the vocabulary until then.
+- Remaining audit items: id/for/aria namespacing (A12), `class` as a free channel into compiled Tailwind (`fixed`, now contained), native `NetProvider` deny-by-default (`file://` image loads on Blitz), bespoke wasmtime linker, bounded stderr, per-micro collection read authority.

@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-24",
+  "revision": "db7a50682 on integration/intxt-claytxt-thursday",
+  "note": "daytxt_web built from this tree and served through the arena preview proxy against its loopback relay; a native day node runs the disposable retry-after capture and publication; fresh browser context with a new invite and ?enable=all; headless Chromium at 1280x800 then 420x860. The invite token is redacted from this record.",
+  "preview_url": "http://turn17-a--8ad3a67c.localhost:6767",
+  "steps": [
+    { "step": "open invite and wait for node connection", "status": "ok" },
+    { "step": "request to join; native operator admits the pending bid", "status": "ok" },
+    { "step": "grant dayframe.intxt everything it declares, then grant the demo drawer", "status": "ok" },
+    { "step": "open the direct intxt datum link; Document panel shows Open with Intxt", "status": "ok", "screenshot": "documents-opener.png" },
+    { "step": "click Open with Intxt; addressed reader shows story", "status": "ok", "screenshot": "addressed-story.png" },
+    { "step": "failing tool output is visible", "status": "ok", "screenshot": "addressed-failure.png" },
+    { "step": "reload and reopen the addressed reader", "status": "ok" },
+    { "step": "phone viewport 420x860", "status": "ok", "screenshot": "addressed-phone.png" }
+  ],
+  "assertions": {
+    "title_visible": true,
+    "failure_output_visible": true,
+    "shell_app_bar_title_intxt_count": 1,
+    "intxt_text_count": 1,
+    "no_listing_chrome": true,
+    "reload_reopen_ok": true
+  },
+  "page_console_errors": []
+}
