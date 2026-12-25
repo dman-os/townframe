@@ -11,6 +11,11 @@
 	# Keep answering for a moment after being told to stop: the gateway hears that this pod is going
 	# a little later than the pod does.
 	shutdown_delay 5s
+	log {
+		output stdout
+		format json
+		level INFO
+	}
 	servers {
 		protocols h1 h2c
 	}
@@ -18,6 +23,12 @@
 
 http://{$DAYTXT_LISTEN::8080} {
 	root * {$DAYTXT_ROOT:/site}
+
+	log {
+		output stdout
+		format json
+		level INFO
+	}
 
 	# The relay is named in two places that have to agree: the file the node worker reads, and the
 	# origins its policy lets it connect to.
@@ -37,9 +48,11 @@ http://{$DAYTXT_LISTEN::8080} {
 		# content's hash (the `.etag` beside each file), so what did not change costs one 304.
 		Cache-Control no-cache
 		-Server
+		defer
 	}
 
 	handle /healthz {
+		log_skip
 		respond "ok" 200
 	}
 	handle /fixture.json {
