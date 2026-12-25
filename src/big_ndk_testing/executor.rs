@@ -152,11 +152,12 @@ impl HttpTransport for Egress {
             // perform an allowed request with, so one that passes is answered as unimplemented.
             match egress::authorize_net(
                 Some(&self.caller),
+                egress::NetPlatform::Native,
                 &method,
                 &path.parse().expect("a test fixture sends a valid URL"),
                 &headers,
             ) {
-                Ok(()) => (
+                Ok(_) => (
                     StatusCode::NOT_IMPLEMENTED,
                     XrpcBody::json(
                         br#"{"error":"NotImplemented","message":"the native harness performs no network requests"}"#
@@ -402,7 +403,7 @@ impl NoduleExecutor for NativeExecutor {
                 dispatch: self.dispatch.clone(),
                 caller: WorkloadCaller {
                     signer: spec.actor.capability,
-                    missing_authority: spec.missing_authority.clone(),
+                    missing_authority: Some(spec.missing_authority.clone()),
                 },
             },
         );

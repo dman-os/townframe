@@ -389,6 +389,7 @@ impl Micros {
             &install.config_doc,
             &micro.uses,
             &granted.drawers,
+            granted.drawer_steward,
             &effective,
             &handle_need,
         );
