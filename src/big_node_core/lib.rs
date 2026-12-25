@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod anchoring;
 mod blob_boot;
 pub mod core_cartridge;
 #[cfg(any(test, feature = "test-support"))]
@@ -39,17 +40,29 @@ use big_dispatch::DispatchConfig;
 use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
+pub use big_dispatch_core::node::AnchorshipEntry;
+pub use big_dispatch_core::node::Anchorships;
+pub use big_dispatch_core::node::DefaultMotherInfo;
+pub use big_dispatch_core::node::GET_ANCHORSHIP;
+pub use big_dispatch_core::node::GET_NODE_INFO;
+pub use big_dispatch_core::node::GetAnchorship;
+pub use big_dispatch_core::node::GetAnchorshipOutput;
+pub use big_dispatch_core::node::GetNodeInfo;
+pub use big_dispatch_core::node::LIST_ANCHORSHIPS;
+pub use big_dispatch_core::node::ListAnchorships;
+pub use big_dispatch_core::node::NodeInfo;
+pub use big_dispatch_core::node::NodeInfoError;
+pub use big_dispatch_core::node::PeerConnectionInfo;
+pub use big_dispatch_core::node::PeersInfo;
+pub use big_dispatch_core::node::REQUEST_ANCHORING;
+pub use big_dispatch_core::node::RealmInfo;
+pub use big_dispatch_core::node::RequestAnchoringCall;
 use big_dispatch_router::ServiceProvider;
 use big_hive::ServingNode;
 use big_nodule::Nodules;
 use big_nodule::NodulesConfig;
 use big_nodule_exec::executor::NoduleExecutor;
 use futures::FutureExt;
-pub use info::GET_NODE_INFO;
-pub use info::GetNodeInfo;
-pub use info::NodeInfo;
-pub use info::NodeInfoError;
-pub use info::RealmInfo;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
@@ -71,6 +84,9 @@ pub struct ExecutorDeps {
     /// The node's own core cartridge, whose nodule (the micros runtime) every node hosts. An
     /// executor standing in for the wasm one for authors' nodules must still serve this one.
     pub core_cartridge: CartridgeId,
+    /// The client this node performs a handler's `#net` requests with (see
+    /// `big_nodule_exec::egress::NetPlatform`).
+    pub net_platform: big_nodule_exec::egress::NetPlatform,
 }
 
 impl ExecutorDeps {
@@ -78,11 +94,13 @@ impl ExecutorDeps {
         blobs: &Arc<BlobService>,
         dispatch: &service_client_core_rs::transport::Client<DispatchProtocol>,
         core_cartridge: CartridgeId,
+        net_platform: big_nodule_exec::egress::NetPlatform,
     ) -> Self {
         Self {
             blobs: Arc::clone(blobs),
             dispatch: dispatch.clone(),
             core_cartridge,
+            net_platform,
         }
     }
 }
@@ -91,6 +109,12 @@ impl ExecutorDeps {
 /// Each method is called once, in boot order.
 #[async_trait::async_trait]
 pub trait NodeComposition: Send {
+    /// The client this node performs a nodule's `#net` requests with: a native node dials
+    /// addresses itself, a browser node has nothing but the page's `fetch`. It is a value and
+    /// not a `cfg(target_arch)`, because what performs a request is the composition's choice and
+    /// not the target the node happens to be compiled for.
+    fn net_platform(&self) -> big_nodule_exec::egress::NetPlatform;
+
     /// The blob store, built before the blob service boots. The blob service keeps its state in
     /// the node's database, which is the hive's: its parts are a namespace of the hive's part
     /// store, and a peer's read of one is judged against the blob service's tables in the same
@@ -908,11 +932,13 @@ async fn boot_consumers(
         blobs,
         &cartridges,
     ));
+    let net_platform = composition.net_platform();
     let (executor, executor_stop) = composition
         .executor(ExecutorDeps::of(
             &blobs.service,
             &dispatch.client,
             core_cartridge::id(&cartridges.publisher),
+            net_platform,
         ))
         .await?;
     stop.stages.push(Stage::Service(executor_stop));
@@ -987,6 +1013,7 @@ async fn boot_consumers(
         blobs: blobs.client.clone(),
         blobs_capability: blobs_delegator,
         executor: Some(Arc::clone(&executor)),
+        net_platform,
         schemas,
         allow_slot_takeover,
         core_cartridge: core_cartridge::pin(
@@ -1061,6 +1088,7 @@ async fn attach_peers(
     let (peers, peers_stop) = peers::boot(
         peers::Node {
             hive: &node.hive,
+            drawers: &node.drawers.drawers,
             serving,
             realms,
             blobs: &node.blobs,

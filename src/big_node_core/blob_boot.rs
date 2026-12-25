@@ -146,14 +146,9 @@ impl RouteActor {
         let Some((ours, addr)) = self.sessions.get(peer).cloned() else {
             return Ok(None);
         };
-        let theirs = Identifier::from_bytes(peer.as_bytes().try_into()?)?;
-        if let Some((called_as, driver)) = self.drivers.get_mut(peer) {
-            if *called_as != ours {
-                // A newer connection to the peer is held by another individual of ours: the
-                // driver pulls its routes again through that pair's session.
-                driver.connect(self.iroh.part_store_rpc(addr, ours, theirs));
-                *called_as = ours;
-            }
+        let theirs = Identifier::from_bytes(peer.as_bytes()[32..].try_into()?)?;
+        if let Some((called_as, driver)) = self.drivers.get(peer) {
+            assert_eq!(*called_as, ours);
             return Ok(Some(driver.clone()));
         }
         // The namespace the driver is configured with goes in the body of each of its requests,
@@ -187,6 +182,10 @@ impl RouteActor {
                 () = cancelled.cancelled() => break,
                 Some(command) = rx.recv() => match command {
                     RouteCommand::Connected { peer, ours, addr } => {
+                        if let Some((_,driver))=self.drivers.get(&peer){
+                            let theirs=Identifier::from_bytes(peer.as_bytes()[32..].try_into().unwrap()).unwrap();
+                            driver.connect(self.iroh.part_store_rpc(addr.clone(),ours,theirs));
+                        }
                         self.sessions.insert(peer, (ours, addr));
                     }
                     RouteCommand::Disconnected { peer } => {
@@ -296,12 +295,17 @@ impl BlobTransfer {
         Self { backend, commands }
     }
 
-    /// A session with `peer` stands, held by `ours` (an individual served here), at the node
-    /// `addr` locates: the peer's inventory parts are pulled as `ours` from now on, and its bytes
-    /// are downloaded from `addr`. A newer connection to a peer already connected replaces what
-    /// was known of it.
-    pub(crate) fn connected(&self, peer: Identifier, ours: Identifier, addr: iroh::EndpointAddr) {
-        let peer = PeerKey::new(&peer.to_bytes());
+    /// Cursors, observations and fetch routes all use the same pair key.
+    fn pair(ours: Identifier, peer: Identifier) -> PeerKey {
+        PeerKey::new(&[ours.to_bytes(), peer.to_bytes()].concat())
+    }
+    pub(crate) fn connected(
+        &self,
+        session: big_hive::Connection,
+        ours: Identifier,
+        addr: iroh::EndpointAddr,
+    ) {
+        let peer = Self::pair(ours, session.peer);
         // Sent on `commands` before `register_peer_addr` wakes `drive_routes`, so the actor holds
         // the session before any `Update` for it arrives.
         drop(self.commands.send(RouteCommand::Connected {
@@ -309,12 +313,11 @@ impl BlobTransfer {
             ours,
             addr: addr.clone(),
         }));
-        self.backend.register_peer_addr(peer, addr);
+        self.backend.register_pair(peer, ours, session, addr);
     }
 
-    /// The session with `peer` ended: nothing is pulled or downloaded from it.
-    pub(crate) fn disconnected(&self, peer: Identifier) {
-        let peer = PeerKey::new(&peer.to_bytes());
+    pub(crate) fn disconnected(&self, peer: Identifier, ours: Identifier) {
+        let peer = Self::pair(ours, peer);
         self.backend.unregister_peer_addr(peer.clone());
         drop(self.commands.send(RouteCommand::Disconnected { peer }));
     }
