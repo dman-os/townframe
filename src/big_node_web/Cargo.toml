@@ -27,6 +27,8 @@ big_nodule_blobs.workspace = true
 big_nodule_core.workspace = true
 big_nodule_exec.workspace = true
 big_nodule_rt.workspace = true
+clay_node.workspace = true
+daytxt_views = { workspace = true, features = ["registration"] }
 method_core.workspace = true
 secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
