@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>daytxt</title>
+    <link rel="stylesheet" href="/opening.css" />
+    <link rel="modulepreload" href="/boot.js" />
+    <meta name="application-name" content="daytxt" />
+    <meta name="description" content="Write notes on your device, organize them in drawers, and share a drawer with people you choose." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f9f7" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1b1d" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="canonical" href="https://daytxt.fabricacorp.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="daytxt" />
+    <meta property="og:title" content="daytxt" />
+    <meta property="og:description" content="Write notes on your device, organize them in drawers, and share a drawer with people you choose." />
+    <meta property="og:url" content="https://daytxt.fabricacorp.com/" />
+    <meta property="og:image" content="https://daytxt.fabricacorp.com/daytxt.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="daytxt beside a botanical illustration of wild pansies" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <section id="opening" aria-labelledby="opening-title">
+      <div>
+        <img src="/pansy.webp" alt="" width="186" height="206" />
+        <h1 id="opening-title">daytxt</h1>
+        <progress aria-label="Downloading daytxt" max="{{startupBytes}}"></progress>
+        <p><span role="status">Opening daytxt…</span><span aria-hidden="true"></span></p>
+        <noscript>Turn on JavaScript to open daytxt.</noscript>
+        <div role="alert"></div>
+        <button type="button" hidden>Try again</button>
+      </div>
+    </section>
+    <div id="main"></div>
+    <script type="module" src="./boot.js"></script>
+  </body>
+</html>

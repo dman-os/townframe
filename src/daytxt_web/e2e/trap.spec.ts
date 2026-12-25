@@ -6,7 +6,7 @@ import { openLifecycle, watchFailures } from "./shell";
 // of the call's promise, on a microtask, so a host that polls the synchronous export once used
 // to see it suspend, which `clay_rt_wcmp::first_poll` treats as an invariant break: it panicked,
 // and the panic took the whole shell down with a page error. The `trapper` package (a fixture
-// the e2e server serves, see `x/dayframe-packages.ts`) has one button, and its click traps.
+// the e2e server serves, see `x/daytxt-packages.ts`) has one button, and its click traps.
 test("a guest that traps in a sync export faults only its micro", async ({
   page,
 }) => {
@@ -39,8 +39,8 @@ test("a guest that traps in a sync export faults only its micro", async ({
   // The micro is faulted with the trap as the cause, and the shell lists it.
   await openLifecycle(page);
   await expect(
-    page.getByRole("status").filter({ hasText: "dayframe.trapper runtime:" }),
-  ).toContainText(/Faulted.*unreachable/i, { timeout: 60_000 });
+    page.getByRole("status", { name: "dayframe.trapper runtime" }),
+  ).toContainText(/failed.*unreachable/i, { timeout: 60_000 });
 
   // The shell and the other micros keep working: the counter still mounts and counts.
   await page
@@ -52,8 +52,8 @@ test("a guest that traps in a sync export faults only its micro", async ({
   await expect(counter).toHaveText("1");
   await openLifecycle(page);
   await expect(
-    page.getByRole("status").filter({ hasText: "dayframe.counter runtime:" }),
-  ).not.toContainText("Faulted");
+    page.getByRole("status", { name: "dayframe.counter runtime" }),
+  ).not.toContainText("failed");
 
   expect(failures).toEqual([]);
 });
