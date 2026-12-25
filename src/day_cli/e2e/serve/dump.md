@@ -1,7 +1,7 @@
 # `dump` prints the raw data the node holds
 
 `day dump` is a debug view: every subcommand reads through existing node methods as the operator
-and prints pretty JSON. `dump drawer` shows a drawer's descriptor, view and the datums of its
+and prints pretty JSON. `dump drawer` shows a drawer's metadata, view and the datums of its
 documents; `dump doc` shows one document's datums; `dump node` lists the node's own facts,
 cartridges, grants and every drawer it holds a realm in.
 
@@ -12,12 +12,12 @@ initialized node [..] at [..]/node
 $ day node start --bg
 node serving in the background (pid [..]) on [..]/run/day/[..].sock
 
-$ sh -c 'cap=$("$DAY" exec org.example.daybook.drawers.mintHostCapability "{\"scope\":{\"drawers\":{},\"create\":true},\"rights\":[\"use\"]}" | sed -n "s/.*\"capabilityId\": \"\(.*\)\".*/\1/p"); ref=$("$DAY" exec org.example.daybook.drawers.createDrawer "{\"capability\":\"$cap\"}"); drawer=$(printf "%s\n" "$ref" | sed -n "s/.*\"drawer\": \"\(.*\)\".*/\1/p"); desc=$(printf "%s\n" "$ref" | sed -n "s/.*\"descriptor\": \"\(.*\)\".*/\1/p"); wcap=$("$DAY" exec org.example.daybook.drawers.mintHostCapability "{\"scope\":{\"drawers\":{\"$drawer\":\"Write\"},\"create\":false},\"rights\":[\"use\"]}" | sed -n "s/.*\"capabilityId\": \"\(.*\)\".*/\1/p"); doc=$("$DAY" exec org.example.daybook.drawers.putDoc "{\"capability\":\"$wcap\",\"drawer\":{\"drawer\":\"$drawer\",\"descriptor\":\"$desc\"}}" | sed -n "s/.*\"doc\": \"\(.*\)\".*/\1/p"); printf "%s" "$drawer" > "$DAY_NODE/drawer-id"; printf "%s" "$doc" > "$DAY_NODE/doc-id"'
+$ sh -c 'cap=$("$DAY" exec org.example.daybook.drawers.mintHostCapability "{\"scope\":{\"drawers\":{},\"create\":true},\"rights\":[\"use\"]}" | sed -n "s/.*\"capabilityId\": \"\(.*\)\".*/\1/p"); ref=$("$DAY" exec org.example.daybook.drawers.createDrawer "{\"capability\":\"$cap\",\"command\":\"dump.createDrawer\"}"); drawer=$(printf "%s\n" "$ref" | sed -n "s/.*\"drawer\": \"\(.*\)\".*/\1/p"); wcap=$("$DAY" exec org.example.daybook.docs.mintDocCapability "{\"scope\":{\"read\":{},\"write\":{},\"drawers\":{},\"create\":[\"owned $drawer\"]},\"rights\":[\"use\"]}" | sed -n "s/.*\"capabilityId\": \"\(.*\)\".*/\1/p"); doc=$("$DAY" exec org.example.daybook.docs.createDoc "{\"capability\":\"$wcap\",\"command\":\"dump.createDoc\",\"placement\":\"owned $drawer\",\"datums\":{}}" | sed -n "s/.*\"docId\": \"\(.*\)\".*/\1/p"); printf "%s" "$drawer" > "$DAY_NODE/drawer-id"; printf "%s" "$doc" > "$DAY_NODE/doc-id"'
 
 $ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "^  \"drawerId\": \"$drawer\""'
 1
 
-$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "\"role\": \"owners\""'
+$ sh -c 'drawer=$(cat "$DAY_NODE/drawer-id"); "$DAY" dump drawer "$drawer" | grep -c "\"managedLinks\": false"'
 1
 
 $ sh -c 'doc=$(cat "$DAY_NODE/doc-id"); "$DAY" dump doc "$doc" | grep -c "^  \"datums\":"'

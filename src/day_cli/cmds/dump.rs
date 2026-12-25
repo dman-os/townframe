@@ -30,7 +30,7 @@ pub enum DumpCommands {
     /// Everything: node info, installed cartridges and their grants, and every drawer the node
     /// holds a realm in with its documents and their datums
     Node,
-    /// One drawer: its descriptor, members, documents and their datums
+    /// One drawer: its metadata, standing, documents and their datums
     Drawer {
         /// The drawer's id
         drawer: String,
@@ -112,7 +112,7 @@ async fn node(client: &NodeClient) -> Res<serde_json::Value> {
     }))
 }
 
-/// The drawer's descriptor, view (its standing here and what it lists) and the datums of its
+/// The drawer's metadata, view (its standing here and what it lists) and the datums of its
 /// documents, read with one handle. A document that cannot be read is reported in its place.
 async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Value> {
     let drawer_id =
@@ -123,6 +123,7 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
         .call(MintHostCapability {
             capability: None,
             scope: HostScope {
+                drawer_steward: false,
                 drawers: [(drawer_id, DrawerAccess::Read)].into(),
                 create: false,
             },
@@ -142,13 +143,13 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
         .into_iter()
         .find(|view| view.drawer.drawer == drawer_id)
         .ok_or_else(|| eyre::eyre!("this node holds no realm in {drawer}"))?;
-    let descriptor = client
+    let metadata = client
         .call(DescribeDrawer {
             capability: Some(capability),
             drawer: view.drawer.clone(),
         })
         .await
-        .wrap_err("reading the drawer's descriptor failed")?;
+        .wrap_err("reading the drawer's metadata failed")?;
 
     let ids: Vec<DocId> = view.docs.iter().map(|doc| doc.doc.clone()).collect();
     let mut datums = serde_json::Map::new();
@@ -164,7 +165,7 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
     }
     Ok(json!({
         "drawerId": drawer,
-        "descriptor": descriptor,
+        "metadata": metadata,
         "view": view,
         "datums": datums,
     }))
