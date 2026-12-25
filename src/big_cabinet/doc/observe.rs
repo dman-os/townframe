@@ -50,7 +50,7 @@ impl Handler<PollDatums> for DocsService {
         // names nothing the caller could not have read. A scope of named documents anchors its polls
         // to them.
         if anchors.is_empty()
-            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty())
+            && matches!(&caller.authority, DomainAuthority::Scoped(scope) if scope.drawers.is_empty() && !scope.drawer_steward)
         {
             return Err(DocsError::Denied);
         }
@@ -74,6 +74,13 @@ impl Handler<PollDatums> for DocsService {
                 }
             }
         }
+        self.authorize_predicate(
+            &request.context,
+            &caller.authority,
+            &anchors,
+            &params.predicate,
+        )
+        .await?;
         let Some(store) = self.datum_set.as_ref() else {
             return Err(DocsError::Repository(
                 "datum polling is not configured on this repository".into(),
@@ -116,7 +123,9 @@ impl DocsService {
         authority: &DomainAuthority<DocScope>,
     ) -> Vec<DocId> {
         let mut drawers = predicate_drawers(predicate);
-        if let DomainAuthority::Scoped(scope) = authority {
+        if let DomainAuthority::Scoped(scope) = authority
+            && !scope.drawer_steward
+        {
             drawers.retain(|drawer| scope.drawers.contains_key(drawer));
         }
         drawers
@@ -134,6 +143,7 @@ impl DocsService {
     ) -> Result<(), DocsError> {
         DocsError::ensure_doc_id(drawer_id)?;
         match authority {
+            DomainAuthority::Scoped(scope) if scope.drawer_steward => Ok(()),
             DomainAuthority::Scoped(scope) => scope
                 .drawers
                 .get(drawer_id)
@@ -162,6 +172,119 @@ impl DocsService {
                 Ok(())
             }
         }
+    }
+
+    /// Ensures every fact a predicate inspects — not only its top-level anchors and returned
+    /// datum rows — is authorized for `authority` before a frontier opens or an interest is taken.
+    ///
+    /// Nested `InDrawer` clauses (under `Or`/`Not`) still require `Read` or stronger and caller
+    /// authority on that drawer. For a scoped caller, every `HasTag`/`HasKey` tag must be covered
+    /// across the whole admitted domain (avoiding unions of unrelated grants and heterogeneous
+    /// direct overrides that could leak facts through matches or `leave` events), and any
+    /// `HasReferenceTo` edge must name a target document the caller may read at `target_tag` while
+    /// holding `DatumKinds::All` on the origin domain (reference edges carry no origin datum tag).
+    async fn authorize_predicate(
+        &self,
+        context: &RequestContext,
+        authority: &DomainAuthority<DocScope>,
+        anchors: &[Anchor],
+        predicate: &Predicate,
+    ) -> Result<(), DocsError> {
+        use big_cabinet_core::drawer::DrawerAccess;
+
+        fn collect_references<'a>(
+            predicate: &'a Predicate,
+            references: &mut Vec<(&'a DatumTag, Option<&'a DocId>)>,
+        ) {
+            match predicate {
+                Predicate::HasReferenceTo {
+                    target_tag,
+                    target_doc,
+                } => references.push((target_tag, target_doc.as_ref())),
+                Predicate::And { clauses } | Predicate::Or { clauses } => {
+                    for clause in clauses {
+                        collect_references(clause, references);
+                    }
+                }
+                Predicate::Not { inner } => collect_references(inner, references),
+                Predicate::HasTag { .. }
+                | Predicate::HasKey { .. }
+                | Predicate::IsDoc { .. }
+                | Predicate::InDrawer { .. } => {}
+            }
+        }
+
+        for (drawer_id, at_least) in predicate_drawer_clauses(predicate) {
+            if at_least < DrawerAccess::Read {
+                return Err(DocsError::Denied);
+            }
+            self.authorize_drawer(context, authority, drawer_id, at_least)
+                .await?;
+        }
+
+        let DomainAuthority::Scoped(scope) = authority else {
+            return Ok(());
+        };
+
+        let mut references = Vec::new();
+        collect_references(predicate, &mut references);
+        for (target_tag, target_doc) in references {
+            // An unbounded target end probes documents outside the caller's scope; even
+            // `drawer_steward` only covers drawer members, not arbitrary documents on the node.
+            let Some(target_doc) = target_doc else {
+                return Err(DocsError::Denied);
+            };
+            let required_target = DatumKinds::Only(BTreeSet::from([target_tag.clone()]));
+            let target_kinds = self.authorize_read(context, authority, target_doc).await?;
+            if !target_kinds.covers(&required_target) {
+                return Err(DocsError::Denied);
+            }
+        }
+
+        let required_kinds = if predicate.uses_reference_edges() {
+            DatumKinds::All
+        } else {
+            DatumKinds::Only(predicate.tags())
+        };
+        if required_kinds.admits_nothing() {
+            return Ok(());
+        }
+
+        let mut doc_anchored = false;
+        for anchor in anchors {
+            if let Anchor::Doc { doc_id } = anchor {
+                doc_anchored = true;
+                let kinds = self.authorize_read(context, authority, doc_id).await?;
+                if !kinds.covers(&required_kinds) {
+                    return Err(DocsError::Denied);
+                }
+            }
+        }
+        if doc_anchored {
+            return Ok(());
+        }
+
+        // Without an `IsDoc` anchor, any document the scope reaches can enter `matching_docs` or
+        // produce a `leave` event, so every reachable drawer and direct override must cover the
+        // required kinds independently of what currently sits in the drawers.
+        if !scope.drawer_steward {
+            for reach in scope.drawers.values() {
+                if reach.access >= DrawerAccess::Read && !reach.readable().covers(&required_kinds) {
+                    return Err(DocsError::Denied);
+                }
+            }
+            for (doc_id, kinds) in &scope.read {
+                if !scope.write.contains_key(doc_id) && !kinds.covers(&required_kinds) {
+                    return Err(DocsError::Denied);
+                }
+            }
+            for kinds in scope.write.values() {
+                if !kinds.covers(&required_kinds) {
+                    return Err(DocsError::Denied);
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn poll_datums(
@@ -502,9 +625,25 @@ fn observed(membership: DatumMembership) -> ObservedDatum {
 /// re-evaluated against this set: a drawer under a `Not` or an `Or` still decides membership, so
 /// collecting only the anchors would miss it.
 fn predicate_drawers(predicate: &Predicate) -> Vec<DocId> {
-    fn collect(predicate: &Predicate, drawers: &mut Vec<DocId>) {
+    predicate_drawer_clauses(predicate)
+        .into_iter()
+        .map(|(drawer_id, _)| drawer_id.clone())
+        .collect()
+}
+
+fn predicate_drawer_clauses(
+    predicate: &Predicate,
+) -> Vec<(&DocId, big_cabinet_core::drawer::DrawerAccess)> {
+    fn collect<'a>(
+        predicate: &'a Predicate,
+        drawers: &mut Vec<(&'a DocId, big_cabinet_core::drawer::DrawerAccess)>,
+    ) {
         match predicate {
-            Predicate::InDrawer { drawer_id, .. } => drawers.push(drawer_id.clone()),
+            Predicate::InDrawer {
+                drawer_id,
+                at_least,
+                ..
+            } => drawers.push((drawer_id, *at_least)),
             Predicate::And { clauses } | Predicate::Or { clauses } => {
                 for clause in clauses {
                     collect(clause, drawers);

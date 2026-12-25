@@ -24,9 +24,9 @@ big_automata_rpc_core.workspace = true
 keyhive_sqlite.workspace = true
 # The keyhive fork `big_hive` runs on (see its manifest): `DocumentId`, `IndividualId` and
 # `Identifier` in cabinet's signatures are the fork's, which are not the `big_repo` pin's.
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
-keyline = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007", default-features = false, features = ["std"] }
+keyline = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007", default-features = false, features = ["std"] }
 secret_utils_rs.workspace = true
 service_client_core_rs.workspace = true
 service_utils_rs.workspace = true
@@ -69,6 +69,7 @@ n0-future.workspace = true
 [dev-dependencies]
 #
 # internal
+big_cabinet_core = { workspace = true, features = ["manifest", "schemars", "test-support"] }
 big_hive = { workspace = true, features = ["test-support"] }
 keyhive_sqlite.workspace = true
 service_client_native_rs = { workspace = true, features = ["xrpc"] }

@@ -5,7 +5,6 @@ use crate::index::DatumRefStore;
 use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
-use big_cabinet_core::dpath::DpathClaim;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
@@ -955,15 +954,12 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
         .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
-    // The repo also always knows the core `BranchPath` and `DpathClaim` datums, whose `from` and
-    // `targets` positions declare references: they have no stored entries here, so they are
-    // trivially complete and seen too.
-    let mut expected = [
-        NOTE.to_owned(),
-        BranchPath::ID.to_owned(),
-        DpathClaim::ID.to_owned(),
-    ];
+    // The repo also always knows the core datums, several of which declare references (`BranchPath`
+    // among them): they have no stored entries here, so they are trivially complete and seen too.
+    let mut expected = ref_schemas().reference_tags();
     expected.sort();
+    assert!(expected.contains(&NOTE.to_owned()));
+    assert!(expected.contains(&BranchPath::ID.to_owned()));
     let mut seen = queries::ref_tags(&sql).await.unwrap();
     seen.sort();
     assert_eq!(seen, expected);
@@ -1315,6 +1311,50 @@ async fn matching_docs_bounds_the_predicate_to_its_candidates_without_needing_en
             .unwrap()
             .is_empty()
     );
+}
+
+/// The SQL reads the shared fixture (`big_cabinet_core::query::conformance`, ADR 054 §7) as the
+/// in-memory evaluator does. That crate's own test holds the evaluator to the table; here the
+/// evaluator is the oracle, because a drawer's listing is flat (ADR 073) and the table's answers
+/// for nested drawers are not this store's.
+#[tokio::test]
+async fn matching_docs_agrees_with_the_evaluator_on_the_conformance_cases() {
+    let sql = ephemeral();
+    let store = DatumSetStore::new(sql.clone(), schemas()).await.unwrap();
+    seed_listing(&sql).await;
+    let fixture = big_cabinet_core::query::conformance::Fixture::new();
+    for (doc_id, datum_key) in &fixture.entries {
+        seed_entry(
+            &sql,
+            &DatumRoute {
+                doc_id: doc_id.clone(),
+                datum_key: datum_key.clone(),
+            },
+        )
+        .await;
+    }
+    for (drawer, docs) in &fixture.rosters {
+        for doc_id in docs {
+            seed_listed(&sql, drawer, doc_id, "listed").await;
+        }
+    }
+    assert!(
+        fixture.children.is_empty(),
+        "the node's listing is flat, so the conformance fixture has no nested drawers"
+    );
+    let universe = fixture.universe();
+    for (name, predicate, _) in big_cabinet_core::query::conformance::cases() {
+        let expected: BTreeSet<DocId> = universe
+            .iter()
+            .filter(|doc_id| predicate.matches(&fixture, doc_id))
+            .cloned()
+            .collect();
+        assert_eq!(
+            store.matching_docs(&predicate, &universe).await.unwrap(),
+            expected,
+            "case {name}"
+        );
+    }
 }
 
 #[tokio::test]
