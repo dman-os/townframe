@@ -1,0 +1,28 @@
+{
+  "name": "@townframe/forges_nodule",
+  "dependencies": {
+    "@townframe/big_ndk_ts": "workspace:*",
+    "forges": "0.4.1"
+  },
+  "devDependencies": {
+    "@atproto/lex-document": "0.2.1",
+    "@noble/hashes": "2.2.0",
+    "@types/node": "24.19.5",
+    "multiformats": "13.4.2",
+    "rolldown": "1.2.3",
+    "typescript": "~5.9.3"
+  },
+  "exports": {
+    ".": "./src/operations.ts"
+  },
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && node tools/build.ts",
+    "install:cart": "node tools/install.ts",
+    "test:node": "node --test e2e/node.test.ts",
+    "test": "node --test 'src/**/*.test.ts'",
+    "test:component": "node --test e2e/component.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module"
+}
