@@ -392,11 +392,16 @@ macro_rules! __export_guest_world {
             fn mount(
                 publication: ::std::string::String,
                 placement: &$crate::presentation::MountPoint,
+                props: Option<$crate::capability_bank::EncodedValue>,
             ) -> ::std::result::Result<
                 $crate::presentation::Surface,
                 $crate::presentation::PresentationError,
             > {
-                $crate::guest::Runtime::mount(&publication, placement)
+                $crate::guest::Runtime::mount(&publication, placement, props)
+            }
+
+            fn update_props(surface: &$crate::presentation::Surface, props: $crate::capability_bank::EncodedValue) -> ::std::result::Result<(), $crate::presentation::PresentationError> {
+                $crate::guest::Runtime::update_props(surface, props)
             }
 
             fn unmount(surface: &$crate::presentation::Surface) {
@@ -424,19 +429,25 @@ macro_rules! __export_guest_world {
 }
 
 mod manifest;
+pub use clay_collection::CollectionId;
 pub use manifest::Access;
-pub use manifest::AttachmentDeclaration;
-#[cfg(feature = "contract")]
-pub use manifest::Attachments;
 pub use manifest::BindingResolution;
 pub use manifest::CollectionCapability;
 pub use manifest::CollectionContract;
 pub use manifest::ConfigurationRequest;
 pub use manifest::ContributionDeclaration;
+pub use manifest::Endpoint;
 pub use manifest::Entrypoints;
 pub use manifest::FacetAccess;
 pub use manifest::InterfaceRef;
+pub use manifest::LINK_TYPE;
 pub use manifest::LOCAL_NAMESPACE;
+pub use manifest::LexRef;
+pub use manifest::LinkContract;
+pub use manifest::LinkDeclaration;
+#[cfg(feature = "contract")]
+pub use manifest::Links;
+pub use manifest::MANIFEST_LEXICON;
 pub use manifest::MANIFEST_NSID;
 #[cfg(feature = "contract")]
 pub use manifest::ManifestBuilder;
@@ -444,11 +455,11 @@ pub use manifest::MicroId;
 pub use manifest::MicroManifest;
 pub use manifest::Necessity;
 pub use manifest::Nsid;
-pub use manifest::PublicationDeclaration;
-pub use manifest::PublicationKind;
 pub use manifest::Request;
+pub use manifest::SHELL_LEXICON;
 pub use manifest::SHELL_ROOTS;
 pub use manifest::Sidecar;
+pub use manifest::ValueSchema;
 
 mod component;
 pub use component::ComponentRef;
@@ -512,14 +523,16 @@ pub mod package;
 extern crate self as clay_mdk;
 #[cfg(all(test, feature = "view"))]
 mod context_micro;
+#[cfg(all(test, feature = "wasmtime", not(target_arch = "wasm32")))]
+pub mod props_manifest;
 
 #[cfg(feature = "in_process")]
 mod native;
 
 #[cfg(feature = "contract")]
-mod attachment;
-#[cfg(feature = "contract")]
 mod decl;
+#[cfg(feature = "contract")]
+mod link;
 #[cfg(feature = "contract")]
 pub use decl::CollectionDecl;
 #[cfg(feature = "contract")]
@@ -531,17 +544,21 @@ pub use decl::DeclaredCollection;
 #[cfg(feature = "contract")]
 pub use decl::PackageDecl;
 #[cfg(feature = "contract")]
+pub use decl::ParameterizedView;
+#[cfg(feature = "contract")]
 pub use decl::RootRow;
 #[cfg(feature = "contract")]
 pub use decl::ShellRoots;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 mod context;
+// What a micro names to call a node method with [`Context::call`]: the method trait and the
+// error a call fails with, the same types a nodule uses.
+pub use method_core;
+pub use service_core_rs::ClientError;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 mod rows;
-#[cfg(feature = "contract")]
-pub use attachment::Attachment;
-#[cfg(feature = "contract")]
-pub use attachment::CAPABILITY_ATTACHMENT_TAG;
+#[cfg(any(feature = "in_process", feature = "guest"))]
+pub use context::BoundCallback;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::CallBinding;
 #[cfg(any(feature = "in_process", feature = "guest"))]
@@ -569,11 +586,19 @@ pub use context::OperationStatus;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::PresentationComponent;
 #[cfg(any(feature = "in_process", feature = "guest"))]
+pub use context::PropValue;
+#[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::RefStatus;
 #[cfg(any(feature = "in_process", feature = "guest"))]
-pub use context::RowAttachment;
+pub use context::RowLink;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::Stamp;
+#[cfg(any(feature = "in_process", feature = "guest"))]
+pub use context::WriterId;
+#[cfg(feature = "contract")]
+pub use link::LINK_TAG;
+#[cfg(feature = "contract")]
+pub use link::Link;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use rows::Collection;
 #[cfg(any(feature = "in_process", feature = "guest"))]

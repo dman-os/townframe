@@ -1,16 +1,17 @@
+mod pair;
 use super::*;
 use crate::ConfigurationRequest;
+use crate::Endpoint;
 use crate::Entrypoints;
 use crate::FacetAccess;
 use crate::MicroId;
-use crate::PublicationDeclaration;
-use crate::PublicationKind;
+use clay_collection::LexRef;
 use clay_collection::Nsid;
 use clay_collection::ReplicaId;
 use clay_dioxus::ComponentMount;
 use clay_dioxus::NativeComponents;
 use clay_docs::DocumentService;
-use clay_guest_session::capabilities::presentation_component;
+use clay_guest_session::capabilities::Contract;
 use clay_host::AccessError;
 use clay_host::CollectionRegistry;
 use clay_host::ConfiguredMicro;
@@ -61,29 +62,37 @@ async fn counter_package() -> WasmPackage {
 fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
     MicroManifest {
         entrypoints: Entrypoints::micro_client(),
-        // The counter also publishes a badge presentation and the `count` and `increment` calls.
-        publications: vec![
-            PublicationDeclaration {
-                name: view.into(),
-                kind: PublicationKind::Presentation,
-                contract: None,
-            },
-            PublicationDeclaration {
-                name: "badge".into(),
-                kind: PublicationKind::Presentation,
-                contract: None,
-            },
-            PublicationDeclaration {
-                name: "count".into(),
-                kind: PublicationKind::Call,
-                contract: Some(Nsid::literal("org.example.dayframe.counter.count")),
-            },
-            PublicationDeclaration {
-                name: "increment".into(),
-                kind: PublicationKind::Call,
-                contract: Some(Nsid::literal("org.example.dayframe.toolbar.action")),
-            },
-        ],
+        // The counter also serves a badge view, the `count` method and the `increment` callback.
+        endpoints: BTreeMap::from([
+            (
+                view.into(),
+                Endpoint::View {
+                    props: None,
+                    implements: None,
+                    parts: vec![],
+                },
+            ),
+            (
+                "badge".into(),
+                Endpoint::View {
+                    props: None,
+                    implements: None,
+                    parts: vec![],
+                },
+            ),
+            (
+                "count".into(),
+                Endpoint::Method {
+                    nsid: Nsid::literal("org.example.dayframe.counter.count"),
+                },
+            ),
+            (
+                "increment".into(),
+                Endpoint::Callback {
+                    implements: Nsid::literal("org.example.dayframe.toolbar.action"),
+                },
+            ),
+        ]),
         requires: vec![],
         configuration_requests: config
             .map(|(read, write)| ConfigurationRequest {
@@ -99,6 +108,8 @@ fn manifest(view: &str, config: Option<(bool, bool)>) -> MicroManifest {
             })
             .into_iter()
             .collect(),
+        schemas: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![],
         contributions: vec![],
@@ -122,6 +133,8 @@ impl Rig {
             components.clone(),
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+            crate::native::ValueSchemas::test_rows(false),
+            [],
         );
         let package = counter_package().await;
         let id = clay_host::MicroId::new(MicroId::local("test.wasm").as_str());
@@ -136,6 +149,7 @@ impl Rig {
                 MicroId::local("test.wasm"),
                 declared,
                 CollectionBindings::default(),
+                None,
                 move || {
                     let package = package.clone();
                     async move { Ok(package) }
@@ -360,15 +374,21 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             components.clone(),
             DocumentService::new(16),
             CollectionRegistry::new(ReplicaId::from_bytes([1; ReplicaId::LEN])),
+            crate::native::ValueSchemas::test_rows(false),
+            [(
+                clay_host::MicroId::from(&MicroId::local("slot.counter")),
+                &manifest("view", None),
+            )],
         );
-        let feed = Nsid::literal("org.example.clay.test.context.feed");
+        let feed = LexRef::literal("org.example.clay.test.context#feed");
+        let feed_id = clay_collection::CollectionId::minted_for(&feed);
         resources
             .collections
             .declare(
                 CollectionContract {
                     id: feed.clone(),
-                    key_schema: Nsid::literal("org.example.clay.test.rowKey"),
-                    value_schema: Nsid::literal("org.example.clay.test.rowValue"),
+                    key_schema: LexRef::literal("org.example.clay.test#rowKey"),
+                    value_schema: LexRef::literal("org.example.clay.test#rowValue"),
                 },
                 bytes_registrations(std::num::NonZeroUsize::new(64).unwrap(), [0, 0]),
             )
@@ -397,6 +417,7 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
                     MicroId::local(name),
                     manifest,
                     bindings,
+                    None,
                     move || {
                         let package = package.clone();
                         async move { Ok(package) }
@@ -420,7 +441,7 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
                     consumer_manifest,
                     CollectionBindings::new([(
                         "feed".to_owned(),
-                        crate::native::BoundCollection::write(feed.clone()),
+                        crate::native::BoundCollection::write(feed_id.clone()),
                     )]),
                     consumer_package,
                 ),
@@ -431,23 +452,24 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             let supervisor = Rc::clone(&supervisor);
             async move { supervisor.drive().await }
         });
-        // The row the consumer's `slot` shows: its attachment is the counter's `view`.
+        // The row the consumer's `slot` shows: its link is the counter's `view`.
         let cbor = |text: &str| {
             let mut bytes = Vec::new();
             ciborium::into_writer(text, &mut bytes).unwrap();
             bytes
         };
+        // This legacy fixture reads links out of band, not from its text value.
+        let mut seed = resources
+            .collections
+            .grant(&feed_id, &clay_host::MicroId::new("seeder"))
+            .unwrap();
+        seed.contract = None;
         CollectionSession::new(
             host.clone(),
             host.start("seeder"),
             CollectionLimits::default(),
         )
-        .grant_writer(
-            resources
-                .collections
-                .grant(&feed, &clay_host::MicroId::new("seeder"))
-                .unwrap(),
-        )
+        .grant_writer(seed)
         .unwrap()
         .put_value(
             cbor("view"),
@@ -457,7 +479,7 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
                 attachments: vec![RowAttachment::Endpoint(PublicationEndpoint {
                     micro: counter_id.clone(),
                     publication: "view".to_owned(),
-                    contract: presentation_component(),
+                    contract: Contract::Presentation,
                 })],
             },
         )
@@ -486,18 +508,29 @@ async fn a_guest_slot_mounts_another_guests_presentation_and_follows_it_through_
             }
         }
         shows(&mut dom, &mut tree, "0").await;
-        // The counter inside the guest slot is interactive.
+        // The supplier's controls are siblings of the private presentation under the
+        // counter's mount, not siblings of the mount under an MDK wrapper.
+        let shape = tree.outline();
+        assert!(shape.contains("),span[slot](#),label[slot](#))"), "{shape}");
         click(&mut dom, &mut tree);
-        assert_eq!(tree.text_content(), "1");
+        assert_eq!(tree.text_content(), "1ToolsCaption");
         assert_eq!(supervisor.state(&counter_id), MicroState::Active);
 
         supervisor.disable(&counter_id).await.unwrap();
         shows(&mut dom, &mut tree, "Section unavailable").await;
+        assert!(!tree.text_content().contains("Caption"));
         supervisor.enable(&counter_id);
         shows(&mut dom, &mut tree, "0").await;
         assert_eq!(supervisor.state(&counter_id), MicroState::Active);
 
+        assert_eq!(tree.text_content(), "0ToolsCaption");
+        let mut changes = supervisor.changes();
         drop(dom);
+        // Keep the consumer's lease: loss of its mount alone releases the provider.
+        while supervisor.state(&counter_id) != MicroState::Idle {
+            changes.changed().await.unwrap();
+        }
+        assert_eq!(supervisor.state(&consumer_id), MicroState::Active);
         drop(slot);
         serving.abort();
         supervisor.shutdown().await.unwrap();

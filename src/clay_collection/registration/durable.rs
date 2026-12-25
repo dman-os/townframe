@@ -383,6 +383,11 @@ impl<K: Ord + Clone, V: Clone, S: Source<K, Stamped<Option<V>>>> RegistrationCol
         Ok(dispatch)
     }
 
+    /// The keys of every installed scope, loaded or installed since.
+    pub fn installed_scope_keys(&self) -> Vec<Vec<u8>> {
+        self.lock().installations.keys().cloned().collect()
+    }
+
     /// Remove installed scope `scope_key`: one store `DeletePrefix`, then one
     /// projection transaction covering the keys whose winner changed, so values it
     /// shadowed resurface. An unknown scope is a no-op. A `StoreError` returns before
