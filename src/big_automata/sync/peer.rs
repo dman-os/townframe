@@ -180,7 +180,8 @@ pub(crate) enum PeerCommand {
         call: CallId,
         job: ObjJob,
     },
-    /// Abort a call in flight. Its outcome is still reported.
+    /// Abort a call in flight. Its outcome is still reported, and ignored if the machine has
+    /// already given the call up (an abandoned round, lanes law 10).
     Cancel {
         call: CallId,
     },
@@ -1238,16 +1239,31 @@ impl PeerSync {
             &mut cmds,
         );
         for cmd in cmds {
-            let LanesCommand::Round { call, lane, page } = cmd;
-            let id = self.new_call(Call::Round {
-                sub: call,
-                request: page.clone(),
-            });
-            self.outbox.push(PeerCommand::Round {
-                call: id,
-                lane,
-                page,
-            });
+            match cmd {
+                LanesCommand::Round { call, lane, page } => {
+                    let id = self.new_call(Call::Round {
+                        sub: call,
+                        request: page.clone(),
+                    });
+                    self.outbox.push(PeerCommand::Round {
+                        call: id,
+                        lane,
+                        page,
+                    });
+                }
+                // The machine forgets the call at once: an answer that crossed the cancel is
+                // no longer its own, and the round that replaces it asks from the same cursors.
+                LanesCommand::Abandon { call } => {
+                    let id = *self
+                        .calls
+                        .iter()
+                        .find(|(_, entry)| matches!(entry, Call::Round { sub, .. } if *sub == call))
+                        .expect("a round in flight is one of the calls")
+                        .0;
+                    self.calls.remove(&id);
+                    self.outbox.push(PeerCommand::Cancel { call: id });
+                }
+            }
         }
     }
 
