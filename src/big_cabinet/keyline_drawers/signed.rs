@@ -1,0 +1,278 @@
+//! Drawer-owned core datums use the docs write pipeline, but their actor is the
+//! drawer's own device, not an application actor or a node-global identity.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::LazyLock;
+
+use automerge::Automerge;
+use automerge::ChangeHash;
+use automerge::ReadDoc;
+use big_cabinet_core::ActorUrl;
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::authority::Actor;
+use big_cabinet_core::datum::hydrate_value;
+use big_cabinet_core::dmeta::Attribution;
+use big_cabinet_core::dmeta::DatumClaim;
+use big_cabinet_core::dmeta::MultibaseKey;
+use big_cabinet_core::dmeta::SignatureBytes;
+use big_cabinet_core::dmeta::SignatureId;
+use big_cabinet_core::dmeta::Uuid7;
+use big_hive::DocEdit;
+use big_hive::OpenOptions;
+use keyhive_core::principal::individual::id::IndividualId;
+use serde_json::Value;
+
+use crate::doc::HistoryBudget;
+use crate::doc::gate::Gate;
+use crate::doc::gate::Verdict;
+use crate::doc::gate::doc_actor;
+use crate::doc::pipeline::Codec;
+use crate::doc::pipeline::Plan;
+use crate::doc::predecessor_ids;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
+use crate::hive::document_id;
+use crate::schema::SchemaHandle;
+use crate::schema::SchemaRepo;
+
+#[cfg(test)]
+mod tests;
+
+static CODEC: LazyLock<Codec> = LazyLock::new(|| {
+    Codec::new(Arc::new(
+        SchemaRepo::open([]).expect("the core schemas are valid"),
+    ))
+});
+
+fn error(reason: impl std::fmt::Display) -> String {
+    reason.to_string()
+}
+
+/// The input to both passes, including the exact snapshot used to decide what
+/// changed and which signatures each new claim supersedes.
+struct Draft {
+    base: Vec<ChangeHash>,
+    set: BTreeMap<DatumKey, (SchemaHandle, Value)>,
+    predecessors: BTreeMap<DatumKey, Vec<SignatureId>>,
+    writer: IndividualId,
+    public_key: MultibaseKey,
+    issuer: MultibaseKey,
+    url: String,
+    actor: Option<Uuid7>,
+}
+
+impl Draft {
+    fn new(
+        device: IndividualId,
+        writer: IndividualId,
+        values: Vec<(DatumKey, Value)>,
+    ) -> Result<Self, String> {
+        let mut set = BTreeMap::new();
+        for (key, value) in values {
+            if set.insert(key, value).is_some() {
+                return Err("duplicate datum key".into());
+            }
+        }
+        // Bind the URL to the pair: a membership batch is authored by the
+        // steward, so its attribution is distinct from a device-only edit.
+        let issuer = MultibaseKey::try_from(writer.to_bytes().as_slice()).map_err(error)?;
+        let public_key = MultibaseKey::try_from(device.to_bytes().as_slice()).map_err(error)?;
+        let url = ActorUrl::new(issuer.clone(), format!("drawer/{public_key}"))
+            .map_err(error)?
+            .to_string();
+        Ok(Self {
+            base: Vec::new(),
+            set: CODEC.schemas(set, &Default::default()).map_err(error)?,
+            predecessors: BTreeMap::new(),
+            writer,
+            public_key,
+            issuer,
+            url,
+            actor: None,
+        })
+    }
+
+    fn against(mut self, doc: &Automerge) -> Result<Self, String> {
+        self.base = doc.get_heads();
+        let gate = Gate::new(doc, &self.base);
+        let datums = doc.get(automerge::ROOT, "datums").map_err(error)?;
+        for (key, (schema, value)) in std::mem::take(&mut self.set) {
+            let (native, authors) = match gate.verify(&key) {
+                Verdict::Accepted {
+                    native, authors, ..
+                } => (native, authors),
+                Verdict::Pending { reason, .. } | Verdict::Rejected { reason } => {
+                    return Err(format!("unaccepted base for {key}: {reason}"));
+                }
+            };
+            if self.actor.is_none() {
+                self.actor = authors
+                    .into_iter()
+                    .find(|a| a.url == self.url)
+                    .map(|a| a.actor);
+            }
+            if native.is_some() {
+                let (_, map) = datums.as_ref().expect("a verified value has a datums map");
+                let current =
+                    hydrate_value(doc, map, key.to_string().as_str().into(), schema.compiled())
+                        .map_err(error)?;
+                if current == value {
+                    continue;
+                }
+            }
+            let ids = predecessor_ids(doc, &key, &self.base, HistoryBudget::default())
+                .map_err(|e| format!("predecessors of {key}: {e:?}"))?;
+            self.predecessors.insert(key.clone(), ids);
+            self.set.insert(key, (schema, value));
+        }
+        Ok(self)
+    }
+
+    async fn plan(self, hive: &Hive, doc_id: &DocId) -> Result<Plan, String> {
+        let attribution = Attribution {
+            issuer: self.issuer,
+            actor_uuid: self.actor.unwrap_or_default(),
+            pubkey: self.public_key,
+            actor_url: self.url,
+        };
+        let message = attribution.signing_bytes().map_err(error)?;
+        let signature = sign(hive, self.writer, &message).await?;
+        let actor = Actor {
+            certificate: attribution.certificate(signature).map_err(error)?,
+            actor_id: attribution.actor_uuid,
+            public_key: attribution.pubkey,
+            url: attribution.actor_url,
+            parent_actor_id: None,
+        };
+        Ok(Plan::set_datums(
+            doc_id.clone(),
+            self.writer,
+            actor,
+            self.set,
+            self.predecessors,
+        ))
+    }
+}
+
+async fn sign(hive: &Hive, by: IndividualId, message: &[u8]) -> Result<SignatureBytes, String> {
+    let bytes = hive.sign_as(by, message).await.map_err(error)?;
+    Ok(SignatureBytes::try_from(bytes.as_slice()).expect("an Ed25519 signature is 64 bytes"))
+}
+
+async fn signatures(
+    hive: &Hive,
+    device: IndividualId,
+    claims: &BTreeMap<DatumKey, DatumClaim>,
+) -> Result<BTreeMap<DatumKey, SignatureBytes>, String> {
+    let mut signatures = BTreeMap::new();
+    for (datum, claim) in claims {
+        let message = claim.signing_bytes().map_err(error)?;
+        signatures.insert(datum.clone(), sign(hive, device, &message).await?);
+    }
+    Ok(signatures)
+}
+
+/// Build the history before founding the reserved document. Its outer founding
+/// may be signed by a steward, but the datum claims are always the device's.
+pub(super) async fn stage(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    doc_id: &DocId,
+    values: Vec<(DatumKey, Value)>,
+) -> Result<Automerge, String> {
+    if values.is_empty() {
+        return Ok(crate::hive::seeded_history());
+    }
+    let draft = Draft::new(by, by, values)?;
+    let mut plan = draft.plan(hive, doc_id).await?;
+    let mut doc = Automerge::new();
+    doc.set_actor(doc_actor(&by.to_bytes(), doc_id));
+    let mut tx = doc.transaction();
+    let claims = CODEC.stage(&mut tx, &mut plan, None).map_err(error)?;
+    tx.rollback();
+    let signatures = signatures(hive, by, &claims).await?;
+    let mut tx = doc.transaction();
+    CODEC
+        .stage(&mut tx, &mut plan, Some((&claims, &signatures)))
+        .map_err(error)?;
+    tx.commit();
+    Ok(doc)
+}
+
+pub(super) async fn edit(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    doc_id: &DocId,
+    values: Vec<(DatumKey, Value)>,
+) -> Result<(), String> {
+    if let Some((handle, edit)) = prepare::<Infallible>(hive, by, doc_id, values).await? {
+        handle.edit(by, edit).await.map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}
+
+/// Add the returned edit to a hive plan with `plan.edit(&handle, by, edit)`.
+/// A change since the signed snapshot refuses the entire plan. `None` means
+/// all the supplied values were already present and gate-accepted.
+pub(super) async fn prepare<E: Send + 'static>(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    doc_id: &DocId,
+    values: Vec<(DatumKey, Value)>,
+) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
+    prepare_as(hive, by, by, doc_id, values).await
+}
+
+/// A membership batch requires every edit to run as its writer (the steward).
+/// That writer issues the certificate, but the device still signs each claim.
+pub(super) async fn prepare_as<E: Send + 'static>(
+    hive: &Arc<Hive>,
+    device: IndividualId,
+    writer: IndividualId,
+    doc_id: &DocId,
+    values: Vec<(DatumKey, Value)>,
+) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let document = document_id(doc_id).map_err(error)?;
+    let draft = Draft::new(device, writer, values)?;
+    let handle = hive
+        .get_doc(&document, OpenOptions::default())
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    if !handle.is_held().await {
+        return Err(format!("document {doc_id} is not held"));
+    }
+    let draft = handle
+        .read(move |doc| draft.against(doc))
+        .await
+        .map_err(|e| format!("{e:?}"))??;
+    if draft.set.is_empty() {
+        return Ok(None);
+    }
+    let heads = draft.base.clone();
+    let mut plan = draft.plan(hive, doc_id).await?;
+    let (mut plan, claims) = handle
+        .read_at(heads.clone(), move |tx| {
+            let claims = CODEC.stage(tx, &mut plan, None);
+            (plan, claims)
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let claims = claims.map_err(error)?;
+    let signatures = signatures(hive, device, &claims).await?;
+    let edit = DocEdit::new(move |tx| {
+        CODEC
+            .stage(tx, &mut plan, Some((&claims, &signatures)))
+            .expect("the identical plan at the signed heads passed the dry run");
+        Ok(())
+    })
+    .at(heads.clone())
+    .if_heads(heads)
+    .refuse_absent();
+    Ok(Some((handle, edit)))
+}
