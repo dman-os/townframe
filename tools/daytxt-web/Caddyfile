@@ -1,0 +1,74 @@
+# Serves one packed daytxt web release (`x/daytxt-release.ts pack`). The same file runs in the
+# container and in `x/daytxt-release.ts serve`, so what is checked locally is what is deployed.
+#
+# DAYTXT_ROOT        the packed site, `/site` in the image
+# DAYTXT_LISTEN      address to listen on, `:8080` in the image
+# DAYTXT_RELAY_HOST  host (and port) of an Iroh transport relay. Empty: nodes stay on their own.
+{
+	admin off
+	auto_https off
+	persist_config off
+	# Keep answering for a moment after being told to stop: the gateway hears that this pod is going
+	# a little later than the pod does.
+	shutdown_delay 5s
+	log {
+		output stdout
+		format json
+		level INFO
+	}
+	servers {
+		protocols h1 h2c
+	}
+}
+
+http://{$DAYTXT_LISTEN::8080} {
+	root * {$DAYTXT_ROOT:/site}
+
+	log {
+		output stdout
+		format json
+		level INFO
+	}
+
+	# The relay is named in two places that have to agree: the file the node worker reads, and the
+	# origins its policy lets it connect to.
+	map "{$DAYTXT_RELAY_HOST:}" {relay_sources} {
+		"" ""
+		default " https://{$DAYTXT_RELAY_HOST:} wss://{$DAYTXT_RELAY_HOST:}"
+	}
+	@relayed not vars {relay_sources} ""
+
+	# Written by the release script from `x/daytxt-csp.ts`, the policy the development server sends.
+	# It covers the worker too: a worker's own response carries the policy it runs under.
+	import csp.caddy
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		# File names are the same in every release, so a browser asks each time; the tag is the
+		# content's hash (the `.etag` beside each file), so what did not change costs one 304.
+		Cache-Control no-cache
+		-Server
+		defer
+	}
+
+	handle /healthz {
+		log_skip
+		respond "ok" 200
+	}
+	handle /fixture.json {
+		header Content-Type application/json
+		respond @relayed `{"relay_url":"https://{$DAYTXT_RELAY_HOST:}"}` 200
+		respond "{}" 200
+	}
+	redir /favicon.ico /icon-32.png 302
+	handle {
+		rewrite /invite-unstable /index.html
+		@font path *.woff2
+		header @font Content-Type font/woff2
+		file_server {
+			precompressed br
+			etag_file_extensions .etag
+			index index.html
+		}
+	}
+}
