@@ -91,11 +91,12 @@ where
     /// principal both stand at Relay or above on it, computed by the caller from Keyline. The
     /// full replacement; empty when standing is revoked. Ignored for a subject nobody holds
     /// interest in, so the caller sends it after [`Hub::interest_acquired`].
-    pub fn standing(&mut self, subject: Subject, eligible: BTreeMap<(P, L), Tier>) {
+    /// Returns whether it changed anything: callers repeat what they said on every hint.
+    pub fn standing(&mut self, subject: Subject, eligible: BTreeMap<(P, L), Tier>) -> bool {
         if self.planted(Plant::IgnoreRevoke) && eligible.is_empty() {
-            return;
+            return false;
         }
-        self.interest.standing(&subject, eligible);
+        self.interest.standing(&subject, eligible)
     }
 
     /// The remote refused the subject on the session.

@@ -166,6 +166,7 @@
 mod backend;
 mod policy;
 mod pull;
+pub(crate) mod selection;
 #[cfg(test)]
 mod tests;
 mod timeout;

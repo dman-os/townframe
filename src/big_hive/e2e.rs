@@ -414,6 +414,10 @@ impl Backend for Faulty {
         self.inner.retracted(doc, seen).await
     }
 
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        self.inner.record_content_heads(doc, heads).await;
+    }
+
     async fn commit(
         &self,
         writes: Vec<Write>,
@@ -1140,6 +1144,12 @@ impl<C: Cipher + 'static> World<C> {
     /// Start the loop of document `doc` (a byte, which is also its hub id) the way the Hub does
     /// when it executes `StartDocument`: from what storage says now.
     pub(crate) async fn start(&mut self, doc: u8) -> DocumentHandle<Out> {
+        self.start_with(doc, true).await
+    }
+
+    /// [`start`](Self::start), with `heads` saying whether the document is in the heads scope:
+    /// a document out of it applies content and publishes no frontier.
+    pub(crate) async fn start_with(&mut self, doc: u8, heads: bool) -> DocumentHandle<Out> {
         let known_rev = self
             .rig
             .feed()
@@ -1187,7 +1197,7 @@ impl<C: Cipher + 'static> World<C> {
                     })
                 },
                 readable: true,
-                heads: true,
+                heads,
                 known_rev,
                 frontier_rev,
                 epoch,

@@ -1141,7 +1141,7 @@ impl<D: SqliteDb> BigHive<D> {
         #[cfg(test)]
         let ungated = catalog.ungate();
         let (hub, hub_loop) = HubHandle::start(
-            Self::hub_config(config.hub, config.actor_base, &directory),
+            directory::hub_config(config.hub, config.actor_base, &directory),
             Arc::clone(&clock),
             rng.clone(),
             Arc::clone(&backend),
@@ -1262,29 +1262,6 @@ impl<D: SqliteDb> BigHive<D> {
             trap,
         ));
         (trees, backend)
-    }
-
-    /// The Hub's config, with the actor base the embedder chose for a document (if it did) as the
-    /// Hub's.
-    fn hub_config(
-        mut hub_config: crate::hub::driver::Config,
-        actor_base: Option<ActorBase>,
-        directory: &DocDirectory<D>,
-    ) -> crate::hub::driver::Config {
-        if let Some(ActorBase(base)) = actor_base {
-            assert!(
-                hub_config.hub.actor_base.is_none(),
-                "the hive's actor base is the facade's: the Hub's is set from it"
-            );
-            let directory = directory.clone();
-            hub_config.hub.actor_base = Some(crate::hub::ActorBase::new(move |doc, by| {
-                let keyhive = directory
-                    .keyhive_of(doc)
-                    .expect("a document the Hub starts is registered");
-                base(by, keyhive)
-            }));
-        }
-        hub_config
     }
 
     /// Change which group parts' documents the hive materializes and publishes heads for
@@ -1430,8 +1407,8 @@ impl<D: SqliteDb> BigHive<D> {
 
     /// The heads of the document's stored tree (ciphertext included, readable or not), `None` if
     /// the hive holds no such document. Two hives that hold the same history agree on it.
-    #[cfg(test)]
-    pub(crate) async fn tree_heads(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn tree_heads(
         &self,
         document_id: &DocumentId,
     ) -> Option<std::collections::BTreeSet<sedimentree_core::loose_commit::id::CommitId>> {
@@ -1581,20 +1558,35 @@ impl<D: SqliteDb> BigHive<D> {
     /// A document is readable while some registered individual reads it, so registering one that
     /// Keyline already lists as a member (a grant to its key that arrived before the embedder
     /// registered it) makes the documents it stands over readable with no epoch move: the Hub is
-    /// asked to read every document again.
+    /// asked to read those again. A new key stands over nothing, so making one costs the same
+    /// however many documents the hive holds.
     pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
         self.keyring.register(who).await?;
+        // the registry comes first: a grant that lands after the documents are listed is reported
+        // as a move of its own, and is judged with `who` registered
         let newly = self
             .registered
             .lock()
             .expect("never held across a panic")
             .insert(who);
-        // a hive that holds no document has nothing to read again: the rescan is a read of the
-        // change feed and of Keyline, which registering into an empty hive need not pay
-        if newly && !self.directory.documents().is_empty() {
-            self.hub.readers_moved();
+        if newly {
+            let docs = self.directory.standing_of(&self.keyline, who).await;
+            self.hub.readers_moved(docs);
         }
         Ok(())
+    }
+
+    /// Forget that this hive holds `who`: its registration row and the in-memory set drop it, so
+    /// a hive opened on this database again does not act as it ([`individuals`](Self::individuals)).
+    /// The embedder's key material is the caller's to erase, after this.
+    pub async fn unregister_individual(&self, who: IndividualId) {
+        self.registered
+            .lock()
+            .expect("never held across a panic")
+            .remove(&who);
+        SqliteKeyhiveStore::<Ref, D>::forget_individual(&self.db, who)
+            .await
+            .expect("ending an individual's registration is a store write that succeeds");
     }
 
     /// The individuals this hive holds, in id order: what survives a restart, and so what an

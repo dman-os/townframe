@@ -297,6 +297,10 @@ impl Backend for Turned {
         self.0.read(doc, seen).await
     }
 
+    async fn record_content_heads(&self, doc: DocId, heads: Vec<automerge::ChangeHash>) {
+        self.0.record_content_heads(doc, heads).await;
+    }
+
     async fn commit(
         &self,
         writes: Vec<Write>,
@@ -1024,9 +1028,18 @@ fn a_part_and_a_group_are_leased_routed_and_read_like_a_document() {
             "the individual does not stand in the group yet"
         );
 
-        // the part's session reaches the peer's head, and the network says so
+        // Who may serve it, said again with nothing changed, wakes nobody: a node says so on every
+        // hint, for every subject it holds.
         let mut moves = world.hub.moves();
         moves.borrow_and_update();
+        world.hub.peering(Peering::Standing {
+            subject: part_subject,
+            eligible: BTreeMap::from([((1, 7), Tier::Default)]),
+        });
+        world.hub.availability(part_subject).await;
+        assert!(!moves.has_changed().unwrap());
+
+        // the part's session reaches the peer's head, and the network says so
         world
             .network
             .synced
@@ -1240,7 +1253,32 @@ fn demanding_a_serving_document_or_waiting_on_it_does_not_move_the_hub() {
             "demands and readiness queries on a serving document do not advance HubHandle::moves"
         );
 
+        // A retained bulletin can be read without a network lease. Keep the
+        // demand so this exercises one generation, but drop its last handle:
+        // evictable flips twice while the document's contents stay still.
         held.document().close(handle);
+        let reopened = held.document().open().await;
+        assert_eq!(
+            held.document()
+                .read(reopened, get("remote"))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        world
+            .hub
+            .availability(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            })
+            .await;
+        assert_eq!(
+            *moves.borrow(),
+            baseline,
+            "evictability-only status changes must not wake the reader again"
+        );
+        held.document().close(reopened);
         drop(held);
 
         // Under an active lease the Document stays running across open/close of its last handle,

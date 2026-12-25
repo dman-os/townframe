@@ -779,6 +779,13 @@ impl Fragmenting {
         } else {
             self.bundle(doc, hash, short)
         };
+        #[cfg(test)]
+        if tracing::enabled!(target: "canary_history", tracing::Level::DEBUG) {
+            let change = doc
+                .get_change_by_hash(&hash)
+                .expect("draft is in the document");
+            tracing::debug!(target: "canary_history", %hash, message = ?change.message(), deps = ?change.deps(), boundary = fragment.is_some(), "draft");
+        }
         Draft { bytes, fragment }
     }
 
