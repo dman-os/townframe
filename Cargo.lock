@@ -52,6 +52,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "accesskit_ios"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5280724673bbfa8b30a838c013500b719392989be3b97c5a9964062c252c232"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+ "hashbrown 0.17.1",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "objc2-ui-kit 0.2.2",
+]
+
+[[package]]
 name = "accesskit_macos"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -113,10 +127,11 @@ dependencies = [
 
 [[package]]
 name = "accesskit_xplat"
-version = "0.2.1"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.2.2"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "accesskit",
+ "accesskit_ios",
  "accesskit_macos",
  "accesskit_windows",
  "android-activity",
@@ -391,61 +406,24 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "anyrender"
-version = "0.13.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e00e1af5c6ac9b1e8ed8e431529a1024b7386d5385dce2a83494da3d39a6bab5"
+checksum = "ead7ef659da41a3b57213b8600e3761ab8f92a009111e1178702ce8671d812fe"
 dependencies = [
+ "image_filters_types",
  "kurbo",
  "peniko",
  "raw-window-handle 0.6.2",
  "smallvec",
-]
-
-[[package]]
-name = "anyrender"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1755d0ef8e00e87b6b825dfbe5a35d34d3b302e97e80a48e93f9cd361fbada06"
-dependencies = [
- "kurbo",
- "peniko",
- "raw-window-handle 0.6.2",
- "smallvec",
-]
-
-[[package]]
-name = "anyrender_skia"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57fd22e1d5b834ec2da56a85f9f27c578e00335f5b135a753ae8963828f0d460"
-dependencies = [
- "anyrender 0.13.0",
- "ash",
- "ash-window",
- "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "gl",
- "glutin",
- "hashbrown 0.17.1",
- "kurbo",
- "oaty",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-metal 0.3.2",
- "objc2-quartz-core 0.3.2",
- "objc2-ui-kit",
- "peniko",
- "raw-window-handle 0.6.2",
- "skia-safe",
 ]
 
 [[package]]
 name = "anyrender_svg"
-version = "0.15.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39327debd1bdca190d086c107825a5dc4c665be31e99e5c0854345a050d08cad"
+checksum = "6b20afe6427a4c47aa380f7634dca3cf291b480a6d5b34a2314832edfc6e440a"
 dependencies = [
- "anyrender 0.14.0",
+ "anyrender",
  "image",
  "kurbo",
  "peniko",
@@ -453,99 +431,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyrender_vello"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1301d68b8d7a9333c242225bb026dc08f70a5b0ab096087866c06ceab227de5"
-dependencies = [
- "anyrender 0.13.0",
- "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "futures-channel",
- "kurbo",
- "peniko",
- "pollster",
- "rustc-hash 2.1.3",
- "vello",
- "wasm-bindgen-futures",
- "wgpu 29.0.4",
- "wgpu_context 0.9.0",
-]
-
-[[package]]
 name = "anyrender_vello_cpu"
-version = "0.17.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fb392bf738b1e50c50fc82824ff3f875f15632717ba732fe68e2fe6e1011e6c"
+checksum = "fd9b8ee302a2072fddb9c45ffc891e9acf1fae75dab4734c4a4b4f4cb4b6ff0f"
 dependencies = [
- "anyrender 0.13.0",
+ "anyrender",
  "bytemuck",
  "color",
  "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "glifo 0.2.0",
- "kurbo",
- "peniko",
- "vello_common 0.1.0",
- "vello_cpu 0.1.0",
-]
-
-[[package]]
-name = "anyrender_vello_cpu"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a09d9356dd2b2f032345711a350c0e2326a854cb5070f899265bc80fb33884b1"
-dependencies = [
- "anyrender 0.14.0",
- "bytemuck",
- "color",
- "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "glifo 0.4.0",
+ "glifo",
  "kurbo",
  "peniko",
  "pixels_window_renderer",
- "vello_common 0.3.0",
- "vello_cpu 0.3.0",
+ "vello_common",
+ "vello_cpu",
 ]
 
 [[package]]
-name = "anyrender_vello_hybrid"
-version = "0.10.0"
+name = "anyrender_vello_gpu"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acface501bfa9d5b2abf9413ee5728ded41bd7f9c63b24162b9ea54f431d7e4f"
+checksum = "f0682f0e962c8e57cfc45ba16aa5787a8b8f2e5ef0908b750ff9128ccb0f0f88"
 dependencies = [
- "anyrender 0.13.0",
+ "anyrender",
  "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "futures-channel",
- "glifo 0.2.0",
+ "glifo",
  "kurbo",
  "peniko",
- "pollster",
+ "pollster 1.0.3",
  "rustc-hash 2.1.3",
- "vello_common 0.1.0",
- "vello_hybrid",
- "wasm-bindgen-futures",
- "wgpu 29.0.4",
- "wgpu_context 0.9.0",
-]
-
-[[package]]
-name = "anyrender_vello_hybrid"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5139465733e457ebd2dd04efbee5aa6fbc1d8747d0e3fe0f81b8de4f240cb01"
-dependencies = [
- "anyrender 0.14.0",
- "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
- "futures-channel",
- "glifo 0.4.0",
- "kurbo",
- "peniko",
- "pollster",
- "rustc-hash 2.1.3",
- "vello_common 0.3.0",
+ "vello_common",
  "vello_gpu",
  "wasm-bindgen-futures",
  "wgpu 30.0.1",
- "wgpu_context 0.10.0",
+ "wgpu_context",
 ]
 
 [[package]]
@@ -576,23 +497,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 dependencies = [
  "derive_arbitrary",
-]
-
-[[package]]
-name = "arboard"
-version = "3.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeb9553e62312c8756a5979254fc6d7da8bbeb5986a1e17037fab932f7037917"
-dependencies = [
- "clipboard-win",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "parking_lot",
- "percent-encoding",
- "windows-sys 0.61.2",
- "x11rb",
 ]
 
 [[package]]
@@ -670,57 +574,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ash-window"
+name = "askama_escape"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52bca67b61cb81e5553babde81b8211f713cb6db79766f80168f3e5f40ea6c82"
-dependencies = [
- "ash",
- "raw-window-handle 0.6.2",
- "raw-window-metal 0.4.0",
-]
-
-[[package]]
-name = "askama"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f75363874b771be265f4ffe307ca705ef6f3baa19011c149da8674a87f1b75c4"
-dependencies = [
- "askama_derive",
- "itoa",
- "percent-encoding",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "askama_derive"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "129397200fe83088e8a68407a8e2b1f826cf0086b21ccdb866a722c8bcd3a94f"
-dependencies = [
- "askama_parser",
- "basic-toml",
- "memchr",
- "proc-macro2",
- "quote",
- "rustc-hash 2.1.3",
- "serde",
- "serde_derive",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "askama_parser"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6ab5630b3d5eaf232620167977f95eb51f3432fc76852328774afbd242d4358"
-dependencies = [
- "memchr",
- "serde",
- "serde_derive",
- "winnow 0.7.15",
-]
+checksum = "3df27b8d5ddb458c5fb1bbc1ce172d4a38c614a97d550b0ac89003897fb01de4"
 
 [[package]]
 name = "asn1-rs"
@@ -1324,18 +1181,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "basic-toml"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba62675e8242a4c4e806d12f11d136e626e6c8361d6b829310732241652a178a"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "beekem"
 version = "0.9.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -1825,6 +1673,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "utils_rs",
  "web-time",
  "zeroize",
@@ -1992,6 +1841,7 @@ dependencies = [
  "futures",
  "iroh",
  "iroh-blobs",
+ "iroh-relay",
  "iroh-tickets",
  "keyhive_core",
  "keyhive_crypto",
@@ -2094,7 +1944,9 @@ dependencies = [
  "big_nodule_core",
  "big_nodule_exec",
  "big_nodule_rt",
+ "clay_node",
  "console_error_panic_hook",
+ "daytxt_views",
  "futures",
  "getrandom 0.4.3",
  "http",
@@ -2142,6 +1994,8 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "futures",
  "http",
+ "http-body",
+ "http-body-util",
  "indexmap",
  "irpc",
  "keyhive_core",
@@ -2215,12 +2069,17 @@ dependencies = [
  "big_dispatch_core",
  "big_dispatch_router",
  "big_nodule_core",
+ "bytes",
+ "futures",
  "http",
+ "http-body",
+ "http-body-util",
  "method_core",
  "serde_json",
  "service_client_core_rs",
  "service_core_rs",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2241,6 +2100,7 @@ dependencies = [
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
+ "js-sys",
  "method_core",
  "rustls",
  "send_wrapper",
@@ -2253,11 +2113,14 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm_rt",
  "wasm_rt_wasmtime",
  "wasm_rt_wcmp",
  "wcmp",
  "wcmp-wasm-core-wasmi",
+ "web-sys",
  "webpki-roots 1.0.11",
 ]
 
@@ -2314,7 +2177,6 @@ dependencies = [
  "schemars",
  "serde",
  "thiserror 2.0.21",
- "uniffi",
  "utils_rs",
 ]
 
@@ -2343,26 +2205,6 @@ dependencies = [
  "rapidhash",
  "serde",
  "unty-next",
-]
-
-[[package]]
-name = "bindgen"
-version = "0.72.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
-dependencies = [
- "bitflags 2.13.2",
- "cexpr",
- "clang-sys",
- "itertools 0.13.0",
- "log",
- "prettyplease 0.2.37",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash 2.1.3",
- "shlex 1.3.0",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2472,11 +2314,11 @@ dependencies = [
 
 [[package]]
 name = "blitz-dom"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "accesskit",
- "anyrender 0.14.0",
+ "anyrender",
  "app_units",
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -2484,23 +2326,23 @@ dependencies = [
  "color",
  "cssparser 0.38.0",
  "cursor-icon",
- "debug_timer 0.1.3 (git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca)",
+ "debug_timer 0.1.3 (git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e)",
  "euclid",
  "html-escape",
- "icu_casemap",
- "icu_locale_core",
  "icu_properties",
- "icu_segmenter",
  "image",
  "keyboard-types",
  "kurbo",
  "linebender_resource_handle",
  "markup5ever 0.40.0",
  "objc2 0.6.5",
+ "parlance",
  "parley",
+ "parley_web",
  "percent-encoding",
+ "png",
  "rayon",
- "selectors 0.41.0",
+ "selectors 0.44.0",
  "skrifa",
  "slotmap",
  "smallvec",
@@ -2512,18 +2354,15 @@ dependencies = [
  "svgtypes",
  "taffy",
  "thin-vec",
- "thread_local",
  "url",
  "usvg",
- "web-time",
- "writeable",
  "wuff",
 ]
 
 [[package]]
 name = "blitz-html"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "blitz-dom",
  "blitz-traits",
@@ -2533,8 +2372,8 @@ dependencies = [
 
 [[package]]
 name = "blitz-net"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "blitz-traits",
  "data-url",
@@ -2545,16 +2384,15 @@ dependencies = [
 
 [[package]]
 name = "blitz-paint"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
- "anyrender 0.14.0",
+ "anyrender",
  "anyrender_svg",
  "blitz-dom",
  "blitz-traits",
  "bytemuck",
  "color",
- "euclid",
  "kurbo",
  "parley",
  "peniko",
@@ -2562,36 +2400,38 @@ dependencies = [
  "smallvec",
  "stylo",
  "taffy",
- "usvg",
 ]
 
 [[package]]
 name = "blitz-shell"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "accesskit",
- "accesskit_xplat 0.2.1 (git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca)",
+ "accesskit_xplat 0.2.2",
  "android-activity",
- "anyrender 0.14.0",
- "arboard",
+ "anyrender",
  "atomic_refcell",
  "blitz-dom",
  "blitz-paint",
  "blitz-traits",
+ "dpi",
  "futures-util",
  "keyboard-types",
+ "raw-window-handle 0.6.2",
  "rfd",
+ "url",
  "wasm-bindgen",
  "web-sys",
  "web-time",
  "winit",
+ "winit-core",
 ]
 
 [[package]]
 name = "blitz-traits"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -2603,12 +2443,6 @@ dependencies = [
  "smol_str",
  "url",
 ]
-
-[[package]]
-name = "block"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d8c1fef690941d3e7788d328517591fecc684c084084702d6ff1641e993699a"
 
 [[package]]
 name = "block-buffer"
@@ -2959,9 +2793,6 @@ name = "camino"
 version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "cap-primitives"
@@ -2979,29 +2810,6 @@ dependencies = [
  "rustix-linux-procfs",
  "windows-sys 0.61.2",
  "winx",
-]
-
-[[package]]
-name = "cargo-platform"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e35af189006b9c0f00a064685c727031e3ed2d8020f7ba284d78cc2671bd36ea"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "cargo_metadata"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd5eb614ed4c27c5d706420e4320fbe3216ab31fa1c33cd8246ac36dae4479ba"
-dependencies = [
- "camino",
- "cargo-platform",
- "semver",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3030,15 +2838,6 @@ name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
-
-[[package]]
-name = "cexpr"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
-dependencies = [
- "nom 7.1.3",
-]
 
 [[package]]
 name = "cfb"
@@ -3072,15 +2871,6 @@ name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
-
-[[package]]
-name = "cgl"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ced0551234e87afee12411d535648dd89d2e7f34c78b753395567aff3d447ff"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "chacha20"
@@ -3201,17 +2991,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clang-sys"
-version = "1.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
-dependencies = [
- "glob",
- "libc",
- "libloading 0.8.9",
-]
-
-[[package]]
 name = "clap"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3281,6 +3060,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "clay_cabinet"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "clay_collection",
+ "futures",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "clay_collection"
 version = "0.1.0"
 dependencies = [
@@ -3303,6 +3093,7 @@ dependencies = [
  "dioxus",
  "dioxus-core",
  "dioxus-html",
+ "serde_json",
  "tokio",
 ]
 
@@ -3310,11 +3101,22 @@ dependencies = [
 name = "clay_dioxus_kit"
 version = "0.1.0"
 dependencies = [
+ "clay_surface",
  "dioxus",
  "dioxus-core",
  "dioxus-html",
  "dioxus_storm",
  "serde_json",
+]
+
+[[package]]
+name = "clay_dioxus_specimens"
+version = "0.1.0"
+dependencies = [
+ "clay_dioxus_kit",
+ "clay_surface",
+ "dioxus",
+ "dioxus-core",
 ]
 
 [[package]]
@@ -3334,6 +3136,7 @@ dependencies = [
 name = "clay_guest_session"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "ciborium",
  "clay_collection",
  "clay_docs",
@@ -3341,6 +3144,8 @@ dependencies = [
  "clay_store",
  "clay_surface",
  "futures",
+ "http",
+ "http-body-util",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -3357,36 +3162,94 @@ dependencies = [
  "proptest",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "clay_mdk"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
+ "big_ndk",
  "blake3",
  "blitz-dom",
+ "bytes",
  "ciborium",
  "clay_collection",
  "clay_dioxus",
+ "clay_dioxus_kit",
  "clay_docs",
  "clay_guest_session",
  "clay_host",
  "clay_rt_wasmtime",
  "clay_rt_wcmp",
+ "clay_rt_wcmp_wasmi",
+ "clay_store",
  "clay_surface",
  "dioxus",
  "dioxus-core",
  "dioxus-html",
  "dioxus-native-dom",
+ "futures",
+ "gloo-timers 0.3.0",
  "insta",
+ "method_core",
  "serde",
  "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
  "thiserror 2.0.21",
  "tokio",
  "wash-runtime",
  "wasm_rt_wasmtime",
  "wasmtime-wasi",
+ "web-time",
  "wit-bindgen 0.62.0",
+]
+
+[[package]]
+name = "clay_node"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "big_blobs_core",
+ "big_cabinet",
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "big_dispatch",
+ "big_dispatch_core",
+ "big_dispatch_router",
+ "big_node",
+ "big_nodule_core",
+ "big_nodule_exec",
+ "blake3",
+ "bytes",
+ "clay_guest_session",
+ "clay_host",
+ "clay_rt_wasmtime",
+ "clay_surface",
+ "day_node",
+ "futures",
+ "http",
+ "http-body-util",
+ "keyring-core",
+ "method_core",
+ "micro_lab_manifest",
+ "micros_nodule",
+ "secret_utils_rs",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "service_client_core_rs",
+ "service_core_rs",
+ "service_utils_rs",
+ "sqlite_rs",
+ "tempfile",
+ "tokio",
+ "tower",
+ "utils_rs",
+ "wasm_rt_wasmtime",
 ]
 
 [[package]]
@@ -3401,12 +3264,15 @@ dependencies = [
  "clay_host",
  "clay_surface",
  "futures",
+ "http",
+ "http-body-util",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "wash-runtime",
  "wasm_rt_wasmtime",
  "wasmtime-wasi",
+ "wasmtime-wasi-http",
  "wat",
 ]
 
@@ -3414,12 +3280,16 @@ dependencies = [
 name = "clay_rt_wcmp"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clay_collection",
  "clay_docs",
  "clay_guest_session",
  "clay_host",
  "clay_surface",
  "futures",
+ "getrandom 0.4.3",
+ "http",
+ "http-body-util",
  "js-sys",
  "serde_json",
  "thiserror 2.0.21",
@@ -3434,6 +3304,7 @@ dependencies = [
 name = "clay_rt_wcmp_wasmi"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "ciborium",
  "clay_collection",
  "clay_docs",
@@ -3441,6 +3312,8 @@ dependencies = [
  "clay_host",
  "clay_rt_wcmp",
  "clay_surface",
+ "http",
+ "http-body-util",
  "serde_json",
  "tokio",
  "wcmp",
@@ -3474,23 +3347,42 @@ dependencies = [
 name = "clay_surface"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "cssparser 0.38.0",
  "dioxus",
  "dioxus-core",
+ "dioxus-core-template",
  "dioxus-html",
  "insta",
  "pastey 0.1.1",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
-name = "clipboard-win"
-version = "5.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "052af7878466feccda12ba7a6a67d019d712f296809559b47c12c8cc196d3a9a"
+name = "claytxt_showcase"
+version = "0.1.0"
 dependencies = [
- "error-code",
+ "clay_dioxus_kit",
+ "clay_dioxus_specimens",
+ "clay_surface",
+ "console_error_panic_hook",
+ "dioxus",
+ "dioxus-native",
+ "dioxus-ssr",
+ "gloo-timers 0.3.0",
+ "js-sys",
+ "pierre_diffs_dioxus",
+ "review_mock",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -3515,36 +3407,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cocoa"
-version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6140449f97a6e97f9511815c5632d84c8aacf8ac271ad77c559218161a1373c"
-dependencies = [
- "bitflags 1.3.2",
- "block",
- "cocoa-foundation",
- "core-foundation 0.9.4",
- "core-graphics 0.23.2",
- "foreign-types 0.5.0",
- "libc",
- "objc",
-]
-
-[[package]]
-name = "cocoa-foundation"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c6234cbb2e4c785b456c0644748b1ac416dd045799740356f8363dfe00c93f7"
-dependencies = [
- "bitflags 1.3.2",
- "block",
- "core-foundation 0.9.4",
- "core-graphics-types 0.1.3",
- "libc",
- "objc",
 ]
 
 [[package]]
@@ -3671,7 +3533,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "const-serialize"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "const-serialize-macro",
  "dioxus-const-vec",
@@ -3681,7 +3543,7 @@ dependencies = [
 [[package]]
 name = "const-serialize-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3830,38 +3692,14 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "core-graphics"
-version = "0.23.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c07782be35f9e1140080c6b96f0d44b739e2278479f64e02fdab4e32dfd8b081"
-dependencies = [
- "bitflags 1.3.2",
- "core-foundation 0.9.4",
- "core-graphics-types 0.1.3",
- "foreign-types 0.5.0",
- "libc",
-]
-
-[[package]]
-name = "core-graphics"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "064badf302c3194842cf2c5d61f56cc88e54a759313879cdf03abdd27d0c3b97"
 dependencies = [
  "bitflags 2.13.2",
  "core-foundation 0.10.1",
- "core-graphics-types 0.2.0",
+ "core-graphics-types",
  "foreign-types 0.5.0",
- "libc",
-]
-
-[[package]]
-name = "core-graphics-types"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45390e6114f68f718cc7a830514a96f903cccd70d02a8f6d9f643ac4ba45afaf"
-dependencies = [
- "bitflags 1.3.2",
- "core-foundation 0.9.4",
  "libc",
 ]
 
@@ -4461,25 +4299,28 @@ dependencies = [
  "big_node",
  "big_node_core",
  "big_nodule_core",
+ "blake3",
  "clap",
  "clap-markdown",
  "clap_complete",
  "clap_mangen",
  "data-encoding",
- "directories",
+ "day_node",
  "futures",
  "http",
+ "intxt_capture",
+ "intxt_core",
+ "intxt_nodule",
  "libc",
  "method_core",
- "rand 0.9.5",
  "reqwest 0.12.28",
  "secret_utils_rs",
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "service_client_core_rs",
  "service_utils_rs",
  "shadow-rs",
- "sqlite_rs",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4491,22 +4332,54 @@ dependencies = [
 ]
 
 [[package]]
-name = "dayframe_composition"
+name = "day_node"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet",
+ "big_cabinet_core",
+ "big_node",
+ "big_node_core",
+ "data-encoding",
+ "directories",
+ "libc",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "secret_utils_rs",
+ "serde",
+ "serde_json",
+ "sqlite_rs",
+ "tempfile",
+ "tokio",
+ "utils_rs",
+]
+
+[[package]]
+name = "daytxt_core"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet",
+ "big_cabinet_core",
+ "big_dispatch_core",
  "ciborium",
+ "clay_cabinet",
  "clay_collection",
  "clay_dioxus",
+ "clay_dioxus_kit",
  "clay_docs",
  "clay_guest_session",
  "clay_host",
  "clay_mdk",
+ "clay_node",
  "clay_store",
  "clay_surface",
+ "daytxt_views",
  "dioxus",
  "dioxus-core",
  "dioxus-html",
+ "dioxus_storm",
+ "futures",
  "getrandom 0.4.3",
+ "jiff",
  "micro_counter",
  "micro_counter_manifest",
  "micro_sample",
@@ -4514,26 +4387,26 @@ dependencies = [
  "micro_settings_manifest",
  "micro_shell",
  "micro_shell_manifest",
+ "micro_theme_lab_manifest",
  "micro_toolbar",
  "micro_toolbar_manifest",
  "serde",
  "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
  "sqlite_rs",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
 [[package]]
-name = "dayframe_desktop"
+name = "daytxt_desktop"
 version = "0.1.0"
 dependencies = [
- "accesskit_xplat 0.2.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "anyrender 0.13.0",
- "anyrender 0.14.0",
- "anyrender_vello",
- "anyrender_vello_cpu 0.17.0",
- "anyrender_vello_cpu 0.18.0",
- "anyrender_vello_hybrid 0.10.0",
+ "accesskit_xplat 0.2.1",
+ "anyrender",
+ "anyrender_vello_cpu",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
@@ -4547,14 +4420,16 @@ dependencies = [
  "clay_rt_wcmp",
  "clay_store",
  "clay_surface",
- "dayframe_composition",
- "dayframe_native",
+ "day_node",
+ "daytxt_core",
+ "daytxt_native",
  "dioxus",
  "dioxus-core",
  "dioxus-html",
  "dioxus-native",
  "dioxus-native-dom",
  "micro_counter_manifest",
+ "micro_lab_manifest",
  "micro_layout_manifest",
  "micro_sample",
  "micro_settings",
@@ -4567,93 +4442,109 @@ dependencies = [
  "serde_json",
  "sqlite_rs",
  "tokio",
- "ui",
  "wcmp",
  "wcmp-wasm-core-wasmi",
 ]
 
 [[package]]
-name = "dayframe_mobile"
+name = "daytxt_mobile"
 version = "0.1.0"
 dependencies = [
- "android-activity",
- "anyrender 0.13.0",
- "anyrender_skia",
- "anyrender_vello",
- "anyrender_vello_cpu 0.17.0",
- "anyrender_vello_hybrid 0.10.0",
- "dayframe_composition",
- "dayframe_native",
+ "daytxt_core",
+ "daytxt_native",
  "dioxus",
- "dioxus-native",
  "jni 0.21.1",
  "tokio",
- "winit",
 ]
 
 [[package]]
-name = "dayframe_native"
+name = "daytxt_native"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet",
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_dioxus_kit",
  "clay_docs",
+ "clay_guest_session",
  "clay_host",
  "clay_mdk",
+ "clay_node",
  "clay_store",
- "dayframe_composition",
+ "daytxt_core",
+ "daytxt_views",
  "dioxus",
+ "dioxus-desktop",
  "dioxus-native",
  "micro_counter_manifest",
+ "micro_intxt_manifest",
+ "micro_lab_manifest",
  "micro_sample",
  "micro_settings",
  "micro_settings_manifest",
  "micro_shell",
  "micro_shell_manifest",
+ "micro_slides_manifest",
+ "micro_theme_lab_manifest",
  "micro_toolbar",
  "micro_toolbar_manifest",
  "serde_json",
  "sqlite_rs",
+ "tempfile",
  "tokio",
- "ui",
  "wasm_rt_wasmtime",
 ]
 
 [[package]]
-name = "dayframe_showcase"
+name = "daytxt_views"
 version = "0.1.0"
 dependencies = [
- "clay_dioxus_kit",
- "dioxus",
- "dioxus-native",
+ "automerge",
+ "big_cabinet",
+ "big_cabinet_core",
+ "macros",
+ "schemars",
  "serde",
  "serde_json",
- "ui",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "dayframe_web"
+name = "daytxt_web"
 version = "0.1.0"
 dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "big_dispatch_core",
  "clay_dioxus",
+ "clay_dioxus_kit",
  "clay_docs",
  "clay_mdk",
+ "clay_node",
  "clay_rt_wcmp",
  "clay_rt_wcmp_web",
  "clay_store",
  "console_error_panic_hook",
- "dayframe_composition",
+ "data-encoding",
+ "daytxt_core",
  "dioxus",
+ "futures",
+ "intxt_core",
  "js-sys",
  "micro_counter_manifest",
+ "micro_intxt_manifest",
+ "micro_lab_manifest",
  "micro_sample",
  "micro_settings",
  "micro_settings_manifest",
  "micro_shell",
  "micro_shell_manifest",
+ "micro_slides_manifest",
  "micro_toolbar",
  "micro_toolbar_manifest",
  "serde",
  "serde_json",
- "ui",
+ "service_port_rs",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4679,7 +4570,7 @@ checksum = "da220af51a1a335e9a930beaaef53d261e41ea9eecfb3d973a3ddae1a7284b9c"
 [[package]]
 name = "debug_timer"
 version = "0.1.3"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 
 [[package]]
 name = "debugid"
@@ -4853,7 +4744,7 @@ dependencies = [
 [[package]]
 name = "dioxus"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-asset-resolver",
  "dioxus-cli-config",
@@ -4881,7 +4772,7 @@ dependencies = [
 [[package]]
 name = "dioxus-asset-resolver"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-cli-config",
  "http",
@@ -4901,7 +4792,7 @@ dependencies = [
 [[package]]
 name = "dioxus-cli-config"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "wasm-bindgen",
 ]
@@ -4909,22 +4800,22 @@ dependencies = [
 [[package]]
 name = "dioxus-config-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 
 [[package]]
 name = "dioxus-config-macros"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 
 [[package]]
 name = "dioxus-const-vec"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 
 [[package]]
 name = "dioxus-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "anyhow",
  "const_format",
@@ -4949,7 +4840,7 @@ dependencies = [
 [[package]]
 name = "dioxus-core-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "convert_case 0.8.0",
  "dioxus-rsx",
@@ -4961,7 +4852,7 @@ dependencies = [
 [[package]]
 name = "dioxus-core-template"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-const-vec",
  "serde",
@@ -4971,12 +4862,12 @@ dependencies = [
 [[package]]
 name = "dioxus-core-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 
 [[package]]
 name = "dioxus-desktop"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5010,7 +4901,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.3.2",
  "percent-encoding",
  "rand 0.9.5",
  "rfd",
@@ -5033,7 +4924,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-cli-config",
  "dioxus-core",
@@ -5050,7 +4941,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "serde",
@@ -5060,7 +4951,7 @@ dependencies = [
 [[package]]
 name = "dioxus-document"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "dioxus-core-macro",
@@ -5078,7 +4969,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5136,7 +5027,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -5163,7 +5054,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "const_format",
  "convert_case 0.8.0",
@@ -5176,7 +5067,7 @@ dependencies = [
 [[package]]
 name = "dioxus-history"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "tracing",
@@ -5185,7 +5076,7 @@ dependencies = [
 [[package]]
 name = "dioxus-hooks"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "dioxus-signals",
@@ -5200,7 +5091,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5226,7 +5117,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html-internal-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "convert_case 0.8.0",
  "proc-macro2",
@@ -5237,7 +5128,7 @@ dependencies = [
 [[package]]
 name = "dioxus-interpreter-js"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "dioxus-core-types",
@@ -5256,7 +5147,7 @@ dependencies = [
 [[package]]
 name = "dioxus-logger"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-cli-config",
  "tracing",
@@ -5267,12 +5158,12 @@ dependencies = [
 [[package]]
 name = "dioxus-native"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "android-activity",
- "anyrender 0.14.0",
- "anyrender_vello_cpu 0.18.0",
- "anyrender_vello_hybrid 0.11.0",
+ "anyrender",
+ "anyrender_vello_cpu",
+ "anyrender_vello_gpu",
  "blitz-dom",
  "blitz-html",
  "blitz-net",
@@ -5295,14 +5186,14 @@ dependencies = [
  "slotmap",
  "tokio",
  "webbrowser",
- "wgpu_context 0.10.0",
+ "wgpu_context",
  "winit",
 ]
 
 [[package]]
 name = "dioxus-native-dom"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "blitz-dom",
  "blitz-traits",
@@ -5316,7 +5207,7 @@ dependencies = [
 [[package]]
 name = "dioxus-rsx"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core-template",
  "proc-macro2",
@@ -5329,7 +5220,7 @@ dependencies = [
 [[package]]
 name = "dioxus-signals"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "futures-channel",
@@ -5342,9 +5233,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dioxus-ssr"
+version = "0.8.0-alpha.3"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
+dependencies = [
+ "askama_escape",
+ "dioxus-core",
+ "dioxus-core-types",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
 name = "dioxus-stores"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-core",
  "dioxus-signals",
@@ -5355,7 +5257,7 @@ dependencies = [
 [[package]]
 name = "dioxus-stores-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "convert_case 0.8.0",
  "proc-macro2",
@@ -5366,7 +5268,7 @@ dependencies = [
 [[package]]
 name = "dioxus-web"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dioxus-cli-config",
  "dioxus-core",
@@ -5874,10 +5776,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "error-code"
-version = "3.4.0"
+name = "etagere"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
+]
 
 [[package]]
 name = "etcetera"
@@ -6006,15 +5911,20 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.4.1"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
-name = "fearless_simd"
-version = "0.7.0"
+name = "fearless_simd_macros"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4beca3cb2444e3304ac30843cc091f44ed58932353cd492ce740067bfce6b12"
+checksum = "3e91d94c6885390b81782d7ee60fd6583b33907333a8b340de25ccf468353315"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "fiat-crypto"
@@ -6047,6 +5957,12 @@ dependencies = [
  "cfg-if",
  "libc",
 ]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
 
 [[package]]
 name = "find-msvc-tools"
@@ -6114,12 +6030,6 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-types"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7"
-
-[[package]]
-name = "font-types"
 version = "0.12.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
@@ -6128,32 +6038,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "fontconfig-parser"
-version = "0.5.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
-dependencies = [
- "roxmltree 0.20.0",
-]
-
-[[package]]
-name = "fontdb"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
-dependencies = [
- "fontconfig-parser",
- "log",
- "memmap2",
- "slotmap",
- "tinyvec",
-]
-
-[[package]]
 name = "fontique"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbf1df16263783918b7da396077521f92b729ef7c429444dfcf03581f1448b77"
+checksum = "ed8fc5fa81f4bf159a67873d2536575bc7b6e4cc21453aa232573372b19aac6b"
 dependencies = [
  "hashbrown 0.17.1",
  "linebender_resource_handle",
@@ -6164,7 +6052,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parlance",
  "read-fonts",
- "roxmltree 0.21.2",
+ "roxmltree",
  "smallvec",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -6230,15 +6118,6 @@ checksum = "e076045bb43dac435333ed5f04caf35c7463631d0dae2deb2638d94dd0a5b872"
 dependencies = [
  "lazy_static",
  "num",
-]
-
-[[package]]
-name = "fs-err"
-version = "2.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88a41f105fe1d5b6b34b2055e3dc59bb79b46b48b2040b9e6c7b4b5de097aa41"
-dependencies = [
- "autocfg",
 ]
 
 [[package]]
@@ -6547,7 +6426,7 @@ dependencies = [
 [[package]]
 name = "generational-box"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "parking_lot",
  "tracing",
@@ -6700,15 +6579,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gl"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a94edab108827d67608095e269cf862e60d920f144a5026d3dbcfd8b877fb404"
-dependencies = [
- "gl_generator",
-]
-
-[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6768,34 +6638,19 @@ dependencies = [
 
 [[package]]
 name = "glifo"
-version = "0.2.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4a1bb24121291d27230c1b1b44e07d6a9b28cefdb32fe1581dfb84e14f940a"
+checksum = "8f12d45bbb0eaf85805a439703c636124b4e70d7a5b5ca97affac0171189c603"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
  "hashbrown 0.17.1",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
- "vello_common 0.1.0",
-]
-
-[[package]]
-name = "glifo"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f1218dedd5348c1b166ec3b8b3cbca49d2f527bd43b3fa072ea5123c523ed3f"
-dependencies = [
- "bytemuck",
- "foldhash 0.2.0",
- "hashbrown 0.17.1",
- "log",
- "peniko",
- "skrifa",
- "smallvec",
- "vello_common 0.3.0",
+ "vello_common",
 ]
 
 [[package]]
@@ -6817,7 +6672,7 @@ dependencies = [
  "once_cell",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
- "x11rb",
+ "x11rb 0.13.2",
  "xkeysym",
 ]
 
@@ -6892,51 +6747,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glutin"
-version = "0.32.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12124de845cacfebedff80e877bb37b5b75c34c5a4c89e47e1cdd67fb6041325"
-dependencies = [
- "bitflags 2.13.2",
- "cfg_aliases",
- "cgl",
- "dispatch2",
- "glutin_egl_sys",
- "glutin_glx_sys",
- "glutin_wgl_sys",
- "libloading 0.8.9",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "once_cell",
- "raw-window-handle 0.6.2",
- "wayland-sys",
- "windows-sys 0.52.0",
- "x11-dl",
-]
-
-[[package]]
-name = "glutin_egl_sys"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c4680ba6195f424febdc3ba46e7a42a0e58743f2edb115297b86d7f8ecc02d2"
-dependencies = [
- "gl_generator",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "glutin_glx_sys"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a7bb2938045a88b612499fbcba375a77198e01306f52272e692f8c1f3751185"
-dependencies = [
- "gl_generator",
- "x11-dl",
-]
-
-[[package]]
 name = "glutin_wgl_sys"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6954,17 +6764,6 @@ dependencies = [
  "glib-sys",
  "libc",
  "system-deps",
-]
-
-[[package]]
-name = "goblin"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b363a30c165f666402fe6a3024d3bec7ebc898f96a4a23bd1c99f8dbf3f4f47"
-dependencies = [
- "log",
- "plain",
- "scroll",
 ]
 
 [[package]]
@@ -7060,7 +6859,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab"
 dependencies = [
  "euclid",
- "svg_fmt",
 ]
 
 [[package]]
@@ -7142,14 +6940,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "read-fonts",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -7807,6 +7606,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "image_filters_types"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9184827780888f6c0f664837d309ac0d2f0adb05f313ab9fed8a00c0bb042f21"
+dependencies = [
+ "kurbo",
+ "peniko",
+ "smallvec",
+]
+
+[[package]]
 name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7918,6 +7728,59 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "intxt_capture"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "blake3",
+ "intxt_core",
+ "jiff",
+ "serde",
+ "serde_json",
+ "similar 2.7.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "intxt_core"
+version = "0.1.0"
+dependencies = [
+ "automerge",
+ "big_cabinet_core",
+ "blake3",
+ "jiff",
+ "macros",
+ "schemars",
+ "serde",
+ "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "intxt_nodule"
+version = "0.1.0"
+dependencies = [
+ "big_blobs_core",
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "big_ndk_testing",
+ "blake3",
+ "intxt_core",
+ "jiff",
+ "serde",
+ "serde_json",
+ "service_client_core_rs",
+ "service_core_rs",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -8623,7 +8486,7 @@ dependencies = [
 [[package]]
 name = "keyhive_codec"
 version = "0.1.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "bijoux",
  "thiserror 2.0.21",
@@ -8632,7 +8495,7 @@ dependencies = [
 [[package]]
 name = "keyhive_content"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -8649,7 +8512,7 @@ dependencies = [
 [[package]]
 name = "keyhive_core"
 version = "0.12.3"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "arbitrary",
  "async-lock",
@@ -8678,7 +8541,7 @@ dependencies = [
 [[package]]
 name = "keyhive_crypto"
 version = "0.6.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "arbitrary",
  "blake3",
@@ -8725,7 +8588,7 @@ dependencies = [
 [[package]]
 name = "keyline"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "arbitrary",
  "bijoux",
@@ -8742,7 +8605,7 @@ dependencies = [
 [[package]]
 name = "keyline_memory"
 version = "0.4.0"
-source = "git+https://github.com/dman-os/keyhive?rev=df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a#df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a"
+source = "git+https://github.com/dman-os/keyhive?rev=7723ca3529fa51260a459cb1979ba0ea1cc12007#7723ca3529fa51260a459cb1979ba0ea1cc12007"
 dependencies = [
  "async-lock",
  "future_form",
@@ -8863,7 +8726,7 @@ dependencies = [
 [[package]]
 name = "lazy-js-bundle"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 
 [[package]]
 name = "lazy_static"
@@ -9229,15 +9092,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "malloc_buf"
-version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "malloc_size_of_derive"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9251,7 +9105,7 @@ dependencies = [
 [[package]]
 name = "manganis"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "const-serialize",
  "jni 0.21.1",
@@ -9265,7 +9119,7 @@ dependencies = [
 [[package]]
 name = "manganis-core"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "const-serialize",
  "dioxus-cli-config",
@@ -9277,7 +9131,7 @@ dependencies = [
 [[package]]
 name = "manganis-macro"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "dunce",
  "macro-string",
@@ -9307,6 +9161,18 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms 0.3.0",
+]
+
+[[package]]
+name = "markup5ever_rcdom"
+version = "0.40.1+unofficial"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64206f12eb431c03d9b6f293846f8b0517578905b6c0cac266aa52f09c11ad7c"
+dependencies = [
+ "html5ever 0.40.1",
+ "markup5ever 0.40.0",
+ "tendril",
+ "xml5ever",
 ]
 
 [[package]]
@@ -9433,6 +9299,7 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "clay_dioxus",
+ "clay_dioxus_kit",
  "clay_guest_session",
  "clay_host",
  "clay_mdk",
@@ -9450,6 +9317,73 @@ dependencies = [
  "micro_layout_manifest",
  "micro_settings_manifest",
  "micro_toolbar_manifest",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_intxt"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "clay_dioxus_kit",
+ "clay_mdk",
+ "clay_surface",
+ "dioxus",
+ "dioxus-core",
+ "dioxus-ssr",
+ "dioxus_storm",
+ "jiff",
+ "micro_intxt_manifest",
+ "pierre_diffs_dioxus",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "micro_intxt_manifest"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_mdk",
+ "insta",
+ "method_core",
+ "micro_shell_manifest",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_lab"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "clay_dioxus_kit",
+ "clay_mdk",
+ "clay_surface",
+ "dioxus",
+ "dioxus-core",
+ "dioxus-ssr",
+ "dioxus_storm",
+ "micro_lab_manifest",
+ "pierre_diffs_dioxus",
+ "review_mock",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+]
+
+[[package]]
+name = "micro_lab_manifest"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_mdk",
+ "insta",
+ "method_core",
+ "micro_layout_manifest",
  "serde_json",
 ]
 
@@ -9482,6 +9416,7 @@ version = "0.1.0"
 dependencies = [
  "ciborium",
  "clay_dioxus",
+ "clay_dioxus_kit",
  "clay_guest_session",
  "clay_host",
  "clay_mdk",
@@ -9529,6 +9464,8 @@ dependencies = [
  "clay_dioxus_kit",
  "clay_mdk",
  "dioxus",
+ "dioxus-ssr",
+ "jiff",
  "micro_shell_manifest",
  "tokio",
 ]
@@ -9540,6 +9477,65 @@ dependencies = [
  "ciborium",
  "clay_mdk",
  "insta",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_slides"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "clay_dioxus_kit",
+ "clay_mdk",
+ "clay_surface",
+ "dioxus",
+ "dioxus-core",
+ "dioxus-ssr",
+ "dioxus_storm",
+ "html5ever 0.40.1",
+ "markup5ever 0.40.0",
+ "markup5ever_rcdom",
+ "micro_lab_manifest",
+ "micro_slides_manifest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_slides_manifest"
+version = "0.1.0"
+dependencies = [
+ "big_cabinet_core",
+ "big_cartridges_core",
+ "clay_mdk",
+ "insta",
+ "method_core",
+ "micro_lab_manifest",
+ "micro_layout_manifest",
+ "serde_json",
+]
+
+[[package]]
+name = "micro_theme_lab"
+version = "0.1.0"
+dependencies = [
+ "clay_dioxus_kit",
+ "clay_dioxus_specimens",
+ "clay_mdk",
+ "dioxus",
+ "dioxus-core",
+ "micro_shell_manifest",
+ "micro_theme_lab_manifest",
+]
+
+[[package]]
+name = "micro_theme_lab_manifest"
+version = "0.1.0"
+dependencies = [
+ "clay_mdk",
+ "insta",
+ "micro_shell_manifest",
  "serde",
  "serde_json",
 ]
@@ -10362,24 +10358,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oaty"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc8f19a1c361e5fb1a57e487b993ff8b3c44321b50ca86c9e2b235e57dc94008"
-dependencies = [
- "font-types 0.11.3",
-]
-
-[[package]]
-name = "objc"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915b1b472bc21c53464d6c8461c9d3af805ba1ef837e1cac254428f4a77177b1"
-dependencies = [
- "malloc_buf",
-]
-
-[[package]]
 name = "objc-sys"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10431,9 +10409,21 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
- "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+]
+
+[[package]]
+name = "objc2-cloud-kit"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74dd3b56391c7a0596a295029734d3c1c5e7e510a4cb30245f8221ccea96b009"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-core-location 0.2.2",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]
@@ -10445,6 +10435,17 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-contacts"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5ff520e9c33812fd374d8deecef01d4a840e7b41862d849513de77e44aa4889"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]
@@ -10516,6 +10517,18 @@ checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-location"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "000cfee34e683244f284252ee206a27953279d370e309649dc3ee317b37e5781"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-contacts",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]
@@ -10602,6 +10615,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-link-presentation"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1a1ae721c5e35be65f01a03b6d2ac13a54cb4fa70d8a5da293d7b0020261398"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
 name = "objc2-metal"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10664,6 +10689,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-symbols"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a684efe3dec1b305badae1a28f6555f6ddd3bb2c2267896782858d5a78404dc"
+dependencies = [
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
 name = "objc2-system-configuration"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10679,6 +10714,27 @@ dependencies = [
 
 [[package]]
 name = "objc2-ui-kit"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8bb46798b20cd6b91cbd113524c490f1686f4c4e8f49502431415f3512e2b6f"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-cloud-kit 0.2.2",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
+ "objc2-core-location 0.2.2",
+ "objc2-foundation 0.2.2",
+ "objc2-link-presentation",
+ "objc2-quartz-core 0.2.2",
+ "objc2-symbols",
+ "objc2-uniform-type-identifiers",
+ "objc2-user-notifications 0.2.2",
+]
+
+[[package]]
+name = "objc2-ui-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
@@ -10686,16 +10742,40 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
- "objc2-cloud-kit",
+ "objc2-cloud-kit 0.3.2",
  "objc2-core-data 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-image 0.3.2",
- "objc2-core-location",
+ "objc2-core-location 0.3.2",
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
- "objc2-user-notifications",
+ "objc2-user-notifications 0.3.2",
+]
+
+[[package]]
+name = "objc2-uniform-type-identifiers"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44fa5f9748dbfe1ca6c0b79ad20725a11eca7c2218bceb4b005cb1be26273bfe"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76cfcbf642358e8689af64cee815d139339f3ed8ad05103ed5eaf73db8d84cb3"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-core-location 0.2.2",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]
@@ -11045,18 +11125,18 @@ dependencies = [
 
 [[package]]
 name = "parlance"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
+checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 dependencies = [
  "bytemuck",
 ]
 
 [[package]]
 name = "parley"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce"
+checksum = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
 dependencies = [
  "fontique",
  "hashbrown 0.17.1",
@@ -11068,9 +11148,9 @@ dependencies = [
 
 [[package]]
 name = "parley_data"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43b63f808f6cc8f4a3b07de0d62a977bddd2e0bb5c232bd9e93ba8ef92e5e4b"
+checksum = "adaec4150e143a9e107cb1d27b79874a05b7ffb451e0dbe26d90a1b5784de6fb"
 dependencies = [
  "icu_collections",
  "icu_properties",
@@ -11078,28 +11158,39 @@ dependencies = [
 
 [[package]]
 name = "parley_emoji"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3"
+checksum = "5bbf00ee69c3c72a0ed82cd1a0f178db7953bbc9fb0e111a9f77e8cc9471f7a1"
 
 [[package]]
 name = "parley_engine"
-version = "0.12.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74c0d373e462e504ad4436710a39f099e18e848e1ee711f70cd2dcd5a69b290"
+checksum = "69dd62a75f25b47df7b5eebb57206a701b92b253b99500169b7aa9c7480d06b9"
 dependencies = [
- "fontique",
  "harfrust",
- "hashbrown 0.17.1",
  "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
+ "icu_provider",
  "icu_segmenter",
  "linebender_resource_handle",
  "parlance",
  "parley_data",
  "parley_emoji",
- "skrifa",
+]
+
+[[package]]
+name = "parley_web"
+version = "0.2.0"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
+dependencies = [
+ "icu_casemap",
+ "icu_locale_core",
+ "icu_properties",
+ "icu_segmenter",
+ "parley",
+ "writeable",
 ]
 
 [[package]]
@@ -11379,6 +11470,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
+name = "pierre_diffs"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "similar 3.2.1",
+]
+
+[[package]]
+name = "pierre_diffs_dioxus"
+version = "0.1.0"
+dependencies = [
+ "clay_surface",
+ "dioxus",
+ "dioxus-html",
+ "dioxus-ssr",
+ "futures",
+ "insta",
+ "pierre_diffs",
+ "serde_json",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11422,7 +11537,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27af78f16789b973b8b340fe3f68cc2ec9f5e6f4aea64e4d794d5833ac9ca52e"
 dependencies = [
  "bytemuck",
- "pollster",
+ "pollster 0.4.0",
  "raw-window-handle 0.6.2",
  "thiserror 2.0.21",
  "ultraviolet",
@@ -11431,13 +11546,19 @@ dependencies = [
 
 [[package]]
 name = "pixels_window_renderer"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31c2ba47171f8376a1cd74f8d575f1d729c033fc007f59a9da3688c31187264b"
+checksum = "c0098a9b91fa8a483458b178628bc0e3dc84d8fd9693d63533f1b430a5cb89f7"
 dependencies = [
- "anyrender 0.14.0",
+ "anyrender",
  "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "pixels",
+ "raw-window-handle 0.6.2",
 ]
 
 [[package]]
@@ -11517,6 +11638,12 @@ name = "pollster"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "poly1305"
@@ -12054,6 +12181,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.3",
  "lru-slab",
@@ -12318,18 +12446,6 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "raw-window-metal"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76e8caa82e31bb98fee12fa8f051c94a6aa36b07cddb03f0d4fc558988360ff1"
-dependencies = [
- "cocoa",
- "core-graphics 0.23.2",
- "objc",
- "raw-window-handle 0.6.2",
-]
-
-[[package]]
-name = "raw-window-metal"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40d213455a5f1dc59214213c7330e074ddf8114c9a42411eb890c767357ce135"
@@ -12376,13 +12492,16 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.41.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
- "font-types 0.12.7",
+ "foldhash 0.2.0",
+ "font-types",
  "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -12662,6 +12781,7 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
@@ -12684,6 +12804,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "review_mock"
+version = "0.1.0"
+dependencies = [
+ "clay_dioxus_kit",
+ "dioxus",
+ "dioxus-ssr",
+ "pierre_diffs_dioxus",
+]
+
+[[package]]
 name = "rfd"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12699,7 +12829,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "percent-encoding",
- "pollster",
+ "pollster 0.4.0",
  "raw-window-handle 0.6.2",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -12732,12 +12862,6 @@ name = "roff"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
-
-[[package]]
-name = "roxmltree"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "roxmltree"
@@ -13039,26 +13163,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
-name = "scroll"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ab8598aa408498679922eff7fa985c25d58a90771bd6be794434c5277eab1a6"
-dependencies = [
- "scroll_derive",
-]
-
-[[package]]
-name = "scroll_derive"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1783eabc414609e28a5ba76aee5ddd52199f7107a0b24c2e9746a1ecc34a683d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "sctk-adwaita"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13209,18 +13313,19 @@ dependencies = [
 
 [[package]]
 name = "selectors"
-version = "0.41.0"
+version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8322aebea94a6cc288ff884e8a49bdbceef60206c400c6c46d22e62fc4fd91a6"
+checksum = "d6845295259c08120cd6e56c8f4e1ac45b121c9ea348ab7d437dda0cd9917a4a"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.38.0",
  "derive_more 2.1.1",
+ "hashbrown 0.17.1",
  "log",
  "new_debug_unreachable",
  "precomputed-hash",
  "rustc-hash 2.1.3",
- "servo_arc 0.5.0",
+ "servo_arc 0.7.0",
  "smallvec",
  "to_shmem",
  "to_shmem_derive",
@@ -13572,9 +13677,9 @@ dependencies = [
 
 [[package]]
 name = "servo_arc"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
+checksum = "826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82"
 dependencies = [
  "serde",
  "stable_deref_trait",
@@ -13817,40 +13922,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
-name = "skia-bindings"
-version = "0.99.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2d1c3ebd697c0cbded0145e9204a38fa6b268446051b7196d0a096414ea7f3"
-dependencies = [
- "bindgen",
- "cc",
- "flate2",
- "heck 0.5.0",
- "pkg-config",
- "regex",
- "serde_json",
- "tar",
- "toml 1.1.8+spec-1.1.0",
-]
-
-[[package]]
-name = "skia-safe"
-version = "0.99.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f512ac418a64194842dd05566320805dad1c957c521039db2486fd6368865bc"
-dependencies = [
- "bitflags 2.13.2",
- "skia-bindings",
-]
-
-[[package]]
 name = "skrifa"
-version = "0.44.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
+ "once_cell",
  "read-fonts",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -13912,12 +13993,6 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 dependencies = [
  "serde",
 ]
-
-[[package]]
-name = "smawk"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -14277,9 +14352,9 @@ dependencies = [
 
 [[package]]
 name = "stylo"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a255e46af2478628c48daab3774090caabd7812b1dd3ca98801c2b9c53491ed"
+checksum = "202a9a53d71ee689f532dc79e7ebc969a0f33c22718943166c4b552597ba5c78"
 dependencies = [
  "app_units",
  "arrayvec",
@@ -14290,6 +14365,7 @@ dependencies = [
  "derive_more 2.1.1",
  "encoding_rs",
  "euclid",
+ "hashbrown 0.17.1",
  "icu_segmenter",
  "indexmap",
  "itertools 0.14.0",
@@ -14304,12 +14380,14 @@ dependencies = [
  "num_cpus",
  "parking_lot",
  "precomputed-hash",
+ "rand 0.8.8",
  "rayon",
  "rayon-core",
  "rustc-hash 2.1.3",
- "selectors 0.41.0",
+ "selectors 0.44.0",
  "serde",
- "servo_arc 0.5.0",
+ "servo_arc 0.7.0",
+ "siphasher",
  "smallbitvec",
  "smallvec",
  "static_assertions",
@@ -14334,9 +14412,9 @@ dependencies = [
 
 [[package]]
 name = "stylo_atoms"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee1771588fd747ef16f8b1990061b6f37c7d3251a0f9b74f405a44c0c5fb8966"
+checksum = "e14167e6fe832cf1be1dc9408f577504b13641a1fe68d97954c19a6b10acc055"
 dependencies = [
  "string_cache 0.11.0",
  "string_cache_codegen 0.11.2",
@@ -14344,9 +14422,9 @@ dependencies = [
 
 [[package]]
 name = "stylo_derive"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ee5c550c2e00a0b3c046bef84a9ee217e04e7c014142eeb96f9e48781c5cfd3"
+checksum = "6ae03832a90a0f2586bdeb37bc4b0dc00b25f9d42a8c5f3c5cd876e87a02683c"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -14357,9 +14435,9 @@ dependencies = [
 
 [[package]]
 name = "stylo_dom"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9febcb03f2b669ef06b3e8a5209e6280971ed55cecf83fbf3c0562fcf2aa2ec6"
+checksum = "6b6e9911337819ad0280ab3dec279da6285dbc0b93fe678cf8a62f9e49a789a7"
 dependencies = [
  "bitflags 2.13.2",
  "stylo_malloc_size_of",
@@ -14367,16 +14445,17 @@ dependencies = [
 
 [[package]]
 name = "stylo_malloc_size_of"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83ed69d55ee907599f093221004a28371925236f09f20961963020abf38bab6a"
+checksum = "f379452948dfeabd07c23da4fb0f662df382da630f32c7b264c6d15ffd05800c"
 dependencies = [
  "app_units",
  "cssparser 0.38.0",
  "euclid",
+ "hashbrown 0.17.1",
  "parking_lot",
- "selectors 0.41.0",
- "servo_arc 0.5.0",
+ "selectors 0.44.0",
+ "servo_arc 0.7.0",
  "smallbitvec",
  "smallvec",
  "string_cache 0.11.0",
@@ -14386,17 +14465,17 @@ dependencies = [
 
 [[package]]
 name = "stylo_static_prefs"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6767c48a1590461db79f8b434ccc5a2d65600a3b716751f7999b35ccead1e024"
+checksum = "c949e988526a38fff0850aebd05c1c047a31a4d1c110ca823d992f7d548f21e0"
 dependencies = [
  "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
 name = "stylo_taffy"
-version = "0.3.0-beta.4"
-source = "git+https://github.com/dman-os/blitz?rev=ffaf2bd0518a2cf7571c43f08327bd580b1871ca#ffaf2bd0518a2cf7571c43f08327bd580b1871ca"
+version = "0.3.0-beta.8"
+source = "git+https://github.com/dman-os/blitz?rev=1f0624c5aa1a071b59c96995062f76dab8122f2e#1f0624c5aa1a071b59c96995062f76dab8122f2e"
 dependencies = [
  "bitflags 2.13.2",
  "stylo",
@@ -14406,18 +14485,18 @@ dependencies = [
 
 [[package]]
 name = "stylo_traits"
-version = "0.22.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "645d6bfe40eb6e86ebe9f2d2adadcbced41bfa96175de7cb13d4d178d27bc83d"
+checksum = "4c1d99cc428ef30c6fbd61f1136f2564d47a2c831b4aa956f9e91c006f6b53d7"
 dependencies = [
  "app_units",
  "bitflags 2.13.2",
  "cssparser 0.38.0",
  "euclid",
  "malloc_size_of_derive",
- "selectors 0.41.0",
+ "selectors 0.44.0",
  "serde",
- "servo_arc 0.5.0",
+ "servo_arc 0.7.0",
  "stylo_atoms",
  "stylo_malloc_size_of",
  "thin-vec",
@@ -14600,7 +14679,7 @@ dependencies = [
 [[package]]
 name = "subsecond"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "js-sys",
  "libc",
@@ -14618,7 +14697,7 @@ dependencies = [
 [[package]]
 name = "subsecond-types"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/dman-os/dioxus?rev=a3e1e68334b7dfa68cead38e9e8795ec7a6b534a#a3e1e68334b7dfa68cead38e9e8795ec7a6b534a"
+source = "git+https://github.com/dman-os/dioxus?rev=b3af70eea119d6e6182f222bcffd34103a5f6b16#b3af70eea119d6e6182f222bcffd34103a5f6b16"
 dependencies = [
  "serde",
 ]
@@ -14639,16 +14718,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "svg_fmt"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0193cc4331cfd2f3d2011ef287590868599a2f33c3e69bc22c1a3d3acf9e02fb"
-
-[[package]]
 name = "svgtypes"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "695b5790b3131dafa99b3bbfd25a216edb3d216dad9ca208d4657bfb8f2abc3d"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
  "kurbo",
  "siphasher",
@@ -14789,9 +14862,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.1"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
+checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
 dependencies = [
  "serde",
  "slotmap",
@@ -14813,7 +14886,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "core-foundation 0.10.1",
- "core-graphics 0.25.0",
+ "core-graphics",
  "crossbeam-channel",
  "dbus",
  "dispatch2",
@@ -14831,7 +14904,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.3.2",
  "parking_lot",
  "percent-encoding",
  "raw-window-handle 0.5.2",
@@ -14854,17 +14927,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
- "libc",
- "xattr",
 ]
 
 [[package]]
@@ -14951,20 +15013,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ad5f489c3aa16cefe5a90ee2d0390b1f8b31065a9a6694b36d85f2b96da7b27"
 
 [[package]]
-name = "textwrap"
-version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
-dependencies = [
- "smawk",
- "unicode-width",
-]
-
-[[package]]
 name = "thin-vec"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "thiserror"
@@ -15104,12 +15159,13 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "to_shmem"
-version = "0.6.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbf077da8dd01cc18453bd7d9bc3a945c262f5f344562e5f6deb3914b4dd6f14"
+checksum = "58c8deb57caf806ffb69c10e99d99f594babf96942f6480aca04e625e6d9faef"
 dependencies = [
  "cssparser 0.38.0",
- "servo_arc 0.5.0",
+ "hashbrown 0.17.1",
+ "servo_arc 0.7.0",
  "smallbitvec",
  "smallvec",
  "string_cache 0.11.0",
@@ -15118,9 +15174,9 @@ dependencies = [
 
 [[package]]
 name = "to_shmem_derive"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f8e91a023810fd2019648410d00eea13a71f21d849e71d6d9ed936fb8061174"
+checksum = "41fef02c6bedb48041c2d9c9883cfd677afb3bc026435bf6828b74e9db30068d"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -15733,18 +15789,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ui"
-version = "0.1.0"
-dependencies = [
- "dioxus",
- "dioxus-core",
- "dioxus-html",
- "dioxus_storm",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "ultraviolet"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15829,125 +15873,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "uniffi"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46eefd5468602930da46b1f49d3448c6dfc2e81295f93120f23f8174fd70267f"
-dependencies = [
- "anyhow",
- "cargo_metadata",
- "uniffi_bindgen",
- "uniffi_core",
- "uniffi_macros",
- "uniffi_pipeline",
-]
-
-[[package]]
-name = "uniffi_bindgen"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4a0c9b375d32e1365cdb2bdd7cb495eecf6fac851ddbad077412b4ee1888514"
-dependencies = [
- "anyhow",
- "askama",
- "camino",
- "cargo_metadata",
- "fs-err",
- "glob",
- "goblin",
- "heck 0.5.0",
- "indexmap",
- "once_cell",
- "serde",
- "tempfile",
- "textwrap",
- "toml 0.9.12+spec-1.1.0",
- "uniffi_internal_macros",
- "uniffi_meta",
- "uniffi_pipeline",
- "uniffi_udl",
-]
-
-[[package]]
-name = "uniffi_core"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec017b112701681f6fbbe5d92014b5c468eb0b177a94389de03ceec40665095"
-dependencies = [
- "anyhow",
- "bytes",
- "once_cell",
- "static_assertions",
-]
-
-[[package]]
-name = "uniffi_internal_macros"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4641669b48fefbc5e80ff08c5004d9c7617fb91232131a6734ab6712779cb04c"
-dependencies = [
- "anyhow",
- "indexmap",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "uniffi_macros"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeb8617ee814de22caf7417bf514715ba0b3f46bd9d5a5d794413fd8282cb737"
-dependencies = [
- "camino",
- "fs-err",
- "once_cell",
- "proc-macro2",
- "quote",
- "serde",
- "syn 2.0.119",
- "toml 0.9.12+spec-1.1.0",
- "uniffi_meta",
-]
-
-[[package]]
-name = "uniffi_meta"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58d5b94fc92803d21b2928bd15c6f06e57609b95caf98ea561c99cda1b6d2a25"
-dependencies = [
- "anyhow",
- "siphasher",
- "uniffi_internal_macros",
- "uniffi_pipeline",
-]
-
-[[package]]
-name = "uniffi_pipeline"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "032739b3ec725576914c15899dedaf080163ced86b6934566c20ec2b20ce90ca"
-dependencies = [
- "anyhow",
- "heck 0.5.0",
- "indexmap",
- "tempfile",
- "uniffi_internal_macros",
-]
-
-[[package]]
-name = "uniffi_udl"
-version = "0.31.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc0a1d0a0252ce1af9e8ce78ba67ac0d8937fb2bedaf10cbddd43d3614d06ec6"
-dependencies = [
- "anyhow",
- "textwrap",
- "uniffi_meta",
- "weedle2",
-]
-
-[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15996,20 +15921,20 @@ dependencies = [
 
 [[package]]
 name = "usvg"
-version = "0.48.1"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
+checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
  "base64 0.23.1",
  "data-url",
+ "filtra_types",
  "flate2",
- "fontdb",
  "harfrust",
  "imagesize",
  "kurbo",
  "log",
  "pico-args",
- "roxmltree 0.21.2",
+ "roxmltree",
  "simplecss",
  "siphasher",
  "skrifa",
@@ -16131,48 +16056,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
-name = "vello"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af76ceb17b2869be23598baef40a9c8db4de86b87c60510c3bc245559275a617"
-dependencies = [
- "bytemuck",
- "futures-intrusive",
- "log",
- "peniko",
- "png",
- "skrifa",
- "static_assertions",
- "thiserror 2.0.21",
- "vello_encoding",
- "vello_shaders",
- "wgpu 29.0.4",
-]
-
-[[package]]
 name = "vello_common"
-version = "0.1.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2e9aed918117e8152c9eddfd8362d73c465c23f26c44786aa331707b8a64fa2"
+checksum = "174bb29766b3db7ed643b6355331752d1efc22c196f809120a963dd9d4ec0764"
 dependencies = [
  "bytemuck",
- "fearless_simd 0.4.1",
- "guillotiere",
- "log",
- "peniko",
- "png",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vello_common"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73c2fbe53548bcd25c8ff42f75a93770a8611a16b37bee56d7ef7b44e36027f1"
-dependencies = [
- "bytemuck",
- "fearless_simd 0.7.0",
+ "etagere",
+ "fearless_simd",
+ "fearless_simd_macros",
  "guillotiere",
  "log",
  "peniko",
@@ -16183,105 +16075,41 @@ dependencies = [
 
 [[package]]
 name = "vello_cpu"
-version = "0.1.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac7349e1f55f6b801c7c277958df4ea53e7f20f21e8014910ad888b2ecda93ea"
+checksum = "4ae9fbd409e3130cedb84ba0ffbd473e41d2031698520faa053bcafd2bfe4fe5"
 dependencies = [
  "bytemuck",
- "glifo 0.2.0",
+ "fearless_simd",
+ "fearless_simd_macros",
+ "glifo",
  "hashbrown 0.17.1",
- "vello_common 0.1.0",
-]
-
-[[package]]
-name = "vello_cpu"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed1fec424fbba6acf6cbc78bb526447eb77590d95f40419d598870fe37535212"
-dependencies = [
- "bytemuck",
- "glifo 0.4.0",
- "hashbrown 0.17.1",
- "vello_common 0.3.0",
-]
-
-[[package]]
-name = "vello_encoding"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e31cd622201690d8dfe9fd8fea8d1ae59db1bfeea414856a617d1d03438418c"
-dependencies = [
- "bytemuck",
- "guillotiere",
- "peniko",
- "skrifa",
- "smallvec",
+ "vello_common",
 ]
 
 [[package]]
 name = "vello_gpu"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0e01b02c55094a3bcfbf80d736221a74bc3f8914b566298b4ad3c9f05e7ac08"
+checksum = "4e374f6044abd027edf2fffbccb74bb7de396ad94d748f0430a8e2b2639b1670"
 dependencies = [
  "bytemuck",
- "glifo 0.4.0",
+ "glifo",
  "hashbrown 0.17.1",
  "log",
  "thiserror 2.0.21",
- "vello_common 0.3.0",
+ "vello_common",
  "vello_gpu_shaders",
  "wgpu 30.0.1",
 ]
 
 [[package]]
 name = "vello_gpu_shaders"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccf14e175813d9ddefdf52d9430d075de46c1d72560e917575857c97d6fc74cc"
+checksum = "938210dc843868b72aff78ad0c60689dfcecdcba8e931a751aaf070a3ac98a66"
 dependencies = [
  "naga 30.0.1",
- "wesl",
- "wesl-macros",
- "wgsl-parse",
- "wgsl-types",
-]
-
-[[package]]
-name = "vello_hybrid"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02606e4115d3d31ce33111dffa623dfa79629558bca8485d5ff4dde14ff884f9"
-dependencies = [
- "bytemuck",
- "glifo 0.2.0",
- "hashbrown 0.17.1",
- "log",
- "thiserror 2.0.21",
- "vello_common 0.1.0",
- "vello_sparse_shaders",
- "wgpu 29.0.4",
-]
-
-[[package]]
-name = "vello_shaders"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abf943bd2920bfd22928a9c1bad39866f7ffcc1109b6ed924ab52773e3868a83"
-dependencies = [
- "bytemuck",
- "log",
- "naga 29.0.4",
- "thiserror 2.0.21",
- "vello_encoding",
-]
-
-[[package]]
-name = "vello_sparse_shaders"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c92bcc433a5f64ae44d54f86541e65459d85d4fa2f879f35769009f608a877d8"
-dependencies = [
  "wesl",
  "wesl-macros",
  "wgsl-parse",
@@ -17580,15 +17408,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "weedle2"
-version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998d2c24ec099a87daf9467808859f9d82b61f1d9c9701251aea037f514eae0e"
-dependencies = [
- "nom 7.1.3",
-]
-
-[[package]]
 name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17916,7 +17735,7 @@ dependencies = [
  "profiling",
  "range-alloc",
  "raw-window-handle 0.6.2",
- "raw-window-metal 1.1.0",
+ "raw-window-metal",
  "renderdoc-sys",
  "smallvec",
  "thiserror 2.0.21",
@@ -17971,7 +17790,7 @@ dependencies = [
  "profiling",
  "range-alloc",
  "raw-window-handle 0.6.2",
- "raw-window-metal 1.1.0",
+ "raw-window-metal",
  "renderdoc-sys",
  "smallvec",
  "static_assertions",
@@ -18038,21 +17857,13 @@ dependencies = [
 
 [[package]]
 name = "wgpu_context"
-version = "0.9.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d6c2553d5b114dfd941fa3372c7df1e1cde7bd81800e89aa13b7e3af2e4be9b"
+checksum = "838a8b69a04e949176956b4afa8d13c28f0ce64ce184aa6aa6cd4950834617ea"
 dependencies = [
  "futures-intrusive",
- "wgpu 29.0.4",
-]
-
-[[package]]
-name = "wgpu_context"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5277f9d30e7087f1eeb0034206dce7d3377e76da017fdceb8aa4faebb1df68e2"
-dependencies = [
- "futures-intrusive",
+ "objc2-core-graphics",
+ "objc2-quartz-core 0.3.2",
  "wgpu 30.0.1",
 ]
 
@@ -18560,9 +18371,9 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 
 [[package]]
 name = "winit"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431156a3e4f0f1b35eaaf37674e55838e3652908c8088f570466274d1902e2b"
+checksum = "c4938ff06c0263c48c176c3fae59b423eec860e4b69909748d6edca118208118"
 dependencies = [
  "bitflags 2.13.2",
  "cfg_aliases",
@@ -18587,9 +18398,9 @@ dependencies = [
 
 [[package]]
 name = "winit-android"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5d60d944a564986b9311e325334cc22e7e4cf726dd0ff7475fd925404215af4"
+checksum = "f92811aba99b276b4ee7a6c72d22f6ee8b5de205eb4b8d2609c54c3b67f5ea24"
 dependencies = [
  "android-activity",
  "bitflags 2.13.2",
@@ -18603,9 +18414,9 @@ dependencies = [
 
 [[package]]
 name = "winit-appkit"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23343ec0ea7ac6aa72f38009a6ff66fb63bcf6395e0622fba72794d2a762ab42"
+checksum = "18e314ba9c98d8cea057d594fc207fe3cfd8690e62a12e47882933b4d6de86ff"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
@@ -18626,9 +18437,9 @@ dependencies = [
 
 [[package]]
 name = "winit-common"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e90422ff1c04502aaaac1dad1d099791c2bbb3fbb3f823019e0ce5cdeee04025"
+checksum = "b41025a5bc0e9ccfbf5914007803522cd5a1d058c64861ef1837d31a406e61ed"
 dependencies = [
  "block2 0.6.2",
  "dpi",
@@ -18645,9 +18456,9 @@ dependencies = [
 
 [[package]]
 name = "winit-core"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8af6307236c51847199950c15cf80e0481a250bb96ce9132f5026df4ad3d0f9"
+checksum = "e7b3c1dacf3fe98d1f23dee37818240febd024fb2b4e1f25317f5319ed9630bd"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
@@ -18655,15 +18466,14 @@ dependencies = [
  "keyboard-types",
  "raw-window-handle 0.6.2",
  "smol_str",
- "url",
  "web-time",
 ]
 
 [[package]]
 name = "winit-orbital"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "278a8ae837902a3bc95dd2fd696d680da33f32130eecc29905358c9089cf6c50"
+checksum = "6379f50261b52ac039577455f9438d1499650af09c9d1f3f8aee51b73a61008a"
 dependencies = [
  "bitflags 2.13.2",
  "dpi",
@@ -18678,9 +18488,9 @@ dependencies = [
 
 [[package]]
 name = "winit-uikit"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83315a3ea1739c8466cf23d35e3b0a2cb20c9515d8857666b633afef484740b5"
+checksum = "1554fea33c5d684b4006d2648510e0e28b84fd9ca2bc3f98532d7270f337c88d"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
@@ -18689,7 +18499,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.3.2",
  "raw-window-handle 0.6.2",
  "smol_str",
  "tracing",
@@ -18699,9 +18509,9 @@ dependencies = [
 
 [[package]]
 name = "winit-wayland"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b64ceed06de0c45886eef05102106abe1413e703384e337bc57c7e95b71f803"
+checksum = "f83fab1cac59c6d77f7bcbe5f5ec97d89f5bd9fcf3ad6fea1a05edc161a9328d"
 dependencies = [
  "bitflags 2.13.2",
  "calloop",
@@ -18727,9 +18537,9 @@ dependencies = [
 
 [[package]]
 name = "winit-web"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f539be45f95cc297bdfb80569aef38d925d64aec4133852a4d3fc5cb3660f1c9"
+checksum = "6e4b899cd77c58dcb7045030b88b37f0c6bbae028f85a535a214b7778249d01f"
 dependencies = [
  "atomic-waker",
  "bitflags 2.13.2",
@@ -18750,18 +18560,18 @@ dependencies = [
 
 [[package]]
 name = "winit-win32"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25fb480c41df01d351f656cbf3ad74013f8a9d22bb5b2dcab59f9167e7a0b6ec"
+checksum = "7c8924ba3b0511fd806238a77b92f01e634f35639f0a60d2077eb3cf588996da"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
  "dpi",
+ "percent-encoding",
  "raw-window-handle 0.6.2",
  "smol_str",
  "tracing",
  "unicode-segmentation",
- "url",
  "windows-sys 0.61.2",
  "winit-common",
  "winit-core",
@@ -18769,9 +18579,9 @@ dependencies = [
 
 [[package]]
 name = "winit-x11"
-version = "0.31.0-beta.3"
+version = "0.31.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb5746cd907e514b7895491a1c6f7d0cb70077f9e16928cd74ae6f987ffd96aa"
+checksum = "5c013e4f7f2bea71dac0a2267f0540135fd14311dded46c42d72b14a7d784049"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -18787,7 +18597,7 @@ dependencies = [
  "winit-common",
  "winit-core",
  "x11-dl",
- "x11rb",
+ "x11rb 0.14.0",
  "xkbcommon-dl",
 ]
 
@@ -19040,7 +18850,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.3.2",
  "objc2-web-kit",
  "percent-encoding",
  "raw-window-handle 0.6.2",
@@ -19114,13 +18924,24 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
+ "gethostname",
+ "rustix",
+ "x11rb-protocol 0.13.2",
+]
+
+[[package]]
+name = "x11rb"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a8885a854a8bfdf87a301e53e41b17c5f8f33639903131338b997b1eb614f44"
+dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
  "libloading 0.8.9",
  "once_cell",
  "rustix",
- "x11rb-protocol",
+ "x11rb-protocol 0.14.0",
  "xcursor",
 ]
 
@@ -19129,6 +18950,12 @@ name = "x11rb-protocol"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
 
 [[package]]
 name = "x25519-dalek"
@@ -19158,16 +18985,6 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
-]
-
-[[package]]
-name = "xattr"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
-dependencies = [
- "libc",
- "rustix",
 ]
 
 [[package]]
