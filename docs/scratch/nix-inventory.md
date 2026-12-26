@@ -1,6 +1,6 @@
 # Nix dev shell inventory
 
-Status: Active. Taken at `986d4cf46`, before any change to the shells.
+Status: Active. The tables describe `986d4cf46`, before any change to the shells; the verdicts have been carried out. The questions at the end are open.
 Owner: Townframe maintainers
 Updated: 2026-12-26
 Scope: every flake input, package, environment variable and shell hook step of the dev shells in `src/nix/devshells.nix`: who needs it, where it came from, and what happens to it.
@@ -29,6 +29,21 @@ Measured on alpha (x86_64-linux), everything already in the store.
 - The shell hook itself takes about 5 ms once `wit/deps` exists. The time goes to Nix evaluating the flake and checking the closure, so fewer inputs is what makes entry faster, not a shorter hook.
 - `LD_LIBRARY_PATH` has 106 entries in the default shell. With it, the host's `git ls-remote https://…` and `nix --version` both fail with ``version `GLIBC_2.43' not found``: the host's programs load the shell's libraries.
 - What only one input brings into the default shell (MiB): Rust 1483, playwright browsers 1203, appimage-run 373, quint 343, infisical 152, deno 139, opentofu 109, tailwindcss 107, terragrunt 87, biome 84, valgrind 73, cmake 72.
+
+## Result
+
+Same machine, after carrying out the verdicts.
+
+| Shell | Store paths | Closure |
+| --- | ---: | ---: |
+| default | 570 | 8.0 GiB |
+| ci-rust | 176 | 4.0 GiB |
+| ci-desktop | 538 | 6.5 GiB |
+| android | 782 | 13.6 GiB |
+| ci-android | 259 | 9.4 GiB |
+| deploy | 90 | 1.0 GiB |
+
+`nix develop --command true`: 1.3 s cached, 5.6 to 7.5 s when the flake is evaluated again. `ci-rust`: 0.5 s cached.
 
 ## Flake inputs
 
