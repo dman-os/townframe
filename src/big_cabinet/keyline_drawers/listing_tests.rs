@@ -1,0 +1,233 @@
+use super::*;
+use crate::keyline_drawers::descriptor_doc;
+use crate::keyline_drawers::found::NewDrawer;
+use crate::keyline_drawers::found::Reserved;
+use crate::keyline_drawers::found::found_drawer;
+use crate::keyline_drawers::realm::Realm;
+use crate::keyline_drawers::test_hive::node as test_node;
+use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::views::MemberLevel as Level;
+use big_hive::MembershipBatch;
+use big_hive::NewDoc;
+use big_hive::Plan;
+use big_hive::Principal;
+use keyline::power::Power;
+use std::convert::Infallible;
+
+/// A doc a person's device founds: rooted at Edit in each of `roots`, or in nothing but the
+/// device itself when there are none (a doc of one's own). A device is never a root of a doc
+/// that has an audience: keyhive lets a history start from a member of a root audience at Edit.
+async fn doc(
+    hive: &Arc<Hive>,
+    device: keyhive_core::principal::individual::id::IndividualId,
+    roots: &[Identifier],
+) -> DocumentId {
+    let edges: Vec<_> = roots
+        .iter()
+        .map(|root| (Principal::Id(*root), Power::Edit))
+        .collect();
+    hive.create_doc(
+        device,
+        NewDoc {
+            parents: Vec::new(),
+            roots: (!edges.is_empty()).then_some(edges),
+            content: None,
+            reservation: None,
+        },
+    )
+    .await
+    .expect("the doc is founded")
+}
+
+/// `by` (an individual of the hive) supplies `doc` into `role`, signing it with their own
+/// standing over the doc.
+async fn supply(
+    hive: &Arc<Hive>,
+    by: keyhive_core::principal::individual::id::IndividualId,
+    role: GroupKey,
+    doc: DocumentId,
+) {
+    let mut batch = MembershipBatch::new();
+    batch.add(node(role), doc, Power::Edit);
+    let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.memberships(by, batch);
+    hive.write_docs(plan).await.expect("the supply commits");
+}
+
+async fn listed(listing: &Listing, drawer: DrawerId) -> Vec<(DocId, EntryKind, EntryState)> {
+    listing
+        .entries(drawer)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.doc, entry.kind, entry.state))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_doc_is_listed_by_its_curators_hidden_by_a_delisting_and_lapses_with_its_signer() {
+    let test = test_node(5).await;
+    let (hive, db) = (test.hive, test.db);
+    let [owner, alice, carla, bob, dana] = [
+        test.people[0],
+        test.people[1],
+        test.people[2],
+        test.people[3],
+        test.people[4],
+    ];
+    let reserved = Reserved::new(&hive);
+    let owner_realm = owner.founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &owner_realm,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    let reference = founded.reference;
+    let open = OpenDrawer::open(&hive, owner_realm, reference.clone())
+        .await
+        .unwrap();
+    let [alice, carla, bob] = [
+        alice.invitee(&hive, reference.drawer).await,
+        carla.invitee(&hive, reference.drawer).await,
+        bob.invitee(&hive, reference.drawer).await,
+    ];
+    let group = |realm: &Realm| Identifier::from_bytes(realm.group.0).unwrap();
+    open.add_curator(group(&alice)).await.unwrap();
+    open.add_curator(group(&carla)).await.unwrap();
+    // Curators hold no read over Meta (the standard drawer gives it to Members and Relays), so a
+    // curator who is to operate the drawer is a member too.
+    for curator in [&alice, &carla] {
+        open.add_member(group(curator), Level::Edit).await.unwrap();
+    }
+    open.add_member(group(&bob), Level::Edit).await.unwrap();
+    let shared = open.descriptor().role(&RoleKind::Shared).unwrap();
+    let drawer_node = node(reference.drawer.node());
+
+    let listing = Listing::open(
+        &hive,
+        db.clone(),
+        crate::keyline_drawers::test_hive::index(&db).await,
+    )
+    .await
+    .unwrap();
+    listing.track(&open).await.unwrap();
+    assert!(listed(&listing, reference.drawer).await.is_empty());
+
+    // Dana, outside the drawer, supplies a doc of her own into Shared. It is not listed: no
+    // curator signed it. (A stranger cannot root a doc in the Drawer node at all any more: only
+    // a member of the root audience starts a doc's history.)
+    let dana_doc = doc(&hive, dana.device, &[]).await;
+    supply(&hive, dana.device, shared, dana_doc).await;
+    listing.catch_up().await.unwrap();
+    assert!(listed(&listing, reference.drawer).await.is_empty());
+
+    // A curator who owns a doc supplies it: listed Shared. An owner roots a doc in the drawer and
+    // a curator attests it: listed Owned.
+    let alice_doc = doc(&hive, alice.device, &[]).await;
+    supply(&hive, alice.device, shared, alice_doc).await;
+    let owned = doc(&hive, owner_realm.device, &[drawer_node]).await;
+    let as_alice = OpenDrawer::open(&hive, alice, reference.clone())
+        .await
+        .unwrap();
+    as_alice.attest(owned).await.unwrap();
+    listing.catch_up().await.unwrap();
+    let id = |doc: DocumentId| crate::hive::doc_id(doc);
+    let mut want = vec![
+        (id(alice_doc), EntryKind::Shared, EntryState::Listed),
+        (id(owned), EntryKind::Owned, EntryState::Listed),
+    ];
+    want.sort_by_key(|(doc, ..)| doc.clone());
+    assert_eq!(listed(&listing, reference.drawer).await, want);
+    assert!(
+        listed(&listing, reference.drawer)
+            .await
+            .iter()
+            .all(|(doc, ..)| *doc != id(dana_doc))
+    );
+
+    // A curator de-lists the owned doc: hidden, and members still reach it.
+    let as_carla = OpenDrawer::open(&hive, carla, reference.clone())
+        .await
+        .unwrap();
+    as_carla.delist(owned).await.unwrap();
+    listing.catch_up().await.unwrap();
+    let state = |entries: Vec<(DocId, EntryKind, EntryState)>, doc: DocumentId| {
+        entries
+            .into_iter()
+            .find(|(d, ..)| *d == id(doc))
+            .map(|(.., s)| s)
+    };
+    assert_eq!(
+        state(listed(&listing, reference.drawer).await, owned),
+        Some(EntryState::Delisted)
+    );
+    assert!(
+        hive.agent_access_on(group(&bob), Identifier::from(owned))
+            .await
+            .is_some()
+    );
+
+    // Alice's Shared supply must not be adopted. The drawer owns the other
+    // document independently: preserve its acceptance and Carla's delisting.
+    open.remove_curator(group(&alice)).await.unwrap();
+    listing.catch_up().await.unwrap();
+    let entries = listing.entries(reference.drawer).await.unwrap();
+    let carried = entries.iter().find(|e| e.doc == id(owned)).unwrap();
+    assert_eq!(carried.state, EntryState::Delisted);
+    assert_eq!(carried.signer, Identifier::from(owner_realm.steward));
+    {
+        let entry = entries.iter().find(|e| e.doc == id(alice_doc)).unwrap();
+        assert_eq!(entry.state, EntryState::Lapsed, "{entry:?}");
+        assert_eq!(
+            entry.signer,
+            Identifier::from(alice.device),
+            "the device signed"
+        );
+    }
+    // Historical rows remain visible, but the doc is no longer listed: membership is gone,
+    // while write authority stays with keyline (delisting revokes no one's access).
+    assert!(
+        listing
+            .drawers_listing(&id(alice_doc))
+            .await
+            .unwrap()
+            .contains(&reference.drawer)
+    );
+    assert!(
+        !listing
+            .is_listed(reference.drawer, &id(alice_doc))
+            .await
+            .unwrap()
+    );
+
+    // A survivor re-signs: listed again. A lapsed entry the user dismisses is gone.
+    let carla_signs = OpenDrawer::open(&hive, carla, reference.clone())
+        .await
+        .unwrap();
+    carla_signs.attest(owned).await.unwrap();
+    listing.catch_up().await.unwrap();
+    assert_eq!(
+        state(listed(&listing, reference.drawer).await, owned),
+        Some(EntryState::Delisted),
+        "listed by Carla again, still hidden by her de-listing"
+    );
+    listing
+        .dismiss(reference.drawer, &id(alice_doc))
+        .await
+        .unwrap();
+    assert_eq!(
+        state(listed(&listing, reference.drawer).await, alice_doc),
+        None
+    );
+
+    // The walk is durable: a second listing over the same database resumes at the cursor.
+    drop((open, as_alice, as_carla, carla_signs, listing));
+    hive.shutdown().await;
+}

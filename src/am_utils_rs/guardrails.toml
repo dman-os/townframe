@@ -28,12 +28,3 @@ ceiling = 1
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
 reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_INLINE_TEST_MOD"
-path = "src/am_utils_rs/codecs/json.rs"
-symbol = "module::tests"
-ceiling = 793
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: move large inline #[cfg(test)] modules to a sibling file so test and production edits do not conflict"
-reference = "docs/scratch/agent-guardrails-open-items.md"

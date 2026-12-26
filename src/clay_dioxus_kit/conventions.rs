@@ -70,12 +70,16 @@ fn read(path: &Path) -> Source {
     }
 }
 
-/// The `.rs` files directly inside `dir`, sorted.
+/// The `.rs` files directly inside `dir` but for the `_tests.rs` ones, sorted.
 fn rust_files(dir: &Path) -> Vec<Source> {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap_or_else(|err| panic!("listing {}: {err}", dir.display()))
         .map(|entry| entry.expect("directory entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".rs") && !name.ends_with("_tests.rs"))
+        })
         .collect();
     paths.sort();
     paths.iter().map(|path| read(path)).collect()
@@ -195,8 +199,10 @@ fn a_component_is_a_public_headless_module_and_a_skin() {
             .text
             .split_once("#[cfg(test)]")
             .unwrap_or(("", ""));
-        // The tests may sit in `headless/<name>/tests.rs` instead of inline.
-        let external = crate_root().join("headless").join(&snake).join("tests.rs");
+        // The tests may sit in `headless/<name>_tests.rs` instead of inline.
+        let external = crate_root()
+            .join("headless")
+            .join(format!("{snake}_tests.rs"));
         let external = tests.contains("mod tests;") && read(&external).text.contains("#[test]");
         if !tests.contains("#[test]") && !external {
             violations.push(format!("KIT-072: headless/{snake}.rs has no test"));

@@ -86,8 +86,8 @@ reference = "docs/scratch/nodule-runtime-ledger.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/wflow/kvstore.rs"
-symbol = "module::tests::failed_writes_roll_back_changes_and_release_transaction"
+path = "src/wflow/kvstore_tests.rs"
+symbol = "module::failed_writes_roll_back_changes_and_release_transaction"
 ceiling = 1
 class = "LEGACY_DEBT"
 reason = "inline SQL predates the queries/ rule: move the statement to a queries/*.sql file"
