@@ -358,7 +358,7 @@ jobs:
           key: big-ndk-ts-runtime-${{ hashFiles('src/big_ndk_ts/runtime/componentize-qjs-runtime.sha256') }}
       - name: Build the TypeScript nodules' runtime
         run: |
-          runtime=$(nix develop .#ci-desktop --command deno run --allow-all ./x/big-ndk-ts-runtime.ts | tail -n 1)
+          runtime=$(nix develop .#ci-desktop --command node ./x/big-ndk-ts-runtime.ts | tail -n 1)
           test -f "$runtime"
           echo "BIG_NDK_TS_RUNTIME=$runtime" >> "$GITHUB_ENV"
       # ADR 018 migration steps 6–7: the shared composition + counter guest on `daytxt_web`.

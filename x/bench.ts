@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
 // Track performance across builds, for every crate. Orchestration around `x/bench-lib.ts`;
 // see `.agents/skills/benchmarking/SKILL.md`.
@@ -18,6 +18,18 @@
 // History is per machine, append-only JSON lines in `$BENCH_HISTORY_DIR` (default
 // `~/.local/share/townframe-bench/<hostname>.jsonl`), outside the worktree.
 
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname } from "node:os";
 import {
   type BenchRecord,
   CrossBasisError,
@@ -51,80 +63,47 @@ interface Selection {
   targetDirectory: string;
 }
 
-async function run(
-  cmd: string[],
-  options: {
-    env?: Record<string, string>;
-    cwd?: string;
-    allowFail?: boolean;
-  } = {},
-): Promise<{ code: number; output: string }> {
-  const child = new Deno.Command(cmd[0], {
-    args: cmd.slice(1),
-    env: options.env,
-    cwd: options.cwd,
-    stdout: "piped",
-    stderr: "piped",
-  }).spawn();
+/** Runs a command with its output on stderr, so that stdout stays this tool's report. */
+async function run([program, ...args]: string[]): Promise<string> {
+  const child = spawn(program, args, { stdio: ["inherit", "pipe", "pipe"] });
   const chunks: string[] = [];
-  const pump = async (
-    stream: ReadableStream<Uint8Array>,
-    sink: typeof Deno.stderr,
-  ) => {
-    const decoder = new TextDecoder();
-    for await (const chunk of stream) {
-      await sink.write(chunk);
-      chunks.push(decoder.decode(chunk, { stream: true }));
-    }
-  };
-  // Both streams go to stderr so a command's own stdout stays the tool's report.
-  await Promise.all([
-    pump(child.stdout, Deno.stderr),
-    pump(child.stderr, Deno.stderr),
-  ]);
-  const status = await child.status;
-  if (status.code !== 0 && !options.allowFail) {
-    throw new Error(`${cmd.join(" ")} exited with ${status.code}`);
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding("utf8").on("data", (chunk) => {
+      process.stderr.write(chunk);
+      chunks.push(chunk);
+    });
   }
-  return { code: status.code, output: chunks.join("") };
+  const [code] = await once(child, "close");
+  if (code !== 0) {
+    throw new Error(`${[program, ...args].join(" ")} exited with ${code}`);
+  }
+  return chunks.join("");
 }
 
-async function text(cmd: string[]): Promise<string> {
-  const out = await new Deno.Command(cmd[0], {
-    args: cmd.slice(1),
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  if (out.code !== 0) {
-    throw new Error(
-      `${cmd.join(" ")}: ${new TextDecoder().decode(out.stderr)}`,
-    );
-  }
-  return new TextDecoder().decode(out.stdout).trim();
+function text([program, ...args]: string[]): string {
+  return execFileSync(program, args, {
+    encoding: "utf8",
+    maxBuffer: Number.POSITIVE_INFINITY,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
-async function machine(): Promise<string> {
-  let cpu = "unknown cpu";
-  try {
-    const info = await Deno.readTextFile("/proc/cpuinfo");
-    cpu = /model name\s*:\s*(.+)/.exec(info)?.[1]?.trim() ?? cpu;
-  } catch {
-    // not Linux: the hostname alone names the machine
-  }
-  return `${Deno.hostname()} (${cpu})`;
+function machine(): string {
+  // Not Linux: the hostname alone names the machine.
+  const info = existsSync("/proc/cpuinfo")
+    ? readFileSync("/proc/cpuinfo", "utf8")
+    : "";
+  const cpu = /model name\s*:\s*(.+)/.exec(info)?.[1]?.trim() ?? "unknown cpu";
+  return `${hostname()} (${cpu})`;
 }
 
-async function environment(
-  profile: string,
-  target: Env["target"],
-): Promise<Env> {
+function environment(profile: string, target: Env["target"]): Env {
   return {
-    commit: await text(["git", "rev-parse", "HEAD"]),
+    commit: text(["git", "rev-parse", "HEAD"]),
     dirty:
-      (await text(["git", "status", "--porcelain", "--untracked-files=no"])) !==
-      "",
-    machine: await machine(),
-    toolchain: await text(["rustc", "--version"]),
+      text(["git", "status", "--porcelain", "--untracked-files=no"]) !== "",
+    machine: machine(),
+    toolchain: text(["rustc", "--version"]),
     profile,
     target,
     ts: new Date().toISOString(),
@@ -132,37 +111,28 @@ async function environment(
 }
 
 const historyDir = () =>
-  Deno.env.get("BENCH_HISTORY_DIR") ??
-  `${Deno.env.get("HOME")}/.local/share/townframe-bench`;
-const historyFile = () => `${historyDir()}/${Deno.hostname()}.jsonl`;
+  process.env.BENCH_HISTORY_DIR ??
+  `${process.env.HOME}/.local/share/townframe-bench`;
+const historyFile = () => `${historyDir()}/${hostname()}.jsonl`;
 
-async function append(records: BenchRecord[]) {
-  await Deno.mkdir(historyDir(), { recursive: true });
+function append(records: BenchRecord[]) {
+  mkdirSync(historyDir(), { recursive: true });
   const lines =
     records.map((record) => JSON.stringify(record)).join("\n") + "\n";
-  await Deno.writeTextFile(historyFile(), lines, { append: true });
+  appendFileSync(historyFile(), lines);
 }
 
-async function readHistory(files: string[]): Promise<BenchRecord[]> {
-  const records: BenchRecord[] = [];
-  for (const file of files) {
-    let body: string;
-    try {
-      body = await Deno.readTextFile(file);
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) continue;
-      throw error;
-    }
-    for (const line of body.split("\n")) {
-      if (line.trim()) records.push(parseRecord(JSON.parse(line)));
-    }
-  }
-  return records;
+function readHistory(files: string[]): BenchRecord[] {
+  return files
+    .filter((file) => existsSync(file))
+    .flatMap((file) => readFileSync(file, "utf8").split("\n"))
+    .filter((line) => line.trim())
+    .map((line) => parseRecord(JSON.parse(line)));
 }
 
-async function crates(): Promise<Selection[]> {
+function crates(): Selection[] {
   const meta = JSON.parse(
-    await text(["cargo", "metadata", "--no-deps", "--format-version", "1"]),
+    text(["cargo", "metadata", "--no-deps", "--format-version", "1"]),
   ) as {
     target_directory: string;
     packages: {
@@ -208,31 +178,22 @@ function select(
         `nothing declares ${selector} in [package.metadata.bench]`,
       );
     }
-    hits.forEach((hit) => chosen.add(hit));
+    for (const hit of hits) chosen.add(hit);
   }
   return [...chosen];
 }
 
 /** The gungraun runner must match the library's version, which Cargo.lock pins. */
 async function ensureGungraunRunner(targetDirectory: string) {
-  const lock = await Deno.readTextFile("Cargo.lock");
+  const lock = readFileSync("Cargo.lock", "utf8");
   const version = /name = "gungraun"\nversion = "([^"]+)"/.exec(lock)?.[1];
   if (!version) throw new Error("Cargo.lock has no gungraun");
   const root = `${targetDirectory}/gungraun-tools`;
-  // `Deno.Command.output()` throws when the program does not exist (the spawn is synchronous
-  // for a missing path), so a runner that was never installed must be caught here: the
-  // `cargo install` below is the bootstrap, not an error path.
-  let have = "";
-  try {
-    const out = await new Deno.Command(`${root}/bin/gungraun-runner`, {
-      args: ["--version"],
-      stdout: "piped",
-      stderr: "null",
-    }).output();
-    have = new TextDecoder().decode(out.stdout);
-  } catch {
-    // Not installed yet.
-  }
+  // Empty when the runner is not installed yet, which the `cargo install` below is for.
+  const have =
+    spawnSync(`${root}/bin/gungraun-runner`, ["--version"], {
+      encoding: "utf8",
+    }).stdout ?? "";
   if (!have.includes(version)) {
     await run([
       "cargo",
@@ -245,7 +206,7 @@ async function ensureGungraunRunner(targetDirectory: string) {
       root,
     ]);
   }
-  Deno.env.set("PATH", `${root}/bin:${Deno.env.get("PATH")}`);
+  process.env.PATH = `${root}/bin:${process.env.PATH}`;
   // valgrind comes from the dev shell; a missing one is the common failure, so say so.
   await run(["valgrind", "--version"]).catch(() => {
     throw new Error(
@@ -268,7 +229,7 @@ async function runTier(
   switch (tier) {
     case "counts": {
       const filter = String(spec.filter);
-      const { output } = await run([
+      const output = await run([
         "cargo",
         "nextest",
         "run",
@@ -306,31 +267,31 @@ async function runTier(
       ]);
       const partials: Partial[] = [];
       const root = `${selection.targetDirectory}/gungraun/${crate}/${bench}`;
-      const walk = async (dir: string) => {
-        for await (const entry of Deno.readDir(dir)) {
+      const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
           const path = `${dir}/${entry.name}`;
-          if (entry.isDirectory) await walk(path);
+          if (entry.isDirectory()) walk(path);
           else if (
             entry.name === "summary.json" &&
-            (await Deno.stat(path)).mtime!.getTime() >= started - 1000
+            statSync(path).mtimeMs >= started - 1000
           ) {
             partials.push(
               ...fromGungraunSummary(
-                JSON.parse(await Deno.readTextFile(path)),
+                JSON.parse(readFileSync(path, "utf8")),
                 crate,
               ),
             );
           }
         }
       };
-      await walk(root);
+      walk(root);
       if (partials.length === 0) {
         throw new Error(`gungraun left no summaries under ${root}`);
       }
       return { partials, profile: "bench", target: "native" };
     }
     case "wall": {
-      const { output } = await run([
+      const output = await run([
         "cargo",
         "bench",
         "--locked",
@@ -352,7 +313,7 @@ async function runTier(
     case "web": {
       // Playwright starts the page's server itself (see the package's config); the spec prints
       // the page's `BENCH_RECORD` lines. Needs the `ci-desktop` or dev shell for the browsers.
-      const { output } = await run([
+      const output = await run([
         "pnpm",
         "-C",
         String(spec.dir),
@@ -384,7 +345,7 @@ async function runSelected(
         `${selection.crate}:${selection.tier} printed no records`,
       );
     }
-    records.push(...withEnv(partials, await environment(profile, target)));
+    records.push(...withEnv(partials, environment(profile, target)));
   }
   return records;
 }
@@ -443,30 +404,30 @@ const positional = (args: string[], valued: string[]) =>
     (arg, at) => !arg.startsWith("--") && !valued.includes(args[at - 1] ?? ""),
   );
 
-async function recordsAt(
+function recordsAt(
   rev: string,
   files: string[],
   dirty: boolean,
-): Promise<BenchRecord[]> {
-  const sha = await text(["git", "rev-parse", rev]);
-  return (await readHistory(files)).filter(
+): BenchRecord[] {
+  const sha = text(["git", "rev-parse", rev]);
+  return readHistory(files).filter(
     (record) => record.commit === sha && (dirty || !record.dirty),
   );
 }
 
 async function main() {
-  const [command, ...args] = Deno.args;
+  const [command, ...args] = process.argv.slice(2);
   switch (command) {
     case "run": {
-      const selections = select(await crates(), positional(args, ["--out"]), [
+      const selections = select(crates(), positional(args, ["--out"]), [
         "counts",
         "instr",
       ]);
       const records = await runSelected(selections, args.includes("--release"));
-      await append(records);
+      append(records);
       const out = flag(args, "--out");
       if (out) {
-        await Deno.writeTextFile(
+        writeFileSync(
           out,
           records.map((record) => JSON.stringify(record)).join("\n") + "\n",
         );
@@ -480,27 +441,25 @@ async function main() {
       const force = args.includes("--force-cross-machine");
       const dir = historyDir();
       const files = force
-        ? [...Deno.readDirSync(dir)]
-            .filter((entry) => entry.name.endsWith(".jsonl"))
-            .map((entry) => `${dir}/${entry.name}`)
+        ? readdirSync(dir)
+            .filter((name) => name.endsWith(".jsonl"))
+            .map((name) => `${dir}/${name}`)
         : [flag(args, "--history") ?? historyFile()];
       const dirty = args.includes("--include-dirty");
       const comparison = compare(
-        await recordsAt(revA, files, dirty),
-        await recordsAt(revB, files, dirty),
+        recordsAt(revA, files, dirty),
+        recordsAt(revB, files, dirty),
         { force },
       );
       printComparison(comparison, () => false);
       if (args.includes("--gate") && failures(comparison).length > 0) {
-        Deno.exit(1);
+        process.exit(1);
       }
       break;
     }
     case "report": {
       const last = Number(flag(args, "--last") ?? 10);
-      const records = (
-        await readHistory([flag(args, "--history") ?? historyFile()])
-      )
+      const records = readHistory([flag(args, "--history") ?? historyFile()])
         .filter(
           (record) =>
             !flag(args, "--bench") ||
@@ -516,16 +475,14 @@ async function main() {
       const newest = [...records]
         .sort((a, b) => a.ts.localeCompare(b.ts))
         .at(-1)!;
-      const commits = (
-        await text([
-          "git",
-          "log",
-          "--first-parent",
-          `-${last}`,
-          "--format=%H",
-          "HEAD",
-        ])
-      )
+      const commits = text([
+        "git",
+        "log",
+        "--first-parent",
+        `-${last}`,
+        "--format=%H",
+        "HEAD",
+      ])
         .split("\n")
         .reverse();
       console.log(
@@ -556,26 +513,17 @@ async function main() {
     case "gate": {
       const base = flag(args, "--base");
       if (!base) throw new Error("usage: gate --base <rev> [crate[:tier]...]");
-      const selections = select(
-        await crates(),
-        positional(args, ["--base"]),
-        GATED,
-      );
-      const head = await text(["git", "rev-parse", "HEAD"]);
-      const baseSha = await text(["git", "rev-parse", base]);
+      const selections = select(crates(), positional(args, ["--base"]), GATED);
+      const head = text(["git", "rev-parse", "HEAD"]);
+      const baseSha = text(["git", "rev-parse", base]);
       if (
-        (await text([
-          "git",
-          "status",
-          "--porcelain",
-          "--untracked-files=no",
-        ])) !== ""
+        text(["git", "status", "--porcelain", "--untracked-files=no"]) !== ""
       ) {
         throw new Error(
           "gate checks out other commits: the tree must be clean",
         );
       }
-      const messages = await text([
+      const messages = text([
         "git",
         "log",
         "--format=%B",
@@ -586,7 +534,7 @@ async function main() {
         await run(["git", "checkout", "--detach", baseSha]);
         // Only what the base commit can run is compared: a tier it does not declare yet (the
         // pull request that introduces it) has no base to regress from.
-        const declared = await crates();
+        const declared = crates();
         const onBase = selections.filter((wanted) =>
           declared.some(
             (entry) =>
@@ -601,7 +549,7 @@ async function main() {
           );
         }
         baseRecords = await runSelected(onBase, false);
-        await append(baseRecords);
+        append(baseRecords);
       } finally {
         await run(["git", "checkout", "--detach", head]);
       }
@@ -613,9 +561,9 @@ async function main() {
         console.log(
           `gate FAILED: the benches did not run to the end at head: ${error}`,
         );
-        Deno.exit(1);
+        process.exit(1);
       }
-      await append(headRecords);
+      append(headRecords);
       let failed = false;
       // Scaling needs no base: a count that grows more than linearly with its input fails on
       // the first commit that has it.
@@ -658,7 +606,7 @@ async function main() {
           );
         }
       }
-      if (failed) Deno.exit(1);
+      if (failed) process.exit(1);
       console.log("gate passed");
       break;
     }
@@ -666,18 +614,16 @@ async function main() {
       console.error(
         "usage: x/bench.ts run|compare|report|gate (see the header of this file)",
       );
-      Deno.exit(2);
+      process.exit(2);
   }
 }
 
-if (import.meta.main) {
-  try {
-    await main();
-  } catch (error) {
-    if (error instanceof CrossBasisError) {
-      console.error(`refused: ${error.message}`);
-      Deno.exit(3);
-    }
-    throw error;
+try {
+  await main();
+} catch (error) {
+  if (error instanceof CrossBasisError) {
+    console.error(`refused: ${error.message}`);
+    process.exit(3);
   }
+  throw error;
 }

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-read --allow-write
+#!/usr/bin/env node
 
 /**
  * Validate the small DTCG foundation subset and generate the CSS preview.
@@ -11,6 +11,8 @@
  * `light-dark()` custom properties and the roles derived from them) and every derived pair is
  * checked at WCAG AA for each scheme and contrast level: a failing pair fails the build.
  */
+
+import { readFileSync, writeFileSync } from "node:fs";
 
 type JsonObject = Record<string, unknown>;
 type TokenType =
@@ -61,7 +63,7 @@ function fail(message: string): never {
 function parseFile(name: string): unknown {
   const path = new URL(name, tokenDirectory);
   try {
-    return JSON.parse(Deno.readTextFileSync(path));
+    return JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     fail(
       `cannot read ${name}: ${error instanceof Error ? error.message : error}`,
@@ -209,9 +211,9 @@ function validateAliases(
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((item, index) =>
-      validateAliases(item, owner, expectedType, `${path}[${index}]`),
-    );
+    for (const [index, item] of value.entries()) {
+      validateAliases(item, owner, expectedType, `${path}[${index}]`);
+    }
     return;
   }
   if (!isObject(value)) return;
@@ -864,7 +866,7 @@ const generated = [
   "",
 ].join("\n");
 
-const mode = Deno.args[0];
+const mode = process.argv[2];
 
 function expectFailure(name: string, callback: () => void): void {
   try {
@@ -1023,8 +1025,8 @@ function selfTest(): void {
 if (mode === "--self-test") {
   selfTest();
 } else if (mode === "--write") {
-  await Deno.writeTextFile(outputUrl, generated);
-  await Deno.writeTextFile(paletteOutputUrl, paletteCss);
+  writeFileSync(outputUrl, generated);
+  writeFileSync(paletteOutputUrl, paletteCss);
   console.log(`wrote ${outputUrl.pathname} and ${paletteOutputUrl.pathname}`);
 } else if (mode === "--check") {
   for (const [url, expected] of [
@@ -1033,7 +1035,7 @@ if (mode === "--self-test") {
   ] as const) {
     let existing: string;
     try {
-      existing = await Deno.readTextFile(url);
+      existing = readFileSync(url, "utf8");
     } catch {
       fail(`generated output ${url.pathname} is missing; run with --write`);
     }
@@ -1043,7 +1045,5 @@ if (mode === "--self-test") {
     console.log(`checked ${url.pathname}`);
   }
 } else if (mode !== "--self-test") {
-  fail(
-    "usage: deno run --allow-read --allow-write x/design-tokens.ts --write|--check|--self-test",
-  );
+  fail("usage: node x/design-tokens.ts --write|--check|--self-test");
 }

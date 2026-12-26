@@ -11,6 +11,9 @@ importers:
 
   .:
     devDependencies:
+      '@types/node':
+        specifier: 24.19.5
+        version: 24.19.5
       syncpack:
         specifier: ^13.0.4
         version: 13.0.4(typescript@5.9.3)

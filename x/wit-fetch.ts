@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
 // Refreshes the checked-in WIT dependencies: `wash wit fetch` in every crate with a `wkg.lock` or
 // `wkg.toml`, then one copy of each distinct package in `src/wit_deps`, with a relative link to it
@@ -7,12 +7,22 @@
 //
 // `--check` touches nothing and needs no network: it compares the locks with the links.
 
-import { parse } from "jsr:@std/toml@1.0.11/parse";
-import { $ } from "./utils.ts";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { $, root, run } from "./utils.ts";
 
 const store = "src/wit_deps";
 
-$.chdir(import.meta.resolve("../"));
+process.chdir(root);
 
 // `wit_bindgen::generate!` copies WIT doc comments into the generated Rust
 // bindings, and rustdoc treats a fenced block in a doc comment as a doctest.
@@ -49,100 +59,128 @@ function tagBareDocFences(source: string): string {
 }
 
 const sorted = (path: string) =>
-  [...Deno.readDirSync(path)].sort((a, b) => (a.name < b.name ? -1 : 1));
-const exists = (path: string) => $.path(path).existsSync();
+  readdirSync(path, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : 1,
+  );
+const directories = (path: string) =>
+  sorted(path)
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+const read = (path: string) => readFileSync(path, "utf8");
+const remove = (path: string) => rmSync(path, { recursive: true });
 const depsOf = (crate: string) => `src/${crate}/wit/deps`;
+
+// `wkg.toml` and `wkg.lock` use a small part of TOML: a table's header or one `key = value` on a
+// line. A line that is anything else stops the script, since what it says would be missed.
+function lines(path: string): string[] {
+  return read(path)
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("#"));
+}
+
+function overrides(path: string): [name: string, directory: string][] {
+  const [header, ...entries] = lines(path);
+  if (header !== "[overrides]") throw new Error(`${path}: ${header}`);
+  return entries.map((line) => {
+    const entry = line.match(/^"([^"]+)" = \{ path = "([^"]+)" \}$/);
+    if (!entry) throw new Error(`${path}: cannot read ${line}`);
+    return [entry[1], entry[2]];
+  });
+}
+
+function lockedPackages(path: string): [name: string, version: string][] {
+  const [format, ...rest] = lines(path);
+  if (format !== "version = 1") throw new Error(`${path}: ${format}`);
+  const packages: [string, string][] = [];
+  let name = "";
+  for (const line of rest) {
+    if (/^\[\[packages(\.versions)?\]\]$/.test(line)) continue;
+    const entry = line.match(
+      /^(name|registry|requirement|version|digest) = "([^"]+)"$/,
+    );
+    if (!entry) throw new Error(`${path}: cannot read ${line}`);
+    if (entry[1] === "name") name = entry[2];
+    if (entry[1] === "version") packages.push([name, entry[2]]);
+  }
+  return packages;
+}
 
 // Where a link must point when the crate's `wkg.toml` overrides the package with a directory of this
 // repository, else undefined. The path there is relative to the crate, two levels above the link.
 function ownerLink(crate: string, link: string): string | undefined {
-  type Config = { overrides?: Record<string, { path: string }> };
   const config = `src/${crate}/wkg.toml`;
-  if (!exists(config)) return undefined;
-  const { overrides = {} } = parse(Deno.readTextFileSync(config)) as Config;
+  if (!existsSync(config)) return undefined;
   const unversioned = link.replace(/-\d.*$/, "");
-  const owner = Object.entries(overrides).find(
+  const owner = overrides(config).find(
     ([name]) => name.replace(":", "-") === unversioned,
   );
-  return owner && `../../${owner[1].path}`;
+  return owner && `../../${owner[1]}`;
 }
 
-const crates = sorted("src")
-  .filter((entry) => entry.isDirectory)
-  .map((entry) => entry.name)
-  .filter(
-    (name) => exists(`src/${name}/wkg.toml`) || exists(`src/${name}/wkg.lock`),
-  );
+const crates = directories("src").filter(
+  (name) =>
+    existsSync(`src/${name}/wkg.toml`) || existsSync(`src/${name}/wkg.lock`),
+);
 
 async function fetchPackages() {
   // Every link goes first, so that no fetch can read or write the store through one.
-  for (const entry of sorted("src")) {
-    if (entry.isDirectory && exists(depsOf(entry.name))) {
-      await Deno.remove(depsOf(entry.name), { recursive: true });
-    }
+  for (const name of directories("src")) {
+    if (existsSync(depsOf(name))) remove(depsOf(name));
   }
   for (const crate of crates) {
-    const crateDir = $.path(`src/${crate}`).resolve();
+    const cwd = `${root}/src/${crate}`;
     console.log(`== wash wit fetch in ${crate} ==`);
-    await $`wash wit fetch`
-      .cwd(crateDir)
-      .env("WKG_CONFIG_FILE", $.path(".config/wkg.toml").resolve().toString());
-    if (crate === "btress_auth") {
-      await $`node patch-wit-deps.mjs`.cwd(crateDir);
-    }
+    await run($`wash wit fetch`, {
+      cwd,
+      env: { WKG_CONFIG_FILE: `${root}/.config/wkg.toml` },
+    });
+    if (crate === "btress_auth") await run($`node patch-wit-deps.mjs`, { cwd });
   }
 }
 
-// Replaces the fetched packages with links, to their owner or to the store. wash cuts a package that a crate reaches only through
-// another one down to what is used, so one version can have several contents; those are told
-// apart by a digest in the directory name.
-async function linkPackages() {
+// Replaces the fetched packages with links, to their owner or to the store. wash cuts a package that
+// a crate reaches only through another one down to what is used, so one version can have several
+// contents; those are told apart by a digest in the directory name.
+function linkPackages() {
   type Variant = { files: [name: string, text: string][]; links: string[] };
   const packages = new Map<string, Map<string, Variant>>();
   for (const crate of crates) {
-    if (!exists(depsOf(crate))) continue;
+    if (!existsSync(depsOf(crate))) continue;
     for (const { name } of sorted(depsOf(crate))) {
       const link = `${depsOf(crate)}/${name}`;
       const owner = ownerLink(crate, name);
       if (owner) {
-        await Deno.remove(link, { recursive: true });
-        await Deno.symlink(owner, link);
+        remove(link);
+        symlinkSync(owner, link);
         continue;
       }
       const files = sorted(link).map((file): [string, string] => [
         file.name,
-        tagBareDocFences(Deno.readTextFileSync(`${link}/${file.name}`)),
+        tagBareDocFences(read(`${link}/${file.name}`)),
       ]);
-      const digest = new Uint8Array(
-        await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(JSON.stringify(files)),
-        ),
-      )
-        .toHex()
+      const digest = createHash("sha256")
+        .update(JSON.stringify(files))
+        .digest("hex")
         .slice(0, 8);
-      const variants = packages.getOrInsertComputed(name, () => new Map());
-      variants
-        .getOrInsertComputed(digest, () => ({ files, links: [] }))
-        .links.push(link);
+      const variants = packages.get(name) ?? new Map<string, Variant>();
+      packages.set(name, variants);
+      const variant = variants.get(digest) ?? { files, links: [] };
+      variants.set(digest, variant);
+      variant.links.push(link);
     }
   }
 
-  for (const entry of sorted(store)) {
-    if (entry.isDirectory) {
-      await Deno.remove(`${store}/${entry.name}`, { recursive: true });
-    }
-  }
+  for (const name of directories(store)) remove(`${store}/${name}`);
   for (const [name, variants] of packages) {
     for (const [digest, { files, links }] of variants) {
       const stored = variants.size === 1 ? name : `${name}-${digest}`;
-      await Deno.mkdir(`${store}/${stored}`);
+      mkdirSync(`${store}/${stored}`);
       for (const [file, text] of files) {
-        await Deno.writeTextFile(`${store}/${stored}/${file}`, text);
+        writeFileSync(`${store}/${stored}/${file}`, text);
       }
       for (const link of links) {
-        await Deno.remove(link, { recursive: true });
-        await Deno.symlink(`../../../wit_deps/${stored}`, link);
+        remove(link);
+        symlinkSync(`../../../wit_deps/${stored}`, link);
       }
     }
   }
@@ -152,24 +190,17 @@ async function linkPackages() {
 // digest it records is of the published binary rather than of the WIT printed from it. So this
 // finds a missing or outdated version, not an edited file.
 function check(): string[] {
-  type Lock = {
-    packages?: { name: string; versions: { version: string }[] }[];
-  };
   const problems: string[] = [];
-  const unused = new Set(
-    sorted(store)
-      .filter((entry) => entry.isDirectory)
-      .map((entry) => entry.name),
-  );
+  const unused = new Set(directories(store));
   const stored = new Set(unused);
   for (const crate of crates) {
-    const links = exists(depsOf(crate)) ? sorted(depsOf(crate)) : [];
-    for (const { name, isSymlink } of links) {
-      const link = `${depsOf(crate)}/${name}`;
-      const target = isSymlink ? Deno.readLinkSync(link) : "";
-      const owner = ownerLink(crate, name);
+    const links = existsSync(depsOf(crate)) ? sorted(depsOf(crate)) : [];
+    for (const entry of links) {
+      const link = `${depsOf(crate)}/${entry.name}`;
+      const target = entry.isSymbolicLink() ? readlinkSync(link) : "";
+      const owner = ownerLink(crate, entry.name);
       if (owner) {
-        if (target !== owner || !exists(link)) {
+        if (target !== owner || !existsSync(link)) {
           problems.push(`${link} is not a link to ${owner}`);
         }
         continue;
@@ -181,18 +212,13 @@ function check(): string[] {
       unused.delete(directory);
     }
     const lockPath = `src/${crate}/wkg.lock`;
-    if (!exists(lockPath)) continue;
-    const lock = parse(Deno.readTextFileSync(lockPath)) as Lock;
-    for (const { name, versions } of lock.packages ?? []) {
-      for (const { version } of versions) {
-        const wanted = `${name.replace(":", "-")}-${version}`;
-        if (!links.some((link) => link.name === wanted)) {
-          problems.push(
-            `${lockPath} has ${name}@${version}, which ${depsOf(
-              crate,
-            )} does not`,
-          );
-        }
+    if (!existsSync(lockPath)) continue;
+    for (const [name, version] of lockedPackages(lockPath)) {
+      const wanted = `${name.replace(":", "-")}-${version}`;
+      if (!links.some((link) => link.name === wanted)) {
+        problems.push(
+          `${lockPath} has ${name}@${version}, which ${depsOf(crate)} does not`,
+        );
       }
     }
   }
@@ -202,13 +228,13 @@ function check(): string[] {
   return problems;
 }
 
-if (!$.argv.includes("--check")) {
+if (!process.argv.includes("--check")) {
   await fetchPackages();
-  await linkPackages();
+  linkPackages();
 }
 const problems = check();
 if (problems.length > 0) {
   console.error(problems.join("\n"));
   console.error("run x/wit-fetch.ts in the dev shell and commit the result");
-  Deno.exit(1);
+  process.exit(1);
 }

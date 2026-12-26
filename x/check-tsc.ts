@@ -1,7 +1,9 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
-import { $ } from "./utils.ts";
+import { $, root, run } from "./utils.ts";
 
-await $`pnpm -r --filter '!@townframe/btress_*' --fail-if-no-match exec tsc --noEmit`.cwd(
-  $.relativeDir("../src"),
+await run(
+  $`pnpm -r --filter !@townframe/btress_* --fail-if-no-match exec tsc --noEmit`,
+  { cwd: `${root}/src` },
 );
+await run($`pnpm exec tsc --noEmit -p x`);

@@ -1,9 +1,9 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
 // Build and serve the `big_node_web` browser host.
 //
-//   deno run --allow-all x/big-node-web.ts            build and serve on HOST:PORT
-//   deno run --allow-all x/big-node-web.ts --build    build only
+//   node x/big-node-web.ts            build and serve on HOST:PORT
+//   node x/big-node-web.ts --build    build only
 //   ... --dev                                         the lighter wasm-dev profile, for debug cycles
 //
 // The page starts a dedicated worker that takes the origin's leader lock, boots `big_node_core` over
@@ -18,17 +18,16 @@
 // private address, so the fixture's name is a public one; the spec's browser resolves it to this
 // machine (`playwright.config.ts`).
 
-import { $ } from "./utils.ts";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { serve, siteFile, startFixture } from "./serve.ts";
+import { $, output, root, run } from "./utils.ts";
 
-const buildOnly = Deno.args.includes("--build");
-const serveOnly = Deno.args.includes("--serve-only");
+const buildOnly = process.argv.includes("--build");
+const serveOnly = process.argv.includes("--serve-only");
 // `--dev` builds the `wasm-dev` profile: a faster, lighter link for debug cycles.
-const profile = Deno.args.includes("--dev") ? "wasm-dev" : "wasm-release";
-const root = $.relativeDir("../");
-const port = Number(Deno.env.get("PORT") ?? "0");
-const tlsPort = Number(
-  Deno.env.get("BIG_NODE_WEB_TLS_PORT") ?? String(port + 1),
-);
+const profile = process.argv.includes("--dev") ? "wasm-dev" : "wasm-release";
+const port = Number(process.env.PORT ?? "0");
+const tlsPort = Number(process.env.BIG_NODE_WEB_TLS_PORT ?? port + 1);
 const netHost = "net.example.org";
 const netOrigin = `https://${netHost}:${tlsPort}`;
 
@@ -36,78 +35,76 @@ const netOrigin = `https://${netHost}:${tlsPort}`;
 // `resolver.feature-unification`).
 const isolated = ["--config", 'resolver.feature-unification="selected"'];
 
-const metadata =
-  await $`cargo metadata --locked --no-deps --format-version 1`.json<{
-    target_directory: string;
-  }>();
-const target = $.path(metadata.target_directory);
-const site = target.join("big_node_web/site");
+const metadata = JSON.parse(
+  await output($`cargo metadata --locked --no-deps --format-version 1`),
+);
+const target: string = metadata.target_directory;
+const site = `${target}/big_node_web/site`;
 
 if (!serveOnly) {
   // SQLite's C amalgamation is compiled for wasm32 by `sqlite-wasm-rs`: see `x/big-hive-web.ts` for
   // why the compiler and its flags are named here.
-  await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`.env(
+  await run(
+    $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`,
     {
-      CC_wasm32_unknown_unknown: "clang",
-      CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
-      NIX_HARDENING_ENABLE: "",
+      env: {
+        CC_wasm32_unknown_unknown: "clang",
+        CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
+        NIX_HARDENING_ENABLE: "",
+      },
     },
   );
 
   // The node's core cartridge (`micros_nodule_guest`) and the e2e test fixture (`test_nodule_guest`)
   // are wasip3 components built in the guest workspace and served as plain `.wasm` assets alongside
   // the worker, rather than embedded in `big_node_web.wasm`.
-  const guestManifest = root.join("src/wasm_utils_rs/Cargo.toml");
-  await $`cargo build --locked --manifest-path ${guestManifest} -p micros_nodule_guest -p test_nodule_guest --target wasm32-wasip3 --release`;
-  const guestMetadata =
-    await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`.json<{
-      target_directory: string;
-    }>();
-  const guestTarget = $.path(guestMetadata.target_directory).join(
-    "wasm32-wasip3/release",
+  const guestManifest = `${root}/src/wasm_utils_rs/Cargo.toml`;
+  await run(
+    $`cargo build --locked --manifest-path ${guestManifest} -p micros_nodule_guest -p test_nodule_guest --target wasm32-wasip3 --release`,
   );
+  const guestMetadata = JSON.parse(
+    await output(
+      $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`,
+    ),
+  );
+  const guestTarget = `${guestMetadata.target_directory}/wasm32-wasip3/release`;
 
   // Local plain-HTTP WebSocket relay for `?relay` peering tests.
-  await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
+  await run($`cargo build --locked -p big_hive_iroh --example web_fixture`);
   // Native opt-in ciphertext host connected only through that relay.
-  await $`cargo build --locked -p big_node --example cipher_host_fixture`;
+  await run($`cargo build --locked -p big_node --example cipher_host_fixture`);
 
-  const lockedBindgen = (await root.join("Cargo.lock").readText()).match(
+  const lockedBindgen = (await readFile(`${root}/Cargo.lock`, "utf8")).match(
     /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
   )?.[1];
-  const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
+  const cliBindgen = (await output($`wasm-bindgen --version`)).split(" ")[1];
   if (lockedBindgen !== cliBindgen) {
     throw new Error(
       `wasm-bindgen CLI ${cliBindgen} does not match Cargo.lock's ${lockedBindgen}; use nix develop .#ci-desktop`,
     );
   }
 
-  await $`rm -rf ${site}`;
-  await Deno.mkdir(site.toString(), { recursive: true });
-  await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${target.join(
-    `wasm32-unknown-unknown/${profile}/big_node_web.wasm`,
-  )}`;
+  await rm(site, { recursive: true, force: true });
+  await mkdir(site, { recursive: true });
+  await run(
+    $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${target}/wasm32-unknown-unknown/${profile}/big_node_web.wasm`,
+  );
   for (const guest of ["micros_nodule_guest.wasm", "test_nodule_guest.wasm"]) {
-    await Deno.copyFile(
-      guestTarget.join(guest).toString(),
-      site.join(guest).toString(),
-    );
+    await copyFile(`${guestTarget}/${guest}`, `${site}/${guest}`);
   }
   // The optional forge proof runs the production cartridge, even against the Playwright fixture.
-  if (Deno.env.get("BIG_NDK_TS_RUNTIME")) {
-    const forge = root.join("src/forges_nodule");
-    await $`node tools/build.ts`.cwd(forge);
+  if (process.env.BIG_NDK_TS_RUNTIME) {
+    const forge = `${root}/src/forges_nodule`;
+    await run($`node tools/build.ts`, { cwd: forge });
     for (const asset of ["forges_nodule.wasm", "forges.json"]) {
-      await Deno.copyFile(
-        forge.join("dist", asset).toString(),
-        site.join(asset).toString(),
-      );
+      await copyFile(`${forge}/dist/${asset}`, `${site}/${asset}`);
     }
   }
   // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
   // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
   // module's `boot` and reports each step.
-  await site.join("worker.js").writeText(
+  await writeFile(
+    `${site}/worker.js`,
     `import init, { boot, trace_to_console } from "./big_node_web.js";
 const post = (message) => self.postMessage(JSON.stringify(message));
 const params = new URL(self.location.href).searchParams;
@@ -226,7 +223,9 @@ try {
 }
 `,
   );
-  await site.join("index.html").writeText(`<!doctype html>
+  await writeFile(
+    `${site}/index.html`,
+    `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -392,147 +391,78 @@ try {
     </script>
   </body>
 </html>
-`);
+`,
+  );
 }
 if (!buildOnly) {
-  const relay = new Deno.Command(
-    target.join("debug/examples/web_fixture").toString(),
-    { stdin: "piped", stdout: "piped", stderr: "inherit" },
-  ).spawn();
-  // Held for the process's life: closing it is the fixture's cue to stop.
-  const relayStdin = relay.stdin.getWriter();
-  const lines = relay.stdout.pipeThrough(new TextDecoderStream()).getReader();
-  let first = "";
-  while (!first.includes("\n")) {
-    const chunk = await lines.read();
-    if (chunk.done) throw new Error("the fixture exited before printing");
-    first += chunk.value;
-  }
-  const fixtureLine = first.slice(0, first.indexOf("\n"));
-  const fixtureData = JSON.parse(fixtureLine); // a malformed line fails here, not in a page
-
-  const cipherHost = new Deno.Command(
-    target.join("debug/examples/cipher_host_fixture").toString(),
-    {
-      args: [fixtureData.relay_url],
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "inherit",
-    },
-  ).spawn();
-  const hostStdin = cipherHost.stdin.getWriter();
-  const hostLines = cipherHost.stdout
-    .pipeThrough(new TextDecoderStream())
-    .getReader();
-  let hostBuf = "";
-  const readHostLine = async () => {
-    while (!hostBuf.includes("\n")) {
-      const chunk = await hostLines.read();
-      if (chunk.done) throw new Error("the cipher host fixture exited early");
-      hostBuf += chunk.value;
-    }
-    const idx = hostBuf.indexOf("\n");
-    const line = hostBuf.slice(0, idx);
-    hostBuf = hostBuf.slice(idx + 1);
-    return line;
-  };
-  const hostInfo = JSON.parse(await readHostLine());
-  const fixture = JSON.stringify({ ...fixtureData, ...hostInfo });
-  console.log(`fixture ${fixture}`);
-  globalThis.addEventListener("unload", () => {
-    hostStdin.close();
-    relayStdin.close();
+  const relay = await startFixture(`${target}/debug/examples/web_fixture`);
+  const relayInfo = JSON.parse(relay.ready);
+  const cipherHost = await startFixture(
+    `${target}/debug/examples/cipher_host_fixture`,
+    relayInfo.relay_url,
+  );
+  const fixture = JSON.stringify({
+    ...relayInfo,
+    ...JSON.parse(cipherHost.ready),
   });
-  let hostQueue: Promise<unknown> = Promise.resolve();
-  const askCipherHost = (command: string): Promise<string> => {
-    const run = hostQueue.then(async () => {
-      await hostStdin.write(new TextEncoder().encode(`${command}\n`));
-      return await readHostLine();
-    });
-    hostQueue = run.catch(() => {});
-    return run;
-  };
+  console.log(`fixture ${fixture}`);
 
-  const types: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".json": "application/json",
-    ".js": "text/javascript; charset=utf-8",
-    ".wasm": "application/wasm",
-  };
-  const hostname = Deno.env.get("HOST") ?? "127.0.0.1";
-  Deno.serve({ hostname, port }, async (request) => {
-    const path = decodeURIComponent(new URL(request.url).pathname);
+  const hostname = process.env.HOST ?? "127.0.0.1";
+  const json = { "content-type": "application/json" };
+  await serve({ hostname, port }, async (url) => {
+    const path = decodeURIComponent(url.pathname);
     const name = path === "/" ? "index.html" : path.slice(1);
     // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
-    if (name === "favicon.ico") {
-      return new Response(null, { status: 204 });
-    }
-    if (name === "fixture.json") {
-      return new Response(fixture, {
-        headers: { "content-type": types[".json"] },
-      });
-    }
+    if (name === "favicon.ico") return { status: 204 };
+    if (name === "fixture.json") return { headers: json, body: fixture };
     if (name === "host/holds") {
-      const doc = new URL(request.url).searchParams.get("doc") ?? "";
-      const answer = await askCipherHost(`holds ${doc}`);
-      return new Response(JSON.stringify({ answer }), {
-        headers: { "content-type": types[".json"] },
-      });
+      const doc = url.searchParams.get("doc") ?? "";
+      const answer = await cipherHost.ask(`holds ${doc}`);
+      return { headers: json, body: JSON.stringify({ answer }) };
     }
-    const file = site.resolve(name);
-    if (
-      !file.toString().startsWith(`${site}/`) ||
-      !(await file.stat())?.isFile
-    ) {
-      return new Response("not found", { status: 404 });
-    }
-    const extension = name.slice(name.lastIndexOf("."));
-    return new Response((await Deno.open(file.toString())).readable, {
-      headers: {
-        "content-type": types[extension] ?? "application/octet-stream",
-      },
-    });
+    return siteFile(site, name);
   });
   // The `#net` fixture: HTTPS on its own port, for the host a browser-workable permbind names.
   // The certificate is thrown away with the build and self-signed; the spec's browser context
   // ignores the error it raises. A cross-origin `fetch` from the page's worker is answered for
   // whoever asks, preflight included: what a request carried is the test's to see, and the host
   // under test decides what may leave.
-  const tls = target.join("big_node_web/tls");
-  await $`mkdir -p ${tls}`;
-  await $`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${tls}/key.pem -out ${tls}/cert.pem -days 30 -subj /CN=${netHost} -addext subjectAltName=DNS:${netHost},IP:127.0.0.1`;
-  const certificate = Deno.readTextFileSync(tls.join("cert.pem").toString());
-  const key = Deno.readTextFileSync(tls.join("key.pem").toString());
-  Deno.serve({ hostname, port: tlsPort, cert: certificate, key }, (request) => {
-    const url = new URL(request.url);
-    const headers = new Headers({
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers":
-        request.headers.get("access-control-request-headers") ?? "*",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
-    });
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers });
-    }
-    if (url.pathname === "/redirect") {
-      headers.set("location", `${netOrigin}/thing?followed=yes`);
-      return new Response(null, { status: 302, headers });
-    }
-    if (url.pathname === "/elsewhere") {
-      headers.set("location", `https://127.0.0.1:${tlsPort}/thing`);
-      return new Response(null, { status: 302, headers });
-    }
-    headers.set("content-type", "application/json");
-    headers.set("set-cookie", "session=1; Secure");
-    const seen: Record<string, string> = {};
-    request.headers.forEach((value, name) => (seen[name] = value));
-    return new Response(
-      JSON.stringify({ path: url.pathname, search: url.search, seen }),
-      { headers },
-    );
-  });
+  const tls = `${target}/big_node_web/tls`;
+  await mkdir(tls, { recursive: true });
+  await run(
+    $`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${tls}/key.pem -out ${tls}/cert.pem -days 30 -subj /CN=${netHost} -addext subjectAltName=DNS:${netHost},IP:127.0.0.1`,
+  );
+  const cert = await readFile(`${tls}/cert.pem`, "utf8");
+  const key = await readFile(`${tls}/key.pem`, "utf8");
+  await serve(
+    { hostname, port: tlsPort, tls: { cert, key } },
+    (url, request) => {
+      const headers = {
+        "access-control-allow-origin": "*",
+        "access-control-allow-headers":
+          request.headers["access-control-request-headers"] ?? "*",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+      };
+      if (request.method === "OPTIONS") return { status: 204, headers };
+      if (url.pathname === "/redirect") {
+        const location = `${netOrigin}/thing?followed=yes`;
+        return { status: 302, headers: { ...headers, location } };
+      }
+      if (url.pathname === "/elsewhere") {
+        const location = `https://127.0.0.1:${tlsPort}/thing`;
+        return { status: 302, headers: { ...headers, location } };
+      }
+      return {
+        headers: { ...headers, ...json, "set-cookie": "session=1; Secure" },
+        body: JSON.stringify({
+          path: url.pathname,
+          search: url.search,
+          seen: request.headers,
+        }),
+      };
+    },
+  );
   // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
   // nothing.
-  const status = await relay.status;
-  throw new Error(`the fixture exited (${status.code})`);
+  throw new Error(`the fixture exited (${await relay.ended})`);
 }

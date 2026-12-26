@@ -1,7 +1,7 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env node
 // Summarize INSTR lines from a captured test log (see .agents/skills/perf-investigation).
 //
-//   deno run --allow-read x/instr-summary.ts <log> [--skip N]
+//   node x/instr-summary.ts <log> [--skip N]
 //
 // Two line shapes are read; ANSI colour codes are stripped first.
 // - Per-sample lines, one per scripted operation, as costs.rs prints them:
@@ -15,11 +15,13 @@
 // `--skip N` drops samples with ordinal < N, and timing lines before the `INSTR ... begin
 // ordinal=N` marker, to leave warm-up out.
 
-const args = Deno.args;
+import { readFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
 const path = args.find((arg) => !arg.startsWith("--"));
 if (!path) {
   console.error("usage: x/instr-summary.ts <log> [--skip N]");
-  Deno.exit(2);
+  process.exit(2);
 }
 const skipAt = args.indexOf("--skip");
 const skip = skipAt >= 0 ? Number(args[skipAt + 1]) : 0;
@@ -47,7 +49,7 @@ const timings = new Map<string, Map<string, number[]>>();
 let started = skip === 0;
 
 const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
-const text = Deno.readTextFileSync(path).replace(ANSI, "");
+const text = readFileSync(path, "utf8").replace(ANSI, "");
 for (const line of text.split("\n")) {
   const begin = line.match(/INSTR .* begin ordinal=(\d+)/);
   if (begin) {

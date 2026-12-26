@@ -1,5 +1,6 @@
 {
   "devDependencies": {
+    "@types/node": "24.19.5",
     "syncpack": "^13.0.4",
     "typescript": "~5.9.3"
   },

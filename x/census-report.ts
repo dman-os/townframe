@@ -1,13 +1,15 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env node
 // Census aggregator: turns TASK_CENSUS_FILE records (see src/utils_rs/census.rs)
 // into (1) a top-N busy-time table by span name and (2) an icicle tree.
 //
-//   deno run --allow-read x/census-report.ts /tmp/hunt11-census.tsv [--top 25] [--tree] [--grep SUBSTR]
+//   node x/census-report.ts /tmp/hunt11-census.tsv [--top 25] [--tree] [--grep SUBSTR]
 //
 // Lines: uptime_millis \t name \t duration_millis \t parent \t worker \t task_id \t peer_id \t doc_id \t obj_id
 // uptime is per-test-process (nextest runs each test in its own process), so
 // cross-process ordering is meaningless; aggregate per process by splitting on
 // resets (uptime decreasing) when --tree spans processes.
+
+import { readFileSync } from "node:fs";
 
 interface Record {
   up: number;
@@ -22,7 +24,7 @@ interface Record {
 }
 
 function parse(path: string): Record[] {
-  const text = Deno.readTextFileSync(path);
+  const text = readFileSync(path, "utf8");
   const out: Record[] = [];
   for (const line of text.split("\n")) {
     if (!line) continue;
@@ -53,13 +55,13 @@ function pct(sorted: number[], p: number): number {
 }
 
 function main() {
-  const args = Deno.args;
+  const args = process.argv.slice(2);
   const path = args[0];
   if (!path) {
     console.error(
       "usage: census-report.ts <census.tsv> [--top N] [--tree] [--grep SUBSTR] [--task-id-reuse]",
     );
-    Deno.exit(2);
+    process.exit(2);
   }
   function flagValue(flag: string, fallback: string): string | undefined {
     const i = args.indexOf(flag);

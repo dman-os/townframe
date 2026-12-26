@@ -214,7 +214,7 @@ const DIVAN_UNITS: Record<string, number> = {
 export function fromDivanOutput(output: string, crate: string): Partial[] {
   const records: Partial[] = [];
   const names: string[] = [];
-  // deno-lint-ignore no-control-regex
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the colours of a terminal
   const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
   for (const line of plain.split("\n")) {
     const row = /^((?:[│ ]{3})*)(?:├─|╰─) (.*)$/.exec(line);

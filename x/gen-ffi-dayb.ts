@@ -1,20 +1,14 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
-import { $ } from "./utils.ts";
+import { $, output, root, run } from "./utils.ts";
 
-const repoRoot = $.relativeDir("../");
-const generatedOutDir = $.relativeDir(
-  "../src/daybook_compose/composeApp/src/commonMain/kotlin/",
-).toString();
-const targetMeta = await $`cargo metadata --format-version 1 --no-deps`
-  .cwd(repoRoot)
-  .json();
-const targetDir = $.path(targetMeta.target_directory);
-const generatedLibraryPath = targetDir
-  .join("debug", "libdaybook_ffi.so")
-  .toString();
+const generated = `${root}/src/daybook_compose/composeApp/src/commonMain/kotlin/`;
+const metadata = JSON.parse(
+  await output($`cargo metadata --format-version 1 --no-deps`),
+);
+const library = `${metadata.target_directory}/debug/libdaybook_ffi.so`;
 
-await $`cargo build -p daybook_ffi`.cwd(repoRoot);
-await $`cargo run -p daybook_ffi generate --library ${generatedLibraryPath} --language kotlin --out-dir ${generatedOutDir} --no-format`.cwd(
-  repoRoot,
+await run($`cargo build -p daybook_ffi`);
+await run(
+  $`cargo run -p daybook_ffi generate --library ${library} --language kotlin --out-dir ${generated} --no-format`,
 );
