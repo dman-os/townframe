@@ -2,6 +2,8 @@
 name = "big_nodule"
 version.workspace = true
 edition.workspace = true
+# `tests/` holds the topics of the crate's own `tests` module, not Cargo integration tests.
+autotests = false
 
 [lints]
 workspace = true

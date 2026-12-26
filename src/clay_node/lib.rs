@@ -99,12 +99,12 @@ use utils_rs::prelude::default;
 use utils_rs::prelude::ferr;
 
 mod cartridge;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod e2e;
 mod egress;
 mod operator;
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 pub mod test_support;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 use cartridge::CartridgeCatalog;
 pub use cartridge::CartridgeMicro;

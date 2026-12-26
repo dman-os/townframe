@@ -334,4 +334,4 @@ use big_cabinet_core::authority::Rights;
 use service_utils_rs::RequestContext;
 
 #[cfg(test)]
-mod e2e;
+mod tests;

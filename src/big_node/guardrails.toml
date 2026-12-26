@@ -40,7 +40,7 @@ features = ["test-support"]
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_node/e2e/blobs.rs"
+path = "src/big_node/tests/blobs.rs"
 symbol = "module::a_blobs_handle_reaching_a_drawer_reads_what_the_drawer_inventories_pin"
 ceiling = 1
 class = "LEGACY_DEBT"
@@ -49,7 +49,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_node/e2e/blobs.rs"
+path = "src/big_node/tests/blobs.rs"
 symbol = "module::holds"
 ceiling = 3
 class = "LEGACY_DEBT"
@@ -58,7 +58,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_node/e2e/blobs/nodule_artifacts.rs"
+path = "src/big_node/tests/blobs/nodule_artifacts.rs"
 symbol = "module::retained"
 ceiling = 1
 class = "LEGACY_DEBT"
@@ -67,7 +67,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_node/e2e/cartridges.rs"
+path = "src/big_node/tests/cartridges.rs"
 symbol = "module::retained"
 ceiling = 1
 class = "LEGACY_DEBT"
@@ -76,7 +76,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_node/e2e.rs"
+path = "src/big_node/tests.rs"
 symbol = "module::failed_docs_recovery_unwinds_the_partial_node"
 ceiling = 1
 class = "LEGACY_DEBT"

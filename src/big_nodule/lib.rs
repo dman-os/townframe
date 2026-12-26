@@ -25,7 +25,7 @@ mod state;
 mod store;
 
 #[cfg(test)]
-mod e2e;
+mod tests;
 
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::SchemaRegistration;

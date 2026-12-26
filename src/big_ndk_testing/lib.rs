@@ -422,8 +422,8 @@ impl TestNode {
     }
 }
 
-// The secrets and node config below copy the private helpers of `big_node`'s e2e module
-// (`src/big_node/e2e/mod.rs`): the duplication is accepted and logged in the nodule runtime
+// The secrets and node config below copy the private helpers of `big_node`'s tests
+// (`src/big_node/tests.rs`): the duplication is accepted and logged in the nodule runtime
 // ledger.
 
 async fn secrets() -> Arc<SecretStore> {

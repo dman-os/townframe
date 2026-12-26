@@ -3,15 +3,15 @@
 //! real docs, dispatch and authority services those handles are enforced by.
 
 use super::FakeExecutor;
-use crate::e2e::Node;
-use crate::e2e::dispatch::Echo;
-use crate::e2e::id;
-use crate::e2e::init::Probe;
-use crate::e2e::init::init_cartridge;
-use crate::e2e::init::necessity;
-use crate::e2e::init::with_requests;
-use crate::e2e::lexicon;
-use crate::e2e::nodule_mut;
+use crate::tests::Node;
+use crate::tests::dispatch::Echo;
+use crate::tests::id;
+use crate::tests::init::Probe;
+use crate::tests::init::init_cartridge;
+use crate::tests::init::necessity;
+use crate::tests::init::with_requests;
+use crate::tests::lexicon;
+use crate::tests::nodule_mut;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
@@ -146,7 +146,7 @@ async fn hosted_on(
     platform: big_nodule_exec::egress::NetPlatform,
 ) -> (Node, Arc<FakeExecutor>, Arc<Probe>) {
     let executor = FakeExecutor::hosting(Arc::new(Echo::default()), true);
-    let node = crate::e2e::node_on(
+    let node = crate::tests::node_on(
         Some(Arc::clone(&executor) as Arc<dyn NoduleExecutor>),
         false,
         platform,
@@ -2387,7 +2387,7 @@ mod core_like {
     ) {
         let executor = FakeExecutor::hosting(Arc::new(Echo::default()), true);
         let node =
-            crate::e2e::node_with(Some(Arc::clone(&executor) as Arc<dyn NoduleExecutor>)).await;
+            crate::tests::node_with(Some(Arc::clone(&executor) as Arc<dyn NoduleExecutor>)).await;
         ServiceProvider::default()
             .serve(&node.authority.client)
             .register(&node.dispatch.router, "builtin:authority");
@@ -2399,7 +2399,7 @@ mod core_like {
             .register(&node.dispatch.router, "builtin:cartridges");
         let mut core = using(
             "core",
-            crate::e2e::installs::CORE_VERSION,
+            crate::tests::installs::CORE_VERSION,
             TICK,
             &[
                 open_actor(),

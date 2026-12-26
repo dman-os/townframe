@@ -616,4 +616,4 @@ fn step(command: &CommandId, part: &str) -> CommandId {
 }
 
 #[cfg(test)]
-mod e2e;
+mod tests;
