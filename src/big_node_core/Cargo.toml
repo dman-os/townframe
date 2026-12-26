@@ -19,6 +19,8 @@ test-support = ["big_cartridges_core/test-support"]
 keyhive_sqlite.workspace = true
 big_hive.workspace = true
 big_hive_iroh.workspace = true
+# Requester and host consume the datum-set replay boundary and live revision batches.
+big_sync_core.workspace = true
 big_automata.workspace = true
 big_automata_rpc_core.workspace = true
 big_automata_sqlite.workspace = true
@@ -60,8 +62,8 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007", default-features = false, features = ["std"] }
 
 # iroh over UDP and the blobs RPC are native; a browser reaches peers through relays only, with
 # rustls over `ring` (what `big_hive_web` and `big_blobs` select), and tokio's net feature, which iroh's
@@ -78,8 +80,6 @@ iroh-blobs.workspace = true
 #
 # internal
 big_cartridges_core = { workspace = true, features = ["test-support"] }
-# The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
-big_sync_core.workspace = true
 tracing-subscriber.workspace = true
 
 #
