@@ -52,7 +52,7 @@ beyond those.
 - After fixing one, run `cargo x guardrails bless --package <crate>` (`@docs` for the docs) to lower or remove its
   exemption, then lint again.
 - Don't raise a ceiling or add a blanket exemption to pass. `cargo x guardrails debt` fails a branch whose `LEGACY_DEBT`
-  ceilings add up to more, for any rule, than where it left `main`.
+  ceilings add up to more, for any rule that `main` already has, than where it left `main`.
 - An exemption that is right, and will stay, says why. Follow-ups are in
   [the guardrail tracker](../../docs/scratch/agent-guardrails-open-items.md).
 

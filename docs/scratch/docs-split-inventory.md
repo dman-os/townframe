@@ -174,7 +174,7 @@ Homes used below:
 |---|---|---|
 | The scheme: which file is for what, line budgets | docs/README | The operator's decision |
 | One import per line, three groups, `use` before `mod`, at most one `super` | CONTRIBUTING | Decided (T9, T10). `rustfmt.toml` has only `imports_granularity = "Item"` today |
-| `wit/deps` is checked in as one store and symlinks | x/README | Decided (T3), being built. File names to confirm |
+| `wit/deps` is checked in as one store and symlinks | x/README | Decided (T3) |
 | What each refusal of a pull means | hive/AGENTS | Read from `Refusal` in `src/big_hive/sync/backend.rs` and `src/big_hive/facade/net.rs` |
 | What a new crate needs; what a new guardrail runs into | src/AGENTS, xtask/AGENTS | `ERROR_POLICY_MISSING`, `ERROR_TARGET_CONTRACT`, `guardrails/debt.rs` |
 | `compose-down.ts` deletes the volumes | x/README | It runs `compose down -v` |
@@ -194,4 +194,3 @@ These still say what is true or allowed today.
   re-exports a private `interlude`. The path changes if the prelude goes too.
 - **Single-letter names (T16)**, **`group_imports` (T9)**, **`use` before `mod` (T10).** CONTRIBUTING, "Imports" and
   "Naming and errors": each line can go once its tool is on.
-- **`wit/deps` (T3).** x/README: the store's directory name.

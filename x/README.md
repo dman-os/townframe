@@ -22,10 +22,16 @@ Lint them with `deno lint`, and type check them with `deno check x/`.
 
 ## WIT dependencies
 
-The packages that the crates' WIT imports are checked in: one store directory holds one copy of each, and each crate's
-`wit/deps` is made of symlinks into it. Run `x/wit-fetch.ts` after changing a `wkg.toml`, a `wkg.lock` or a WIT import,
-and commit what it changed. Nothing fetches them when you enter the shell. Don't edit a file under `wit/deps`: the next
-fetch replaces it.
+The WIT packages that the crates import are checked in. Each `src/<crate>/wit/deps` links into `src/wit_deps`, or to the
+crate that owns the package when it's ours. After changing a `wkg.lock`, a `wkg.toml` or a crate's own `wit/*.wit`, run
+this in the dev shell and commit the result:
+
+```sh
+deno run --allow-all x/wit-fetch.ts
+```
+
+Never run `wash wit fetch` inside a crate, and don't edit a file under `wit/deps` or `src/wit_deps`: the next run replaces
+it.
 
 ## Supporting services
 
