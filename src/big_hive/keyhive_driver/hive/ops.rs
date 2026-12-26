@@ -383,13 +383,13 @@ pub(super) fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTr
 /// The driver's document names plus any documents founded inside this locked run (before commit).
 /// Avoids cloning the full hive name table on every run or founding.
 pub(super) struct RunNames<'a> {
-    base: &'a super::super::Names,
+    base: &'a crate::keyhive_driver::Names,
     by_doc: BTreeMap<DocId, DocumentId>,
     by_kh: BTreeMap<DocumentId, DocId>,
 }
 
 impl<'a> RunNames<'a> {
-    pub(super) fn new(base: &'a super::super::Names) -> Self {
+    pub(super) fn new(base: &'a crate::keyhive_driver::Names) -> Self {
         Self {
             base,
             by_doc: BTreeMap::new(),
@@ -697,7 +697,7 @@ where
     R: rand08::CryptoRng + rand08::RngCore + Send + Sync + 'static,
 {
     let asked = epoch.map(|bytes| {
-        super::super::codec::EpochId::from_bytes(
+        crate::keyhive_driver::codec::EpochId::from_bytes(
             bytes
                 .try_into()
                 .expect("the handle encodes an epoch as 64 bytes"),
@@ -713,7 +713,8 @@ where
     };
     match keyed {
         Ok(keyed) => {
-            Ok(keyed.map(|(epoch, key)| super::super::codec::encode_epoch_key(&epoch, &key)))
+            Ok(keyed
+                .map(|(epoch, key)| crate::keyhive_driver::codec::encode_epoch_key(&epoch, &key)))
         }
         // a document this replica knows nothing of (its tree arrived before the events that make
         // this individual a member, or it has a view of a document it holds no standing over) has

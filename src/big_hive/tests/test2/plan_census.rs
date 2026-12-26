@@ -11,9 +11,6 @@ use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 
-use super::super::hub_keyhive::Db;
-use super::super::multi_individual::hive_of;
-use super::super::multi_individual::introduce;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::DocEdit;
@@ -22,6 +19,9 @@ use crate::NewDoc;
 use crate::OpenOptions;
 use crate::Plan;
 use crate::Roots;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::multi_individual::hive_of;
+use crate::tests::multi_individual::introduce;
 
 async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(&doc, OpenOptions::default())

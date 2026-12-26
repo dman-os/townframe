@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use keyline::power::Power;
 
-use super::super::hub_keyhive::Db;
 use super::Site;
 use super::link;
 use crate::BigHive;
@@ -16,6 +15,7 @@ use crate::Interest;
 use crate::OpenOptions;
 use crate::Subject;
 use crate::hub::Availability;
+use crate::tests::hub_keyhive::Db;
 use crate::tests::nodes::until;
 
 /// Wait for `interest` to be ready, for as long as a loaded runner may take.

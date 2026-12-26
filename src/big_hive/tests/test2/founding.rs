@@ -15,16 +15,16 @@ use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::loose_commit::id::CommitId;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::link;
 use super::heads;
 use super::peek;
 use super::stored_anywhere;
 use super::until_converged;
 use crate::CreateError;
 use crate::NewDoc;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link;
 
 /// One committed change by `actor` at `key`, with a fixed time so that the history has the same
 /// hashes on every run.

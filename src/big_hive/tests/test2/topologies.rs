@@ -9,16 +9,16 @@ use big_automata_rpc_core::ObjKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::heads;
 use super::stored_anywhere;
 use super::until_converged;
 use super::write;
 use crate::document::Rejected;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// Three editors in a line, A to B to C, where A and C are not connected: what each writes
 /// reaches the others through B, and all three stand at the same heads.
@@ -301,7 +301,7 @@ async fn a_reader_linked_only_to_a_relay_reads_the_owners_document() {
                      asker: &Node,
                      namespace: &big_automata_rpc_core::Namespace,
                      part: big_automata_rpc_core::PartKey| {
-        let client = super::super::nodes::Client::to(from.node(), asker.local_peer_id());
+        let client = crate::tests::nodes::Client::to(from.node(), asker.local_peer_id());
         crate::PeerRpc::part_summaries(
             &client,
             big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest {

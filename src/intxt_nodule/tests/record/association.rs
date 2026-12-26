@@ -76,7 +76,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     let private = captured_private_ids(&node).await;
     let native = Native::new(node.caller());
     let (root, index) = native
-        .create(super::super::title(), super::super::command("intxt"))
+        .create(crate::tests::title(), crate::tests::command("intxt"))
         .await
         .unwrap();
     let drawers = async || {
@@ -103,7 +103,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
                 Some("tested".into()),
             )
             .unwrap(),
-            super::super::command("association"),
+            crate::tests::command("association"),
         )
         .await
         .unwrap();
@@ -128,7 +128,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
                 &association,
                 &expected,
                 next,
-                super::super::command(label),
+                crate::tests::command(label),
             )
             .await
     };
@@ -138,7 +138,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
             &association,
             &expected,
             next,
-            super::super::command("advance"),
+            crate::tests::command("advance"),
         )
         .await;
     assert!(
@@ -160,7 +160,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
                 &association,
                 &expected,
                 "4444444444444444444444444444444444444444",
-                super::super::command("stale")
+                crate::tests::command("stale")
             )
             .await
             .is_err()
@@ -313,7 +313,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
                 &association,
                 &expected,
                 "4444444444444444444444444444444444444444",
-                super::super::command("delisted")
+                crate::tests::command("delisted")
             )
             .await,
         Err(crate::Error::AssociationChanged)

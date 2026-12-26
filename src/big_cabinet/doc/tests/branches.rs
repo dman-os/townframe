@@ -2,11 +2,11 @@
 //! Automerge's merge of one history-sharing document into another. Nothing is copied by value, so
 //! every signature verifies wherever its change travels.
 
-use super::super::commands::Commands;
-use super::super::commands::Detail;
-use super::super::commands::Kind;
-use super::super::commands::State;
 use super::*;
+use crate::doc::commands::Commands;
+use crate::doc::commands::Detail;
+use crate::doc::commands::Kind;
+use crate::doc::commands::State;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_cabinet_core::DatumReference;

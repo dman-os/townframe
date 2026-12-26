@@ -9,12 +9,12 @@ use std::collections::BTreeSet;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::nodes::Node;
-use super::super::nodes::link;
 use super::shared;
 use super::until_power;
 use crate::Known;
 use crate::Reach;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
 
 /// A card makes an agent known to both hives; a document is known where it is held, and to a
 /// peer once it holds it; a group is known where it was founded; a forged id is nothing.

@@ -5,13 +5,13 @@
 
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
 use super::Wire;
 use super::heads;
 use super::write;
 use crate::SyncDocError;
 use crate::SyncKeyhiveError;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
 
 /// A handle held on a document across the connection's loss and a new connection is the same live
 /// handle afterwards: it sees what the owner wrote while the two were apart, with no new
@@ -26,7 +26,7 @@ async fn a_handle_held_across_a_reconnect_sees_what_arrives_after_it() {
     wire.cut().await;
     write(&a, doc, "while-apart", "written").await;
     wire.heal().await;
-    super::super::nodes::until(
+    crate::tests::nodes::until(
         "the handle held across the reconnect reads it",
         async || {
             held.read(|doc| {

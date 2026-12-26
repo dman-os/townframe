@@ -3,10 +3,10 @@
 //! to mirror the drawer's blob inventory, and its blob workers follow the drawer, read the owner's
 //! inventory and fetch the bytes from the owner.
 
-use super::super::harness::Cluster;
-use super::super::harness::SharedDrawer;
-use super::super::harness::Topology;
 use super::*;
+use crate::tests::harness::Cluster;
+use crate::tests::harness::SharedDrawer;
+use crate::tests::harness::Topology;
 use big_cabinet_core::drawer::views::MemberLevel;
 
 fn blob_datum(info: &BlobInfo, mime: &str) -> BTreeMap<DatumKey, serde_json::Value> {

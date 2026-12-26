@@ -1,9 +1,9 @@
 //! The blob workers retain a nodule's handler artifact through the `Blob` datum the nodule
 //! service keeps in the config document, and release it when the nodule is uninstalled.
 
-use super::super::*;
 use super::all_datums;
 use super::put_cap;
+use crate::tests::*;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
@@ -88,7 +88,7 @@ async fn the_blob_workers_retain_a_nodules_handler_artifact_through_the_config_d
     cartridge.with_wasm("handler", bytes);
 
     let operator = Authorization::identity(node.core.authority.root);
-    super::super::nodule_wasm::admit(&node, cartridge).await;
+    crate::tests::nodule_wasm::admit(&node, cartridge).await;
 
     // The config document also carries the core cartridge's own handler artifact, which the
     // workers retain on their own schedule (no ordering against this test), so the test follows

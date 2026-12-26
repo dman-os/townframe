@@ -9,10 +9,6 @@ use automerge::transaction::Transactable;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 
-use super::super::hub_keyhive::Db;
-use super::super::multi_individual::hive_of;
-use super::super::multi_individual::introduce;
-use super::super::multi_individual::read;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::DocEdit;
@@ -21,6 +17,10 @@ use crate::OpenOptions;
 use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::OpError;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::multi_individual::hive_of;
+use crate::tests::multi_individual::introduce;
+use crate::tests::multi_individual::read;
 
 async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(&doc, OpenOptions::default())

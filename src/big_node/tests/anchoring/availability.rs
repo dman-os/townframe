@@ -1,5 +1,5 @@
-use super::super::harness::Topology;
 use super::*;
+use crate::tests::harness::Topology;
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
 use big_cabinet::hive::document_id;
@@ -101,7 +101,7 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
         .await
         .unwrap();
     let plain = b"only the review participants read this attachment";
-    let info = super::super::blob_caps::put_bytes(cluster.node(0), plain).await;
+    let info = crate::tests::blob_caps::put_bytes(cluster.node(0), plain).await;
     let mut req = request(cluster.node(0), &drawer, 9).await;
     req.limits.bytes = 4 << 20;
     let active = introduce(&cluster, &req).await;
@@ -114,7 +114,7 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
     let Outcome::Active { service, .. } = &accepted else {
         panic!("expected an active agreement");
     };
-    assert!(super::super::relay::holds(cluster.node(1), service).await);
+    assert!(crate::tests::relay::holds(cluster.node(1), service).await);
     for i in [1, 2] {
         assert!(
             cluster
@@ -158,12 +158,12 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
     // corresponding JWK only travels inside the protected attachment document.
     let alice = cluster.node(0);
     let attachment =
-        super::super::blobs::transfer::file_blob_doc(alice, drawer.id(), "pin-ciphertext", &info)
+        crate::tests::blobs::transfer::file_blob_doc(alice, drawer.id(), "pin-ciphertext", &info)
             .await;
     let key = DatumKey::from_text(CipherBlob::ID, "main").unwrap();
     let mut moves = alice.core.hive.moves();
     let cipher: CipherBlob = loop {
-        let datums = super::super::blobs::all_datums(alice, &attachment)
+        let datums = crate::tests::blobs::all_datums(alice, &attachment)
             .await
             .datums;
         if let Some(DatumRead::Accepted { value, .. }) = datums.get(&key) {
@@ -274,7 +274,7 @@ async fn reader_recovers_unseen_note_and_pin_after_host_restart() {
     assert_eq!(recovered, plain);
     assert_eq!(read_cipher(bob).await, ciphertext);
     for i in [1, 2] {
-        assert!(!super::super::relay::holds(cluster.node(i), &secret).await);
+        assert!(!crate::tests::relay::holds(cluster.node(i), &secret).await);
     }
     tracing::info!("STEP waiting for the reply via the host");
     cluster
@@ -492,8 +492,8 @@ async fn over_quota_host_still_serves_held_history_to_an_authorized_reader() {
     let mirrors = &relay.core.blob_workers.mirrors;
     let mut pins = mirrors.subscribe_changes();
     let oversized =
-        super::super::blob_caps::put_bytes(alice, &vec![7; limits.bytes as usize + 1]).await;
-    super::super::blobs::transfer::file_blob_doc(
+        crate::tests::blob_caps::put_bytes(alice, &vec![7; limits.bytes as usize + 1]).await;
+    crate::tests::blobs::transfer::file_blob_doc(
         alice,
         drawer.id(),
         "exceeds-agreement",

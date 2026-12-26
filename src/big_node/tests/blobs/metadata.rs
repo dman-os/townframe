@@ -1,4 +1,4 @@
-use super::super::*;
+use crate::tests::*;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::WriteDatums;

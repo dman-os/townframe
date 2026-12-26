@@ -15,11 +15,6 @@ use std::collections::BTreeSet;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::Wire;
 use super::heads;
 use super::peek;
@@ -31,6 +26,11 @@ use super::write;
 use crate::SyncDocReceipt;
 use crate::coordinator::PlanError;
 use crate::keyhive_driver::MembershipError;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// The events `node`'s keyhive would send each of `agents`: the keyhive state as far as a peer can
 /// tell, which a refused operation must leave exactly as it was.

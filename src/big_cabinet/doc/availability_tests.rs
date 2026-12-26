@@ -113,7 +113,7 @@ impl Node {
             changes: tokio::sync::watch::channel(0).0,
             drawers: Default::default(),
         });
-        let (docs, docs_stop) = super::super::boot(DocsConfig {
+        let (docs, docs_stop) = crate::doc::boot(DocsConfig {
             hive: Arc::clone(&hive.hive),
             acting: hive.acting.clone(),
             schema_repo: Arc::new(SchemaRepo::open([]).unwrap()),

@@ -9,8 +9,8 @@ use proptest::test_runner::RngAlgorithm;
 use proptest::test_runner::TestRng;
 use proptest::test_runner::TestRunner;
 
-use super::super::Plant;
 use super::*;
+use crate::sessions::Plant;
 
 /// `count` op lists from a fixed seed, the same on every run.
 fn cases(seed: u8, count: usize) -> Vec<Vec<Op>> {

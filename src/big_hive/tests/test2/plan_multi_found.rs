@@ -17,9 +17,6 @@ use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::Statement;
 
-use super::super::hub_keyhive::Db;
-use super::super::multi_individual::hive_of;
-use super::super::multi_individual::introduce;
 use super::founding::Shaky;
 use super::founding::settled;
 use crate::BigHive;
@@ -33,6 +30,9 @@ use crate::Plan;
 use crate::Roots;
 use crate::coordinator::PlanError;
 use crate::keyhive_driver::Principal;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::multi_individual::hive_of;
+use crate::tests::multi_individual::introduce;
 
 /// What a new drawer's plan founds: its groups and its three documents.
 struct Drawer {

@@ -1,5 +1,5 @@
 //! What the simulation checks after every step, and after a quiet drain. The laws are numbered in
-//! the [Hub's module docs](super::super).
+//! the [Hub's module docs](crate::hub).
 
 use super::*;
 

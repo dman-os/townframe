@@ -130,22 +130,22 @@ use rand08::rngs::StdRng;
 use rand08::seq::SliceRandom;
 use tokio::time::Instant;
 
-use super::super::hub_keyhive::Db;
-use super::super::hub_keyhive::TestEmbedder;
-use super::super::nodes::Acting;
-use super::super::nodes::Host;
-use super::super::nodes::Node;
-use super::super::nodes::Seat;
-use super::super::nodes::introduce;
-use super::super::nodes::link_over;
-use super::super::nodes::sim::PLAINTEXT_MARKER;
-use super::super::nodes::sim::Sim;
-use super::super::nodes::sim::with_statement_delay;
-use super::super::rounds::Cuttable;
 use crate::Connection;
 use crate::DocEdit;
 use crate::document::Rejected;
 use crate::ephemeral::Filter;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::hub_keyhive::TestEmbedder;
+use crate::tests::nodes::Acting;
+use crate::tests::nodes::Host;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::Seat;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link_over;
+use crate::tests::nodes::sim::PLAINTEXT_MARKER;
+use crate::tests::nodes::sim::Sim;
+use crate::tests::nodes::sim::with_statement_delay;
+use crate::tests::rounds::Cuttable;
 use futures::FutureExt;
 use sim_rs::Pipe;
 
@@ -1103,7 +1103,7 @@ impl Cluster {
         self.ledgers[doc].tokens.insert(token, owner);
     }
 
-    async fn handle(&self, node: usize, doc: usize) -> super::super::nodes::ActingHandle {
+    async fn handle(&self, node: usize, doc: usize) -> crate::tests::nodes::ActingHandle {
         let id = self.ledgers[doc].id;
         let handle = self
             .who(node)
@@ -1387,7 +1387,7 @@ impl Cluster {
         doc: usize,
         count: usize,
     ) -> (
-        super::super::nodes::ActingHandle,
+        crate::tests::nodes::ActingHandle,
         Vec<automerge::Change>,
         Vec<String>,
     ) {
@@ -1803,7 +1803,7 @@ impl Cluster {
     /// keyhive event of the removal lands asynchronously) lists a document that the next read
     /// retracts. The law therefore fails a listing only if the endpoint still lists the document
     /// *after* the individual was seen to hold no standing over it
-    /// ([`listed_without_standing`](super::super::nodes::Seat::listed_without_standing)); it first
+    /// ([`listed_without_standing`](crate::tests::nodes::Seat::listed_without_standing)); it first
     /// read the listing and the standing as two moments and failed on the revocation between them
     /// (seed 20135: a group member removed from the group of the document, individual 1 listing it
     /// to individual 3).

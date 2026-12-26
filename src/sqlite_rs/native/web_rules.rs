@@ -232,7 +232,7 @@ async fn first<T>(acquire: impl Future<Output = T>, late: oneshot::Receiver<()>)
 
 #[cfg(test)]
 mod tests {
-    use super::super::*;
+    use crate::native::*;
 
     fn runtime(web_rules: bool) -> SqliteRuntime {
         SqliteRuntime::new(RuntimeConfig {

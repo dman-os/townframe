@@ -36,10 +36,7 @@ async fn association_stale_body_does_not_overwrite() {
     let node = installed().await;
     let native = Native::new(node.caller());
     let (root, index) = native
-        .create(
-            super::super::super::title(),
-            super::super::super::command("intxt"),
-        )
+        .create(crate::tests::title(), crate::tests::command("intxt"))
         .await
         .unwrap();
     let view = node
@@ -96,7 +93,7 @@ async fn association_stale_body_does_not_overwrite() {
                 None,
             )
             .unwrap(),
-            super::super::super::command("stale-append"),
+            crate::tests::command("stale-append"),
         )
         .await;
     assert!(

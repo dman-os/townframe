@@ -8,10 +8,10 @@ use std::collections::BTreeSet;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::link;
-use super::super::nodes::until;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// What `from` would send `to`, which `to` does not hold yet.
 async fn owed(from: &Node, to: &Node) -> BTreeSet<[u8; 32]> {

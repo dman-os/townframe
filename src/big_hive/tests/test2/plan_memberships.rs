@@ -12,11 +12,6 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::hub_keyhive::Db;
-use super::super::multi_individual::hive_of;
-use super::super::multi_individual::introduce;
-use super::super::multi_individual::read;
-use super::super::nodes::until;
 use crate::BigDocHandle;
 use crate::BigHive;
 use crate::CreateError;
@@ -27,6 +22,11 @@ use crate::OpenOptions;
 use crate::Plan;
 use crate::Roots;
 use crate::coordinator::PlanError;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::multi_individual::hive_of;
+use crate::tests::multi_individual::introduce;
+use crate::tests::multi_individual::read;
+use crate::tests::nodes::until;
 
 async fn open(hive: &Arc<BigHive<Db>>, doc: DocumentId) -> BigDocHandle<Db> {
     hive.get_doc(&doc, OpenOptions::default())
@@ -120,8 +120,8 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
 /// Looking up a sibling through the embedder must not nest a read snapshot.
 #[tokio::test]
 async fn an_ordinary_edit_adopts_sibling_keys_on_a_single_connection() {
-    use super::super::hub_keyhive::TestEmbedder;
-    use super::super::nodes::Node;
+    use crate::tests::hub_keyhive::TestEmbedder;
+    use crate::tests::nodes::Node;
 
     let embedder = TestEmbedder::strict_with_db_keks().await;
     let [owner, writer] = [1, 2].map(|seed| embedder.individual(seed));
@@ -147,8 +147,8 @@ async fn an_ordinary_edit_adopts_sibling_keys_on_a_single_connection() {
 /// database snapshot, which must not be opened while the membership plan owns the writer.
 #[tokio::test]
 async fn a_membership_plan_adopts_sibling_keys_on_a_single_connection() {
-    use super::super::hub_keyhive::TestEmbedder;
-    use super::super::nodes::Node;
+    use crate::tests::hub_keyhive::TestEmbedder;
+    use crate::tests::nodes::Node;
 
     let embedder = TestEmbedder::strict_with_db_keks().await;
     assert!(!embedder.database().supports_concurrent_readers());
@@ -187,8 +187,8 @@ async fn a_membership_plan_adopts_sibling_keys_on_a_single_connection() {
 /// refuse them. Neither refusal leaves the grant or the plan's edit behind.
 #[tokio::test]
 async fn membership_annotations_guard_and_roll_back_the_plan() {
-    use super::super::nodes::Node;
-    use super::super::nodes::introduce;
+    use crate::tests::nodes::Node;
+    use crate::tests::nodes::introduce;
 
     let (a, b) = (Node::open(1).await, Node::open(2).await);
     introduce(&a, &b).await;
@@ -236,9 +236,9 @@ async fn membership_annotations_guard_and_roll_back_the_plan() {
 /// Read or Admin on the document, can reverse the exact judgment; reissuing it is fresh.
 #[tokio::test]
 async fn membership_annotations_sync_cross_curator_reversals_without_plaintext() {
-    use super::super::nodes::Node;
-    use super::super::nodes::link;
     use crate::certificates::Annotation;
+    use crate::tests::nodes::Node;
+    use crate::tests::nodes::link;
     use std::collections::BTreeSet;
     use std::convert::Infallible;
 

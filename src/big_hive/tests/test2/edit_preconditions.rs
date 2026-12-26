@@ -8,11 +8,11 @@ use ed25519_dalek::SigningKey;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 
-use super::super::nodes::Node;
 use crate::DocEdit;
 use crate::Plan;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
+use crate::tests::nodes::Node;
 
 fn put(key: &'static str, value: &'static str) -> DocEdit<()> {
     DocEdit::plain(move |tx| tx.put(ROOT, key, value))

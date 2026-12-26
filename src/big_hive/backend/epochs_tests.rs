@@ -119,8 +119,8 @@ fn missing_foreign_or_ambiguous_ancestry_is_not_evidence() {
 
 #[test]
 fn only_an_independent_edit_episode_can_pass_a_silent_group_cut() {
-    use super::super::Standing;
-    use super::super::routes::Routes;
+    use crate::backend::Standing;
+    use crate::backend::routes::Routes;
     use keyhive_core::content::heads::ContentHeads;
     use keyline::power::Power;
     use keyline::test_utils::delegation;

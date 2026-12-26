@@ -30,7 +30,7 @@ fn a_same_tag_inside_an_element_does_not_close_it() {
 
 #[test]
 fn the_bundled_deck_parses_into_slides_with_its_style() {
-    let deck = parse(super::super::deck::DEFAULT_DECK);
+    let deck = parse(crate::deck::DEFAULT_DECK);
     assert!(deck.style.contains(".slide h1"), "{}", deck.style);
     assert!(deck.slides.len() >= 3, "{} slides", deck.slides.len());
     // Every slide is the author's own section, class and all, with its children intact.

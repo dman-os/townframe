@@ -9,13 +9,13 @@
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::stored_anywhere;
 use super::write;
 use crate::document::Rejected;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 const SECRET: &str = "plaintext-that-must-never-rest-on-a-disk";
 const EDITORS: &str = "what-the-editor-wrote-is-no-more-readable";

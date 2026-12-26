@@ -19,15 +19,15 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 use tokio::sync::broadcast;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::write;
 use crate::document::Origin;
 use crate::document::driver::Notified;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
-type Handle = super::super::nodes::ActingHandle;
+type Handle = crate::tests::nodes::ActingHandle;
 
 async fn handle(node: &Node, doc: DocumentId) -> Handle {
     node.get_doc(&doc).await.unwrap()

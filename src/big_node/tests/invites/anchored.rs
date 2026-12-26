@@ -112,7 +112,7 @@ async fn disconnected_admission(review: Review) {
         extra: Default::default(),
     };
     let key = ticket.card.id().to_bytes();
-    let req = super::super::anchoring::request(cluster.node(0), &drawer, 91).await;
+    let req = crate::tests::anchoring::request(cluster.node(0), &drawer, 91).await;
     let expires = Timestamp::from_millisecond(req.expires_at_ms - 30_000).unwrap();
     let alice = &cluster.node(0).core;
     alice.request_anchoring(ticket, req.clone()).await.unwrap();

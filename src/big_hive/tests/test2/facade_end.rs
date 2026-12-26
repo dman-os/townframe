@@ -5,11 +5,11 @@
 //! embedder cannot tell, and which the hive leaves up), a replacement by the embedder, a close,
 //! and the node stopping.
 
-use super::super::nodes::Node;
-use super::super::nodes::link_over;
-use super::super::nodes::until;
-use super::super::rounds::Cuttable;
 use crate::Ended;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link_over;
+use crate::tests::nodes::until;
+use crate::tests::rounds::Cuttable;
 
 /// The transport failing ends the session of the connection on both sides, with the transport's
 /// own account, and `is_closed` follows `ended`.
@@ -126,9 +126,9 @@ async fn facade_end_a_newer_connection_ends_no_other_and_a_close_ends_only_its_o
 /// either of the two leaves the other as the session.
 #[tokio::test]
 async fn facade_end_a_simultaneous_dial_leaves_both_sides_a_session() {
-    use super::super::nodes::Client;
+    use crate::tests::nodes::Client;
     let (a, b) = (Node::open(1).await, Node::open(2).await);
-    super::super::nodes::introduce(&a, &b).await;
+    crate::tests::nodes::introduce(&a, &b).await;
     let (a_out, b_in) = Cuttable::pair();
     let (b_out, a_in) = Cuttable::pair();
     let rpc_ab = || Client::to(b.node(), a.local_peer_id());

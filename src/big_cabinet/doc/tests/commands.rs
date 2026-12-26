@@ -1,10 +1,10 @@
 //! The command ledger: replays, reuse, and what the boot pass settles after a crash.
 
-use super::super::commands::Commands;
-use super::super::commands::Detail;
-use super::super::commands::Kind;
-use super::super::commands::State;
 use super::*;
+use crate::doc::commands::Commands;
+use crate::doc::commands::Detail;
+use crate::doc::commands::Kind;
+use crate::doc::commands::State;
 use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
 

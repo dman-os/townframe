@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use super::super::ActorOf;
-use super::super::sim::Sim;
-use super::super::sim::WriteKind;
+use crate::document::ActorOf;
+use crate::document::sim::Sim;
+use crate::document::sim::WriteKind;
 
 fn keys(keys: &[&str]) -> BTreeSet<String> {
     keys.iter().map(ToString::to_string).collect()

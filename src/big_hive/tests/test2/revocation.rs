@@ -12,15 +12,15 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::peek;
 use super::write;
 use crate::SyncDocError;
 use crate::coordinator::PlanError;
 use crate::document::Rejected;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// Wait until `node`'s own keyhive says it holds `power` over `doc`, or nothing.
 async fn until_access(node: &Node, doc: DocumentId, power: Option<Power>) {
@@ -234,7 +234,7 @@ async fn an_older_removal_does_not_cut_a_readers_later_upgrade_to_edit() {
 #[tokio::test]
 async fn upgrading_a_reader_to_edit_does_not_require_a_new_key_operation() {
     let (owner, reader) = (Node::open(1).await, Node::open(2).await);
-    super::super::nodes::introduce(&owner, &reader).await;
+    crate::tests::nodes::introduce(&owner, &reader).await;
     let doc = owner.create_doc().await.unwrap();
     let who = reader.local_peer_id();
     let founding = super::cgka_digests(owner.db(), doc).await;

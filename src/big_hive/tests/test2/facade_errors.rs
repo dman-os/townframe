@@ -11,10 +11,6 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use subduction_core::connection::test_utils::ChannelTransport;
 
-use super::super::hub_keyhive::TestEmbedder;
-use super::super::nodes::Acting;
-use super::super::nodes::Node;
-use super::super::nodes::link_over;
 use super::write;
 use crate::CreateError;
 use crate::KeyUnavailable;
@@ -22,6 +18,10 @@ use crate::MembershipError;
 use crate::NewDoc;
 use crate::SyncDocError;
 use crate::SyncKeyhiveError;
+use crate::tests::hub_keyhive::TestEmbedder;
+use crate::tests::nodes::Acting;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link_over;
 
 fn forged(seed: u8) -> Identifier {
     Identifier::from(&SigningKey::from_bytes(&[seed; 32]))

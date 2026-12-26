@@ -10,17 +10,17 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::peek;
 use super::stored_anywhere;
 use super::try_write;
 use super::write;
 use crate::SyncDocError;
 use crate::coordinator::PlanError;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// How `b` comes by its power over the document of `a` that is read.
 #[derive(Debug, Clone, Copy)]

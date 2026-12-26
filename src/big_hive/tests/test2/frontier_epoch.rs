@@ -27,14 +27,14 @@ use big_automata::rev::RevSource;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::power::Power;
 
-use super::super::nodes::Node;
-use super::super::nodes::introduce;
-use super::super::nodes::until;
 use super::write;
 use crate::executor::Frontier;
 use crate::facade::directory::object_key;
 use crate::heads::key as automerge_heads_key;
 use crate::scope::group_part;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::introduce;
+use crate::tests::nodes::until;
 
 /// A [`Walk`] over one document's frontier object that records every row it reads, in the order
 /// the walk computes its jobs.

@@ -19,13 +19,13 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
 
     let native = Native::new(node.caller());
     let (root, index) = native
-        .create(super::super::title(), super::super::command("intxt"))
+        .create(crate::tests::title(), crate::tests::command("intxt"))
         .await
         .unwrap();
     let source = node
         .caller()
         .call(CreateDrawer {
-            command: super::super::command("source"),
+            command: crate::tests::command("source"),
             capability: None,
             accepts: None,
         })
@@ -34,7 +34,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
     let projection = native
         .found(
             &source,
-            super::super::command("projection"),
+            crate::tests::command("projection"),
             Default::default(),
         )
         .await

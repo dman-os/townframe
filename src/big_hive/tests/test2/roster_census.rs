@@ -37,15 +37,15 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use sqlite_rs::Database;
 
-use super::super::costs::sizes;
-use super::super::hub_keyhive::Db;
-use super::super::multi_individual::hive_on;
-use super::super::multi_individual::introduce;
 use crate::BigHive;
 use crate::MembershipBatch;
 use crate::NewDoc;
 use crate::Plan;
 use crate::Reach;
+use crate::tests::costs::sizes;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::multi_individual::hive_on;
+use crate::tests::multi_individual::introduce;
 
 /// Documents founded per plan during setup: a plan is one keyhive run and one transaction, and
 /// one plan of every document would hold the exclusive lock for all of them at once.

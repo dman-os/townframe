@@ -6,16 +6,16 @@
 
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::heads;
 use super::key_count;
 use super::peek;
 use super::until_converged;
 use super::write;
 use super::write_until_fragments;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// What a node stores of a document's tree: its commits and its fragments.
 async fn shape(

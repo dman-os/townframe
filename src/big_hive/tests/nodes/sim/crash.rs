@@ -15,8 +15,8 @@ use keyhive_core::principal::document::id::DocumentId;
 use sqlite_rs::Arm;
 use sqlite_rs::Fault;
 
-use super::super::super::content::read;
 use super::*;
+use crate::tests::content::read;
 
 /// `a` founds a document with one write in it and grants `b` read, all before the nodes are
 /// linked: what `b` is owed when they are.

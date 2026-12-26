@@ -10,10 +10,6 @@
 
 use keyline::power::Power;
 
-use super::super::content::read;
-use super::super::nodes::Node;
-use super::super::nodes::link;
-use super::super::nodes::until;
 use super::Wire;
 use super::heads;
 use super::peek;
@@ -21,6 +17,10 @@ use super::shared;
 use super::until_converged;
 use super::write;
 use crate::SyncDocReceipt;
+use crate::tests::content::read;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::link;
+use crate::tests::nodes::until;
 
 /// Where `node`'s copy of the document stands in storage: the tree's revision and how many
 /// commits and fragments it holds.

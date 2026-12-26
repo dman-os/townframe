@@ -15,9 +15,9 @@ async fn prepared_outboard_installs_without_rereading_plaintext() -> Res<()> {
     let plain = vec![0x3C; 3 * 4096 + 123];
     let tag = source.blobs().add_bytes(plain.clone()).temp_tag().await?;
     let key = MasterKey::random();
-    let encoding = EncodingParams::new(4096, super::super::Padding::Padme)?;
+    let encoding = EncodingParams::new(4096, crate::encrypt::Padding::Padme)?;
     let expected =
-        super::super::encrypt_with_rs(&key, &plain, encoding.record_size, encoding.padding);
+        crate::encrypt::encrypt_with_rs(&key, &plain, encoding.record_size, encoding.padding);
     let prepared = prepare_virtual_encrypted(&source, &key, tag.hash(), encoding).await?;
     let cipher = prepared.hash;
     assert_eq!(cipher, Hash::new(&expected));
@@ -151,7 +151,8 @@ async fn prepared_install_replaces_a_memory_prefix_with_a_complete_virtual_sourc
     let plain = vec![0x79; 40_000];
     let key = MasterKey::random();
     let encoding = EncodingParams::DEFAULT;
-    let bytes = super::super::encrypt_with_rs(&key, &plain, encoding.record_size, encoding.padding);
+    let bytes =
+        crate::encrypt::encrypt_with_rs(&key, &plain, encoding.record_size, encoding.padding);
     let hash = import_prefix(&store, &bytes).await?;
     let source = store.blobs().add_bytes(plain).temp_tag().await?;
     let installed = provider

@@ -1,9 +1,9 @@
 use super::*;
 
-use super::super::RECORD_SIZE;
-use super::super::encrypt_with_rs;
+use crate::encrypt::RECORD_SIZE;
+use crate::encrypt::encrypt_with_rs;
 
-use super::super::Padding;
+use crate::encrypt::Padding;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_pair_keeps_and_roots_ciphertext_downloaded_before_install() -> Res<()> {
@@ -126,7 +126,7 @@ async fn provenance_failure_never_registers_or_roots_a_virtual_pair() -> Res<()>
                 "{path} installed before provenance"
             );
             assert!(!provider.pairs.read().unwrap().contains_key(&cipher));
-            assert!(!super::super::has_pair_tags(&store, cipher).await?);
+            assert!(!crate::encrypt::has_pair_tags(&store, cipher).await?);
             assert!(roots.unresolved().await?.is_empty());
             assert_eq!(
                 sql.query("SELECT count(*) FROM big_blobs_virtual_pairs", ())

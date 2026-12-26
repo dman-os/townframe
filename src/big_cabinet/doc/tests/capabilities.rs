@@ -1106,11 +1106,11 @@ async fn bound_creation_requests(
 
 #[tokio::test]
 async fn creation_and_recovery_grant_originating_actor_not_bound_signer() {
-    use super::super::commands::Commands;
-    use super::super::commands::Detail;
-    use super::super::commands::Kind;
-    use super::super::commands::Row;
-    use super::super::commands::State;
+    use crate::doc::commands::Commands;
+    use crate::doc::commands::Detail;
+    use crate::doc::commands::Kind;
+    use crate::doc::commands::Row;
+    use crate::doc::commands::State;
 
     let mut node = Node::boot().await;
     let owner = node.writer("owner").await;

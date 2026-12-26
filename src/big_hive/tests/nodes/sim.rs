@@ -58,10 +58,6 @@ use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
 
-use super::super::hub_keyhive::Db;
-use super::super::hub_keyhive::Env;
-use super::super::hub_keyhive::TestEmbedder;
-use super::super::rounds::Pair;
 use super::Client;
 use super::Host;
 use super::Node;
@@ -76,6 +72,10 @@ use crate::Observer;
 use crate::PeerRpc;
 use crate::WallClock;
 use crate::facade::NetError;
+use crate::tests::hub_keyhive::Db;
+use crate::tests::hub_keyhive::Env;
+use crate::tests::hub_keyhive::TestEmbedder;
+use crate::tests::rounds::Pair;
 
 mod crash;
 
