@@ -16,6 +16,8 @@ allowed_dependencies = [
     "big_nodule_core",
     "big_nodule_exec",
     "big_nodule_rt",
+    "clay_node",
+    "daytxt_views", # The schemas of the shell's stored data, for the node it boots.
     "secret_utils_rs",
     "method_core",
     "service_client_core_rs",

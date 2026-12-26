@@ -11,6 +11,12 @@
 // service against `/fixture.json` from `big_hive_iroh --example web_fixture`; `?audit` exposes
 // secret-store inspection; `?peer` opens a `PageClient` for multi-context peering e2e), and serves
 // XRPC over `MessagePort`; `src/big_node_web/e2e` drives it.
+//
+// `?port` also reaches a `#net` fixture: a second listener, this one HTTPS with a self-signed
+// certificate for `net.example.org`, so a nodule's browser-workable `#net` request leaves the worker
+// through the page's `fetch` to a server the test controls. A permbind never names `localhost` or a
+// private address, so the fixture's name is a public one; the spec's browser resolves it to this
+// machine (`playwright.config.ts`).
 
 import { $ } from "./utils.ts";
 
@@ -19,6 +25,12 @@ const serveOnly = Deno.args.includes("--serve-only");
 // `--dev` builds the `wasm-dev` profile: a faster, lighter link for debug cycles.
 const profile = Deno.args.includes("--dev") ? "wasm-dev" : "wasm-release";
 const root = $.relativeDir("../");
+const port = Number(Deno.env.get("PORT") ?? "0");
+const tlsPort = Number(
+  Deno.env.get("BIG_NODE_WEB_TLS_PORT") ?? String(port + 1),
+);
+const netHost = "net.example.org";
+const netOrigin = `https://${netHost}:${tlsPort}`;
 
 // Web builds resolve features in isolation (see CONTRIBUTING.md on
 // `resolver.feature-unification`).
@@ -53,6 +65,8 @@ if (!serveOnly) {
 
   // Local plain-HTTP WebSocket relay for `?relay` peering tests.
   await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
+  // Native opt-in ciphertext host connected only through that relay.
+  await $`cargo build --locked -p big_node --example cipher_host_fixture`;
 
   const lockedBindgen = (await root.join("Cargo.lock").readText())
     .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
@@ -73,6 +87,17 @@ if (!serveOnly) {
       guestTarget.join(guest).toString(),
       site.join(guest).toString(),
     );
+  }
+  // The optional forge proof runs the production cartridge, even against the Playwright fixture.
+  if (Deno.env.get("BIG_NDK_TS_RUNTIME")) {
+    const forge = root.join("src/forges_nodule");
+    await $`node tools/build.ts`.cwd(forge);
+    for (const asset of ["forges_nodule.wasm", "forges.json"]) {
+      await Deno.copyFile(
+        forge.join("dist", asset).toString(),
+        site.join(asset).toString(),
+      );
+    }
   }
   // The worker takes the origin's leader lock (a reload starts a new worker while the old one is torn
   // down, and OPFS's exclusive handles cannot be opened by two), then boots the node through the
@@ -128,7 +153,13 @@ try {
   ]);
   const node = await boot(ephemeral, coreComponent, relayUrl);
   post({ step: ephemeral ? "the node booted (ephemeral)" : "the node booted" });
-  if (params.has("peer")) {
+  if (params.has("guest")) {
+    const { port, guestPort } = await next();
+    node.serve_port(port);
+    node.serve_guest_port(guestPort);
+    post({ step: "the node serves the operator and guest ports", ready: true });
+    await next();
+  } else if (params.has("peer")) {
     const { port } = await next();
     node.serve_port(port);
     post({ step: "the node serves the page's port", ready: true });
@@ -169,6 +200,7 @@ try {
     post({ step: "the node serves the page's port" });
     await next();
   } else {
+    await node.wait_online();
     const info = JSON.parse(await node.node_info());
     if (params.has("audit")) {
       post({ audit: JSON.parse(await node.audit_secrets()) });
@@ -200,12 +232,15 @@ try {
     <p>status: <span id="status">running</span></p>
     <ul id="steps"></ul>
     <script type="module">
-      import init, { open_page_client, page_scenario } from "./big_node_web.js";
+      import init, { forges_scenario, guest_port_scenario, open_page_client, page_scenario } from "./big_node_web.js";
       const status = document.getElementById("status");
       const steps = document.getElementById("steps");
       const params = new URLSearchParams(location.search);
       const hasPort = params.has("port");
       const isPeer = params.has("peer");
+      const isGuest = params.has("guest");
+      const netHost = ${JSON.stringify(netHost)};
+      const netPort = ${tlsPort};
       const step = (text) => {
         const item = document.createElement("li");
         item.textContent = text;
@@ -213,16 +248,21 @@ try {
       };
       const fail = (reason) => { status.textContent = "failed: " + reason; };
       const worker = new Worker("./worker.js" + location.search, { type: "module" });
-      const channel = hasPort || isPeer ? new MessageChannel() : null;
-      const testGuestPromise = hasPort
-        ? fetch("./test_nodule_guest.wasm").then(async (response) => {
-            if (!response.ok) {
-              throw new Error("test_nodule_guest.wasm: " + response.status);
-            }
-            return new Uint8Array(await response.arrayBuffer());
-          })
-        : null;
-      if (channel) worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      const channel = hasPort || isPeer || isGuest ? new MessageChannel() : null;
+      const guestChannel = isGuest ? new MessageChannel() : null;
+      const asset = async (name) => {
+        const response = await fetch(name);
+        if (!response.ok) throw new Error(name + ": " + response.status);
+        return new Uint8Array(await response.arrayBuffer());
+      };
+      if (channel && guestChannel) {
+        worker.postMessage(
+          { port: channel.port2, guestPort: guestChannel.port2 },
+          [channel.port2, guestChannel.port2],
+        );
+      } else if (channel) {
+        worker.postMessage({ port: channel.port2 }, [channel.port2]);
+      }
       let nextId = 1;
       const pending = new Map();
       const askWorker = (request) =>
@@ -247,7 +287,17 @@ try {
         }
         if (message.step) {
           step(message.step);
-          if (isPeer && message.ready) {
+          if (isGuest && message.ready) {
+            try {
+              await init();
+              window.lastGuestEgress = JSON.parse(
+                await guest_port_scenario(channel.port1, guestChannel.port1),
+              );
+              worker.postMessage({ stop: true });
+            } catch (error) {
+              fail(String(error?.message ?? error));
+            }
+          } else if (isPeer && message.ready) {
             try {
               await init();
               const client = open_page_client(channel.port1);
@@ -256,6 +306,30 @@ try {
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
                 createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
+                issueInvite: async (drawer, grantRole, title) =>
+                  JSON.parse(await client.issue_invite(JSON.stringify({
+                    drawer,
+                    grantRole,
+                    notice: { tier: "titled", title },
+                    baseUrl: location.origin + location.pathname + location.search,
+                  }))),
+                openInvite: async (link = location.hash) => JSON.parse(await client.open_invite(link)),
+                submitInviteBid: async (link, displayName) =>
+                  JSON.parse(await client.submit_invite_bid(link, displayName)),
+                // Bids on the invite this page was opened with, then drops the transferable link
+                // from the address bar.
+                submitBid: async (displayName) => {
+                  await client.submit_invite_bid(location.hash, displayName);
+                  history.replaceState(null, "", location.pathname + location.search);
+                },
+                listInvites: async (drawer) => JSON.parse(await client.list_invites(JSON.stringify(drawer))),
+                admitBid: (drawer, inviteDrawer, inviteRealm) => client.manage_invite(JSON.stringify({
+                  action: "admitBid", drawer, inviteDrawer, inviteRealm,
+                })),
+                listMembers: async (drawer) => JSON.parse(await client.list_members(JSON.stringify(drawer))),
+                requestAnchoring: async (body) => JSON.parse(await client.request_anchoring(JSON.stringify(body))),
+                getAnchorship: async (body) => JSON.parse(await client.get_anchorship(JSON.stringify(body))),
+                listAnchorships: async () => JSON.parse(await client.list_anchorships()),
                 realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
                 prepareAdmission: async (drawerRef) =>
                   JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),
@@ -281,8 +355,19 @@ try {
             }
           } else if (hasPort && message.step === "the node serves the page's port") {
             try {
-              const [, testGuest] = await Promise.all([init(), testGuestPromise]);
-              for (const text of JSON.parse(await page_scenario(channel.port1, testGuest))) step(text);
+              if (params.has("forges") && params.has("ephemeral")) {
+                const [, wasm, recipe] = await Promise.all([
+                  init(), asset("./forges_nodule.wasm"), asset("./forges.json"),
+                ]);
+                window.forgeProof = JSON.parse(
+                  await forges_scenario(channel.port1, wasm, recipe, params.has("push")),
+                );
+              } else {
+                const [, testGuest] = await Promise.all([init(), asset("./test_nodule_guest.wasm")]);
+                for (const text of JSON.parse(
+                  await page_scenario(channel.port1, testGuest, netHost, netPort),
+                )) step(text);
+              }
               worker.postMessage({ stop: true });
             } catch (error) {
               fail(String(error?.message ?? error));
@@ -318,10 +403,50 @@ if (!buildOnly) {
     if (chunk.done) throw new Error("the fixture exited before printing");
     first += chunk.value;
   }
-  const fixture = first.slice(0, first.indexOf("\n"));
-  JSON.parse(fixture); // a malformed line fails here, not in a page
+  const fixtureLine = first.slice(0, first.indexOf("\n"));
+  const fixtureData = JSON.parse(fixtureLine); // a malformed line fails here, not in a page
+
+  const cipherHost = new Deno.Command(
+    target.join("debug/examples/cipher_host_fixture").toString(),
+    {
+      args: [fixtureData.relay_url],
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "inherit",
+    },
+  ).spawn();
+  const hostStdin = cipherHost.stdin.getWriter();
+  const hostLines = cipherHost.stdout
+    .pipeThrough(new TextDecoderStream())
+    .getReader();
+  let hostBuf = "";
+  const readHostLine = async () => {
+    while (!hostBuf.includes("\n")) {
+      const chunk = await hostLines.read();
+      if (chunk.done) throw new Error("the cipher host fixture exited early");
+      hostBuf += chunk.value;
+    }
+    const idx = hostBuf.indexOf("\n");
+    const line = hostBuf.slice(0, idx);
+    hostBuf = hostBuf.slice(idx + 1);
+    return line;
+  };
+  const hostInfo = JSON.parse(await readHostLine());
+  const fixture = JSON.stringify({ ...fixtureData, ...hostInfo });
   console.log(`fixture ${fixture}`);
-  globalThis.addEventListener("unload", () => relayStdin.close());
+  globalThis.addEventListener("unload", () => {
+    hostStdin.close();
+    relayStdin.close();
+  });
+  let hostQueue: Promise<unknown> = Promise.resolve();
+  const askCipherHost = (command: string): Promise<string> => {
+    const run = hostQueue.then(async () => {
+      await hostStdin.write(new TextEncoder().encode(`${command}\n`));
+      return await readHostLine();
+    });
+    hostQueue = run.catch(() => {});
+    return run;
+  };
 
   const types: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
@@ -330,7 +455,6 @@ if (!buildOnly) {
     ".wasm": "application/wasm",
   };
   const hostname = Deno.env.get("HOST") ?? "127.0.0.1";
-  const port = Number(Deno.env.get("PORT") ?? "0");
   Deno.serve({ hostname, port }, async (request) => {
     const path = decodeURIComponent(new URL(request.url).pathname);
     const name = path === "/" ? "index.html" : path.slice(1);
@@ -340,6 +464,13 @@ if (!buildOnly) {
     }
     if (name === "fixture.json") {
       return new Response(fixture, {
+        headers: { "content-type": types[".json"] },
+      });
+    }
+    if (name === "host/holds") {
+      const doc = new URL(request.url).searchParams.get("doc") ?? "";
+      const answer = await askCipherHost(`holds ${doc}`);
+      return new Response(JSON.stringify({ answer }), {
         headers: { "content-type": types[".json"] },
       });
     }
@@ -355,6 +486,45 @@ if (!buildOnly) {
         "content-type": types[extension] ?? "application/octet-stream",
       },
     });
+  });
+  // The `#net` fixture: HTTPS on its own port, for the host a browser-workable permbind names.
+  // The certificate is thrown away with the build and self-signed; the spec's browser context
+  // ignores the error it raises. A cross-origin `fetch` from the page's worker is answered for
+  // whoever asks, preflight included: what a request carried is the test's to see, and the host
+  // under test decides what may leave.
+  const tls = target.join("big_node_web/tls");
+  await $`mkdir -p ${tls}`;
+  await $`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${tls}/key.pem -out ${tls}/cert.pem -days 30 -subj /CN=${netHost} -addext subjectAltName=DNS:${netHost},IP:127.0.0.1`;
+  const certificate = Deno.readTextFileSync(tls.join("cert.pem").toString());
+  const key = Deno.readTextFileSync(tls.join("key.pem").toString());
+  Deno.serve({ hostname, port: tlsPort, cert: certificate, key }, (request) => {
+    const url = new URL(request.url);
+    const headers = new Headers({
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": request.headers.get(
+        "access-control-request-headers",
+      ) ?? "*",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+    });
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers });
+    }
+    if (url.pathname === "/redirect") {
+      headers.set("location", `${netOrigin}/thing?followed=yes`);
+      return new Response(null, { status: 302, headers });
+    }
+    if (url.pathname === "/elsewhere") {
+      headers.set("location", `https://127.0.0.1:${tlsPort}/thing`);
+      return new Response(null, { status: 302, headers });
+    }
+    headers.set("content-type", "application/json");
+    headers.set("set-cookie", "session=1; Secure");
+    const seen: Record<string, string> = {};
+    request.headers.forEach((value, name) => seen[name] = value);
+    return new Response(
+      JSON.stringify({ path: url.pathname, search: url.search, seen }),
+      { headers },
+    );
   });
   // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
   // nothing.
