@@ -1198,3 +1198,12 @@ inside the transaction. This ties together:
   - **Wanted:** a collection pass that retires trees no local principal can read (and isn't relaying for anyone who can), and drops withheld changes once nothing could ever admit them.
   - **Pairs with:** the per-tree byte and commit tallies for relay limits (ADR 005 §5-7), and the document-deletion story (`docs/scratch/big-hive-known-problems.md`).
   - **Timing:** after multi-individual support lands; not blocking.
+
+## 2026-12-25: browser storage/key mismatch recovery (`big_node_web`)
+
+- **Finding:** Firefox can hit `crypto error: big_node_web/identity-seed: the envelope does not open under this key and context` when `WebCryptoKek` (`big-node-web-kek` in IndexedDB) is wiped/evicted while OPFS (`secrets.sqlite`) survives. `WebCryptoKek::open` silently creates a new key at version 1, which fails AES-GCM authentication against the existing OPFS envelope, and `boot.js` previously swallowed `data.failed`.
+- **Why not tell readers to clear site data:** a browser node may hold unsynced local P2P state that has not yet been pushed to a mother node or peer; clearing storage discards it permanently.
+- **Wanted:**
+  - Keep surfacing the exact worker error behind a non-destructive boot screen with copyable technical details (`src/daytxt_web/public/boot.js`).
+  - Design browser recovery before recommending a reset: detect the IndexedDB/OPFS key mismatch explicitly (instead of silently minting a fresh version-1 key), distinguish "no key yet" from "key missing while encrypted OPFS state exists", and provide an explicit, guarded recovery/export flow (with clear data-loss warnings) for orphaned OPFS stores.
+  - Also investigate whether Firefox/Chromium eviction can be mitigated with `navigator.storage.persist()` and whether the key/envelope pair should be checked together on boot.

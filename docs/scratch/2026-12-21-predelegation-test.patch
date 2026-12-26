@@ -1,0 +1,299 @@
+diff --git a/src/big_cabinet/keyline_drawers/invites/tests/mesh.rs b/src/big_cabinet/keyline_drawers/invites/tests/mesh.rs
+index c7309b07d..7361b6297 100644
+--- a/src/big_cabinet/keyline_drawers/invites/tests/mesh.rs
++++ b/src/big_cabinet/keyline_drawers/invites/tests/mesh.rs
+@@ -24,6 +24,7 @@ use crate::keyline_drawers::invites::InviteNetwork;
+ use crate::keyline_drawers::realm::Realm;
+
+ mod moderation;
++mod predelegation;
+
+ type Peer = (usize, IndividualId);
+
+diff --git a/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs b/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs
+new file mode 100644
+index 000000000..1d26acb0b
+--- /dev/null
++++ b/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs
+@@ -0,0 +1,281 @@
++//! Spike: can a signed Relay edge precede the document's supply, even at a third hive?
++use super::super::Site;
++use super::super::id_of;
++use super::Command;
++use super::IndividualId;
++use super::Mesh;
++use crate::hive::Founding;
++use crate::hive::doc_id;
++use crate::hive::document_id;
++use big_cabinet_core::drawer::node::DocKind;
++use big_cabinet_core::drawer::node::RoleKind;
++use big_cabinet_core::drawer::views::MemberLevel;
++use big_hive::MembershipBatch;
++use big_hive::Plan;
++use big_hive::Principal;
++use big_hive::certificates::Annotation;
++use keyhive_crypto::identifier::Identifier;
++use keyline::power::Power;
++use std::convert::Infallible;
++
++async fn pull(to: &Site, us: IndividualId, from: &Site, them: IndividualId) {
++    to.endpoint
++        .request(|done| Command::Connect {
++            from: (to.endpoint.site, us),
++            destinations: vec![(from.endpoint.site, them)],
++            done,
++        })
++        .await
++        .unwrap();
++    to.test
++        .hive
++        .sync_keyhive_with_peer(us, them.into())
++        .await
++        .unwrap();
++}
++
++const INDEPENDENT_LISTING: bool = false;
++
++#[tokio::test(flavor = "multi_thread")]
++async fn profile_predelegation_without_overlap() {
++    exercise(false, false).await;
++}
++
++#[tokio::test(flavor = "multi_thread")]
++async fn profile_predelegation_serving_device_signs() {
++    exercise(false, true).await;
++}
++
++#[tokio::test(flavor = "multi_thread")]
++async fn profile_predelegation_overlap_control() {
++    exercise(true, false).await;
++}
++
++async fn exercise(overlap: bool, device_signs: bool) {
++    let mesh = Mesh::start();
++    let manager = Site::boot(0, &mesh).await;
++    let alice = Site::boot(1, &mesh).await;
++    let relay = Site::boot(2, &mesh).await;
++    let drawer = manager
++        .drawers
++        .create(DocKind::everything(), false)
++        .await
++        .unwrap();
++    let open = manager.drawers.get(drawer.clone()).await.unwrap();
++    let target = id_of(drawer.drawer.node());
++    let shared = id_of(open.role_node(RoleKind::Shared).unwrap());
++    let curators = id_of(open.role_node(RoleKind::Curators).unwrap());
++    let issuer = open.acting().steward;
++    let m = open.acting().device;
++    let by = if device_signs { m } else { issuer };
++    let signer = Identifier::from(by);
++    let a = alice
++        .drawers
++        .prepare_admission(drawer.clone())
++        .await
++        .unwrap();
++    let r = relay
++        .drawers
++        .prepare_admission(drawer.clone())
++        .await
++        .unwrap();
++    let author = a.card.id();
++    let mirror = r.card.id();
++    let profile = Founding::new()
++        .rooted(vec![(Principal::Id(id_of(a.group)), Power::Edit)])
++        .found(&alice.test.hive, author)
++        .await
++        .unwrap();
++    let subject = Identifier::from(profile);
++
++    // Only proxy proofs and the public document ID cross the admission boundary.
++    let hive = &manager.test.hive;
++    for offer in [&a, &r] {
++        hive.receive_keyhive_contact_card(issuer, &offer.card)
++            .await
++            .unwrap();
++        hive.welcome_keyhive_events(
++            issuer,
++            id_of(offer.group),
++            offer.card.id().into(),
++            &offer.proof,
++        )
++        .await
++        .unwrap();
++    }
++    open.add_member(id_of(a.group), MemberLevel::Read)
++        .await
++        .unwrap();
++    open.add_relay(id_of(r.group)).await.unwrap();
++    assert_eq!(hive.standing(subject, &[signer]).await, [None]);
++    assert!(
++        hive.delegations_about(&[subject])
++            .await
++            .get(&subject)
++            .is_none_or(Vec::is_empty)
++    );
++    let exports = async || {
++        let mut sets = Vec::new();
++        for (source, peer) in [(issuer, issuer), (m, m), (m, author), (m, mirror)] {
++            let mut events = hive.keyhive_events_of(source, peer.into()).await;
++            events.sort_unstable();
++            sets.push(events);
++        }
++        sets
++    };
++    let before = exports().await;
++    let mut batch = MembershipBatch::new();
++    batch.annotate_at(hive.certificate_version().await, move |_| {
++        Box::pin(async move {
++            Some(vec![Annotation::Relay {
++                subject,
++                audience: target,
++            }])
++        })
++    });
++    let mut plan = Plan::<_, Infallible>::new(hive);
++    plan.memberships(by, batch);
++    hive.write_docs(plan).await.unwrap();
++    let after = exports().await;
++    eprintln!(
++        "export sets steward, device, device->Alice, device->relay: {:?} unchanged={}",
++        after.iter().map(Vec::len).collect::<Vec<_>>(),
++        before == after
++    );
++    assert!(before == after);
++    let edges = hive.delegations_about(&[subject]).await;
++    let [marker] = edges[&subject].as_slice() else {
++        panic!("expected only the manager's marker")
++    };
++    assert_eq!(
++        (marker.issuer, marker.power, marker.conveys),
++        (signer, Power::Relay, None)
++    );
++    let marker_id = marker.id;
++    for (site, who) in [(&relay, mirror), (&alice, author)] {
++        pull(site, who, &manager, m).await;
++        site.test
++            .hive
++            .sync_doc_with_peer(who, document_id(&drawer.descriptor).unwrap(), m.into())
++            .await
++            .unwrap();
++        site.drawers.follow_admitted().await.unwrap();
++        let local = site.drawers.get(drawer.clone()).await.unwrap();
++        site.drawers.listing().track(&local).await.unwrap();
++    }
++    let check = async |site: &Site, supplied: bool, delivered: bool| {
++        let hive = &site.test.hive;
++        let edges = hive.delegations_about(&[subject]).await;
++        let marker = edges
++            .get(&subject)
++            .into_iter()
++            .flatten()
++            .find(|edge| edge.id == marker_id);
++        let read = supplied.then_some(Power::Read);
++        let ciphertext = supplied.then_some(Power::Relay);
++        let powers = hive
++            .standing(subject, &[target, shared, signer, mirror.into()])
++            .await;
++        let curator = hive.standing(curators, &[signer]).await[0];
++        let listing = site.drawers.listing();
++        listing.catch_up().await.unwrap();
++        let id = doc_id(profile);
++        let listed = listing.is_listed(drawer.drawer, &id).await.unwrap();
++        eprintln!(
++            "site={} supplied={supplied} marker={:?} powers={powers:?} curator={curator:?} listed={listed}",
++            site.endpoint.site,
++            marker.map(|edge| edge.conveys)
++        );
++        listing.resync(drawer.drawer).await.unwrap();
++        assert_eq!(listing.is_listed(drawer.drawer, &id).await.unwrap(), listed);
++        assert_eq!(powers, [read, read, read, ciphertext]);
++        assert_eq!(
++            marker.map(|edge| edge.conveys),
++            delivered.then_some(ciphertext)
++        );
++        assert!(curator.is_some_and(Power::is_editor));
++        assert_eq!(listed, INDEPENDENT_LISTING && delivered && supplied);
++    };
++    check(&alice, false, false).await;
++    check(&relay, false, false).await;
++    let writer = alice.drawers.get(drawer.clone()).await.unwrap();
++    assert!(!writer.is_curator().await.unwrap());
++    drop(open);
++    if overlap {
++        // Control: let the manager learn the supply and serve again, without signing again.
++        relay.endpoint.unserve(mirror).await;
++        writer
++            .supply_at(profile, author, MemberLevel::Read)
++            .await
++            .unwrap();
++        hive.sync_keyhive_with_peer(m, author.into()).await.unwrap();
++        eprintln!(
++            "manager after supply: {:?}",
++            hive.delegations_about(&[subject]).await
++        );
++        alice
++            .test
++            .hive
++            .sync_keyhive_with_peer(author, m.into())
++            .await
++            .unwrap();
++        manager.shutdown().await;
++        relay.endpoint.serve(mirror).await;
++    } else {
++        manager.shutdown().await;
++        writer
++            .supply_at(profile, author, MemberLevel::Read)
++            .await
++            .unwrap();
++    }
++    check(&alice, true, overlap).await;
++    pull(&relay, mirror, &alice, author).await;
++    check(&relay, true, overlap).await;
++    let receipt = relay
++        .test
++        .hive
++        .sync_doc_with_peer(mirror, profile, author.into())
++        .await
++        .unwrap();
++    eprintln!("relay pull: {receipt:?}");
++    assert_eq!(receipt, big_hive::SyncDocReceipt::Stored);
++    assert!(
++        relay
++            .test
++            .hive
++            .doc_head_state(&profile)
++            .await
++            .unwrap()
++            .tree_rev
++            > 0
++    );
++    let mut withdraw = MembershipBatch::new();
++    withdraw.revoke(shared, profile, false);
++    let mut plan = Plan::<_, Infallible>::new(&alice.test.hive);
++    plan.memberships(author, withdraw);
++    alice.test.hive.write_docs(plan).await.unwrap();
++    check(&alice, false, overlap).await;
++    relay
++        .test
++        .hive
++        .sync_keyhive_with_peer(mirror, author.into())
++        .await
++        .unwrap();
++    check(&relay, false, overlap).await;
++    writer
++        .supply_at(profile, author, MemberLevel::Read)
++        .await
++        .unwrap();
++    check(&alice, true, overlap).await;
++    relay
++        .test
++        .hive
++        .sync_keyhive_with_peer(mirror, author.into())
++        .await
++        .unwrap();
++    check(&relay, true, overlap).await;
++    drop(writer);
++    relay.shutdown().await;
++    alice.shutdown().await;
++    mesh.shutdown().await;
++}

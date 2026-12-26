@@ -2,7 +2,7 @@
 
 Status: active
 Owner: nodules lane (PR marshal for every lane)
-Updated: 2026-11-25
+Updated: 2026-12-20
 Scope: what lands on main, in what order, and what the operator reviews next, across all lanes' stacks
 
 ## Role (operator, 2026-11-25)
@@ -56,8 +56,45 @@ Scope: what lands on main, in what order, and what the operator reviews next, ac
 | 2026-11-26 | #423 mbx 1.30.0 → 1.31.0 (claytxt; flake.nix + flake.lock only) | 44f575a6 | operator OK'd it once CI was green |
 | 2026-11-26 | #422 iroh-blobs fork on upstream 0.104.1 + bao-tree 0.17 | 5fea6f19 | big_blobs 189/189. The blob_discovery flake didn't reproduce in 20/20 runs (main and #422) once alpha had disk; seen only while alpha's disk was full. |
 | 2026-11-26 | #384 → #385 → #386, claytxt's CI cuts (rebased onto 5fea6f19, plus clippy fixes and a pruned Cargo.lock) | 3623e2af, 81c4451d, fff2be53 | tree-checked per PR |
+| 2026-12-19 | #164 → #538, stack 612, 85 squashes | 6a2266820 | #164 first, GitHub rebased 16, marshal restacked 68. Final delta from the reviewed tip: checks.yml only (retain main's dispatch fixes). 84 direct LGTMs including #538; #359 via #540. |
 
-## Queue
+## Queue — 2026-12-20
+
+- **First: protect unpublished work.** [Recovery inventory and demo dependencies](2026-12-20-recovery-and-intxt.md). Preserve the 13 local documentation commits above node-186, including ADRs 080–082, separately from browser network code. No resets, pruning or force pushes over original branches. Recover ADRs 072 and 073 by document, not by merging entire old branches. Reconcile 079 and the numbering collisions. P3N scanned: 98 more readable worktrees; see the inventory for the Cabinet, Clay, automata and workflow handoffs. The temporary archive does not preserve entire repositories.
+- **Thursday 2026-12-24 goal (operator):** a usable link into private, editable shared content. Invite, admit, sync live, then retrieve an edit made while the reader was away **after the writer is gone**. Preserve browser state across reopening. First admission with the issuer offline is a separate scope decision. Neither GitHub nor capture is a release gate. Defer wflow review to later weeks. Keep the tested intxt integration intact. Use M4 on elected sections only; no blanket restack, merge or publication authorized.
+- **Trunk:** the two runs on `6a2266820` both failed extended seeds 46/56/70 and timed out on 48/52 and heavy relay. PR checks omit extended seeds. Keep concrete fixes, test model changes and diagnostics separate. Do not infer that any one pending PR fixes them all.
+- **Landing discipline:** both ready-for-review and subsequent synchronization can start new jobs. For 612 the second sweep compared PR numbers to head branches. Capture head refs and run IDs, cancel only the landing's PR runs, and verify queued and executing runs after the last restack. Never cancel trunk or unrelated work. Refresh reviews after a landing, including pending-at-first-read threads.
+- **Deferred by the operator:** `Send + 'static`, closure APIs and Hive readability (#444/#448/#489/#494/#496/#517/#608); handle recovery (#505); migration/backcompat (#509); simulation fidelity (#508); cartridge lifecycle (#536). Revisit drawer architecture next week (#474/#476/#484): concurrent listing/delisting, revocation and role succession, including whether to return to Automerge rosters. Not a decision to switch. Keep #538's writing-drawer preference and invite doc-service questions with that discussion. A reproducible correctness failure is distinct from a wholesale redesign.
+- **Small follow-ups, not one completeness stack:** CI coverage and Clippy split (#538/#502), remove generated Apalache logs (#510), dev profile (#494), validate #460 against current worker outputs, recover relevant #459/#480/#481 cases, check #477 scoped parity (CLI listing and dump already exist), reconcile #364 and #451–456 against current code; no OPFS catch-up from #488. See [review catalog](2026-12-19-stack-612-review-findings.md) §§3, 5.3, 11–12.
+
+## Qualification and submission
+
+**2026-12-20, marshal proposal.** Dialing first. [Runtime ledger](nodule-runtime-ledger.md#dialing-first-operator-2026-12-20) holds the technical decisions and test gaps. Claytxt owns deployment and platform Lab, intxt the review product and share experience, nodules node/sync qualification and PR ordering, automata production readiness. The P3N Keyline evaluation comparison is ours to coordinate, not a prerequisite to replay old automata work. Multi-tab is high priority if capacity permits; second public origin and presence are stretch. No other nodules showcase required.
+
+**2026-12-20, operator alignment.** Use the pinned Forge MVP below as the common development starting point this week. The operator will coordinate that with the lanes; verify each handoff rather than assuming all worktrees have moved. Thursday's demo does not require landing on `main`. The large Claytxt review is a separate track; return to the concrete review cuts with the operator later. No blanket restack or workflow review this week.
+
+**One tested combination, not another submission branch.** Keep `integration/intxt-forge-mvp` at `5a30c5f0658c3e99d476e00a0e8675797f66de83` (tree `8fdae8e791ff3e45903a12b636ab4c670c35e083`) as comparison zero. It already includes `54436865d` (Drawers) and `26a350706` (Clay contracts). Do not overlay those histories again or assume #604 is equivalent. The root checkouts differed (`4807c01fd` Clay, `5a30c5f06` intxt); peers and realm_dials matched bytewise, the site assembler, worker, shell and Drawers spec did not. Recheck at handoff.
+
+1. Ask each owner for a preserved source SHA, its actual base and ordered delta not already present. Distinguish equivalent ports from new work. No dirty working tree as a release input. Marshal composes a disposable local qualification ref from the comparison point, applying only nominated node, Clay and intxt deltas in dependency order. Resolve overlaps once with owners (especially shell, manifests, worker, lockfiles); record resolutions. Never submit that ref, push directly to an integration branch, use it as a PR base, or reset the originals.
+2. Record the exact resulting commit/tree, build flags and pins, artifact digests, hosting-node build, non-secret deployment configuration, browser versions, test evidence and previous working artifact. Run the Drawers canary, then real intxt link → bid → admission → edit → restart → reconnect and the missed-edit test through the candidate. Claytxt deploys the **same** qualified assets and checks the public origin with us. A changed tree or deployment config requires renewed evidence; a previous Lab run doesn't qualify intxt. This is not permission to deploy.
+3. Map every accepted delta back to its owning review layer, including integration fixes. When moving the candidate to a new main, compare trees and rerun affected scenarios. A squash changes ancestry: `7a1309d0b` differs from `6a2266820` only in checks.yml; do not replay 612 or undo main's dispatch behavior. Preserve legitimate Daytxt CI changes separately.
+
+**Submission order, subject to M4.** Refreshed 245 open GitHub PRs; all heads matched live refs. These are base links, not proof of native stack membership, approval, or a reason to green a draft. One linear draft stack per lane when submitted, rooted on `main`, small topical layers. Preserve existing reviews/refs until replacement coverage is recorded. No closing, retargeting, rebasing or ready-state changes on this proposal alone.
+
+| Review section | Disposition |
+|---|---|
+| **Recommend first: #545 → #552 → #553 → #554** | SQLite resume order, separate tracing, applied heads, relay removals. Four PRs from main; elect #554 as the cut, then reconcile against squash main and green the tip. Not a claim to fix all trunk stress failures. |
+| Node bridge and dialing | Next compare #557 against `fbbd6a087` / `044a23e3d`, account for `2582a8146` and `33de69f82`. Extract `cc9583759` and `4839cb7c8` once with the required fixtures; separate invite timeout, guest port and steward changes from `12a054116..4839cb7c8`. Build the planner, interrupted invites, hosting and progress as distinct review units on that foundation. Don't fork a second dialer on main. |
+| Node diagnostics and docs | #542–544 is separate; #556 sits below #557, #558–562 continue through diagnostics/models and #563 docs. Don't ready #563 to land docs. Keep model changes and instrumentation separate; recover selected ADRs and ledger deltas in docs layers, preserving the unpublished node-186 range first. |
+| Claytxt | #254 currently starts on intxt #321. The base walk to #604 is 156 PRs (36 intxt through #321, 120 Claytxt on that path; not every open Claytxt PR). Prepare a host-only cut on main once its actual node prerequisites land; reconcile tested Drawers and micro contracts with #435 and #582–604. Don't require the historical recorder as a submission dependency. |
+| Intxt | Keep #123 through #409 as port inventory, not the release train. Map the selectively ported native work to its old reviews; separate the web product, composition and integration fixes. No automatic retirement of old PRs. Submit after the host APIs land. |
+| Browser network, forge and wflow | #576–580 starts on `base/diag-heavy-lost-write-net`; extract the five layers without its diagnostic base. #564–570 follows #550; if needed before wflow, isolate the guest/forge section and required clock/packaging fixes. Don't pull #546–550 or all #571–575 forward for that. Wflow review deferred. |
+
+**Re-cut check (2026-12-20).** GitHub reports #545 `CONFLICTING` against main. Its parent is the pre-squash `7a1309d0b`. I applied each `git diff --binary <commit>^ <commit>` in `git rev-list --reverse 7a1309d0b..4839cb7c8` order to a temporary export of main's affected files. At #554 (`12a054116`, four patches) all 21 changed paths matched the old cut; through the realm bridge (`4839cb7c8`, 14 patches) all 84 matched. Main's checks.yml stayed intact. That establishes content portability, not a rebase, build or test. Use the old-tip boundary explicitly, never an unrestricted replay back to the common ancestor.
+
+**Clay side tips:** 134 open `stack/claytxt-*` heads, 120 on #604's path. Account for the other 14 by comparing the paths #380 → #397 → #414, #394 → #400 → #412, #394 → #401 → #429, #411 → #419 → #420 → #421 → #426, #417 → #424 and #417 → #432 → #433 → #438. These are PR-base edges; the tip tree may already contain equivalent work. Don't duplicate it or discard a side tip just because it isn't a PR ancestor.
+
+## Historical queue (November; superseded)
 
 1. #106–#199 (node-10 … node-55): un-drafted; waiting for GitHub's PR heads to catch up with the rebased branches, then async merge #199.
 2. #384 → #385 → #386: rebase onto the new main. #384 fails clippy at `src/clay_rt_wcmp_wasmi/tests.rs:345` (`useless_conversion`: drop `.into()`), and the same failure carries up to #385 and #386.

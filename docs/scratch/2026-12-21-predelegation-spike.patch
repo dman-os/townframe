@@ -1,0 +1,43 @@
+diff --git a/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs b/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs
+--- a/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs
++++ b/src/big_cabinet/keyline_drawers/invites/tests/mesh/predelegation.rs
+@@ -36,3 +36,3 @@
+
+-const INDEPENDENT_LISTING: bool = false;
++const INDEPENDENT_LISTING: bool = true;
+
+diff --git a/src/big_cabinet/keyline_drawers/listing/decisions.rs b/src/big_cabinet/keyline_drawers/listing/decisions.rs
+--- a/src/big_cabinet/keyline_drawers/listing/decisions.rs
++++ b/src/big_cabinet/keyline_drawers/listing/decisions.rs
+@@ -77,15 +77,16 @@ impl Roles {
+                         && edge.conveys >= Some(Power::Edit)
+                 })
+                 .map(|edge| edge.id);
+-            let mut shared = None;
++            // Spike only: determine access before judging the independent markers.
++            let qualifies = |edge: &Delegated| {
++                self.shared == Some(edge.audience)
++                    && matches!(edge.power, Power::Read | Power::Edit)
++                    && edge.conveys >= Some(Power::Read)
++            };
++            let shared = about.iter().filter(|e| qualifies(e)).filter_map(|e| e.conveys).max();
+             let mut positives = Vec::new();
+             let mut hides = Vec::new();
+             let mut reversals = None;
+             for edge in about {
+-                let supply = self.shared == Some(edge.audience)
+-                    && matches!(edge.power, Power::Read | Power::Edit)
+-                    && edge.conveys >= Some(Power::Read);
+-                if supply {
+-                    shared = shared.max(edge.conveys);
+-                }
++                let supply = qualifies(&edge);
+                 if edge.issuer == doc {
+@@ -109,6 +111,7 @@ impl Roles {
+                     }
+                     hides.push(Hide { edge, reversed_by });
+                 } else if (root.is_some() && signal && edge.audience == self.drawer)
++                    || (shared.is_some() && edge.power == Power::Relay && edge.audience == self.drawer)
+                     || (root.is_none() && supply)
+                 {
+                     positives.push(edge);
