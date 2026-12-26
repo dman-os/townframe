@@ -4,6 +4,7 @@ _: {
   perSystem =
     { pkgs, ... }:
     let
+      inherit (pkgs) lib;
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
       wash = import ./wash.nix { inherit pkgs; };
@@ -59,13 +60,12 @@ _: {
         ];
       };
 
+      # Google ships the NDK's compilers under this name for each host.
       ndkHostTag =
-        if pkgs.stdenv.hostPlatform.isDarwin then
-          (
-            if pkgs.stdenv.hostPlatform.parsed.cpu.name == "aarch64" then "darwin-aarch64" else "darwin-x86_64"
-          )
-        else
-          (if pkgs.stdenv.hostPlatform.parsed.cpu.name == "aarch64" then "linux-aarch64" else "linux-x86_64");
+        let
+          inherit (pkgs.stdenv.hostPlatform) parsed;
+        in
+        "${parsed.kernel.name}-${parsed.cpu.name}";
 
       dioxusBuildInputs = with pkgs; [
         python314
@@ -83,44 +83,41 @@ _: {
         webkitgtk_4_1
       ];
 
-      androidEnvVars =
-        { androidSdk }:
+      androidEnv =
         let
-          sdkPath = androidSdk.sdk or androidSdk;
+          sdk = "${androidSdkOnly.androidsdk}/libexec/android-sdk";
+          ndkBin = "${sdk}/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin";
+          # Cargo reads the linker and archiver from `CARGO_TARGET_<TRIPLE>_*`, cc-rs the compilers
+          # from `CC_<triple>` and its siblings.
+          abiEnv =
+            triple:
+            let
+              name = lib.replaceStrings [ "-" ] [ "_" ] triple;
+              # The NDK calls its compiler for the `arm` triple by the instruction set.
+              clang = "${ndkBin}/${
+                lib.replaceStrings [ "armv7-" ] [ "armv7a-" ] triple
+              }${androidApiLevel}-clang";
+              ar = "${ndkBin}/llvm-ar";
+            in
+            {
+              "CARGO_TARGET_${lib.toUpper name}_LINKER" = clang;
+              "CARGO_TARGET_${lib.toUpper name}_AR" = ar;
+              "CC_${name}" = clang;
+              "CXX_${name}" = "${clang}++";
+              "AR_${name}" = ar;
+            };
         in
-        {
-          ANDROID_SDK_ROOT = "${sdkPath}/libexec/android-sdk";
-          ANDROID_HOME = "${sdkPath}/libexec/android-sdk";
-          ANDROID_NDK_ROOT = "${sdkPath}/libexec/android-sdk/ndk-bundle";
+        lib.mergeAttrsList (map abiEnv tools.androidTargets)
+        // {
+          ANDROID_SDK_ROOT = sdk;
+          ANDROID_HOME = sdk;
+          ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
           ANDROID_BUILD_TOOLS_VERSION = androidBuildToolsVersion;
-          ANDROID_NDK_TOOLCHAIN_BIN_DIR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin";
-          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkPath}/libexec/android-sdk/build-tools/${androidBuildToolsVersion}/aapt2";
-
-          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang";
-          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang";
-          CXX_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang++";
-          AR_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang";
-          CXX_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang++";
-          AR_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
+          ANDROID_NDK_TOOLCHAIN_BIN_DIR = ndkBin;
+          # Gradle downloads an aapt2 that cannot run on NixOS; this points it at the SDK's.
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${androidBuildToolsVersion}/aapt2";
           CMAKE_SYSTEM_PROCESSOR_aarch64_linux_android = "aarch64";
           CMAKE_ANDROID_ARCH_ABI_aarch64_linux_android = "arm64-v8a";
-
-          CARGO_TARGET_I686_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_I686_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang";
-          CXX_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang++";
-          AR_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-
-          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_X86_64_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang";
-          CXX_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang++";
-          AR_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
         };
 
       baseBuildInputs = with pkgs; [
@@ -276,7 +273,7 @@ _: {
           buildInputs = baseBuildInputs ++ androidBuildInputs ++ [ rustAndroid ];
         }
         // ghjkMainEnv
-        // androidEnvVars { androidSdk = androidSdkOnly.androidsdk; }
+        // androidEnv
       );
 
       ciDesktopShell = pkgs.mkShell (
@@ -413,9 +410,7 @@ _: {
           // ghjkMainEnv
           // ghjkDevEnv
           // playwrightEnv
-          // pkgs.lib.optionalAttrs android (androidEnvVars {
-            androidSdk = androidSdkOnly.androidsdk;
-          })
+          // lib.optionalAttrs android androidEnv
         );
 
       devShell = mkDevShell { };

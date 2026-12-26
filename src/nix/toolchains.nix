@@ -6,9 +6,15 @@
 { pkgs }:
 let
   rustVersion = "2026-09-17";
+  androidTargets = [
+    "armv7-linux-androideabi"
+    "aarch64-linux-android"
+    "i686-linux-android"
+    "x86_64-linux-android"
+  ];
 in
 {
-  inherit rustVersion;
+  inherit rustVersion androidTargets;
 
   # Rust toolchain for CI and packaged builds (wasm32 + native Linux targets)
   rustRust = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
@@ -43,10 +49,7 @@ in
     targets = [
       "wasm32-unknown-unknown"
       "wasm32-wasip3"
-      "armv7-linux-androideabi"
-      "aarch64-linux-android"
-      "i686-linux-android"
-      "x86_64-linux-android"
-    ];
+    ]
+    ++ androidTargets;
   };
 }
