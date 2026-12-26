@@ -10,8 +10,7 @@ workspace = true
 path = "lib.rs"
 
 [features]
-default = ["uniffi", "test-support", "automerge"]
-uniffi = ["dep:uniffi"]
+default = ["test-support", "automerge"]
 automerge = ["dep:autosurgeon"]
 schemars = ["dep:schemars"]
 test-support = []
@@ -39,10 +38,6 @@ thiserror.workspace = true
 
 # async
 async-trait.workspace = true
-
-#
-# ffi
-uniffi = { workspace = true, optional = true }
 
 # A browser has no OS entropy: `getrandom` 0.3 (what `uuid` and `rand` 0.9 draw on) needs its `wasm_js`
 # backend there, or the crate does not build on its own for `wasm32-unknown-unknown`.
