@@ -12,9 +12,7 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | Id | What | State |
 |---|---|---|
-| T3 | Check in `wit/deps`: fetch once, keep one copy of each file, symlink the rest | Built on `stack/fp-wit-lane`: 26 files and 137 links. Being finished: our own `townframe-*` packages link to the crate that owns them |
 | T4 | Nix directory and shell hook cleanup | Decided. Nothing that a shell needs may be lost: every removal is listed in the PR |
-| T5 | Split `AGENTS.md` and `CONTRIBUTING.md` into nested `README.md` and `AGENTS.md` files, and fix what is stale | Built on `stack/fp-docs-lane`. Being finished: lint checks line budgets and links |
 | T6 | Green #689 and fix the seed 1 hang | Subagents on alpha |
 
 ## Next
@@ -24,7 +22,7 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 | T8 | Remove every `interlude` module (227 of 1,689 files use one) | Decided. Needs builds, so it waits for disk on alpha |
 | T9 | `rustfmt`: one import per line, in three groups with a blank line between (`group_imports = "StdExternalCrate"`) | Decided. 897 files change |
 | T10 | Guardrail: `use` before `mod`, and no `super::super` (211 uses) | Decided. `rustfmt` can do neither |
-| T11 | Test layout: `foo.rs` keeps its tests in `foo/tests.rs`, larger sets in `foo/tests/<topic>.rs`; `e2e` goes away | Proposed. Open: are inline tests banned, or capped at 100 lines? |
+| T11 | Test layout: the name is always `tests`, never `e2e`. Short tests stay inline, longer ones go in `foo_tests.rs` beside `foo.rs`, and a `foo/tests/` folder is only for several topics. No folder may hold a single `tests.rs` (45 do now), and Clippy's `mod_module_files` bans `mod.rs` (9 left) | Proposed. The operator does not want folders with one `tests.rs` in them |
 | T12 | Wire contracts move to each crate's `public.md`; retire `wire_surfaces`; a guardrail finds undeclared datums and methods | Proposed |
 | T13 | Mark what is stable; everything else is unstable | Proposed |
 | T14 | Examples good enough to publish: pilots are a commented `node.json`, a small nodule and a small micro. Measure what they cost to run | Decided in principle, pilots proposed |
@@ -38,8 +36,9 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 | T22 | Eight `_apalache-out` files are tracked | Mechanical |
 | T23 | Eight broken links in `docs/wiki`: people only, so the operator runs the fix | Waiting for the operator |
 | T24 | 28 decision records are still `proposed` | Waiting for the operator |
-| T25 | mbx 1.31.0 → 2.6.0, which fixes "output file … is not writeable" and one checkout making another rebuild. Every worktree on a machine must use one version | Needs the operator: /opt/mbx on alpha |
-| T26 | Delete the scripts in `x/` for crates that are gone (`dev`, `test-rust`, `dev-gran`, `build-btress-http`, `deploy-btress`, `db-mig*`, `db-seed*`), and `src/pauperfuse` | Waiting for the operator |
+| T25 | mbx 1.31.0 → 2.6.0, which fixes "output file … is not writeable" and one checkout making another rebuild. Every worktree on a machine must use one version | Decided. 2.6.0 is installed on alpha, and `/opt/mbx/current` switches once nothing is building. `src/nix/mbx.nix` moves with T20 |
+| T26 | `x/` runs on Node instead of Deno, whose runtime support ends in October 2027. Scripts for crates that are gone are deleted | Decided. In progress on `stack/fp-x-lane` |
+| T28 | Delete `src/pauperfuse`, which nothing depends on | Waiting for the operator |
 | T27 | `guardrails debt` lets a rule in that `main` does not know yet | With T10 |
 
 ## Waiting for this lane
@@ -53,6 +52,8 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | What | PR |
 |---|---|
+| `AGENTS.md` and `CONTRIBUTING.md` split into nested files, with a lint for length and links | `stack/fp-60-nested-docs` |
+| WIT dependencies are checked in: 19 files and 137 links, nothing fetched on shell entry or in CI | `stack/fp-59-checked-in-wit` |
 | The hand-rolled WebSocket and XRPC subscription transport are gone; in-process streams stay | `stack/fp-58-remove-websocket` |
 | Fast hooks on every commit from the dev shell, in any worktree; `nix flake check` replaced by `treefmt` and hooks; clippy in its own CI job | #698 |
 | Records recovered, named by date, and required to be tracked | #691, #692 |

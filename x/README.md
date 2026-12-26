@@ -23,8 +23,8 @@ Lint them with `deno lint`, and type check them with `deno check x/`.
 ## WIT dependencies
 
 The WIT packages that the crates import are checked in. Each `src/<crate>/wit/deps` links into `src/wit_deps`, or to the
-crate that owns the package when it's ours. After changing a `wkg.lock`, a `wkg.toml` or a crate's own `wit/*.wit`, run
-this in the dev shell and commit the result:
+crate that owns the package when it's ours. After changing a `wkg.lock`, a `wkg.toml`, or what a crate's
+`wit/*.wit` imports, run this in the dev shell and commit the result:
 
 ```sh
 deno run --allow-all x/wit-fetch.ts
