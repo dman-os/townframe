@@ -31,42 +31,30 @@ test.use({
 
 /// Shows a shell destination the way a reader on a phone gets to one: the sidebar's own button
 /// when the sidebar is on screen, and otherwise the one inside the sidebar drawer. A details pane
-/// covers the frame on a phone, where the frame offers only the way back, so that is taken first.
+/// offers neither on a phone: leave it with the browser's back first.
 ///
 /// The shell's controls are looked up over the whole page: its navigation rack is a group whose
 /// buttons another micro places, so a lookup scoped to the rack finds the group and none of them.
 async function show(page: Page, destination: string) {
   const direct = page.getByRole("button", { name: destination, exact: true });
   const open = page.getByRole("button", { name: "Open sidebar", exact: true });
-  const back = page.getByRole("button", { name: "Back", exact: true });
-  for (let step = 0; step < 8; step++) {
-    // A shell that is still starting offers none of them yet, and deciding from that waits for a
-    // control that is about to arrive.
-    await expect
-      .poll(
-        async () =>
-          (await direct.isVisible()) ||
-          (await open.isVisible()) ||
-          (await back.isVisible()),
-        { timeout: 60_000 },
-      )
-      .toBe(true);
-    if (await direct.isVisible()) {
-      await direct.click({ timeout: 30_000 });
-      return;
-    }
-    if (await open.isVisible()) {
-      await open.click({ timeout: 30_000 });
-      const drawer = page.getByRole("dialog", { name: "Sidebar" });
-      await drawer
-        .getByRole("button", { name: destination, exact: true })
-        .click({ timeout: 30_000 });
-      await expect(drawer).toBeHidden({ timeout: 30_000 });
-      return;
-    }
-    await back.click({ timeout: 30_000 });
+  // A shell that is still starting offers neither yet, and deciding from that waits for a control
+  // that is about to arrive.
+  await expect
+    .poll(async () => (await direct.isVisible()) || (await open.isVisible()), {
+      timeout: 60_000,
+    })
+    .toBe(true);
+  if (await direct.isVisible()) {
+    await direct.click({ timeout: 30_000 });
+    return;
   }
-  throw new Error(`the shell offers no way to ${destination}`);
+  await open.click({ timeout: 30_000 });
+  const drawer = page.getByRole("dialog", { name: "Sidebar" });
+  await drawer
+    .getByRole("button", { name: destination, exact: true })
+    .click({ timeout: 30_000 });
+  await expect(drawer).toBeHidden({ timeout: 30_000 });
 }
 
 /// Opens intxt the way a reader does, from the Intxts destination in the shell sidebar, and gives
@@ -112,7 +100,8 @@ async function openNodeAccess(page: Page, cartridge: string): Promise<Locator> {
   return access;
 }
 
-/// The operator's consent to everything one cartridge declares as a whole.
+/// The operator's consent to everything one cartridge declares as a whole. Leaves the section for
+/// the Settings list again, with the browser's back: the shell draws no button of its own for that.
 async function grantEverything(page: Page, cartridge: string, granted: string) {
   const access = await openNodeAccess(page, cartridge);
   await access
@@ -133,6 +122,7 @@ async function grantEverything(page: Page, cartridge: string, granted: string) {
       name: new RegExp(`^Grant ${cartridge}: (?!Drawer )`),
     }),
   ).toHaveCount(0);
+  await page.goBack();
 }
 
 /// Shows the panel's forge browser. The panel opens on the shared sessions and keeps whichever view
