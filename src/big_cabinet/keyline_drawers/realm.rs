@@ -97,6 +97,8 @@ pub enum RealmError {
     Keyring(#[from] SecretsError),
     #[error("this node already holds a realm in that drawer")]
     Held,
+    #[error("the pending invitation expired before binding")]
+    Expired,
     #[error("no unbound realm exists for group {0}")]
     NotUnbound(GroupKey),
     #[error("the hive could not open a realm's individual: the keyring holds no seed for it")]
@@ -149,7 +151,7 @@ pub(super) fn drawer_of(bytes: &[u8]) -> DrawerId {
     ))
 }
 
-fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
+pub(super) fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
     Realm {
         drawer: drawer_of(drawer),
         group: GroupKey(group.try_into().expect("a stored group is 32 bytes")),

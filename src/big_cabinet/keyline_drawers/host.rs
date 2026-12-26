@@ -2,6 +2,7 @@
 //! drawers this node's realms stand in, putting docs into them, and keyhive-native invites
 //! (ADR 077). It composes [`found_drawer`], [`OpenDrawer`], the [`Listing`] and the [`Realms`].
 
+mod allocation;
 #[cfg(test)]
 mod tests;
 
@@ -12,16 +13,19 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
-use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
+use big_hive::MembershipBatch;
 use big_hive::Principal;
 use big_hive::Subject;
+use big_hive::certificates::Annotation;
+use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -38,6 +42,7 @@ use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
 use super::listing::Listing;
 use super::listing::ListingError;
+use super::listing::Verdict;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::Realm;
@@ -50,6 +55,8 @@ use crate::index::datum_set::DatumSetStore;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
+    #[error(transparent)]
+    Commands(#[from] big_cabinet_core::doc::DocsError),
     #[error(transparent)]
     Storage(#[from] sqlite_rs::SqlError),
     #[error(transparent)]
@@ -68,6 +75,8 @@ pub enum HostError {
     Proxy(big_hive::coordinator::PlanError<std::convert::Infallible, std::convert::Infallible>),
     #[error("{0} is not a doc id")]
     NotADoc(DocId),
+    #[error("the drawer does not list {0}")]
+    NotListed(DocId),
     #[error("this node holds no realm in drawer {0:?}")]
     NoRealm(DrawerId),
 }
@@ -105,10 +114,25 @@ pub struct Admission {
     pub proof: Vec<Vec<u8>>,
 }
 
+impl Admission {
+    pub(super) async fn of(hive: &Hive, realm: &Realm) -> Self {
+        let group = realm.group;
+        let card = hive.local_keyhive_contact_card(realm.device).await;
+        let proof = hive
+            .keyhive_events_of(
+                realm.steward,
+                Identifier::from_bytes(group.0).expect("a group is a key"),
+            )
+            .await;
+        Self { group, card, proof }
+    }
+}
+
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
     observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
     invite_net: Arc<dyn InviteNetwork>,
+    commands: crate::doc::commands::Commands,
     listing: Listing,
     /// The stewards of this node's realms, which sign admin acts only ([`crate::hive::DocRealms::is_steward`]).
     stewards: std::sync::RwLock<std::collections::BTreeSet<IndividualId>>,
@@ -116,6 +140,17 @@ pub struct KeylineDrawers {
     /// device.
     pending:
         std::sync::Mutex<std::collections::BTreeMap<DrawerId, (RealmEntry, Interest<Database>)>>,
+    /// A public reconciliation and the follower must not promote the same proxy concurrently.
+    pub(super) binding: tokio::sync::Semaphore,
+    /// Wakes the follow driver to reconcile newly-created or changed durable demands.
+    pub(super) dialer_wake: Arc<tokio::sync::Notify>,
+    /// At most one private document writer per node. Capacity is reserved from
+    /// the current signed heads, never from a shared mutable counter.
+    pub(super) agreement_writer: tokio::sync::Semaphore,
+    pub(super) anchoring_configuration: tokio::sync::OnceCell<(DocId, IndividualId)>,
+    pub(super) anchor_demands: super::dialer::Updates,
+    /// The same verified, bounded selections used for dialing, never private offers.
+    pub(super) collection: super::invites::Collection,
     realms: Realms,
 }
 
@@ -221,17 +256,26 @@ impl KeylineDrawers {
         invite_net: Arc<dyn InviteNetwork>,
     ) -> Result<Self, HostError> {
         let listing = Listing::open(hive, db.clone(), index).await?;
+        let commands = crate::doc::commands::Commands::open(db.clone()).await?;
         let realms = Realms::open(db, secrets, node).await?;
         realms.register_all(hive).await?;
         let this = Self {
             hive: Arc::clone(hive),
             observer: std::sync::OnceLock::new(),
             invite_net,
+            commands,
             listing,
             stewards: Default::default(),
             pending: Default::default(),
+            binding: tokio::sync::Semaphore::new(1),
+            dialer_wake: Arc::new(tokio::sync::Notify::new()),
+            agreement_writer: tokio::sync::Semaphore::new(1),
+            anchoring_configuration: Default::default(),
+            collection: Default::default(),
+            anchor_demands: Default::default(),
             realms,
         };
+        this.recover_drawers().await?;
         for entry in this.realms.realm_entries().await? {
             this.register_steward(entry.realm.steward);
         }
@@ -319,7 +363,16 @@ impl KeylineDrawers {
         accepts: Vec<DocKind>,
         realm_default: bool,
     ) -> Result<DrawerRef, HostError> {
-        let reserved = Reserved::new(&self.hive);
+        self.create_reserved(Reserved::new(&self.hive), accepts, realm_default)
+            .await
+    }
+
+    pub(super) async fn create_reserved(
+        &self,
+        reserved: Reserved,
+        accepts: Vec<DocKind>,
+        realm_default: bool,
+    ) -> Result<DrawerRef, HostError> {
         let drawer = reserved.drawer();
         let realm = self
             .realms
@@ -390,15 +443,7 @@ impl KeylineDrawers {
         }
         let entry = self.entry(reference.drawer).await?;
         self.await_admission(&entry).await;
-        let card = self.hive.local_keyhive_contact_card(realm.device).await;
-        let proof = self
-            .hive
-            .keyhive_events_of(
-                realm.steward,
-                Identifier::from_bytes(group.0).expect("a group is a key"),
-            )
-            .await;
-        Ok(Admission { group, card, proof })
+        Ok(Admission::of(&self.hive, &realm).await)
     }
 
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
@@ -417,10 +462,8 @@ impl KeylineDrawers {
             .insert(entry.realm.drawer, (entry.clone(), interest));
     }
 
-    /// Verify and bind any unbound invite bid proxies (`G''`) whose admission has arrived, then
-    /// follow all pending admissions whose descriptor is now readable.
-    pub async fn follow_admitted(&self) -> Result<(), HostError> {
-        self.follow_unbound().await?;
+    // Descriptor contents can arrive without a new certificate.
+    pub(super) async fn follow_pending(&self) -> Result<(), HostError> {
         let awaited: Vec<RealmEntry> = self
             .pending
             .lock()
@@ -483,8 +526,8 @@ impl KeylineDrawers {
 
     /// Open a drawer through this node's realm in it.
     pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        let realm = self.entry(reference.drawer).await?.realm;
-        Ok(OpenDrawer::open(&self.hive, realm, reference).await?)
+        let entry = self.entry(reference.drawer).await?;
+        entry.open(&self.hive, reference).await
     }
 
     /// How the graph judges the realm's group in its drawer, following the drawer in the listing
@@ -492,7 +535,20 @@ impl KeylineDrawers {
     pub(super) async fn judge(&self, entry: &RealmEntry) -> Result<Judged, HostError> {
         let group = Identifier::from_bytes(entry.realm.group.0).expect("a realm's group is a key");
         let drawer = entry.realm.drawer;
-        if let Some(standing) = self.listing.standing(group, drawer).await? {
+        if let Some((standing, retired)) =
+            self.listing.standing_and_generation(group, drawer).await?
+        {
+            if retired {
+                // The new descriptor and its grants can arrive in either order. Until
+                // both arrive a subsequent judgment still sees the retired generation.
+                match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
+                    Ok(open) => self.listing.ensure_generation(&open).await?,
+                    Err(DrawerError::Absent | DrawerError::Unreadable) => {
+                        return Ok(Judged::Pending);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             return Ok(Judged::Stands(standing));
         }
         if entry.lapsed_at.is_some() {
@@ -552,12 +608,12 @@ impl KeylineDrawers {
                 (Judged::Lost, None) => {
                     let at = self.listing.head().await?;
                     self.realms.set_standing(drawer, Some(at)).await?;
-                    Standing::Lapsed { at }
+                    Standing::Lapsed
                 }
-                (Judged::Lost, Some(at)) => Standing::Lapsed { at },
+                (Judged::Lost, Some(_)) => Standing::Lapsed,
             };
             let docs = match standing {
-                Standing::Lapsed { .. } => Vec::new(),
+                Standing::Lapsed => Vec::new(),
                 _ => self
                     .listing
                     .entries(drawer)
@@ -601,6 +657,11 @@ impl KeylineDrawers {
             if let Some(observer) = self.observer.get() {
                 observer.forgotten(&entry.realm).await;
             }
+            // The realm's key material is about to be erased, so its individuals must stop being
+            // this hive's: a hive reopened on this database would otherwise try to act as one of
+            // them (and a hydrate as an individual with no keys is a refusal, not a read).
+            self.hive.unregister_individual(entry.realm.steward).await;
+            self.hive.unregister_individual(entry.realm.device).await;
             self.realms.forget(drawer).await?;
             self.pending
                 .lock()
@@ -615,55 +676,163 @@ impl KeylineDrawers {
         Ok(self.listing.dismiss(drawer, doc).await?)
     }
 
-    /// Put a doc into a drawer through this node's realm in it ([`AddDoc`]).
-    pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
-        let entry = self.entry(request.drawer.drawer).await?;
-        let realm: Realm = entry.realm;
+    async fn for_placement(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        let entry = self.entry(reference.drawer).await?;
         self.judge(&entry).await?;
-        let open = OpenDrawer::open(&self.hive, realm, request.drawer.clone()).await?;
-        let curator = open.is_curator().await?;
-        let (document, kind) = match request.doc {
-            None => {
-                let document = Founding::new()
-                    .rooted(vec![(
-                        Principal::Id(
-                            Identifier::from_bytes(request.drawer.drawer.node().0)
-                                .expect("a drawer key is a valid key"),
-                        ),
-                        Power::Edit,
-                    )])
-                    .found(&self.hive, realm.device)
-                    .await?;
-                if curator {
-                    open.attest(document).await?;
-                }
-                (document, EntryKind::Owned)
+        entry.open(&self.hive, reference).await
+    }
+
+    async fn for_add(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        let open = self.for_placement(reference).await?;
+        // Supplying is already an access grant. Refuse before it, not after checking the listing.
+        if !open.is_curator().await? {
+            return Err(DrawerError::Denied {
+                needs: big_cabinet_core::drawer::node::RoleKind::Curators,
             }
-            Some(existing) => {
-                let document = crate::hive::document_id(&existing)
-                    .map_err(|_| HostError::NotADoc(existing.clone()))?;
-                let by = crate::hive::senior_reader(&self.hive, &existing)
-                    .await
-                    .unwrap_or(realm.device);
-                open.supply(document, by).await?;
-                if curator && by != realm.device {
-                    open.attest(document).await?;
-                }
-                (document, EntryKind::Shared)
-            }
-        };
+            .into());
+        }
+        Ok(open)
+    }
+
+    /// Internal services create empty owned documents in their own default drawer.
+    pub(super) async fn create_owned(&self, reference: DrawerRef) -> Result<DocId, HostError> {
+        let drawer = reference.drawer;
+        let open = self.for_add(reference).await?;
+        let root = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
+        let document = Founding::new()
+            .rooted(vec![(Principal::Id(root), Power::Edit)])
+            .found(&self.hive, open.acting().device)
+            .await?;
+        open.attest(document).await?;
         self.listing.catch_up().await?;
-        let id = crate::hive::doc_id(document);
-        let listed = self
+        Ok(crate::hive::doc_id(document))
+    }
+
+    /// Add an existing document as a curator. Return what the listing actually shows:
+    /// supplying an already owned document must not reclassify it as shared.
+    pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
+        let drawer = request.drawer.drawer;
+        let version = self.hive.certificate_version().await;
+        let open = self.for_add(request.drawer).await?;
+        self.listing.ensure_generation(&open).await?;
+        let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
+        let Some(verdict) = verdict else {
+            return Err(HostError::NotListed(request.doc));
+        };
+        if verdict.listed.is_none() || !verdict.hidden.is_empty() {
+            // A lapsed row doesn't say which delistings outlived its supply. Reverse only
+            // observed Relay markers; never cut a plaintext route (including legacy Read).
+            let mut annotations = Vec::new();
+            for hide in verdict.hidden {
+                if hide.power != Power::Relay {
+                    return Err(HostError::NotListed(request.doc));
+                }
+                annotations.push(Annotation::Reverse { target: hide.id });
+            }
+            let mut batch = MembershipBatch::new();
+            if verdict.listed.is_none() {
+                if verdict.rooted {
+                    annotations.push(Annotation::Relay {
+                        subject: document.into(),
+                        audience: Identifier::from_bytes(drawer.node().0)
+                            .expect("valid drawer key"),
+                    });
+                } else {
+                    open.prepare_supply(&mut batch, document, verdict.shared)
+                        .await?;
+                }
+            }
+            batch.annotate_at(version, move |_| {
+                let decisions = annotations.clone();
+                Box::pin(async move { Some(decisions) })
+            });
+            open.commit(open.acting().device, batch).await?;
+        }
+        self.listing.catch_up().await?;
+        let entry = self
             .listing
-            .entries(request.drawer.drawer)
+            .entry(drawer, &request.doc)
             .await?
-            .iter()
-            .any(|entry| entry.doc == id && entry.state == EntryState::Listed);
+            .filter(|entry| entry.state == EntryState::Listed)
+            .ok_or_else(|| HostError::NotListed(request.doc.clone()))?;
         Ok(AddedDoc {
-            doc: id,
-            kind,
-            listed,
+            doc: request.doc,
+            kind: entry.kind,
         })
+    }
+
+    /// Existing Docs shared placements grant access without promising a public listing.
+    pub(super) async fn place_shared(&self, request: AddDoc) -> Result<(), HostError> {
+        let drawer = request.drawer.drawer;
+        let open = self.for_placement(request.drawer).await?;
+        let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
+        // Replaying a Docs placement must not create another route. Unlike public
+        // Add, this is only an access grant; an editor can sign it too.
+        if !verdict.is_some_and(|v| v.rooted || v.shared.is_some()) {
+            let mut batch = MembershipBatch::new();
+            open.prepare_supply(&mut batch, document, None).await?;
+            open.commit(open.acting().device, batch).await?;
+        }
+        self.listing.catch_up().await?;
+        Ok(())
+    }
+
+    async fn judge_doc(
+        &self,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<(DocumentId, Option<Verdict>), HostError> {
+        let document =
+            crate::hive::document_id(doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
+        let verdict = self
+            .listing
+            .judge(&drawer.node().0, Identifier::from(document))
+            .await?;
+        Ok((document, verdict))
+    }
+}
+
+impl RealmEntry {
+    // A copied descriptor can name the right drawer but miss a later rotation.
+    // Only follow the descriptor bound to this realm at founding or admission.
+    async fn open(self, hive: &Arc<Hive>, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
+        if self.realm.drawer != reference.drawer || self.descriptor != reference.descriptor {
+            return Err(DrawerError::NotADescriptor.into());
+        }
+        Ok(OpenDrawer::open(hive, self.realm, reference).await?)
+    }
+}
+
+impl OpenDrawer {
+    /// Only the target device signs. Another local reader cannot lend it standing:
+    /// a cross-drawer grant must already have reached the device before Add.
+    async fn prepare_supply(
+        &self,
+        batch: &mut MembershipBatch,
+        document: DocumentId,
+        existing: Option<Power>,
+    ) -> Result<(), HostError> {
+        let device = self.acting().device;
+        let standing = self
+            .hive()
+            .standing(document.into(), &[device.into()])
+            .await[0];
+        let Some(power) = standing.filter(|power| power.is_reader()) else {
+            return Err(HostError::NotListed(crate::hive::doc_id(document)));
+        };
+        // Cap the certificate itself, not only what it conveys today. A later
+        // promotion of the signer must not turn a Read grant into Edit.
+        let level = if power == Power::Read || existing == Some(Power::Read) {
+            Power::Read
+        } else {
+            Power::Edit
+        };
+        let shared = self.role_node(RoleKind::Shared)?;
+        batch.add(
+            Identifier::from_bytes(shared.0).expect("valid Shared key"),
+            document,
+            level,
+        );
+        Ok(())
     }
 }
