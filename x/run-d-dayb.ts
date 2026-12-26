@@ -4,11 +4,4 @@ import { $ } from "./utils.ts";
 
 await $`${$.path(import.meta.resolve("./gen-ffi-dayb.ts"))}`;
 
-const currentLibraryPath = $.env.LD_LIBRARY_PATH ?? "";
-const debugLibraryPath = $.relativeDir("../target/debug/").toString();
-
-await $`./gradlew run --no-daemon`
-  .cwd($.relativeDir("../src/daybook_compose/"))
-  .env({
-    LD_LIBRARY_PATH: `${currentLibraryPath}:${debugLibraryPath}`,
-  });
+await $`${$.path(import.meta.resolve("./gradle.ts"))} run --no-daemon`;

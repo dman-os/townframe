@@ -24,17 +24,56 @@ _: {
         PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
       };
 
-      # Shell-wide build flags. `pkgs.mold` is the post-rename attr of `mold-wrapped`;
-      # the explicit -fuse-ld path keeps `--cfg tokio_unstable` from being replaced.
-      ghjkMainEnv = {
-        CARGO_BUILD_JOBS = "8";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
-        # The aarch64 build machine (mothership) links with mold too; without these it falls
-        # back to GNU ld, which is several times slower and holds gigabytes per link.
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
-      };
+      # Libraries the desktop app opens by name at run time (winit, wgpu, xkbcommon, fontconfig,
+      # and rfd over D-Bus), so the linker does not see them.
+      guiLibs = with pkgs; [
+        wayland
+        libxkbcommon
+        libx11
+        libxcb
+        libxcursor
+        libxext
+        libxi
+        libxrandr
+        libxrender
+        fontconfig
+        libglvnd
+        vulkan-loader
+        dbus
+      ];
+
+      # What every shell with a Rust toolchain sets. `dlopenLibs` go into each executable's
+      # RUNPATH, where glibc looks for the libraries that executable opens. LD_LIBRARY_PATH would
+      # do that for every program started from the shell, and the host's git and nix break when they
+      # load this nixpkgs' libraries against the host's glibc.
+      rustEnv =
+        {
+          dlopenLibs ? [ ],
+        }:
+        let
+          linker = "${pkgs.clang}/bin/clang";
+          # This variable replaces `build.rustflags` of .cargo/config.toml, so it repeats its
+          # `--cfg tokio_unstable`.
+          rustflags = lib.concatStringsSep " " (
+            [ "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold" ]
+            ++ lib.optional (dlopenLibs != [ ]) "-C link-arg=-Wl,-rpath,${lib.makeLibraryPath dlopenLibs}"
+            ++ [ "--cfg tokio_unstable" ]
+          );
+        in
+        {
+          CARGO_BUILD_JOBS = "8";
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = linker;
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = linker;
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
+          # bindgen searches the host for libclang when this is unset, and a GitHub runner's
+          # cannot load in here: it misses the host's libstdc++.
+          LIBCLANG_PATH = "${lib.getLib pkgs.llvmPackages.libclang}/lib";
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # That libclang knows no system headers.
+          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include";
+        };
 
       ghjkDevEnv = {
         GDK_SCALE = "2";
@@ -195,25 +234,9 @@ _: {
         gh
       ];
 
-      desktopRuntimeLibPackages = with pkgs; [
-        sqlite.dev
-        llvmPackages.libclang
-        libxrender
-        libxext
-        libx11
-        libxi
-        libxrandr
-        libxcb
-        libxkbcommon
-        fontconfig
-        libglvnd
-        vulkan-loader
-        at-spi2-core
-      ];
-
-      desktopRuntimeLibraryPath = pkgs.lib.makeLibraryPath (
-        pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) desktopRuntimeLibPackages
-      );
+      # Compiles the C dependencies of the browser build (`CC_wasm32_unknown_unknown` in
+      # .cargo/config.toml). Unwrapped, because nixpkgs' wrapper adds flags for the host.
+      clang = lib.getBin pkgs.llvmPackages.clang-unwrapped;
 
       # What every dev shell carries, without a Rust toolchain (the default and the Android
       # shell each add their own) and without Android.
@@ -223,8 +246,9 @@ _: {
         ++ rustLintInputs
         ++ dioxusBuildInputs
         ++ devTools
-        ++ desktopRuntimeLibPackages
+        ++ guiLibs
         ++ [
+          clang
           pkgs.cargo-nextest
           pkgs.cmake
         ]
@@ -240,31 +264,19 @@ _: {
             ++ [
               rustRust
               pkgs.cargo-nextest
-              pkgs.llvmPackages.clang
-              pkgs.llvmPackages.libclang
-              pkgs.stdenv.cc.cc.lib
+              clang
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
               pkgs.valgrind
             ];
           shellHook = ''
-            export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
-            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-            ''}
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${
-              pkgs.lib.makeLibraryPath [
-                (pkgs.lib.getLib pkgs.llvmPackages.libclang)
-                pkgs.stdenv.cc.cc.lib
-              ]
-            }"
             if [ -e .env ]; then
               source "$PWD/x/load-dotenv-safe.sh" .env
             fi
           '';
         }
-        // ghjkMainEnv
+        // rustEnv { }
       );
 
       ciAndroidShell = pkgs.mkShell (
@@ -272,7 +284,7 @@ _: {
           name = "ci-android";
           buildInputs = baseBuildInputs ++ androidBuildInputs ++ [ rustAndroid ];
         }
-        // ghjkMainEnv
+        // rustEnv { }
         // androidEnv
       );
 
@@ -283,26 +295,16 @@ _: {
             baseBuildInputs
             ++ repoTools
             ++ dioxusBuildInputs
+            ++ guiLibs
             ++ [
+              clang
               rustRust
               pkgs.cargo-nextest
               pkgs.wasm-tools
               wasmBindgenCli
             ];
-          shellHook = ''
-            # bindgen searches the host's LLVM installs when LIBCLANG_PATH is unset, and a GitHub runner's /usr/lib/llvm-* libclang cannot
-            # load inside this shell (it misses the host libstdc++). Point it at the flake's.
-            export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
-            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-            ''}
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${desktopRuntimeLibraryPath}"
-            if [ "$(uname -s)" = "Darwin" ]; then
-              export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
-            fi
-          '';
         }
-        // ghjkMainEnv
+        // rustEnv { dlopenLibs = guiLibs; }
         // playwrightEnv
       );
 
@@ -358,19 +360,6 @@ _: {
 
             shellHook = ''
                 export XDG_DATA_DIRS=${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share:$XDG_DATA_DIRS
-                ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-                  export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-                ''}
-                export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$PWD/target/debug/:${
-                  pkgs.lib.makeLibraryPath (
-                    pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) (
-                      devShellBuildInputs ++ desktopRuntimeLibPackages
-                    )
-                  )
-                }"
-                if [ "$(uname -s)" = "Darwin" ]; then
-                  export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
-                fi
                 export PATH=$PATH:$PWD/x/
                 # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
                 # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
@@ -407,10 +396,17 @@ _: {
                 fi
             '';
           }
-          // ghjkMainEnv
+          // rustEnv { dlopenLibs = guiLibs; }
           // ghjkDevEnv
           // playwrightEnv
-          // lib.optionalAttrs android androidEnv
+          // lib.optionalAttrs android (
+            androidEnv
+            // {
+              # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries, so
+              # `x/gradle.ts` sets LD_LIBRARY_PATH to this for its process.
+              DAYBOOK_LIBRARY_PATH = lib.makeLibraryPath devShellBuildInputs;
+            }
+          )
         );
 
       devShell = mkDevShell { };
