@@ -22,7 +22,7 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 | T8 | Remove every `interlude` module (227 of 1,689 files use one) | Decided. Needs builds, so it waits for disk on alpha |
 | T9 | `rustfmt`: one import per line, in three groups with a blank line between (`group_imports = "StdExternalCrate"`) | Decided. 897 files change |
 | T10 | Guardrail: `use` before `mod`, and no `super::super` (211 uses) | Decided. `rustfmt` can do neither |
-| T11 | Test layout: the name is always `tests`, never `e2e`. Short tests stay inline, longer ones go in `foo_tests.rs` beside `foo.rs`, and a `foo/tests/` folder is only for several topics. No folder may hold a single `tests.rs` (45 do now), and Clippy's `mod_module_files` bans `mod.rs` (9 left) | Proposed. The operator does not want folders with one `tests.rs` in them |
+| T11 | Test layout: the name is always `tests`, never `e2e`. Up to 200 lines stay inline, longer ones go in `foo_tests.rs` beside `foo.rs`, and `foo/tests/` is only for several topic files. `#[path]` is allowed for `foo_tests.rs` only. No folder holds a single `tests.rs`, and Clippy bans `mod.rs` | Decided. 30 inline modules move out, 41 lone `tests.rs` become `foo_tests.rs`, 6 go back inline, 9 `mod.rs` go |
 | T12 | Wire contracts move to each crate's `public.md`; retire `wire_surfaces`; a guardrail finds undeclared datums and methods | Proposed |
 | T13 | Mark what is stable; everything else is unstable | Proposed |
 | T14 | Examples good enough to publish: pilots are a commented `node.json`, a small nodule and a small micro. Measure what they cost to run | Decided in principle, pilots proposed |
