@@ -62,6 +62,7 @@ async fn rows_hook_rerenders_on_each_change_and_hides_tombstones() {
                 CapabilitySession::new(host.clone(), instance.clone(), CapabilityLimits::default());
             let writer = sessions
                 .grant_writer(clay_host::Grant {
+                    contract: None,
                     collection: registrations.clone(),
                     micro: MicroId::new("writer"),
                     writer: clay_collection::WriterId::new(
