@@ -1,0 +1,39 @@
+{
+  "defs": {
+    "GroupKey": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "drawer": {
+          "ref": "#GroupKey",
+          "type": "ref"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "member": {
+          "ref": "#GroupKey",
+          "type": "ref"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "member",
+        "nodes",
+        "expiresAt"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.anchor",
+  "lexicon": 1
+}

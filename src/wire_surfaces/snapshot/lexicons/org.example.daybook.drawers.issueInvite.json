@@ -45,7 +45,8 @@
       "nullable": [
         "baseUrl",
         "capability",
-        "expiresAt"
+        "expiresAt",
+        "host"
       ],
       "properties": {
         "baseUrl": {
@@ -67,9 +68,14 @@
             "memberRead",
             "memberEdit",
             "curator",
-            "memberManager"
+            "memberManager",
+            "relay"
           ],
           "type": "string"
+        },
+        "host": {
+          "ref": "#NodeAddress",
+          "type": "ref"
         },
         "notice": {
           "ref": "#InviteNotice",
@@ -106,6 +112,24 @@
         "inviteDrawer",
         "inviteDoc",
         "inviteLink"
+      ],
+      "type": "object"
+    },
+    "NodeAddress": {
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "contactCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contactCard",
+        "addresses"
       ],
       "type": "object"
     },

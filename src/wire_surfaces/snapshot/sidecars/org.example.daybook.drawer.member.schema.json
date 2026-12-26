@@ -1,0 +1,59 @@
+{
+  "$defs": {
+    "DrawerMember": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A record keyed by realm proxy, not a grant. Removal merges independently of role changes.",
+      "properties": {
+        "identity": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removedAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "knownValues": [
+            "memberRead",
+            "memberEdit",
+            "curator",
+            "memberManager",
+            "owner",
+            "relay"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "identity",
+        "profile"
+      ],
+      "title": "DrawerMember",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.member"
+    }
+  },
+  "$ref": "#/$defs/DrawerMember",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

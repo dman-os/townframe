@@ -1,0 +1,23 @@
+{
+  "$defs": {
+    "UnstableDrawerStewardGrant": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "UNSTABLE `org.example.daybook.cartridges.grant.unstableDrawerSteward/main`: the cartridge may\nlower a used `#unstableDrawerSteward` permbind to whole-drawer wildcards. Presence is the grant.",
+      "properties": {
+        "empty": {
+          "description": "A member with nothing to say states `true` (the empty-member convention).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "UnstableDrawerStewardGrant",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.cartridges.grant.unstableDrawerSteward"
+    }
+  },
+  "$ref": "#/$defs/UnstableDrawerStewardGrant",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

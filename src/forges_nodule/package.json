@@ -7,7 +7,7 @@
   "devDependencies": {
     "@atproto/lex-document": "0.2.1",
     "@noble/hashes": "2.2.0",
-    "@types/node": "24.19.5",
+    "@types/node": "25.5.0",
     "multiformats": "13.4.2",
     "rolldown": "1.2.3",
     "typescript": "~5.9.3"
@@ -19,9 +19,9 @@
   "scripts": {
     "build": "tsc --noEmit && node tools/build.ts",
     "install:cart": "node tools/install.ts",
-    "test:node": "node --test e2e/node.test.ts",
     "test": "node --test 'src/**/*.test.ts'",
     "test:component": "node --test e2e/component.test.ts",
+    "test:node": "node --test e2e/node.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "type": "module"

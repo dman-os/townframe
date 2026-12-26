@@ -41,7 +41,8 @@
             "memberRead",
             "memberEdit",
             "curator",
-            "memberManager"
+            "memberManager",
+            "relay"
           ],
           "type": "string"
         },

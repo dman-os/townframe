@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "NodeAddress": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The key a node answers as here and its addresses in preference order.",
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "contactCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contactCard",
+        "addresses"
+      ],
+      "title": "NodeAddress",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.nodeAddress"
+    }
+  },
+  "$ref": "#/$defs/NodeAddress",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

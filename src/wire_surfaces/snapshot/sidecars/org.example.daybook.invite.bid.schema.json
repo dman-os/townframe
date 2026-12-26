@@ -5,32 +5,22 @@
       "additionalProperties": true,
       "description": "`org.example.daybook.invite.bid`: an invitee's bid document inside its per-invitee invite realm (ADR 077 section 6).",
       "properties": {
-        "deviceCard": {
-          "type": "string"
-        },
-        "didClaim": {
+        "expiresAt": {
+          "format": "date-time",
           "type": [
             "string",
             "null"
           ]
         },
-        "didProof": {
-          "type": [
-            "string",
-            "null"
+        "identity": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
           ]
-        },
-        "displayName": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "inviteeAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "kind": {
           "knownValues": [
@@ -39,8 +29,22 @@
           ],
           "type": "string"
         },
+        "node": {
+          "description": "The `nodeAddress` carrying the offered group's device card.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
         "offeredGroup": {
           "type": "string"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "proof": {
           "items": {
@@ -52,8 +56,10 @@
       "required": [
         "kind",
         "offeredGroup",
-        "deviceCard",
-        "proof"
+        "proof",
+        "node",
+        "profile",
+        "identity"
       ],
       "title": "InviteBid",
       "type": "object",

@@ -1,0 +1,24 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "contactCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contactCard",
+        "addresses"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.nodeAddress",
+  "lexicon": 1
+}

@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "Identity": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "alsoKnownAs": {
+          "description": "Unverified aliases, not grants or authenticated links.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "method": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.identity.did"
+                },
+                "did": {
+                  "type": "string"
+                },
+                "proof": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "$type",
+                "did"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.identity.did"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daybook.identity.did"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "method",
+        "alsoKnownAs"
+      ],
+      "title": "Identity",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.identity"
+    }
+  },
+  "$ref": "#/$defs/Identity",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

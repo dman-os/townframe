@@ -1,0 +1,36 @@
+{
+  "$defs": {
+    "Contact": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A user's private petname and links, never referenced by a shared drawer.",
+      "properties": {
+        "identities": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        },
+        "petname": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "petname",
+        "identities",
+        "nodes"
+      ],
+      "title": "Contact",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.contact"
+    }
+  },
+  "$ref": "#/$defs/Contact",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

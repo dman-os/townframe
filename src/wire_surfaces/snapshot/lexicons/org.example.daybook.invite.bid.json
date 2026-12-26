@@ -2,28 +2,18 @@
   "defs": {
     "main": {
       "nullable": [
-        "didClaim",
-        "didProof",
-        "displayName"
+        "expiresAt",
+        "identity",
+        "profile"
       ],
       "properties": {
-        "deviceCard": {
+        "expiresAt": {
+          "format": "datetime",
           "type": "string"
         },
-        "didClaim": {
-          "type": "string"
-        },
-        "didProof": {
-          "type": "string"
-        },
-        "displayName": {
-          "type": "string"
-        },
-        "inviteeAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+        "identity": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
         },
         "kind": {
           "knownValues": [
@@ -32,8 +22,16 @@
           ],
           "type": "string"
         },
+        "node": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
         "offeredGroup": {
           "type": "string"
+        },
+        "profile": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
         },
         "proof": {
           "items": {
@@ -45,8 +43,10 @@
       "required": [
         "kind",
         "offeredGroup",
-        "deviceCard",
-        "proof"
+        "proof",
+        "node",
+        "profile",
+        "identity"
       ],
       "type": "object"
     }

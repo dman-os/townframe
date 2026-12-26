@@ -1,0 +1,27 @@
+{
+  "$defs": {
+    "Did": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "did": {
+          "type": "string"
+        },
+        "proof": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "did"
+      ],
+      "title": "Did",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.identity.did"
+    }
+  },
+  "$ref": "#/$defs/Did",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

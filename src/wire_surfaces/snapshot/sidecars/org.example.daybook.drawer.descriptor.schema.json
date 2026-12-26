@@ -33,6 +33,10 @@
           "description": "The manager-only metadata doc rooted in `ManagerMeta` (ADR 077 section 3): holds invite\nrecords, custody bundles and admission decisions, readable only by Owners and MemberManagers.",
           "type": "string"
         },
+        "memberList": {
+          "description": "Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.",
+          "type": "string"
+        },
         "realmDefault": {
           "default": false,
           "description": "Whether this is its realm's default drawer, the one loose docs go to.",
@@ -49,7 +53,8 @@
         "drawer",
         "roles",
         "accepts",
-        "managerMeta"
+        "managerMeta",
+        "memberList"
       ],
       "title": "DrawerDescriptor",
       "type": "object",

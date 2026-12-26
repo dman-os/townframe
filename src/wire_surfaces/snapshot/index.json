@@ -9,6 +9,24 @@
     "stableItems": {}
   },
   {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.anchorOffer",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.anchorship",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
     "crate": "big_cabinet_core",
     "kind": "procedure",
     "nsid": "org.example.daybook.authority.attenuateCapability",
@@ -236,6 +254,15 @@
   {
     "crate": "big_cartridges",
     "kind": "object",
+    "nsid": "org.example.daybook.cartridge.unstableDrawerSteward",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cartridges",
+    "kind": "object",
     "nsid": "org.example.daybook.cartridge.wasm",
     "revision": null,
     "sidecar": true,
@@ -354,6 +381,15 @@
     "crate": "big_nodule",
     "kind": "object",
     "nsid": "org.example.daybook.cartridges.grant.net",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_nodule",
+    "kind": "object",
+    "nsid": "org.example.daybook.cartridges.grant.unstableDrawerSteward",
     "revision": null,
     "sidecar": true,
     "stability": "unstable",
@@ -558,6 +594,15 @@
     "stableItems": {}
   },
   {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.contact",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
     "crate": "big_cabinet_core",
     "kind": "defs",
     "nsid": "org.example.daybook.defs",
@@ -740,6 +785,15 @@
   {
     "crate": "big_cabinet",
     "kind": "object",
+    "nsid": "org.example.daybook.drawer.anchor",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
     "nsid": "org.example.daybook.drawer.childEntry",
     "revision": null,
     "sidecar": true,
@@ -768,6 +822,15 @@
     "crate": "big_cabinet",
     "kind": "object",
     "nsid": "org.example.daybook.drawer.knownEntry",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.drawer.member",
     "revision": null,
     "sidecar": true,
     "stability": "unstable",
@@ -920,6 +983,15 @@
   {
     "crate": "big_cabinet_core",
     "kind": "procedure",
+    "nsid": "org.example.daybook.drawers.listMembers",
+    "revision": null,
+    "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet_core",
+    "kind": "procedure",
     "nsid": "org.example.daybook.drawers.manageInvite",
     "revision": null,
     "sidecar": false,
@@ -974,6 +1046,24 @@
   {
     "crate": "big_cabinet",
     "kind": "object",
+    "nsid": "org.example.daybook.identity",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.identity.did",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
     "nsid": "org.example.daybook.invite",
     "revision": null,
     "sidecar": true,
@@ -1020,6 +1110,15 @@
     "crate": "big_cartridges",
     "kind": "object",
     "nsid": "org.example.daybook.lexicon.sidecar",
+    "revision": null,
+    "sidecar": true,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.nodeAddress",
     "revision": null,
     "sidecar": true,
     "stability": "unstable",
@@ -1094,6 +1193,15 @@
     "nsid": "org.example.daybook.nodules.setNoduleDevTakeover",
     "revision": null,
     "sidecar": false,
+    "stability": "unstable",
+    "stableItems": {}
+  },
+  {
+    "crate": "big_cabinet",
+    "kind": "object",
+    "nsid": "org.example.daybook.profile",
+    "revision": null,
+    "sidecar": true,
     "stability": "unstable",
     "stableItems": {}
   },

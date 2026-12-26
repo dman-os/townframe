@@ -24,7 +24,7 @@ The earlier manifest used `{"$link":0}` at JSON Pointer `/envelope/micro/descrip
 
 ### Rehearse on an isolated node (Linux, Bash)
 
-A fresh `DAY_NODE` alone still uses the user's platform keyring. This walkthrough sets up a private home, short socket directory, session bus and keyring. It checks for the private Secret Service **before** initializing a node. If unavailable, stop rather than falling back to your usual keyring. Requires `jq`, `dbus-daemon`, `gnome-keyring-daemon` and `gdbus`. If your distribution wraps the keyring daemon in a privileged launcher that cannot run in your sandbox, set `LAB_KEYRING_DAEMON` to the installed unprivileged daemon executable. Published labels are immutable; do not use an existing Lab `1.0.0` for this exercise.
+A fresh `DAY_NODE` alone still uses the user's platform keyring. This walkthrough sets up a private home, short socket directory, session bus and keyring. It checks for the private Secret Service **before** initializing a node. If unavailable, stop rather than falling back to your usual keyring. Requires `jq`, `dbus-daemon`, `gnome-keyring-daemon` and `gdbus`. If your distribution wraps the keyring daemon in a privileged launcher that cannot run in your sandbox, set `LAB_KEYRING_DAEMON` to the installed unprivileged daemon executable. Published labels are immutable; do not use an existing Lab `2.0.0` for this exercise.
 
 ```bash
 (
@@ -70,7 +70,7 @@ jq -e --argjson size "$(wc -c < "$wasm")" '.lengthOctets == $size' "$work/blob.j
 # Stage the returned digest and size. The required input bytes.ref is the same
 # provisional reference micro_pair uses. The registry replaces it; NEVER use
 # this reference as a pin in a publish request.
-stage=$(jq -ce --arg id "$id" '{id:$id, version:"1.0.0", lexicons:{}, sidecars:{},
+stage=$(jq -ce --arg id "$id" '{id:$id, version:"2.0.0", lexicons:{}, sidecars:{},
   components:{component:{"$type":"org.example.daybook.cartridge.wasm",
     bytes:{ref:"dtxt:datum:self/staged/component"}, digest:.blobId, size:.lengthOctets,
     mediaType:"application/wasm"}}}' "$work/blob.json")

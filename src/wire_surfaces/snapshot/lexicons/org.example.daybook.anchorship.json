@@ -1,0 +1,131 @@
+{
+  "defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "DrawerRef": {
+      "properties": {
+        "descriptor": {
+          "ref": "#ObjKey",
+          "type": "ref"
+        },
+        "drawer": {
+          "ref": "#DrawerId",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "GroupKey": {
+      "type": "string"
+    },
+    "ObjKey": {
+      "type": "string"
+    },
+    "main": {
+      "nullable": [
+        "contact",
+        "deviceCard",
+        "member"
+      ],
+      "properties": {
+        "contact": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "counterparty": {
+          "ref": "#GroupKey",
+          "type": "ref"
+        },
+        "deviceCard": {
+          "type": "string"
+        },
+        "drawer": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "introducer": {
+          "ref": "#GroupKey",
+          "type": "ref"
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "member": {
+          "ref": "#GroupKey",
+          "type": "ref"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "requestedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "side": {
+          "knownValues": [
+            "requester",
+            "host"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "requested",
+            "active",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "contact",
+        "nodes",
+        "counterparty",
+        "drawer",
+        "status",
+        "limits",
+        "requestedAt",
+        "expiresAt",
+        "introducer"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.anchorship",
+  "lexicon": 1
+}

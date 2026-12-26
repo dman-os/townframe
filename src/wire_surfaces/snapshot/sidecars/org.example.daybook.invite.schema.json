@@ -5,14 +5,19 @@
       "additionalProperties": true,
       "description": "`org.example.daybook.invite`: the read-only invite document inside an invite drawer (ADR 077 section 5).",
       "properties": {
-        "bidAddresses": {
+        "bidAt": {
+          "description": "`anchorOffer` references for bid hosting, empty for direct delivery to the usher.",
           "items": {
-            "type": "string"
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
           },
           "type": "array"
         },
-        "bidNodeCard": {
-          "type": "string"
+        "collectAt": {
+          "description": "Copies of target anchors' `nodeAddress` datums for collecting an admission as `D''`.",
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
         },
         "expiresAt": {
           "format": "date-time",
@@ -26,9 +31,6 @@
             "string",
             "null"
           ]
-        },
-        "inviteCommitment": {
-          "type": "string"
         },
         "kind": {
           "knownValues": [
@@ -50,19 +52,23 @@
           ],
           "type": "string"
         },
-        "usherCard": {
+        "targetCommitment": {
           "type": "string"
+        },
+        "usher": {
+          "description": "The usher's `nodeAddress`; the bidder grants Read to this key even when using a host.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
         }
       },
       "required": [
         "kind",
         "status",
         "notice",
-        "usherCard",
-        "bidAddresses",
-        "bidNodeCard",
+        "usher",
+        "bidAt",
+        "collectAt",
         "nonce",
-        "inviteCommitment"
+        "targetCommitment"
       ],
       "title": "Invite",
       "type": "object",

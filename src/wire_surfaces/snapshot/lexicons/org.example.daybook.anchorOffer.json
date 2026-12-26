@@ -1,0 +1,61 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "contact"
+      ],
+      "properties": {
+        "accepts": {
+          "knownValues": [
+            "anyone"
+          ],
+          "type": "string"
+        },
+        "contact": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contact",
+        "nodes",
+        "accepts",
+        "limits"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.anchorOffer",
+  "lexicon": 1
+}

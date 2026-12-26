@@ -1,0 +1,17 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "displayName"
+      ],
+      "properties": {
+        "displayName": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.profile",
+  "lexicon": 1
+}

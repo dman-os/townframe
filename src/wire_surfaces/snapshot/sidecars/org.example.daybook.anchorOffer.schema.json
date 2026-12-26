@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "AnchorOffer": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Where one may ask for hosting, not a reservation or a grant.",
+      "properties": {
+        "accepts": {
+          "knownValues": [
+            "anyone"
+          ],
+          "type": "string"
+        },
+        "contact": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "nodes": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contact",
+        "nodes",
+        "accepts",
+        "limits"
+      ],
+      "title": "AnchorOffer",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.anchorOffer"
+    }
+  },
+  "$ref": "#/$defs/AnchorOffer",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

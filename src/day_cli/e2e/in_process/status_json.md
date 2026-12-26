@@ -11,6 +11,7 @@ initialized node [..] at [..]/node
 $ day node status --json
 ? 3
 {
+  "defaultMother": null,
   "mode": "inProcess",
   "nodeId": "[..]",
   "nodules": [

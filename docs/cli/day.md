@@ -15,6 +15,7 @@ This document contains the help content for the `day` command-line program.
 * [`day carts dev-takeover`↴](#day-carts-dev-takeover)
 * [`day peers`↴](#day-peers)
 * [`day peers add`↴](#day-peers-add)
+* [`day peers relay`↴](#day-peers-relay)
 * [`day peers ls`↴](#day-peers-ls)
 * [`day drawers`↴](#day-drawers)
 * [`day drawers ls`↴](#day-drawers-ls)
@@ -125,7 +126,7 @@ Set up a new node directory with a fresh identity
 
 ###### **Options:**
 
-* `--relay` — Run the node as a relay: it accepts any peer and mirrors the drawers it is made a member of
+* `--relay` — Run the node as a relay: it accepts any peer and mirrors the drawers it is granted Relay access to
 * `--json` — Print JSON instead of text
 
 
@@ -220,7 +221,8 @@ Manage the peers the node's server dials at start
 ###### **Subcommands:**
 
 * `add` — Add a peer to the server's bootstrap list: it is dialed as soon as the server starts
-* `ls` — List the bootstrap peers and, when a server is serving, who it is connected to
+* `relay` — Add an upstream Iroh transport relay URL: this node reaches peers through it
+* `ls` — List the bootstrap peers and relays and, when a server is serving, who it is connected to
 
 
 
@@ -236,9 +238,21 @@ Add a peer to the server's bootstrap list: it is dialed as soon as the server st
 
 
 
+## `day peers relay`
+
+Add an upstream Iroh transport relay URL: this node reaches peers through it
+
+**Usage:** `day peers relay <URL>`
+
+###### **Arguments:**
+
+* `<URL>` — The relay's HTTPS URL, for example `https://relay.example.org`
+
+
+
 ## `day peers ls`
 
-List the bootstrap peers and, when a server is serving, who it is connected to
+List the bootstrap peers and relays and, when a server is serving, who it is connected to
 
 **Usage:** `day peers ls [OPTIONS]`
 
@@ -267,7 +281,7 @@ The drawers this node holds a realm in
 
 List the drawers this node holds a realm in
 
-One drawer per line: its id, how this node stands in it (`owner`, `member read`, `member edit`, or `lapsed` once it lost standing), and `default` for the node's default drawer. A drawer whose admission has not arrived yet is not listed.
+One drawer per line: its id, how this node stands in it (`owner`, `member read`, `member edit`, `relay`, or `lapsed` once it lost standing), and `default` for the node's default drawer. A drawer whose admission has not arrived yet is not listed.
 
 **Usage:** `day drawers ls [OPTIONS]`
 

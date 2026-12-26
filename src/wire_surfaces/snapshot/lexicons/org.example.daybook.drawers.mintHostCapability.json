@@ -35,6 +35,9 @@
         "create": {
           "type": "boolean"
         },
+        "drawerSteward": {
+          "type": "boolean"
+        },
         "drawers": {
           "type": "unknown"
         }
