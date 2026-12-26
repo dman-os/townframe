@@ -29,7 +29,7 @@ pub use micro_shell_manifest::OpenedDocument;
 pub const ID: &str = "dayframe.intxt";
 /// A host upgrades an installed bundled package only when this changes, so a change to what the
 /// bundled guest shows or declares has to raise it.
-pub const PACKAGE_VERSION: u32 = 4;
+pub const PACKAGE_VERSION: u32 = 5;
 /// The NSID prefix intxt holds. It declares no methods or schemas yet; future intxt records and
 /// composition calls lie under this authority.
 pub const AUTHORITY: &str = "org.example.dayframe.intxt";
@@ -42,6 +42,9 @@ pub const DOCUMENT_VIEW: &str = "document";
 pub const DOCUMENT_INPUTS: &str = "org.example.dayframe.intxt.documentInputs";
 /// The local binding name under which intxt contributes its shell panel.
 pub const PANELS_BINDING: &str = "panels";
+/// The local binding name under which intxt requires the shell's navigation rack, for its panel's
+/// pages to place.
+pub const SHELL_NAVIGATION_RACK: &str = micro_shell_manifest::NAVIGATION_RACK;
 
 /// The forge service's two read procedures, as intxt calls them on the node.
 pub const FORGE_LIST: &str = "org.example.forges.listPullRequests";
@@ -113,6 +116,11 @@ pub fn manifest() -> MicroManifest {
             }),
             [],
         ))
+        .requires(
+            SHELL_NAVIGATION_RACK,
+            micro_shell_manifest::NAVIGATION_RACK_CONTRACT,
+            Necessity::Required,
+        )
         .writes::<ShellPanels>(PANELS_BINDING, Necessity::Required)
         .contributes::<ShellPanels>("panel", ID, |at| Panel {
             title: "Intxts".into(),
