@@ -18,6 +18,10 @@ pub async fn run(
     range: Option<String>,
     output: Option<std::path::PathBuf>,
 ) -> Res<ExitCode> {
+    eyre::ensure!(
+        !crate::client::carries_invite_link(&nsid),
+        "use `day invite` for operations that carry a bearer link"
+    );
     let mut out = out();
     let input: serde_json::Value = match input {
         Some(text) => serde_json::from_str(&text).wrap_err("the input is not valid JSON")?,
