@@ -199,7 +199,11 @@ The caller's credential is no longer a body field. It is `Authorization: Bearer 
 
 Every keyring secret is named by node id (`wrapping.<node-id>`), and `big_node::delete_secrets` lists every entry a node keeps.
 
-Every node secret lives in the OS keyring through `secret_utils_rs`, including the identity seed (the node's private key, from which the Peers service above derives the Iroh key). `node.json` holds only the public node id, which is what names the keyring entries. Decided 2026-11-18 (D56); implementation in progress.
+Every node secret lives in the OS keyring through `secret_utils_rs`, including the identity seed (the node's private key, from which the Peers service above derives the Iroh key). `node.json` holds the public node id, which names the keyring entries, never the seed. Decided 2026-11-18 (D56).
+
+On Linux, `day node init` records the durable `credential_backend` alongside the id: `secret-service` or `systemd-creds`, never the session keyring. A later boot opens only that backend, even if another is now available. An inaccessible backend is an error, not permission to create a replacement identity.
+
+For an existing version 2 Linux node without a pin, stop the node and run `day --node DIR node pin-credentials secret-service` or `day --node DIR node pin-credentials systemd-creds`, naming the store that already holds the identity. Under the node lock this verifies the seed against the public id before recording the pin. It does not copy secrets between stores, overwrite an existing pin or recover a kernel-only identity. Version 1 nodes with a plaintext seed select a durable store during their existing boot migration.
 
 The socket is `$XDG_RUNTIME_DIR/day/<node-id>.sock`, falling back to a `0700` `/tmp/day-<euid>` directory (`default_socket_dir` in `day_cli/context.rs`). It is not configurable yet. An old unscoped `wrapping` entry is never read, so a node directory booted before this change refuses to boot instead of re-keying; nothing migrates because no release has shipped.
 
