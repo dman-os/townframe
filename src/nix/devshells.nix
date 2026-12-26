@@ -8,49 +8,20 @@ _: {
       formalTools = import ./formal-tools.nix { inherit pkgs; };
       wash = import ./wash.nix { inherit pkgs; };
       mbx = import ./mbx.nix { inherit pkgs; };
-      inherit (tools) rustRust rustAndroid rustFull;
+      inherit (tools) rustRust rustAndroid;
 
       androidBuildToolsVersion = "37.0.0";
       androidApiLevel = "31";
 
-      # The browser farm below is keyed by browser *revision*, so the npm runner that
-      # drives it must be the same playwright version as `pkgs.playwright-driver` here
-      # (1.64.1 <-> chromium 1248). A mismatch makes playwright look for a revision this
-      # farm does not have and the sysadmin e2e job dies at browser launch.
-      # Nixpkgs' playwright-webkit at the pinned rev links libWPEWebKit against
-      # libmanette (gamepad support) but webkit.nix does not list it in buildInputs, so
-      # autoPatchelfHook dies with `could not satisfy dependency libmanette-0.2.so.0`.
-      # Upstream fixed this by adding libmanette to webkit.nix (NixOS/nixpkgs#563824,
-      # commit 67bf9043b1) -- master only, nixos-unstable had not picked it up yet.
-      # Re-link the browser farm with a webkit that carries the dependency; the other
-      # browsers keep nixpkgs' derivations (so their built store paths are reused).
-      # This resolves to nixpkgs' own browsers, bit for bit, once the pinned nixpkgs
-      # lists libmanette, so it can be deleted at any point after that.
-      playwrightBrowsers =
-        let
-          inherit (pkgs) playwright-driver;
-          webkit = playwright-driver.passthru.components.webkit;
-        in
-        if
-          !pkgs.stdenv.hostPlatform.isLinux
-          || builtins.any (input: (input.outPath or null) == pkgs.libmanette.outPath) webkit.buildInputs
-        then
-          playwright-driver.browsers
-        else
-          let
-            inherit (playwright-driver.passthru) browsersJSON;
-            components = playwright-driver.passthru.components // {
-              webkit = webkit.overrideAttrs (previousAttrs: {
-                buildInputs = previousAttrs.buildInputs ++ [ pkgs.libmanette ];
-              });
-            };
-          in
-          pkgs.linkFarm "playwright-browsers" (
-            pkgs.lib.mapAttrsToList (name: path: {
-              name = "${pkgs.lib.replaceStrings [ "-" ] [ "_" ] name}-${browsersJSON.${name}.revision}";
-              inherit path;
-            }) components
-          );
+      # Playwright looks its browsers up by *revision*, so every `@playwright/test` in a
+      # `package.json` must be the version of `pkgs.playwright-driver`: with another one it asks
+      # for a revision that is not in here, and dies launching the browser.
+      # `cargo x guardrails doctor` compares the two.
+      playwrightEnv = {
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+        PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+        PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
+      };
 
       # Shell-wide build flags. `pkgs.mold` is the post-rename attr of `mold-wrapped`;
       # the explicit -fuse-ld path keeps `--cfg tokio_unstable` from being replaced.
@@ -66,16 +37,6 @@ _: {
 
       ghjkDevEnv = {
         GDK_SCALE = "2";
-      };
-
-      # Every shell that drives a browser (the dev shell, and `ci-desktop` for the
-      # daytxt web e2e) points playwright at the farm above instead of letting
-      # it download its own builds.
-      playwrightEnv = {
-        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
-        PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
-        # `cargo x guardrails doctor` compares it with each `package.json`.
-        PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
       };
 
       # `wasm-bindgen` refuses a module built by a different `wasm-bindgen` crate version,
@@ -98,9 +59,6 @@ _: {
         ];
       };
 
-      # Android SDK/NDK with Studio (for dev)
-      # androidComposition = pkgs.android-studio.withSdk androidSdkOnly.androidsdk;
-
       ndkHostTag =
         if pkgs.stdenv.hostPlatform.isDarwin then
           (
@@ -112,12 +70,9 @@ _: {
       dioxusBuildInputs = with pkgs; [
         python314
         wayland
-        wayland-protocols
-        wayland-scanner
 
         at-spi2-atk
         at-spi2-core
-        atkmm
         gdk-pixbuf
         glib
         gtk3
@@ -186,8 +141,6 @@ _: {
         biome
         # The kit's bundle check (`x/check-kit-bundle.ts`) regenerates the stylesheet.
         tailwindcss_4
-        playwright-driver
-        playwrightBrowsers
 
         libarchive
         prek
@@ -230,11 +183,6 @@ _: {
 
       desktopBuildInputs = with pkgs; [
         openjdk21
-        # graalvmPackages.graalvm-ce
-        # curl
-        # file
-        # patchelf
-        # binutils
         appimage-run
         v4l-utils
         libv4l
@@ -244,7 +192,6 @@ _: {
         mbx
         # refreshes the checked-in src/wit_deps (x/wit-fetch.ts)
         wash
-        rogcat
         opentofu
         terragrunt
         tokio-console
@@ -253,21 +200,13 @@ _: {
 
         wasmBindgenCli
         binaryen
-        wac-cli
         wasmtime
         wasm-tools
         cargo-leptos
-        trunk
         watchexec
-
-        # maestro
       ];
 
       devOnlyInputs = with pkgs; [
-        # FIXME: why do we need golang for again?
-        # did an llm strip comments?
-        # go
-        # (pkgs.android-studio.withSdk androidSdkOnly.androidsdk)
         gh
       ];
 
@@ -307,7 +246,6 @@ _: {
         ++ desktopRuntimeLibPackages
         ++ [ pkgs.cmake ]
         ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-          pkgs.linuxHeaders
           pkgs.valgrind
         ];
 
@@ -324,7 +262,6 @@ _: {
               pkgs.stdenv.cc.cc.lib
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-              pkgs.linuxHeaders
               # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
               pkgs.valgrind
             ];
@@ -386,17 +323,6 @@ _: {
         // playwrightEnv
       );
 
-      ciComposeShell = pkgs.mkShell (
-        {
-          name = "ci-compose";
-          buildInputs = baseBuildInputs ++ [
-            pkgs.openjdk21
-            rustRust
-          ];
-        }
-        // ghjkMainEnv
-      );
-
       # The web server of a daytxt release: the official binary, because it is static and nixpkgs'
       # is linked against glibc, and the image has nothing in it but this file and the site
       # (`x/daytxt-deploy.ts`). It is for the cluster's machine, whatever machine deploys.
@@ -437,7 +363,7 @@ _: {
         let
           devShellBuildInputs =
             devShellCommonInputs
-            ++ (if android then androidBuildInputs ++ kotliLintTools ++ [ rustFull ] else [ rustRust ]);
+            ++ (if android then androidBuildInputs ++ kotliLintTools ++ [ rustAndroid ] else [ rustRust ]);
         in
         pkgs.mkShell (
           {
@@ -516,7 +442,6 @@ _: {
         ci-rust = ciRustShell;
         ci-android = ciAndroidShell;
         ci-desktop = ciDesktopShell;
-        ci-compose = ciComposeShell;
       };
     };
 }

@@ -33,25 +33,8 @@ in
     );
   };
 
-  # Rust toolchain for Android CI (wasm32 + Android targets)
+  # The Android shells' toolchain (wasm32 + Android targets)
   rustAndroid = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
-    extensions = [
-      "rust-src"
-      "clippy"
-      "rustfmt"
-    ];
-    targets = [
-      "wasm32-unknown-unknown"
-      "wasm32-wasip3"
-      "armv7-linux-androideabi"
-      "aarch64-linux-android"
-      "i686-linux-android"
-      "x86_64-linux-android"
-    ];
-  };
-
-  # Rust toolchain for dev (all targets)
-  rustFull = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
     extensions = [
       "rust-src"
       "clippy"
