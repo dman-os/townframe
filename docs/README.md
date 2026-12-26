@@ -50,10 +50,12 @@ a decision needs one and what goes in it.
 
 ## What lint checks
 
-`cargo x guardrails lint` reads the Markdown under `docs/`, except `docs/DEVDOC/log.md`:
+`cargo x guardrails lint` reads the Markdown under `docs/` (except `docs/DEVDOC/log.md`) and at the root, and every
+tracked `README.md` and `AGENTS.md`. It skips the legacy daybook stack.
 
-- A relative link must lead to a file (`ERROR_DOC_LINK`). URLs, `#fragments`, and files outside `docs/` aren't checked,
-  so check those yourself.
+- A relative link must lead to a file (`ERROR_DOC_LINK`). URLs, `#fragments`, and links in other files, such as skills,
+  aren't checked, so check those yourself.
+- The files with a line limit keep to it (`ERROR_DOC_LENGTH`).
 - A record is named `YYYY-MM-DD-topic.md`, with a unique topic of two or more words (`ERROR_RECORD_NAME`), and opens with
   front matter that gives its status, date and relations (`ERROR_RECORD_METADATA`). It must be tracked by git
   (`ERROR_RECORD_UNTRACKED`), and so must every record cited anywhere in the repo (`ERROR_RECORD_CITATION`).
