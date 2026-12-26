@@ -1625,7 +1625,7 @@ async fn clays_package_pair_is_published_under_the_nodes_did_and_signed_by_it() 
     shutdown(node, stop).await;
 }
 
-/// A document an author made outside the registry drawer, in the node's local drawer, holding
+/// A document an author made outside the registry service, in the node's default drawer, holding
 /// the cartridge identity and the given versions as they would be written by the author's tooling:
 /// the payload datums, the typed components pinning their blobs, and each version's envelope
 /// pinning both, signed by `sign` (given the version's index). Returns the document and the
@@ -1845,8 +1845,8 @@ pub(super) async fn write_registry_doc(
 
 /// Installs the cartridge document `doc_id` into the registry as `authorization` asks. The
 /// operator lends the registry a handle to read the document and retracts it once the call
-/// returns: the registry keeps no standing access to the document, which it supplies into the
-/// default drawer.
+/// returns. That handle lets the registry check the identity, not supply the document: the
+/// default drawer's device needs its own standing for that.
 pub(super) async fn import_document(
     node: &BigNode,
     authorization: Authorization,
@@ -1911,7 +1911,8 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
     let operator = operator(&node);
     let info = put(&node, b"authored handler").await;
 
-    // Authored and signed by the namespace owner outside the registry.
+    // Authored outside the registry service, but in its own default drawer: the registry's
+    // device already stands over this document independently of the caller's handle.
     let (doc, mut authored) = author_document(
         &node,
         "author photos",
@@ -1936,9 +1937,6 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
         import_document(&node, operator, &doc).await.unwrap(),
         record
     );
-    // Whether the registry may write an imported document is Keyline's standing, not a handle's
-    // level: here the node is the author, so it could; `a_cartridge_published_on_one_node_cannot_be_imported_by_a_member_who_only_reads`
-    // checks the refusal for a member who only reads.
 
     // A tampered document: signed by another key, and one version edited after signing.
     let other = "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z/other";

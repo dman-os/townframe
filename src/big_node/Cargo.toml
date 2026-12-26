@@ -64,12 +64,13 @@ tracing.workspace = true
 ed25519-dalek.workspace = true
 rand08 = { package = "rand", version = "0.8" }
 web-time.workspace = true
-keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a" }
-keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "df4f2d8bb41fe0e9284d5757249f0e58c6ea3f8a", default-features = false, features = ["std"] }
+keyhive_core = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007" }
+keyhive_crypto = { git = "https://github.com/dman-os/keyhive", rev = "7723ca3529fa51260a459cb1979ba0ea1cc12007", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 #
 # internal
+big_hive = { workspace = true, features = ["test-support"] }
 big_cartridges_core = { workspace = true, features = ["test-support"] }
 # The datum index is a revisioned store; the e2e suites read its revision and wake on its frontier.
 big_sync_core.workspace = true
@@ -77,6 +78,8 @@ tracing-subscriber.workspace = true
 
 #
 # misc
+# The offline-boot test starts a relay after the node.
+iroh-relay = { workspace = true, features = ["server"] }
 keyring-core = { version = "1.0", default-features = false }
 tempfile.workspace = true
 rand.workspace = true

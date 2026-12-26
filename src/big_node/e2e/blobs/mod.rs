@@ -24,7 +24,7 @@ use service_client_native_rs::XrpcClient;
 use service_utils_rs::ClientError;
 
 mod nodule_artifacts;
-mod transfer;
+pub(super) mod transfer;
 
 pub(super) async fn all_datums(node: &BigNode, document: &DocId) -> DatumsRead {
     super::blob_caps::all_datums(node, document).await

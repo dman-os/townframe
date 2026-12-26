@@ -7,12 +7,20 @@ use big_node_core::peers::PeersConfig;
 use keyhive_crypto::identifier::Identifier;
 
 /// The network attachment of an e2e node: loopback only and no dial list, so nodes meet only when
-/// a test links them.
-pub(crate) fn peers() -> Option<PeersConfig> {
+/// a test links them. The node binds `port` for as long as its directory exists, so an address a
+/// peer stored before a restart still names it after one.
+pub(crate) fn peers(port: u16) -> Option<PeersConfig> {
     Some(PeersConfig {
         loopback_only: true,
+        listen_port: Some(port),
         ..Default::default()
     })
+}
+
+/// A port no node of this process holds yet, for a cluster to number its nodes' ports from.
+pub(crate) fn free_port() -> u16 {
+    let probe = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    probe.local_addr().unwrap().port()
 }
 
 /// Joins `dialer` to `listener`: both hold the other's contact card and have registered the
