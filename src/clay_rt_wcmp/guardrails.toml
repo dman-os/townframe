@@ -1,5 +1,4 @@
 version = 1
-role = "runtime"
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = [
     "clay_collection",
@@ -9,7 +8,6 @@ allowed_dependencies = [
     "clay_surface",
     "wcmp_wasi",
 ]
-allow_external_api_types = false
 
 # test-utils is exercised only by the native Wasmi adapter's tests.
 [builds.native]

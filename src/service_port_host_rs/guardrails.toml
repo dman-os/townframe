@@ -1,13 +1,15 @@
 version = 1
-role = "runtime"
 dependency_reason = "The node-side listener of the message-port transport: it reads page requests off a message channel and feeds them to the same axum router the XRPC listeners serve."
-allowed_dependencies = ["service_port_rs", "method_core", "service_client_core_rs", "service_core_rs", "service_utils_rs"]
-allow_external_api_types = false
+allowed_dependencies = ["service_port_rs"]
+allowed_dev_dependencies = [
+    "method_core",
+    "service_client_core_rs",
+    "service_core_rs",
+    "service_utils_rs",
+]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["axum", "futures"]
 
 [builds.native]
 

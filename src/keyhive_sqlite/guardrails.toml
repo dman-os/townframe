@@ -1,8 +1,6 @@
 version = 1
-role = "runtime"
 dependency_reason = "The SQLite KeyhiveStore keeps keyhive's per-entity state over sqlite_rs, in transactions it shares with keyline_sqlite and the sedimentree stores of one database."
 allowed_dependencies = ["sqlite_rs"]
-allow_external_api_types = true
 
 [builds.native]
 features = []

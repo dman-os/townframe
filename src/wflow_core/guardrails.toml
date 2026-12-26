@@ -1,8 +1,6 @@
 version = 1
-role = "domain"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs"]
-allow_external_api_types = false
 
 [[exemptions]]
 code = "ERROR_FN_LENGTH"

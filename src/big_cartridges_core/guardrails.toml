@@ -1,13 +1,16 @@
 version = 1
-role = "domain"
 dependency_reason = "The cartridge catalog's package envelope is a Cabinet datum: it reuses the datum declaration macro, open-object conventions, and the shared hash encodings, and knows nothing about nodule or micro runtimes."
-allowed_dependencies = ["big_blobs_core", "big_cabinet_core", "macros", "method_core", "service_core_rs", "utils_rs"]
-allow_external_api_types = false
+allowed_dependencies = [
+    "big_blobs_core",
+    "big_cabinet_core",
+    "macros",
+    "method_core",
+    "service_core_rs",
+    "utils_rs",
+]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = ["schemars"]
+external_crates = ["indexmap", "semver", "serde_json"]
 
 [builds.native]
 features = ["schemars", "test-support"]

@@ -1,13 +1,9 @@
 version = 1
-role = "domain"
 dependency_reason = "The sans-io sync machines and their store contracts build on the shared ids, prelude and hashing in utils_rs; the replay protocol declares its methods and protocol with service_core_rs and method_core."
 allowed_dependencies = ["big_automata_rpc_core", "method_core", "service_core_rs", "utils_rs"]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = ["automerge"]
+external_crates = ["async_channel", "futures", "serde_json", "tokio", "web_time"]
 
 [builds.native]
 features = ["automerge", "test-support"]

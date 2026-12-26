@@ -1,12 +1,10 @@
 version = 1
-role = "plugin"
 dependency_reason = "native manifest, portable labeling algorithms and types, and plug tests"
 allowed_dependencies = [
     "daybook_core",
     "daybook_types",
     "utils_rs",
 ]
-allow_external_api_types = false
 
 [[exemptions]]
 code = "ERROR_FN_LENGTH"

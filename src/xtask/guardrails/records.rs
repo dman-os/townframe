@@ -238,7 +238,7 @@ fn citations(line: &str) -> Vec<String> {
     found
 }
 
-fn git(root: &Path, arguments: &[&str]) -> Res<String> {
+pub fn git(root: &Path, arguments: &[&str]) -> Res<String> {
     let bytes = output(Command::new("git").current_dir(root).args(arguments))?;
     Ok(String::from_utf8(bytes)?)
 }

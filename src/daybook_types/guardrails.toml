@@ -1,12 +1,10 @@
 version = 1
-role = "domain"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = [
     "am_utils_rs",
     "utils_rs",
     "wasm_utils_rs",
 ]
-allow_external_api_types = false
 
 [builds.native]
 required_features = ["uniffi", "wit", "schemars", "manifest"]
@@ -19,9 +17,7 @@ required_features = ["wit", "schemars", "manifest"]
 required_features = ["wit", "schemars", "manifest"]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = []
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

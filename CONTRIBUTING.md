@@ -170,7 +170,8 @@ Existing debt is itemized in `docs/guardrails.toml`; a clean lint run means no
 unexempted violations, not that every historical doc has been repaired. After
 fixing an exempted finding, run `cargo x guardrails bless --package @docs` to
 lower/remove its exemption, then rerun `cargo x guardrails lint`. Do not raise
-ceilings or add blanket exemptions to pass the check. Follow-ups and deferred
+ceilings or add blanket exemptions to pass the check: `cargo x guardrails debt` fails a branch
+whose `LEGACY_DEBT` ceilings add up to more, for any rule, than where it left `main`. Follow-ups and deferred
 decisions are tracked in
 [the guardrail tracker](docs/scratch/agent-guardrails-open-items.md).
 

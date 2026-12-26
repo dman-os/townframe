@@ -1,5 +1,4 @@
 version = 1
-role = "application"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = [
     "am_utils_rs",
@@ -10,7 +9,6 @@ allowed_dependencies = [
     "utils_rs",
     "wash_plugin_sqlite",
 ]
-allow_external_api_types = false
 
 [[exemptions]]
 code = "ERROR_FN_LENGTH"

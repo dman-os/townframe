@@ -1,5 +1,4 @@
 version = 1
-role = "runtime"
 dependency_reason = "The adapters between the nodule executor (`big_nodule_rt`) and the blob service (`big_blobs`), so neither depends on the other: `BlobHandlers` reads handler components and follows the blob availability feed on every target, and `BlobMounts` binds native workloads to `big_blobs_native` working mounts."
 allowed_dependencies = [
     "big_blobs",
@@ -13,12 +12,9 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
 ]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = []
 
 [builds.native]
 

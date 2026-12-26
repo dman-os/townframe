@@ -1,26 +1,20 @@
 version = 1
-role = "runtime"
 dependency_reason = "Binds a big_hive serving node onto iroh, one endpoint per node identity: the subduction connection (subduction_iroh) and the part-store service connection (big_automata_rpc) are routed by ALPN on that one endpoint, and both build for the browser, where iroh reaches peers through relays only. The e2e tests open real hives, so they also use keyhive_sqlite for the key-encryption keys."
 allowed_dependencies = [
     "big_automata",
-    "big_automata_rpc_core",
     "big_automata_rpc",
-    "big_hive",
+    "big_automata_rpc_core",
     "big_automata_sqlite",
-    "keyhive_sqlite",
+    "big_hive",
     "method_core",
-    "service_client_core_rs",
     "service_client_iroh_rs",
     "service_utils_rs",
-    "utils_rs",
     "sqlite_rs",
 ]
-allow_external_api_types = true
+allowed_dev_dependencies = ["keyhive_sqlite", "service_client_core_rs", "utils_rs"]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["iroh", "keyhive_crypto"]
 
 [builds.native]
 

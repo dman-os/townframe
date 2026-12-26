@@ -1,5 +1,4 @@
 version = 1
-role = "runtime"
 dependency_reason = "The executor-facing half of the nodule host: the `NoduleExecutor` seam, the delivery wire to a handler, a handler's egress through dispatch, and the missing-authority attribution. It carries no SQLite, authority service or sockets, so the wasmtime executor, the browser's polyfill executor and test fakes build against it and the nodule service depends on it, not the other way round."
 allowed_dependencies = [
     "big_cabinet_core",
@@ -11,12 +10,9 @@ allowed_dependencies = [
     "service_client_core_rs",
     "service_core_rs",
 ]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["bytes", "http", "http_body", "http_body_util", "serde_json"]
 
 [builds.native]
 features = ["test-support"]

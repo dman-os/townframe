@@ -1,8 +1,7 @@
 version = 1
-role = "runtime"
 dependency_reason = "The SQLite Keyline backend implements keyline's authority-graph contract over sqlite_rs, in transactions it shares with other stores of one database; utils_rs supplies the allocation counter of the scaling checks."
-allowed_dependencies = ["sqlite_rs", "utils_rs"]
-allow_external_api_types = true
+allowed_dependencies = ["sqlite_rs"]
+allowed_dev_dependencies = ["utils_rs"]
 
 [builds.native]
 features = ["bench-support"]

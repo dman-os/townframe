@@ -1,28 +1,34 @@
 version = 1
-role = "runtime"
 dependency_reason = "Cabinet composes repository storage, signed datums, authority secrets, and hosted services."
 allowed_dependencies = [
-    "big_cabinet_core",
     "big_automata",
     "big_automata_rpc_core",
+    "big_cabinet_core",
     "big_hive",
-    "keyhive_sqlite",
     "big_sync_core",
     "keyed_frontier_sqlite",
+    "keyhive_sqlite",
     "method_core",
     "secret_utils_rs",
     "service_client_core_rs",
-    "service_client_native_rs",
     "service_utils_rs",
     "sqlite_rs",
     "utils_rs",
 ]
-allow_external_api_types = false
+allowed_dev_dependencies = ["service_client_native_rs"]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = [
+    "automerge",
+    "futures",
+    "jiff",
+    "keyhive_core",
+    "keyhive_crypto",
+    "keyline",
+    "serde",
+    "serde_json",
+    "tokio",
+]
 
 [builds.native]
 

@@ -1,5 +1,4 @@
 version = 1
-role = "application"
 dependency_reason = "The browser composition of the node: it builds the ports big_node_core boots over in a dedicated worker (sqlite_rs's OPFS databases, the WebCrypto-sealed secret store, big_blobs_web's OPFS blob store, and big_nodule_rt over wasm_rt_wcmp) and calls it."
 allowed_dependencies = [
     "big_blobs",
@@ -30,7 +29,6 @@ allowed_dependencies = [
     "wasm_rt",
     "wasm_rt_wcmp",
 ]
-allow_external_api_types = true
 
 # The worker only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]

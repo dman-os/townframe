@@ -34,7 +34,7 @@ pub struct OverlapReport {
     pub api_contract_overlaps: BTreeMap<String, Vec<String>>,
 }
 
-pub fn pilot_packages(repo: &Repository) -> Vec<String> {
+fn api_packages(repo: &Repository) -> Vec<String> {
     let mut result = Vec::new();
     for name in repo.packages.keys() {
         if let Ok(path) = repo.policy_path(name)
@@ -59,7 +59,7 @@ pub fn api(
 ) -> Res<bool> {
     let repo = Repository::load(root)?;
     let targets: Vec<String> = if all || package_name.is_none() {
-        pilot_packages(&repo)
+        api_packages(&repo)
     } else if let Some(pkg) = package_name {
         vec![pkg.to_string()]
     } else {
@@ -82,13 +82,21 @@ pub fn api(
             &std::fs::read_to_string(&policy_path)
                 .wrap_err_with(|| format!("reading {}", policy_path.display()))?,
         )?;
-        eyre::ensure!(
-            policy.api.is_some(),
-            "package `{name}` has no [api] section in guardrails.toml"
-        );
+        let allowed = policy
+            .api
+            .ok_or_else(|| eyre::eyre!("package `{name}` has no [api] section in guardrails.toml"))?
+            .external_crates;
         let api = read_public_api(&repo, package)?;
         eyre::ensure!(!api.is_empty(), "the public API of `{name}` is empty");
         let snapshot = api.render();
+        if api.external_crates != allowed {
+            all_ok = false;
+            let exposed: Vec<_> = api.external_crates.difference(&allowed).collect();
+            let stale: Vec<_> = allowed.difference(&api.external_crates).collect();
+            eprintln!(
+                "ERROR_EXTERNAL_API_TYPE [{name}]: `[api] external_crates` in guardrails.toml does not match the public API: newly exposed {exposed:?}, no longer exposed {stale:?}"
+            );
+        }
 
         let crate_dir = package
             .manifest_path

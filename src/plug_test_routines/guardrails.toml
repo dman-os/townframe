@@ -1,5 +1,4 @@
 version = 1
-role = "plugin"
 dependency_reason = "WASM workflows consume portable types and helpers from the native manifest crate"
 allowed_dependencies = [
     "am_utils_rs",
@@ -11,7 +10,6 @@ allowed_dependencies = [
     "wasm_utils_rs",
     "wflow_sdk",
 ]
-allow_external_api_types = false
 
 [builds.wasm32-wasip3]
 

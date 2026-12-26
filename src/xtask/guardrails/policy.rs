@@ -11,12 +11,11 @@ use crate::interlude::*;
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub version: u32,
-    #[serde(default)]
-    pub role: LayerRole,
     pub dependency_reason: String,
     pub allowed_dependencies: BTreeSet<String>,
-    #[serde(default)]
-    pub allow_external_api_types: bool,
+    /// Crates of this repository that only the package's tests, benches and examples use.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub allowed_dev_dependencies: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<Api>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -27,25 +26,14 @@ pub struct Policy {
     pub builds: BTreeMap<String, super::matrix::Build>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LayerRole {
-    Foundation,
-    #[default]
-    Domain,
-    Runtime,
-    Interface,
-    Plugin,
-    Application,
-    Tooling,
-}
-
+/// Present when other crates or third parties build against the package: its public API is then kept
+/// in `public.md`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Api {
-    pub target: String,
-    pub default_features: bool,
-    pub features: Vec<String>,
+    /// Crates from outside the repository whose types the public API may name. Upgrading one of
+    /// them can break a caller, so exposing another is a decision and `api --bless` never adds it.
+    pub external_crates: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

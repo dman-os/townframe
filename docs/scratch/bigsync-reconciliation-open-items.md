@@ -1,7 +1,7 @@
 # BigSync reconciliation — open items
 
 Tracker for the PR that implements
-[ADR-012](./adrs/2026-10-02-bigsync-reconciliation-strategy.md). It exists so that
+[ADR-012](../adrs/2026-10-02-bigsync-reconciliation-strategy.md). It exists so that
 review findings, unresolved design calls, and half-finished investigations are
 not lost between sessions.
 
