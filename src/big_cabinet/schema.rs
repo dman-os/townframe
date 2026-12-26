@@ -421,6 +421,7 @@ impl KnownSchemas {
 }
 
 #[cfg(test)]
+#[path = "schema_tests.rs"]
 mod tests;
 
 /// The handle of a core datum, which every build carries: the codec that stages and reads

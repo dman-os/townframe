@@ -993,4 +993,5 @@ fn key_reference(owner: &DocId, value: &str) -> Option<(DocId, DatumKey)> {
 }
 
 #[cfg(test)]
+#[path = "documents_tests.rs"]
 mod tests;

@@ -365,4 +365,5 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
 }
 
 #[cfg(test)]
+#[path = "commands_tests.rs"]
 mod tests;

@@ -306,7 +306,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/service/tests.rs"
+path = "src/big_blobs/service_tests.rs"
 symbol = "module::a_drawer_reach_reads_exactly_the_blobs_its_inventories_pin"
 ceiling = 1
 class = "LEGACY_DEBT"
@@ -315,7 +315,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/service/tests.rs"
+path = "src/big_blobs/service_tests.rs"
 symbol = "module::filesystem_boot_discards_provenance_after_committed_last_release_before_effects"
 ceiling = 3
 class = "LEGACY_DEBT"
@@ -324,7 +324,7 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
-path = "src/big_blobs/service/tests.rs"
+path = "src/big_blobs/service_tests.rs"
 symbol = "module::shutdown_recovers_pending_effects_after_service_handles_drop"
 ceiling = 1
 class = "LEGACY_DEBT"

@@ -748,4 +748,5 @@ pub(crate) enum Effect {
 }
 
 #[cfg(test)]
+#[path = "reader_state_tests.rs"]
 mod tests;

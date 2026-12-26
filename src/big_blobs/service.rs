@@ -1009,4 +1009,5 @@ impl Handler<StatBlob> for BlobService {
 }
 
 #[cfg(test)]
+#[path = "service_tests.rs"]
 pub(crate) mod tests;

@@ -502,4 +502,5 @@ impl<C: SqliteFrontierCodec> KeyedFrontierTransaction<C::Key, C::Value>
 }
 
 #[cfg(test)]
+#[path = "sqlite_generic_tests.rs"]
 mod tests;

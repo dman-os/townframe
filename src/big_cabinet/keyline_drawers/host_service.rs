@@ -2,6 +2,7 @@
 //! [`KeylineDrawers`], and the capability wiring that decides who may call them.
 
 #[cfg(test)]
+#[path = "host_service_tests.rs"]
 mod tests;
 
 use std::sync::Arc;

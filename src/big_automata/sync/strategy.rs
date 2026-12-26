@@ -85,4 +85,5 @@ pub fn decide_peer_strat(
 }
 
 #[cfg(test)]
+#[path = "strategy_tests.rs"]
 mod tests;

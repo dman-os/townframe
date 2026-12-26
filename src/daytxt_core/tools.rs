@@ -232,4 +232,5 @@ fn bind_panel(
 }
 
 #[cfg(test)]
+#[path = "tools_tests.rs"]
 mod tests;

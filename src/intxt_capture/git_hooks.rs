@@ -213,4 +213,5 @@ pub fn parse_post_rewrite(input: &str) -> Result<Vec<RewritePair>, Error> {
 }
 
 #[cfg(test)]
+#[path = "git_hooks_tests.rs"]
 mod tests;

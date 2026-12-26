@@ -346,4 +346,5 @@ fn string<'a>(object: &'a Map<String, Value>, key: &str, path: &str) -> Result<&
 }
 
 #[cfg(test)]
+#[path = "operation_tests.rs"]
 mod tests;

@@ -388,4 +388,5 @@ pub(crate) fn locator(path: &str) -> Option<RepoLocator> {
 }
 
 #[cfg(test)]
+#[path = "state_tests.rs"]
 mod tests;

@@ -815,4 +815,5 @@ impl Reconstruction<'_> {
 }
 
 #[cfg(test)]
+#[path = "claim_history_tests.rs"]
 mod tests;

@@ -324,4 +324,5 @@ impl Egress for WorkloadEgress {
 }
 
 #[cfg(test)]
+#[path = "egress_tests.rs"]
 mod tests;

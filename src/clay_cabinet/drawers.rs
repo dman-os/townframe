@@ -7,6 +7,7 @@
 //! immediately (or schedules an immediate follow-up poll when a fetch is already in flight).
 
 #[cfg(test)]
+#[path = "drawers_tests.rs"]
 mod tests;
 
 use crate::CabinetDrawers;

@@ -363,4 +363,5 @@ impl Handler<ObserveDocAvailability> for DocsService {
 }
 
 #[cfg(test)]
+#[path = "availability_tests.rs"]
 mod tests;

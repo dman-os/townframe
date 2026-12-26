@@ -587,4 +587,5 @@ impl Release {
 }
 
 #[cfg(test)]
+#[path = "sections_tests.rs"]
 mod tests;

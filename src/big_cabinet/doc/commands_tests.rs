@@ -63,7 +63,7 @@ const DONE_HEADS: &[ChangeHash] = &[ChangeHash([3; 32])];
 #[tokio::test]
 async fn migrations_preserve_existing_command_states_and_receipts() {
     let sql = sqlite_rs::test_support::db(&[]).unwrap().clone();
-    sql.execute_batch(include_str!("../sqlite/migrations/001_commands.sql"))
+    sql.execute_batch(include_str!("sqlite/migrations/001_commands.sql"))
         .await
         .unwrap();
     let commands = Commands { sql: sql.clone() };

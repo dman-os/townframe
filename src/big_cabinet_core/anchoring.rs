@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 #[cfg(test)]
+#[path = "anchoring_tests.rs"]
 pub(crate) mod tests;
 
 // Limits are the same closed, fixed-width terms accepted by the enrollment protocol.
