@@ -96,9 +96,7 @@ jobs:
       - name: Check browser wcmp adapter
         if: matrix.target == 'wasm32-unknown-unknown'
         run: nix develop .#ci-desktop --command cargo x guardrails check-matrix --target wasm32-unknown-unknown --package clay_rt_wcmp_web
-  # The single lint job. Hooks that only read sources delegate to the
-  # hermetic `nix flake check` hook (cache hits make an unchanged tree free);
-  # the remaining hooks need ./target, node_modules or git state.
+  # The single lint job: every hook of .pre-commit-config.yaml, over every file.
   pre-commit:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
@@ -126,7 +124,32 @@ jobs:
         run: nix develop .#ci-desktop --command deno run -A ./x/wit-fetch.ts --clean --generate-auth-types
       - name: pre-commit hooks
         run: |
-          nix develop .#ci-desktop --command prek --color=always run --all-files
+          nix develop .#ci-desktop --command bash -ec '
+            prek --color=always run --all-files --stage pre-commit
+            prek --color=always run --all-files --stage pre-push
+          '
+  clippy:
+    # Draft PRs skip CI; marking one ready for review runs it.
+    if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: DeterminateSystems/flakehub-cache-action@v3
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Setup wash CLI
+        uses: wasmCloud/setup-wash-action@v2.1.0
+        with:
+          wash-version: v2.6.1
+      - name: fetch WIT dependencies
+        run: nix develop .#ci-desktop --command deno run -A ./x/wit-fetch.ts --clean --generate-auth-types
+      - run: nix develop .#ci-desktop --command cargo clippy --locked --all-features --all-targets -- --deny warnings
   e2e-cli:
     name: E2E (CLI)
     # Draft PRs skip CI; marking one ready for review runs it.

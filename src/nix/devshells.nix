@@ -74,6 +74,8 @@ _: {
       playwrightEnv = {
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
         PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
+        # `cargo x guardrails doctor` compares it with each `package.json`.
+        PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
       };
 
       # `wasm-bindgen` refuses a module built by a different `wasm-bindgen` crate version,
@@ -189,6 +191,11 @@ _: {
 
         libarchive
         prek
+        treefmt
+        nixfmt
+        statix
+        deadnix
+        check-jsonschema
         zizmor
       ];
 
@@ -488,6 +495,11 @@ _: {
                     break
                   fi
                 done
+                # Git resolves a relative hooks path in the worktree that commits, so one shared
+                # setting gives every worktree the hooks of its own checkout.
+                if [ "$(git config core.hooksPath)" != .githooks ]; then
+                  git config core.hooksPath .githooks
+                fi
                 if [ -e .env ]; then
                   source "$PWD/x/load-dotenv-safe.sh" .env
                 fi

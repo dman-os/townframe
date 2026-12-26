@@ -522,6 +522,15 @@ blitz-traits = { git = "https://github.com/dman-os/blitz", rev = "1f0624c5aa1a07
 
 # sqlite-vec = { git = "https://github.com/vlasky/sqlite-vec", rev = "9facf1ab84f2a360c0f1e62db3a7f3eca5bc099a" }
 
+# `cargo x` parses every source file, which takes three times the CPU unoptimised.
+[profile.xtask]
+inherits = "dev"
+[profile.xtask.package.xtask]
+opt-level = 1
+[profile.xtask.package.syn]
+opt-level = 1
+[profile.xtask.package.proc-macro2]
+opt-level = 1
 
 # The service crates build at opt-level 1 in dev so LLVM reuses a stack slot once its value is
 # dead. At opt-level 0 every awaited temporary and every match arm of an async fn's poll frame

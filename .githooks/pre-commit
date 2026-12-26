@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The fast checks of .pre-commit-config.yaml, on the files being committed. `nix develop` points
+# core.hooksPath here. `jj` runs no git hooks, so CI is what enforces these.
+set -euo pipefail
+
+if ! command -v prek > /dev/null; then
+  # A GUI, an agent harness or a plain terminal commits without the toolchain.
+  echo "pre-commit: not in the dev shell (nix develop), so nothing was checked" >&2
+  exit 0
+fi
+
+# Files are named explicitly because prek otherwise stashes unstaged changes while it runs, under
+# whoever else is editing this worktree.
+mapfile -d '' -t files < <(git diff --cached --name-only --diff-filter=d -z)
+if [ "${#files[@]}" -gt 0 ]; then
+  exec prek run --stage pre-commit --files "${files[@]}"
+fi

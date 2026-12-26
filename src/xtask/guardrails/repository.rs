@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -204,7 +206,7 @@ impl Repository {
         affected
     }
 
-    pub fn scan(&self, filter_package: Option<&str>) -> Res<Report> {
+    pub fn scan(&self, only: Option<&BTreeSet<String>>) -> Res<Report> {
         let mut report = Report {
             metrics: Vec::new(),
             findings: BTreeMap::new(),
@@ -212,31 +214,14 @@ impl Repository {
             dev_dependencies: BTreeMap::new(),
             reverse_dependencies: BTreeMap::new(),
         };
-        for package in self.packages.values() {
-            if let Some(target) = filter_package
-                && package.name != target
-            {
-                continue;
-            }
-            let dir = package
-                .manifest_path
-                .parent()
-                .ok_or_eyre("manifest without parent")?;
-            let mut findings = Vec::new();
-            for file in files(dir)? {
-                if file.extension().is_some_and(|extension| extension == "rs") {
-                    let text = std::fs::read_to_string(&file)?;
-                    let (metrics, mut diagnostics) =
-                        analysis::scan(&relative(&self.root, &file)?, &text);
-                    report.metrics.extend(metrics);
-                    findings.append(&mut diagnostics);
-                }
-            }
-            findings.extend(crate::guardrails::manifests::scan(
-                self,
-                &package.manifest_path,
-            )?);
-            findings.sort();
+        let packages: Vec<&Package> = self
+            .packages
+            .values()
+            .filter(|package| only.is_none_or(|only| only.contains(&package.name)))
+            .collect();
+        let scanned = self.scan_sources(&packages)?;
+        for (package, (metrics, findings)) in packages.into_iter().zip(scanned) {
+            report.metrics.extend(metrics);
             report.findings.insert(package.name.clone(), findings);
             let (dependencies, dev_dependencies) = self.edges_by_use(package);
             report
@@ -250,12 +235,99 @@ impl Repository {
                 self.reverse_dependencies(&package.name),
             );
         }
-        if filter_package.is_none() {
+        if only.is_none_or(|only| only.contains("@docs")) {
             report
                 .findings
                 .insert("@docs".into(), crate::guardrails::docs::scan(&self.root)?);
         }
         Ok(report)
+    }
+
+    /// The policy targets that `paths` belong to: packages, and `@docs` for documentation.
+    pub fn owners(&self, paths: &[PathBuf]) -> Res<BTreeSet<String>> {
+        let mut owners = BTreeSet::new();
+        for path in paths {
+            owners.extend(self.packages_at(path)?);
+            if path.extension().is_some_and(|extension| extension == "md")
+                || path.starts_with("docs")
+            {
+                owners.insert("@docs".into());
+            }
+        }
+        Ok(owners)
+    }
+
+    fn packages_at(&self, path: &Path) -> Res<Vec<String>> {
+        let absolute = self.root.join(path);
+        let mut owners = Vec::new();
+        for package in self.packages.values() {
+            let directory = package
+                .manifest_path
+                .parent()
+                .ok_or_eyre("manifest parent")?;
+            if absolute.starts_with(directory) {
+                owners.push(package.name.clone());
+            }
+        }
+        Ok(owners)
+    }
+
+    /// The metrics and findings of each package, in the order given. Parsing the sources is all the
+    /// work a lint does, so the packages are shared out over the machine's cores.
+    fn scan_sources(
+        &self,
+        packages: &[&Package],
+    ) -> Res<Vec<(Vec<analysis::Metric>, Vec<Finding>)>> {
+        let next = AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism()?.get();
+        let mut scanned = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        while let Some(package) = packages.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            done.push((&package.name, self.scan_package(package)?));
+                        }
+                        eyre::Ok(done)
+                    })
+                })
+                .collect();
+            let mut scanned = BTreeMap::new();
+            for handle in handles {
+                let done = handle.join().expect("a scan worker panicked")?;
+                scanned.extend(done);
+            }
+            eyre::Ok(scanned)
+        })?;
+        Ok(packages
+            .iter()
+            .filter_map(|package| scanned.remove(&package.name))
+            .collect())
+    }
+
+    fn scan_package(&self, package: &Package) -> Res<(Vec<analysis::Metric>, Vec<Finding>)> {
+        let dir = package
+            .manifest_path
+            .parent()
+            .ok_or_eyre("manifest without parent")?;
+        let mut metrics = Vec::new();
+        let mut findings = Vec::new();
+        for file in files(dir)? {
+            if file.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&file)?;
+                let (scanned, mut diagnostics) =
+                    analysis::scan(&relative(&self.root, &file)?, &text);
+                metrics.extend(scanned);
+                findings.append(&mut diagnostics);
+            }
+        }
+        findings.extend(crate::guardrails::manifests::scan(
+            self,
+            &package.manifest_path,
+        )?);
+        findings.sort();
+        Ok((metrics, findings))
     }
 
     pub fn policy_path(&self, name: &str) -> Res<PathBuf> {
@@ -462,22 +534,11 @@ impl Repository {
             {
                 global = true;
             }
-            let absolute = self.root.join(path);
-            let mut owner = false;
-            for package in self.packages.values() {
-                if absolute.starts_with(
-                    package
-                        .manifest_path
-                        .parent()
-                        .ok_or_eyre("manifest parent")?,
-                ) {
-                    directly_changed.insert(package.name.clone());
-                    owner = true;
-                }
-            }
-            if !owner {
+            let owners = self.packages_at(path)?;
+            if owners.is_empty() {
                 global = true;
             }
+            directly_changed.extend(owners);
         }
         let mut affected = directly_changed.clone();
         if global {

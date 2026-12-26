@@ -1,4 +1,7 @@
 {
+  // The scripts use no npm package. Otherwise Deno takes over the pnpm workspace around them, and
+  // edits package.json to do it.
+  "nodeModulesDir": "none",
   "lint": {
     "rules": {
       "exclude": ["no-import-prefix"]

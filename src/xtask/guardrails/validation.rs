@@ -196,6 +196,24 @@ pub fn doctor(root: &Path, json: bool) -> Res<bool> {
             "CARGO_TARGET_DIR={value} opts this checkout out of mbx-managed targets; unset it (and drop it from .env)"
         ));
     }
+    // A runner of another version looks for a browser revision the shell does not have.
+    if let Ok(driver) = std::env::var("PLAYWRIGHT_DRIVER_VERSION") {
+        for entry in std::fs::read_dir(root.join("src"))? {
+            let manifest = entry?.path().join("package.json");
+            if !manifest.is_file() {
+                continue;
+            }
+            let package: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+            if let Some(runner) = package["devDependencies"]["@playwright/test"].as_str()
+                && runner != driver
+            {
+                issues.push(format!(
+                    "{} has @playwright/test {runner}, but the shell's browsers are for {driver}",
+                    relative(root, &manifest)?
+                ));
+            }
+        }
+    }
     let gitignore_path = root.join(".gitignore");
     let gitignore = std::fs::read_to_string(&gitignore_path)?;
     if root.join("src/wasm_utils_rs/target").is_dir()
