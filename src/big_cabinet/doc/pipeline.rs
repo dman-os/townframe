@@ -17,13 +17,13 @@ pub(super) type Signed<'a> = (
 
 /// What a write intends, fixed before its first transaction so that the transaction it signs and
 /// the transaction it commits are built from identical inputs.
-pub(super) struct Plan {
+pub(crate) struct Plan {
     pub(super) document: DocId,
     /// The `docUuid` bound to the document if it has none yet; see [`Dmeta::doc_uuid`].
     pub(super) doc_uuid: Uuid7,
     pub(super) actor: Actor,
     /// The individual of the hive the change is made as: the node's realm device in the drawer the
-    /// write names (or is created in).
+    /// write names (or is created in), or the steward running a membership batch.
     pub(super) individual: keyhive_core::principal::individual::id::IndividualId,
     pub(super) set: BTreeMap<DatumKey, (SchemaHandle, Json)>,
     pub(super) remove: BTreeSet<DatumKey>,
@@ -34,6 +34,26 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(crate) fn set_datums(
+        document: DocId,
+        individual: keyhive_core::principal::individual::id::IndividualId,
+        actor: Actor,
+        set: BTreeMap<DatumKey, (SchemaHandle, Json)>,
+        predecessors: BTreeMap<DatumKey, Vec<SignatureId>>,
+    ) -> Self {
+        Self {
+            document,
+            doc_uuid: Uuid7::new(),
+            actor,
+            individual,
+            set,
+            remove: BTreeSet::new(),
+            now: jiff::Timestamp::now(),
+            predecessors,
+            aliases: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn keys(&self) -> impl Iterator<Item = &DatumKey> {
         self.set.keys().chain(self.remove.iter())
     }
@@ -92,7 +112,7 @@ pub(crate) fn digest(value: &impl serde::Serialize) -> [u8; 32] {
 
 /// What the closures that run on a document's own loop need of the service: they are `'static`,
 /// which a borrow of the service is not, so the schemas travel in their own `Arc`.
-pub(super) struct Codec {
+pub(crate) struct Codec {
     pub(super) schema_repo: Arc<SchemaRepo>,
     pub(super) raw: CompiledSchema,
     pub(super) dmeta: DmetaSchema,
@@ -129,7 +149,23 @@ impl DocsService {
 }
 
 impl Codec {
-    pub(super) fn schemas(
+    pub(crate) fn new(schema_repo: Arc<SchemaRepo>) -> Self {
+        let core = |tag: &str| {
+            schema_repo
+                .resolve_for_read(tag)
+                .expect("SchemaRepo always registers the core datums")
+        };
+        let (dmeta, branch) = (core(Dmeta::ID), core(BranchPath::ID));
+        Self {
+            schema_repo,
+            raw: CompiledSchema::compile(serde_json::json!({})).expect("the empty schema compiles"),
+            dmeta: DmetaSchema::new(dmeta.compiled().clone())
+                .expect("dmeta's member declarations compile on their own"),
+            branch,
+        }
+    }
+
+    pub(crate) fn schemas(
         &self,
         set: BTreeMap<DatumKey, Json>,
         remove: &BTreeSet<DatumKey>,
@@ -182,7 +218,7 @@ impl Codec {
     /// every refusal — including dmeta's — surfaces before anything is signed, and the caller then
     /// discards the transaction. `signed: Some((claims, signatures))` is the real pass: the claims
     /// are the dry pass's, whose value is not read and hashed again, and the signatures cover them.
-    pub(super) fn stage(
+    pub(crate) fn stage(
         &self,
         tx: &mut Transaction<'_>,
         plan: &mut Plan,
@@ -307,16 +343,19 @@ impl Codec {
                 },
             );
         }
-        dmeta
-            .actors
-            .entry(plan.actor.actor_id)
-            .or_insert_with(|| ActorMetadata {
+        // Give write_in the binding we intend, not a peer's current value for
+        // this UUID. It compares every held copy with that binding and only
+        // inserts missing ones, leaving held metadata and timestamps alone.
+        dmeta.actors.insert(
+            plan.actor.actor_id,
+            ActorMetadata {
                 extra: Default::default(),
                 created_at: vec![plan.now],
                 pubkey: plan.actor.public_key.clone(),
                 actor_url: plan.actor.url.clone(),
                 delegation: Some(plan.actor.certificate.clone()),
-            });
+            },
+        );
         // Only what this write changed is validated and written back: its datums' metadata, the
         // bindings it relies on. The rest of the hydrated dmeta only informed the
         // alias and `docUuid` choices above.
@@ -468,37 +507,44 @@ impl DocsService {
                 (Kind::Create, State::Pending, None) => {
                     self.commands.discard(&row.command).await?;
                 }
-                (Kind::Create, State::Pending, Some(document)) => {
-                    let Some(handle) = self.target_handle(&row.command, &document).await? else {
-                        continue;
+                (Kind::Create, State::Pending | State::Committed, Some(document)) => {
+                    let heads = if row.state == State::Pending {
+                        let Some(handle) = self.target_handle(&row.command, &document).await?
+                        else {
+                            continue;
+                        };
+                        let heads = Self::heads_of(&handle).await?;
+                        self.commands
+                            .advance(&row.command, State::Committed, &heads)
+                            .await?;
+                        heads
+                    } else {
+                        row.heads
                     };
-                    let heads = Self::heads_of(&handle).await?;
                     let Some(Detail::Create { owner_id }) = row.detail else {
                         unreachable!("a create row records its placement authority");
                     };
                     let placement = row.placement.expect("a create row names its placement");
-                    self.settle_create(
-                        &context,
-                        &row.command,
-                        owner_id,
-                        &document,
-                        &placement,
-                        &heads,
-                    )
-                    .await?;
-                }
-                (Kind::Create, State::Committed, Some(document)) => {
-                    let Some(Detail::Create { owner_id }) = row.detail else {
-                        unreachable!("a create row records its placement authority");
-                    };
-                    let placement = row.placement.expect("a create row names its placement");
-                    self.access
-                        .place(&context, owner_id, &document, &placement)
+                    match self
+                        .settle_create(
+                            &context,
+                            &row.command,
+                            owner_id,
+                            &document,
+                            &placement,
+                            &heads,
+                        )
                         .await
-                        .map_err(access_error)?;
-                    self.commands
-                        .advance(&row.command, State::Done, &row.heads)
-                        .await?;
+                    {
+                        // Curation may lapse after founding. Keep the durable root in flight
+                        // for a later boot without blocking recovery of other commands.
+                        Err(DocsError::Denied)
+                            if crate::drawer::owned_drawer(&placement).is_some() =>
+                        {
+                            continue;
+                        }
+                        result => result?,
+                    }
                 }
                 (Kind::Write, State::Pending, Some(document)) => {
                     let Some(handle) = self.target_handle(&row.command, &document).await? else {

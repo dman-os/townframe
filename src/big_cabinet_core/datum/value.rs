@@ -798,6 +798,7 @@ values!(
     crate::dmeta::SignatureBytes,
     crate::dmeta::DatumSignature,
     crate::dmeta::Bytes,
+    crate::DatumTag,
     crate::DatumKey,
     crate::DatumReference,
     crate::Location,

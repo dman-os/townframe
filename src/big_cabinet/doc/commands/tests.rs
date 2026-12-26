@@ -89,7 +89,10 @@ async fn migrations_preserve_existing_command_states_and_receipts() {
             sql.migration_status(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
                 .await
                 .unwrap(),
-            vec![(sqlite::MIGRATIONS[0], sqlite_rs::MigrationState::Applied)],
+            sqlite::MIGRATIONS
+                .iter()
+                .map(|migration| (*migration, sqlite_rs::MigrationState::Applied))
+                .collect::<Vec<_>>(),
         );
     }
 }
@@ -151,10 +154,23 @@ utils_rs::table_tests! {
             row.state = state;
             row.heads = COMMITTED_HEADS.to_vec();
         }
-        assert_eq!(
-            commands.begin(&id, Kind::Write, digest, Uuid7::new(), Some(&DocId::new([9; 32])), Some("drawer:b"), None).await,
-            Err(DocsError::CommandInFlight { command: id.clone() }),
-        );
+        // A competing request can win the insert between a caller's first lookup
+        // and this claim. The operation, actor and inputs must all agree.
+        for (kind, actor, request) in [
+            (Kind::Write, row.actor, digest),
+            (row.kind, Uuid7::new(), digest),
+            (row.kind, row.actor, digest),
+        ] {
+            let expected = if kind == row.kind && actor == row.actor && request == row.digest {
+                DocsError::CommandInFlight { command: id.clone() }
+            } else {
+                DocsError::CommandReused { command: id.clone() }
+            };
+            assert_eq!(
+                commands.begin(&id, kind, request, actor, row.document.as_ref(), row.placement.as_deref(), None).await,
+                Err(expected),
+            );
+        }
         assert_rows(commands.get(&id).await.expect("get"), [row]);
     },
 }

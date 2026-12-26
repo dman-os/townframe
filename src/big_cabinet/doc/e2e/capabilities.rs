@@ -1393,7 +1393,9 @@ async fn datum_ref_selector_is_authorized_before_lookup_and_origins_are_batched(
             &'a self,
             _context: &'a RequestContext,
             drawers: &'a BTreeMap<DocId, DrawerAccess>,
+            _drawer_steward: bool,
             documents: Option<&'a BTreeSet<DocId>>,
+            _needed: DrawerAccess,
         ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
             Box::pin(async move {
                 assert_eq!(

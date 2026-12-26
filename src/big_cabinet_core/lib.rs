@@ -2,6 +2,7 @@
 // alias is what makes the same expansion resolve inside the crate's own tests.
 extern crate self as big_cabinet_core;
 
+pub mod anchoring;
 pub mod authority;
 pub mod datum;
 pub mod dmeta;
@@ -10,6 +11,7 @@ pub mod doc;
 pub mod dpath;
 pub mod drawer;
 pub mod invite;
+pub mod profile;
 pub mod query;
 pub mod reference;
 pub mod schema_compat;

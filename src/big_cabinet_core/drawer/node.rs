@@ -144,8 +144,8 @@ pub enum RoleKind {
     /// one.
     #[serde(rename = "shared")]
     Shared,
-    /// The node relay-readable metadata docs (the descriptor, anchors, the ciphertext blob
-    /// inventory) are rooted in.
+    /// The node relay-readable metadata docs (the descriptor, member list and ciphertext
+    /// blob inventory) are rooted in.
     #[serde(rename = "meta")]
     Meta,
     /// Non-rotating manager-only metadata node: rooted in Owners at Edit, with MemberManagers at
@@ -272,6 +272,9 @@ pub struct DrawerDescriptor {
     /// The blob inventories of the drawer (`meta.inventories`), by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventories: Vec<InventoryEntry>,
+    /// Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub member_list: DocId,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -327,6 +330,7 @@ mod tests {
             accepts: vec![DocKind::Owned],
             realm_default: true,
             manager_meta: DocId::new([6; 32]),
+            member_list: DocId::new([8; 32]),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -366,11 +370,13 @@ mod tests {
                 {"role": "archivists", "node": GroupKey([4; 32]).to_string(), "since": 3},
             ],
             "accepts": ["owned", "mirrored"],
+            "memberList": DocId::new([8; 32]).to_string(),
             "realmDefault": false,
             "managerMeta": DocId::new([6; 32]).to_string(),
             "future": {"x": 1},
         });
         let carried: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(carried.member_list, DocId::new([8; 32]));
         assert_eq!(carried.roles[0].role, RoleKind::Owners);
         assert_eq!(
             carried.roles[1].role,
