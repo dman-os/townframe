@@ -10,8 +10,8 @@ use blitz_traits::shell::ColorScheme;
 use blitz_traits::shell::Viewport;
 use std::sync::Arc;
 
-/// The stylesheet the apps ship (`ui::FoundationStyles` links the same file).
-const TAILWIND: &str = include_str!("../../ui/assets/tailwind.css");
+/// The stylesheet the apps ship (`clay_dioxus_kit::FoundationStyles` links the same file).
+const TAILWIND: &str = include_str!("../../clay_dioxus_kit/assets/tailwind.css");
 
 /// Side of the square viewport and canvas the paint pins draw into.
 const SIZE: u32 = 100;
@@ -33,7 +33,7 @@ fn paint(body: &str) -> impl Fn(u32, u32) -> [u8; 4] {
     let mut document = parse(&format!(
         "<html><head><style>{TAILWIND}</style></head><body style=\"margin:0;background:white\">{body}</body></html>"
     ));
-    document.resolve(0.0);
+    document.resolve_at_time_origin();
     let mut pixels = Vec::new();
     VelloCpuImageRenderer::new(SIZE, SIZE).render_to_vec(
         |scene| blitz_paint::paint_scene(scene, &mut document, 1.0, SIZE, SIZE, 0, 0),
@@ -54,30 +54,16 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 /// on an element that has not been styled yet (`blitz-dom/src/accessibility.rs`,
 /// `is_hidden_from_accessibility_tree`, via stylo `data.rs:187`).
 ///
-/// This pins the panic on an unresolved document and that a resolved one is fine. A fix is either
-/// `get_primary()` in `is_hidden_from_accessibility_tree` (treat an unstyled element as visible)
-/// or `resolve()` before `build_accessibility_tree()` in the `InitialTreeRequested` arm; either
-/// way the first assertion below flips and this test must be inverted.
+/// Blitz 0.3.0-beta.8 fixed this: building the accessibility tree of an unresolved document is
+/// safe (it treats an unstyled element as visible), so both the unresolved and resolved documents
+/// build without panicking. If that regresses, this test fails.
 #[test]
-fn building_the_accessibility_tree_before_the_first_style_resolution_panics() {
-    let tree_panics = |resolve: bool| {
-        let mut document = parse("<html><body><div><button>x</button></div></body></html>");
-        if resolve {
-            document.resolve(0.0);
-        }
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            document.build_accessibility_tree();
-        }))
-        .is_err()
-    };
-    assert!(
-        tree_panics(false),
-        "blitz-dom no longer panics building the tree of an unresolved document: invert this pin"
-    );
-    assert!(
-        !tree_panics(true),
-        "a resolved document must build its accessibility tree"
-    );
+fn building_the_accessibility_tree_before_the_first_style_resolution_does_not_panic() {
+    let unresolved = parse("<html><body><div><button>x</button></div></body></html>");
+    unresolved.build_accessibility_tree();
+    let mut resolved = parse("<html><body><div><button>x</button></div></body></html>");
+    resolved.resolve_at_time_origin();
+    resolved.build_accessibility_tree();
 }
 
 /// S1 reported that `border` utilities drew nothing in the native showcase. Painted headlessly
@@ -136,6 +122,8 @@ mod focus {
     use blitz_traits::events::DomEventKind;
     use blitz_traits::events::KeyState;
     use blitz_traits::events::UiEvent;
+    use blitz_traits::events::UiEventData;
+    use blitz_traits::time::Timestamp;
     use dioxus::prelude::*;
     use dioxus_html::Code;
     use dioxus_html::Key;
@@ -148,6 +136,7 @@ mod focus {
     use std::collections::HashMap;
     use std::future::Future as _;
     use std::rc::Rc;
+    use std::time::Duration;
 
     /// What the page under test records: the event log, each element's mounted handle by id, and
     /// whether the dialog's keydown handler traps Tab itself (`preventDefault` plus `set_focus`).
@@ -252,7 +241,7 @@ mod focus {
             state: KeyState::Pressed,
             text: None,
         };
-        doc.handle_ui_event(UiEvent::KeyDown(event));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event)));
     }
 
     /// Q1: host Dioxus code can focus and blur an element through `MountedData::set_focus`
@@ -369,12 +358,14 @@ mod focus {
         assert_eq!(focused(&doc).as_deref(), Some("inert-btn"));
     }
 
-    /// Q3/Q5: the engine knows no `transitionend`/`animationend`/`transitionrun` event at all
-    /// (`blitz-traits events.rs:203-206` is the focus names; no transition or animation arm in
-    /// `DomEventKind`'s `FromStr`), so KIT-108's "neither Blitz nor the guest wire delivers it"
-    /// holds for Blitz.
+    /// Q3/Q5: Blitz 0.3.0-beta.8 defines transition/animation events in `DomEventKind` and emits
+    /// them from its animation driver (`blitz-dom/src/stylo/animations.rs`), but the Dioxus
+    /// adapter still drops them: `dioxus_document.rs` returns `None` for those `DomEventData`
+    /// arms and `NativeEventConverter::convert_animation_data`/`convert_transition_data` are
+    /// `unimplemented!`. So a micro still cannot observe `transitionend` on Blitz. The pin
+    /// asserts Blitz parses the names; remove the Dioxus bug when delivery lands.
     #[test]
-    fn blitz_has_no_transition_or_animation_end_events() {
+    fn blitz_parses_transition_and_animation_events_but_native_dom_drops_them() {
         for name in [
             "transitionend",
             "animationend",
@@ -382,8 +373,8 @@ mod focus {
             "animationstart",
         ] {
             assert!(
-                name.parse::<DomEventKind>().is_err(),
-                "{name} is now a Blitz event: revisit KIT-108"
+                name.parse::<DomEventKind>().is_ok(),
+                "{name} is parsed by Blitz 0.3.0-beta.8"
             );
         }
         for name in ["focus", "blur", "focusin", "focusout"] {
@@ -403,38 +394,39 @@ mod focus {
             .opacity
     }
 
-    /// Q4: `:focus` matches the focused element (`blitz-dom/src/stylo.rs:476`), but
-    /// `:focus-visible` and `:focus-within` never match (`stylo.rs:477-478`, hard-coded `false`):
-    /// `focus-visible:` and `focus-within:` utilities are dead on Blitz, `focus:` works.
-    /// `FOCUSRING` is set together with `FOCUS` on every focus, mouse or keyboard
-    /// (`node/node.rs:721`), but nothing reads it. When `:focus-visible` or `:focus-within`
-    /// starts matching, the corresponding assertion flips.
+    /// Q4: `:focus` and `:focus-within` match in Blitz 0.3.0-beta.8 (`stylo/dom.rs:289-294`,
+    /// with the focused node and its ancestors tracked in `ElementState::FOCUS_WITHIN`), but
+    /// `:focus-visible` is still hard-coded `false` (`stylo/dom.rs:294`): `focus-visible:` is
+    /// dead on Blitz, `focus:` and `focus-within:` work. `FOCUSRING` is set together with `FOCUS`
+    /// (`node/node.rs:820`), but `:focus-visible` does not read it. When `:focus-visible` starts
+    /// matching, the corresponding assertion flips.
     #[test]
-    fn focus_matches_but_focus_visible_and_focus_within_never_do() {
+    fn focus_and_focus_within_match_but_focus_visible_never_does() {
         let mut doc = super::parse(
             "<html><head><style>\
              .f{opacity:1} .f:focus{opacity:.9} .f:focus-visible{opacity:.8}\
              #w{opacity:1} #w:focus-within{opacity:.7}\
              </style></head><body><div id=w><button id=b class=f>x</button></div></body></html>",
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(opacity(&doc, "b"), 1.0);
+        assert_eq!(opacity(&doc, "w"), 1.0);
         let button = doc.get_element_by_id("b").unwrap();
         doc.set_focus_to(button);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             opacity(&doc, "b"),
             0.9,
             ":focus applies, :focus-visible does not (it would be .8, declared later)"
         );
-        assert_eq!(opacity(&doc, "w"), 1.0, ":focus-within never matches");
+        assert_eq!(opacity(&doc, "w"), 0.7, ":focus-within matches ancestors");
     }
 
     /// Q5: CSS transitions run. A class change on an element with `transition: opacity 1s linear`
-    /// is interpolated across `resolve(now)` calls (`stylo.rs:83-120` advances the animation set
+    /// is interpolated across `resolve_frame(now)` calls (`stylo.rs:83-120` advances the animation set
     /// every resolve and marks the node for restyle; `document.rs:2078` keeps the shell redrawing
-    /// while any is active). No `transitionend` reaches host code (previous test), so completion
-    /// is observable only by sampling style or by a timer.
+    /// while any is active). No `transitionend` reaches host code (native-dom drops it), so
+    /// completion is observable only by sampling style or by a timer.
     #[test]
     fn css_transitions_interpolate_over_resolve_time() {
         let mut doc = super::parse(
@@ -442,17 +434,18 @@ mod focus {
              .a{opacity:1;transition:opacity 1s linear} .b{opacity:0}\
              </style></head><body><div id=d class=a>x</div></body></html>",
         );
-        doc.resolve(0.0);
+        let at = |secs: f64| Timestamp::from_duration(Duration::from_secs_f64(secs));
+        doc.resolve_at_time_origin();
         assert_eq!(opacity(&doc, "d"), 1.0);
         let node = doc.get_element_by_id("d").unwrap();
         doc.mutate()
             .set_attribute(node, blitz_dom::qual_name!("class"), "a b");
-        doc.resolve(0.0);
-        doc.resolve(0.5);
+        doc.resolve_frame(at(0.0));
+        doc.resolve_frame(at(0.5));
         let mid = opacity(&doc, "d");
         assert!(mid > 0.1 && mid < 0.9, "mid-transition opacity {mid}");
-        doc.resolve(2.0);
-        doc.resolve(2.0);
+        doc.resolve_frame(at(2.0));
+        doc.resolve_frame(at(2.0));
         assert_eq!(opacity(&doc, "d"), 0.0, "transition finished");
     }
 }
