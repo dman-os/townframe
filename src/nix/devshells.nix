@@ -135,6 +135,14 @@ _: {
           CMAKE_ANDROID_ARCH_ABI_aarch64_linux_android = "arm64-v8a";
         };
 
+      # `cargo x`. It is a program and not an alias in .cargo/config.toml because mbx does not expand
+      # aliases: Cargo would then build xtask itself, uncached, and in a target directory where mbx
+      # also built it, that build fails on the read-only files mbx restored.
+      cargoX = pkgs.writeShellScriptBin "cargo-x" ''
+        shift
+        exec cargo run --profile xtask --package xtask -- "$@"
+      '';
+
       # What building any crate of the workspaces takes, besides a toolchain.
       nativeInputs = with pkgs; [
         pkg-config
@@ -145,6 +153,7 @@ _: {
         curl
         mold
         deno
+        cargoX
       ];
 
       # Node and the formatters and linters of the git hooks.
