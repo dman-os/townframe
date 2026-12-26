@@ -50,5 +50,4 @@ daytxt and the node need none of these.
 
 ## Left over
 
-`*-dayb.ts`, `gradle.ts` and `lint-kt.ts` belong to the legacy app. `dev.ts`, `test-rust.ts`, `dev-gran.ts`,
-`build-btress-http.ts`, `deploy-btress.ts`, `db-mig*.ts` and `db-seed*.ts` name crates that no longer exist, and fail.
+`check-dayb.ts`, and the `gen-ffi-dayb.ts` it calls, belong to the legacy app.
