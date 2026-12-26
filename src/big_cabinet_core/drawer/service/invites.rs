@@ -1,9 +1,11 @@
-//! Request and view types for keyhive-native drawer invites on [`super::DrawersProtocol`] (ADR 077).
+//! Requests and views for drawer invites on [`super::DrawersProtocol`] (ADR 077).
 
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::anchoring::Identity;
+use crate::anchoring::NodeAddress;
 use crate::authority::CapId;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
@@ -17,7 +19,7 @@ use crate::invite::InviteNotice;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
 
-/// Issue a shareable invite link for `drawer`, recording manager custody in `ManagerMeta`.
+/// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,9 @@ pub struct IssueInvite {
     pub expires_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Explicitly selected public admin endpoint for hosting; absent for direct invites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<NodeAddress>,
 }
 
 /// What [`IssueInvite`] minted: the read-only invite drawer and shareable invite link.
@@ -47,7 +52,7 @@ pub struct IssuedInvite {
 
 /// Summary of an undecided incoming bid read through an invite's usher (`U_ind`).
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteBidView {
     pub invite_realm: DrawerRef,
@@ -57,10 +62,10 @@ pub struct InviteBidView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_claim: Option<String>,
+    pub identity: Option<Identity>,
 }
 
-/// Summary of an admission decision stored in `ManagerMeta` (custody keys omitted).
+/// Summary of an admission decision, omitting custody keys.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,10 +74,11 @@ pub struct InviteAdmissionView {
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_doc: Option<DocId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_claim: Option<String>,
     pub status: InviteAdmissionStatus,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,7 +89,7 @@ pub struct InviteAdmissionView {
 
 /// Manager view of one active or retired invite on a drawer, without raw custody key bundles.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteView {
     pub invite_drawer: DrawerRef,
@@ -113,7 +119,7 @@ pub struct ListInvites {
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerInvites {
     pub invites: Vec<InviteView>,
@@ -128,21 +134,19 @@ pub struct DrawerInvites {
     rename_all_fields = "camelCase"
 )]
 pub enum InviteAction {
-    /// Admit the bid in `invite_realm` directly into `drawer`, enforcing status, expiry, and
-    /// duplicate checks against `ManagerMeta`.
+    /// Admit the bid in `invite_realm` into `drawer` after checking status, expiry and duplicates.
     AdmitBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant_role: Option<KnownInviteGrantRole>,
     },
-    /// Record the bid in `invite_realm` as rejected in `ManagerMeta` without granting standing.
+    /// Reject the bid in `invite_realm` without granting standing.
     RejectBid {
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
     },
-    /// Close `invite_drawer` (marking its invite document closed, revoking its invite reader, and
-    /// marking its `ManagerMeta` record closed).
+    /// Close `invite_drawer` and revoke its invite reader.
     Close { invite_drawer: DrawerId },
 }
 
@@ -180,7 +184,7 @@ pub struct OpenedInvite {
 /// Mint a per-invitee bid drawer and fresh unbound target proxy `G''`, publish an `InviteBid` to
 /// the invite's usher, and watch for commitment-verified admission.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitInviteBid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,9 +193,7 @@ pub struct SubmitInviteBid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_claim: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub did_proof: Option<String>,
+    pub identity: Option<Identity>,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

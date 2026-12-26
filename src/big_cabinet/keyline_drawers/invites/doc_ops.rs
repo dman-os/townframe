@@ -5,7 +5,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use automerge::Automerge;
-use automerge::ChangeHash;
 use automerge::ObjId;
 use automerge::ObjType;
 use automerge::ROOT;
@@ -18,11 +17,8 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::datum::reconcile_json_in;
 use big_hive::DocEdit;
-use big_hive::MembershipBatch;
 use big_hive::OpenOptions;
 use big_hive::Plan;
-use big_hive::coordinator::PlanError;
-use big_hive::document::OpError;
 use big_hive::document::Rejected;
 use keyhive_core::principal::individual::id::IndividualId;
 use serde::Serialize;
@@ -39,7 +35,7 @@ fn datum_key<T: DatumMember>(slot: &str) -> String {
         .to_string()
 }
 
-pub(super) fn write_datum<T: DatumMember + Serialize>(
+pub(in crate::keyline_drawers) fn write_datum<T: DatumMember + Serialize>(
     tx: &mut Transaction<'_>,
     slot: &str,
     value: &T,
@@ -62,7 +58,7 @@ pub(super) fn write_datum<T: DatumMember + Serialize>(
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn stage_datum<T: DatumMember + Serialize>(
+pub(in crate::keyline_drawers) fn stage_datum<T: DatumMember + Serialize>(
     slot: &str,
     value: &T,
 ) -> Result<Automerge, String> {
@@ -80,7 +76,7 @@ pub(super) fn stage_datum<T: DatumMember + Serialize>(
     }
 }
 
-pub(super) fn read_datum<T: DatumMember + DeserializeOwned>(
+pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
     slot: &str,
 ) -> Result<Option<T>, String> {
@@ -109,9 +105,23 @@ pub(super) fn read_datum<T: DatumMember + DeserializeOwned>(
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn read_all_datums<T: DatumMember + DeserializeOwned>(
+/// A document's datums of one type, each with the slot it is stored under.
+type BySlot<D> = Vec<(String, D)>;
+
+pub(in crate::keyline_drawers) fn read_all_datums<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
-) -> Result<Vec<(String, T)>, String> {
+) -> Result<BySlot<T>, String> {
+    read_each_datum(doc)?
+        .into_iter()
+        .map(|(slot, datum)| Ok((slot, datum?)))
+        .collect()
+}
+
+/// Every `T` in `doc` by slot, each with its own decode result, for a document whose other rows
+/// still count when somebody wrote a bad one.
+pub(in crate::keyline_drawers) fn read_each_datum<T: DatumMember + DeserializeOwned>(
+    doc: &Automerge,
+) -> Result<BySlot<Result<T, String>>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
         doc.get(ROOT, "datums").map_err(|e| e.to_string())?
     else {
@@ -126,10 +136,10 @@ pub(super) fn read_all_datums<T: DatumMember + DeserializeOwned>(
         };
         if parsed_key.tag().as_str() == T::ID {
             let slot = String::from_utf8_lossy(parsed_key.slot_bytes()).into_owned();
-            let value = hydrate_value(doc, &datums, key.as_str().into(), schema)
-                .map_err(|e| e.to_string())?;
-            let parsed: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            out.push((slot, parsed));
+            let datum = hydrate_value(doc, &datums, key.as_str().into(), schema)
+                .map_err(|e| e.to_string())
+                .and_then(|value| serde_json::from_value(value).map_err(|e| e.to_string()));
+            out.push((slot, datum));
         }
     }
     Ok(out)
@@ -137,7 +147,7 @@ pub(super) fn read_all_datums<T: DatumMember + DeserializeOwned>(
 
 /// Read a hydrated document from `hive` without starting an empty document machine while
 /// `tree_rev == 0`.
-pub(super) async fn read_hydrated<R: Send + 'static>(
+pub(in crate::keyline_drawers) async fn read_hydrated<R: Send + 'static>(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     reader: impl FnOnce(&Automerge) -> Result<R, String> + Send + 'static,
@@ -163,7 +173,7 @@ pub(super) async fn read_hydrated<R: Send + 'static>(
 }
 
 /// Commit a datum edit into `doc_id` signed by `by`.
-pub(super) async fn edit_hydrated(
+pub(in crate::keyline_drawers) async fn edit_hydrated(
     hive: &Arc<Hive>,
     doc_id: &DocId,
     by: IndividualId,
@@ -188,43 +198,4 @@ pub(super) async fn edit_hydrated(
         .await
         .map_err(|e| InviteHostError::Failed(format!("{e:?}")))?;
     Ok(())
-}
-
-/// Commit an admission grant and its decision together, only against the checked snapshot.
-pub(super) async fn commit_admission_edit(
-    hive: &Arc<Hive>,
-    doc_id: &DocId,
-    by: IndividualId,
-    batch: MembershipBatch,
-    heads: Vec<ChangeHash>,
-    edit: impl FnOnce(&mut Transaction<'_>) -> Result<(), InviteHostError> + Send + 'static,
-) -> Result<(), HostError> {
-    let document =
-        crate::hive::document_id(doc_id).map_err(|_| HostError::NotADoc(doc_id.clone()))?;
-    let handle = hive
-        .get_doc(&document, OpenOptions::default())
-        .await
-        .map_err(|_| InviteHostError::Failed("hive is draining".into()))?;
-    let mut plan = Plan::new(hive);
-    plan.edit(
-        &handle,
-        by,
-        DocEdit::new(move |tx| edit(tx).map_err(OpError::Typed)).if_heads(heads),
-    );
-    plan.memberships(by, batch);
-    match hive.write_docs(plan).await {
-        Ok(_) => Ok(()),
-        Err(PlanError::Refused {
-            why: Rejected::HeadsMoved { .. },
-            ..
-        }) => Err(InviteHostError::Failed(
-            "invite state changed; refresh invites and retry admission".into(),
-        )
-        .into()),
-        Err(PlanError::Refused {
-            why: Rejected::Aborted(error),
-            ..
-        }) => Err(error.into()),
-        Err(error) => Err(InviteHostError::Failed(format!("admission plan: {error:?}")).into()),
-    }
 }

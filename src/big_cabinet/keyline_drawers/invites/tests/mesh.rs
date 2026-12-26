@@ -23,6 +23,8 @@ use crate::keyline_drawers::invites::InviteFuture;
 use crate::keyline_drawers::invites::InviteNetwork;
 use crate::keyline_drawers::realm::Realm;
 
+mod moderation;
+
 type Peer = (usize, IndividualId);
 
 struct Served {
@@ -40,7 +42,12 @@ impl Served {
 }
 
 enum Command {
-    Serve(Peer, Arc<Hive>, oneshot::Sender<()>),
+    Serve {
+        peer: Peer,
+        hive: Arc<Hive>,
+        graph_only: bool,
+        done: oneshot::Sender<()>,
+    },
     Unserve(Peer, oneshot::Sender<()>),
     ShutdownSite(usize, oneshot::Sender<()>),
     Connect {
@@ -62,10 +69,18 @@ impl Mesh {
             let mut served = BTreeMap::<Peer, Served>::new();
             while let Some(command) = rx.recv().await {
                 match command {
-                    Command::Serve(peer, hive, done) => {
+                    Command::Serve {
+                        peer,
+                        hive,
+                        graph_only,
+                        done,
+                    } => {
                         if let std::collections::btree_map::Entry::Vacant(slot) = served.entry(peer)
                         {
-                            let node = hive.serve(peer.1).await.expect("serves individual");
+                            let mut node = hive.serve(peer.1).await.expect("serves individual");
+                            if graph_only {
+                                node.restrict_replication();
+                            }
                             slot.insert(Served {
                                 node,
                                 links: Vec::new(),
@@ -91,7 +106,13 @@ impl Mesh {
                         done,
                     } => {
                         let result = Self::connect(&mut served, from, destinations).await;
-                        done.send(result).expect("connect awaits completion");
+                        // The follow driver aborts in-flight dial tasks on shutdown; a cancelled
+                        // dial's receiver may be gone, and that is not a mesh failure.
+                        if done.send(result).is_err() {
+                            tracing::trace!(
+                                "a cancelled invite dial dropped its completion receiver"
+                            );
+                        }
                     }
                 }
             }
@@ -159,9 +180,22 @@ impl MeshEndpoint {
     }
 
     pub(super) async fn serve(&self, individual: IndividualId) {
+        self.start_serving(individual, false).await;
+    }
+
+    pub(super) async fn serve_graph_only(&self, individual: IndividualId) {
+        self.start_serving(individual, true).await;
+    }
+
+    async fn start_serving(&self, individual: IndividualId, graph_only: bool) {
         let hive = self.hive.upgrade().expect("hive outlives endpoint");
-        self.request(|done| Command::Serve((self.site, individual), hive, done))
-            .await;
+        self.request(|done| Command::Serve {
+            peer: (self.site, individual),
+            hive,
+            graph_only,
+            done,
+        })
+        .await;
     }
 
     pub(super) async fn unserve(&self, individual: IndividualId) {
@@ -194,8 +228,8 @@ impl RealmObserver for MeshEndpoint {
 }
 
 impl InviteNetwork for MeshEndpoint {
-    fn local_addresses(&self) -> Vec<DnodeAddress> {
-        vec![Self::addr(self.site)]
+    fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>> {
+        Box::pin(async { vec![Self::addr(self.site)] })
     }
 
     fn connect_individual<'a>(
