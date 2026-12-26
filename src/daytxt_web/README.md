@@ -1,7 +1,7 @@
 # Web
 
-Web composition root for daytxt (ADR 018 §7). Shared design tokens and
-components live in `../ui`; the engine-neutral composition runtime lives in
+Web composition root for daytxt (ADR browser-guest-engine §7). Shared design tokens and
+components live in [`../clay_dioxus_kit`](../clay_dioxus_kit/README.md); the engine-neutral composition runtime lives in
 `../daytxt_core`. This shell selects the `wcmp` browser engine and fetches each
 package's guest (the counter, the layout) as an asset during activation.
 

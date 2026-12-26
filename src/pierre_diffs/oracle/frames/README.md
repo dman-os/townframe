@@ -7,7 +7,7 @@ relative to the frame, and main-thread stalls (long tasks, frame intervals).
 
 ```sh
 # ours: the browser build of the showcase, in one terminal
-deno run --allow-all x/dayframe.ts showcase-web --port 8765
+deno run --allow-all x/daytxt.ts showcase-web --port 8765
 # upstream: bundle upstream/entry.js (esbuild, with the oracle's pinned @pierre/diffs closure
 # from ensure.mjs as node_modules) to upstream/bundle.js, put /tmp/pr84.diff beside it, and
 node serve.mjs upstream 8790

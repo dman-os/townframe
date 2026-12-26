@@ -104,7 +104,7 @@ A skill is `.agents/skills/<name>/SKILL.md`: a procedure to follow. The rest are
 | Looking at or driving the daytxt GUI | skill `daytxt-gui-loop`, never the operator's desktop |
 | The native app and what Blitz can't do | skills `daytxt-native-dev-loop`, `blitz-dioxus-native-limits` |
 | Browser tests | skill `playwright` |
-| Guardrails, `public.md`, generated files, `cargo x` | [src/xtask/README.md](src/xtask/README.md) |
+| Guardrails, `public.md`, generated files, `cargo x` | [src/xtask/README.md](src/xtask/README.md); [src/xtask/AGENTS.md](src/xtask/AGENTS.md) to change them |
 | The dev shell, Nix, mbx | [src/nix/README.md](src/nix/README.md) |
 | Scripts, Compose, `wit/deps` | [x/README.md](x/README.md) |
 | Docs, ADRs, FDRs, and where a new rule goes | [docs/README.md](docs/README.md) |
