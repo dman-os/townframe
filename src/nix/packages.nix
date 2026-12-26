@@ -1,6 +1,5 @@
-# Daytxt micro packages and web site, the pinned WIT dependency overlay, and
-# vendored cargo dependencies (patched for wash-runtime's build.rs). See
-# src/nix/wit-deps.nix for how gitignored WIT dependencies enter the sandbox.
+# Daytxt micro packages and web site, and vendored cargo dependencies (patched
+# for wash-runtime's build.rs).
 { inputs, ... }:
 {
   perSystem =
@@ -9,21 +8,19 @@
       inherit (pkgs) lib;
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
-      witDeps = import ./wit-deps.nix { inherit pkgs; };
       repoRoot = ../..;
 
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain (_: tools.rustRust);
 
       # Sources the build actually needs: manifests, the workspace cargo config,
       # and compilable/embedded inputs under src/. Other languages are excluded by
-      # extension. wit/deps (gitignored fetch output) is subtracted so
-      # a local fetch cannot change the derivation — the FOD overlay below is the
-      # only source of those files. fileset.fileFilter predicates only see
-      # name/type/hasExt, so the deps directories are removed with difference.
+      # extension. Symlinks are the entries of each src/<crate>/wit/deps: they have no
+      # extension and point into src/wit_deps, whose .wit files the filter keeps.
       srcDir = repoRoot + "/src";
       srcFiles = lib.fileset.fileFilter (
         file:
-        lib.any file.hasExt [
+        file.type == "symlink"
+        || lib.any file.hasExt [
           "rs"
           "wit"
           "toml"
@@ -34,23 +31,15 @@
           "css"
         ]
       ) srcDir;
-      witDepsDirs = lib.filter builtins.pathExists (
-        map (name: srcDir + "/${name}/wit/deps") (
-          lib.filter (name: (builtins.readDir srcDir).${name} == "directory") (
-            builtins.attrNames (builtins.readDir srcDir)
-          )
-        )
-      );
-      # Crane reads the workspace manifests while evaluating buildDepsOnly. Keep this a
-      # source path: layering witDeps here with a derivation would require building it
-      # during `nix eval`. Only the actual build needs the fetched WIT files (postPatch).
+      # Crane reads the workspace manifests while evaluating buildDepsOnly, so this is a
+      # source path rather than a derivation, which `nix eval` would have to build.
       guestSrc = lib.fileset.toSource {
         root = repoRoot;
         fileset = lib.fileset.unions [
           (repoRoot + "/Cargo.toml")
           (repoRoot + "/Cargo.lock")
           (repoRoot + "/.cargo")
-          (lib.fileset.difference srcFiles (lib.fileset.unions witDepsDirs))
+          srcFiles
         ];
       };
 
@@ -168,7 +157,6 @@
         version =
           (builtins.fromTOML (builtins.readFile (repoRoot + "/Cargo.toml"))).workspace.package.version;
         src = guestSrc;
-        postPatch = "cp -r ${witDeps}/. .";
         inherit cargoVendorDir;
         doCheck = false;
         nativeBuildInputs = guestNativeBuildInputs;
@@ -362,7 +350,6 @@
           daytxt-web-wasm
           daytxt-web
           ;
-        wit-deps = witDeps;
         cargo-vendor-dir = cargoVendorDir;
       };
     };

@@ -91,6 +91,12 @@ repos:
         language: system
         entry: check-jsonschema --builtin-schema vendor.github-workflows
         files: ^\.github/workflows/[^/]+\.ya?ml$
+      - id: wit-deps
+        name: check that the checked-in WIT packages match each wkg.lock
+        language: system
+        entry: deno run --allow-all x/wit-fetch.ts --check
+        pass_filenames: false
+        files: ^src/([^/]+/(wkg\.(lock|toml)$|wit/)|wit_deps/)
       - id: sqlite-gen
         name: check generated SQLite queries and embedded migrations
         language: system

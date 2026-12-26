@@ -4,7 +4,8 @@
 // imports the gated `wasi:clocks/timezone` interface, so WIT resolution fails
 // with "interface not found in package". btress_auth doesn't use timezone, so
 // drop that gated import from the fetched wasi-cli package after `wash wit fetch`.
-// Run via `pnpm run fetch:wit` (which calls this after the fetch).
+// `x/wit-fetch.ts` runs this after the fetch, while `wit/deps` still holds the
+// crate's own copies.
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 

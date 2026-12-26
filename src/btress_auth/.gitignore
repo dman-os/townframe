@@ -12,5 +12,3 @@ dist
 build
 generated/**
 *.tgz
-
-wit/deps

@@ -1,8 +1,5 @@
-# The wash CLI, pinned to the release CI installs (v2.6.1) and taken from the wasmCloud
-# release assets, content-addressed by hash. It fetches the gitignored `wit/deps` of every
-# crate with a `wkg.toml`/`wkg.lock` (`x/wit-fetch.ts`, and the `wit-deps` derivation of
-# ./wit-deps.nix for sandboxed builds), so the dev shell and the sandbox resolve the same locks
-# with the same binary.
+# The wash CLI, a pinned wasmCloud release asset, content-addressed by hash. `x/wit-fetch.ts` runs
+# it to refresh the checked-in WIT packages of `src/wit_deps`.
 { pkgs }:
 let
   release = "v2.6.1";

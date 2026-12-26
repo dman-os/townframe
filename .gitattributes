@@ -1,1 +1,2 @@
 src/**/sqlite/gen.rs  linguist-generated
+src/wit_deps/*/** linguist-generated

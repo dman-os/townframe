@@ -15,7 +15,7 @@ no DOM bridge, no code in the host's realm. The host sees an ordinary `wasi:http
 | `src/wasi.ts` (`@townframe/big_ndk_ts/wasi`) | The component edge: `defineNodule` exports `wasi:http/handler` and sends through `wasi:http/client`. |
 | `src/install.ts`, `src/encoding.ts`, `src/web.ts` | The web globals a QuickJS guest lacks (below), installed before any library module is evaluated. |
 | `src/wit.d.ts` | Typings of the world's imports and of componentize-qjs's `wit` global, for what the kit calls. |
-| `wit/world.wit` | The `townframe:big-ndk-ts/nodule` world. `wit/deps` is fetched from `wkg.lock` like every other crate's. |
+| `wit/world.wit` | The `townframe:big-ndk-ts/nodule` world. `wit/deps` links to the packages of [`src/wit_deps`](../wit_deps/README.md). |
 | `componentize.mjs` | Turns a bundled nodule into a component, with the pinned runtime. |
 | `runtime/` | How that runtime is built, and its pinned SHA-256 ([runtime/README.md](runtime/README.md)). |
 

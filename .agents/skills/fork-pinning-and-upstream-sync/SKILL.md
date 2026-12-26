@@ -117,7 +117,7 @@ Both directions are deliberate:
 - `cargo test --doc` compiles generated code, and `wit_bindgen::generate!` copies WIT doc comments
   into Rust. A fetched package that documents SQL in an *untyped* fence makes rustdoc compile that
   SQL as Rust and fails every crate that fetches it. Patch the fetcher (`x/wit-fetch.ts`,
-  `tagBareDocFences`), never the gitignored fetched copy.
+  `tagBareDocFences`), never the copy in `src/wit_deps`, which the next fetch replaces.
 - The `rust tests` job runs `cargo nextest run` and then `cargo test --doc`, with no coverage:
   instrumenting every crate roughly doubled the node-booting suites.
 - That job enables nextest recording via `.config/nextest-user-ci.toml` and exports
