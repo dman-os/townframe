@@ -386,11 +386,20 @@ impl<D: SqliteDb> World<D> {
 
     /// Everything the founder would send us of its document now.
     pub(crate) async fn events_for_us(&self, scene: &Scene) -> Vec<StaticEvent<Ref>> {
+        self.events_for(self.us, scene).await
+    }
+
+    /// Everything the founder would send `who`, an individual of ours, of its document now.
+    pub(crate) async fn events_for(
+        &self,
+        who: IndividualId,
+        scene: &Scene,
+    ) -> Vec<StaticEvent<Ref>> {
         scene
             .founder
-            .events_for_agent(self.identifier())
+            .events_for_agent(Identifier::from(who))
             .await
-            .expect("the founder serves us")
+            .expect("the founder serves an individual of ours")
             .into_values()
             .map(StaticEvent::from)
             .collect()
@@ -421,14 +430,7 @@ impl<D: SqliteDb> World<D> {
             .await
             .expect("the founder adds the sibling");
         let events = self.events_for_us(&scene).await;
-        let for_sibling = scene
-            .founder
-            .events_for_agent(Identifier::from(sibling))
-            .await
-            .expect("the founder serves the sibling")
-            .into_values()
-            .map(StaticEvent::from)
-            .collect();
+        let for_sibling = self.events_for(sibling, &scene).await;
         (Scene { events, ..scene }, for_sibling)
     }
 }
