@@ -1,5 +1,5 @@
 [package]
-name = "dayframe_composition"
+name = "daytxt_core"
 version = "0.1.0"
 edition = "2021"
 
@@ -9,8 +9,14 @@ path = "lib.rs"
 [dependencies]
 #
 # internal
+big_cabinet_core = { workspace = true }
+big_dispatch_core = { workspace = true }
+clay_cabinet = { workspace = true }
 clay_collection = { workspace = true }
+clay_node = { workspace = true }
+daytxt_views = { workspace = true }
 clay_dioxus = { workspace = true }
+clay_dioxus_kit = { workspace = true }
 clay_docs = { workspace = true }
 clay_guest_session = { workspace = true }
 clay_host = { workspace = true }
@@ -18,13 +24,19 @@ clay_mdk = { workspace = true, features = ["in_process", "view"] }
 clay_store = { workspace = true }
 micro_settings_manifest = { workspace = true }
 micro_shell = { workspace = true }
+micro_shell_manifest = { workspace = true }
+micro_theme_lab_manifest = { workspace = true }
+service_core_rs = { workspace = true }
 
 #
 # misc
+futures = { workspace = true }
+jiff.workspace = true
 getrandom = { workspace = true }
 dioxus = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -33,14 +45,17 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 #
 # internal
+big_cabinet = { workspace = true }
 micro_counter = { workspace = true }
 micro_counter_manifest = { workspace = true }
 micro_sample = { workspace = true }
 micro_settings = { workspace = true }
-micro_shell_manifest = { workspace = true }
 micro_toolbar = { workspace = true }
 micro_toolbar_manifest = { workspace = true }
 clay_surface = { workspace = true }
+dioxus_storm = { workspace = true }
+daytxt_views = { workspace = true, features = ["registration"] }
+service_client_core_rs = { workspace = true }
 sqlite_rs = { workspace = true }
 
 #
@@ -49,6 +64,7 @@ ciborium.workspace = true
 dioxus-core = { workspace = true }
 dioxus-html = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

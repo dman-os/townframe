@@ -6,7 +6,9 @@ use clay_host::StartError;
 use clay_mdk::Capability;
 use clay_mdk::CollectionDecl;
 use clay_mdk::ComponentDecl;
+use clay_mdk::Endpoint;
 use clay_mdk::Error;
+use clay_mdk::Nsid;
 use clay_mdk::host::factory;
 use micro_settings_manifest::SECTIONS;
 use micro_settings_manifest::Section;
@@ -54,12 +56,16 @@ impl ComponentDecl for SheetPage {
 
 const COUNTER: &str = micro_counter_manifest::ID;
 
-fn sections() -> Nsid {
-    Nsid::literal(SECTIONS)
+fn sections_id() -> clay_mdk::CollectionId {
+    clay_mdk::CollectionId::minted_for(&sections())
+}
+
+fn sections() -> LexRef {
+    LexRef::literal(SECTIONS)
 }
 
 /// The id a built-in micro named `micro` is installed as.
-fn id(micro: &str) -> MicroId {
+pub(crate) fn id(micro: &str) -> MicroId {
     MicroId::local(micro)
 }
 
@@ -75,7 +81,7 @@ fn cbor_key(key: &str) -> Vec<u8> {
 }
 
 /// The shell (eager, locked) as the launchers link it.
-fn shell_micro() -> InstalledMicro {
+pub(crate) fn shell_micro() -> InstalledMicro {
     InstalledMicro {
         eager: true,
         locked: true,
@@ -116,71 +122,92 @@ fn settings_micro(activations: Rc<std::cell::Cell<usize>>) -> InstalledMicro {
                 )
             },
         )
-        .satisfied_by(
-            &id(micro_shell_manifest::ID),
-            &micro_shell_manifest::sidecar(),
-        )
-        .unwrap()
     }
 }
 
-fn unactivated_settings() -> InstalledMicro {
-    InstalledMicro::new(
-        id(micro_settings_manifest::ID),
-        micro_settings_manifest::sidecar(),
-        |_, _, _| unreachable!("a refused provider never builds the factory"),
-    )
+/// A catalog entry whose factory is never built, for tests of what resolves over the catalog.
+fn unbuilt(id: MicroId, sidecar: clay_mdk::Sidecar) -> InstalledMicro {
+    InstalledMicro::new(id, sidecar, |_, _, _| {
+        unreachable!("requirement resolution builds no factory")
+    })
 }
 
 #[test]
-fn a_provider_publishing_a_requirement_under_another_contract_is_refused() {
-    let mut shell = micro_shell_manifest::sidecar();
-    shell
-        .manifest
-        .publications
-        .iter_mut()
-        .find(|publication| publication.name == micro_shell_manifest::OPENED)
-        .unwrap()
-        .contract = Some(Nsid::literal("org.example.test.somethingElse"));
-    let error = unactivated_settings()
-        .satisfied_by(&id(micro_shell_manifest::ID), &shell)
-        .err()
-        .unwrap();
-    assert!(
-        error.contains(micro_shell_manifest::OPENED_CONTRACT)
-            && error.contains("org.example.test.somethingElse"),
-        "{error}"
+fn the_shell_supplies_what_settings_requires_under_its_endpoint_names() {
+    let (resolved, errors) = requirements::resolve(&[
+        unbuilt(
+            id(micro_shell_manifest::ID),
+            micro_shell_manifest::sidecar(),
+        ),
+        unbuilt(
+            id(micro_settings_manifest::ID),
+            micro_settings_manifest::sidecar(),
+        ),
+    ]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(resolved[0].is_empty());
+    let shell = Some(SupervisorId::from(&id(micro_shell_manifest::ID)));
+    assert_eq!(
+        resolved[1]
+            .iter()
+            .map(|(binding, requirement)| {
+                (
+                    binding.as_str(),
+                    requirement.provider.clone(),
+                    requirement.publication.as_str(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        [
+            (
+                micro_shell_manifest::NAVIGATION_RACK,
+                shell.clone(),
+                micro_shell_manifest::NAVIGATION_RACK
+            ),
+            (
+                micro_shell_manifest::OPENED,
+                shell,
+                micro_shell_manifest::OPENED
+            ),
+        ]
     );
 }
 
+/// What Settings requires of a shell that serves it under another endpoint name, or under no
+/// NSID it asks for, resolves by NSID: the name is the provider's business.
 #[test]
-fn a_provider_without_the_required_publication_is_refused() {
+fn a_requirement_resolves_by_nsid_whatever_the_provider_names_the_endpoint() {
     let mut shell = micro_shell_manifest::sidecar();
-    shell
+    let opened = shell
         .manifest
-        .publications
-        .retain(|publication| publication.name != micro_shell_manifest::NAV_BUTTON);
-    let error = unactivated_settings()
-        .satisfied_by(&id(micro_shell_manifest::ID), &shell)
-        .err()
+        .endpoints
+        .remove(micro_shell_manifest::OPENED)
         .unwrap();
-    assert!(error.contains(micro_shell_manifest::NAV_BUTTON), "{error}");
-}
-
-#[test]
-fn the_shell_satisfies_what_settings_requires() {
-    let micro = unactivated_settings()
-        .satisfied_by(
-            &id(micro_shell_manifest::ID),
-            &micro_shell_manifest::sidecar(),
-        )
-        .unwrap();
+    shell.manifest.endpoints.insert("which-row".into(), opened);
+    shell.manifest.endpoints.insert(
+        micro_shell_manifest::NAVIGATION_RACK.into(),
+        Endpoint::View {
+            props: None,
+            implements: None,
+            parts: vec![],
+        },
+    );
+    let (resolved, errors) = requirements::resolve(&[
+        unbuilt(id(micro_shell_manifest::ID), shell),
+        unbuilt(
+            id(micro_settings_manifest::ID),
+            micro_settings_manifest::sidecar(),
+        ),
+    ]);
+    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
-        micro.requirements.keys().collect::<Vec<_>>(),
-        [
-            micro_shell_manifest::NAV_BUTTON,
-            micro_shell_manifest::OPENED
-        ]
+        resolved[1][micro_shell_manifest::OPENED].publication,
+        "which-row"
+    );
+    // The navigation rack no longer implements its contract, so nothing supplies it.
+    assert_eq!(
+        resolved[1][micro_shell_manifest::NAVIGATION_RACK].provider,
+        None
     );
 }
 
@@ -282,7 +309,7 @@ async fn memory_runtime(counter: InstalledMicro) -> CompositionRuntime {
 /// Wait until `done` holds, woken by the supervisor's change ticks: every state `done` reads
 /// is a micro's recorded state, which ticks after the mirror it reads was updated. The receiver
 /// is taken before the first check, so a change between the two cannot be missed.
-async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
+pub(crate) async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
     runtime
         .supervisor
         .changes()
@@ -293,7 +320,10 @@ async fn settle(runtime: &CompositionRuntime, done: impl Fn() -> bool) {
 
 /// Serve `runtime` beside `scenario`, then shut it down in order. The scenario runs in its own
 /// `LocalSet`, so the mirrors it spawns are not part of the composition's.
-async fn served<T>(runtime: &CompositionRuntime, scenario: impl Future<Output = T>) -> T {
+pub(crate) async fn served<T>(
+    runtime: &CompositionRuntime,
+    scenario: impl Future<Output = T>,
+) -> T {
     tokio::task::LocalSet::new()
         .run_until(async {
             let serving = runtime.serve();
@@ -319,9 +349,72 @@ fn section_refs(
         &runtime.host,
         runtime.shell(),
         runtime.supervisor.activator(),
-        &runtime.collection(&sections()).unwrap(),
+        runtime.inputs(),
+        &runtime.collection(&sections_id()).unwrap(),
     )
     .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn declared_row_validation_rejects_the_whole_invalid_batch() {
+    let mut counter = stub_counter();
+    let mut bad = counter
+        .sidecar
+        .manifest
+        .contributions
+        .iter()
+        .find(|row| row.key == COUNTER)
+        .unwrap()
+        .clone();
+    bad.id.push_str("-broken");
+    bad.key = "bad".into();
+    bad.value["title"] = serde_json::json!(7);
+    counter.sidecar.manifest.contributions.push(bad);
+    let runtime = memory_runtime(counter).await;
+    let rows = runtime.collection(&sections_id()).unwrap();
+    assert!(rows.get(&cbor_key(COUNTER)).is_none());
+    assert!(rows.get(&cbor_key("bad")).is_none());
+    assert_eq!(runtime.installation_errors.len(), 1);
+    runtime.host.close();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn declared_row_validation_checks_endpoint_kind_and_callback_contract() {
+    for wrong_kind in [false, true] {
+        let mut counter = stub_counter();
+        let manifest = &mut counter.sidecar.manifest;
+        let button = manifest
+            .contributions
+            .iter_mut()
+            .find(|row| row.id == "toolbar-button")
+            .unwrap();
+        if wrong_kind {
+            button.links[0].endpoint = micro_counter_manifest::VIEW.into();
+        } else {
+            manifest.endpoints.insert(
+                button.links[0].endpoint.clone(),
+                Endpoint::Callback {
+                    implements: clay_mdk::Nsid::literal("org.example.test.wrong"),
+                },
+            );
+        }
+        let runtime = CompositionRuntime::new(
+            Arc::new(clay_store::MemoryStore::new()),
+            with_toolbar(counter),
+        )
+        .await
+        .unwrap();
+        assert_eq!(runtime.installation_errors.len(), 1);
+        assert!(runtime.installation_errors[0].contains("invalid contribution"));
+        assert!(
+            runtime
+                .collection(&sections_id())
+                .unwrap()
+                .get(&cbor_key(COUNTER))
+                .is_none()
+        );
+        runtime.host.close();
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -332,7 +425,7 @@ async fn manifest_rows_are_installed_before_anything_runs() {
         assert_eq!(runtime.state(micro), MicroState::Idle, "{micro}");
     }
     let Stamped { value, .. } = runtime
-        .collection(&sections())
+        .collection(&sections_id())
         .unwrap()
         .get(&cbor_key(COUNTER))
         .unwrap();
@@ -346,12 +439,44 @@ async fn manifest_rows_are_installed_before_anything_runs() {
     // The sample writes its row at runtime, so nothing exists for it yet.
     assert!(
         runtime
-            .collection(&sections())
+            .collection(&sections_id())
             .unwrap()
             .get(&cbor_key(micro_sample::ID))
             .is_none()
     );
     runtime.host.close();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn observer_rejects_missing_props_before_demand() {
+    let mut counter = stub_counter();
+    let manifest = &mut counter.sidecar.manifest;
+    let schema = LexRef::literal(micro_settings_manifest::SECTION_KEY_SCHEMA);
+    manifest.schema_requests.push(schema.clone());
+    let clay_mdk::Endpoint::View { props, .. } = manifest
+        .endpoints
+        .get_mut(micro_counter_manifest::VIEW)
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    *props = Some(schema);
+    let runtime = memory_runtime(counter).await;
+    served(&runtime, async {
+        let (sections, feed) = section_refs(&runtime);
+        tokio::task::spawn_local(feed);
+        sections.bootstrapped().await;
+        let rows = sections.rows().unwrap();
+        let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
+        assert!(matches!(
+            counter.links[counter.value.detail.index()]
+                .redeem_presentation(None)
+                .await,
+            Err(clay_mdk::Error::InvalidProps(_))
+        ));
+        assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -372,8 +497,8 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         let root = &runtime.roots.rows().unwrap()[0];
         assert_eq!(root.key, micro_shell_manifest::ID);
         assert_eq!(root.value.title, "Shell");
-        let view = root.attachments[root.value.content.index()]
-            .redeem_presentation()
+        let view = root.links[root.value.content.index()]
+            .redeem_presentation(None)
             .await
             .unwrap();
         assert!(view.component().is_ok());
@@ -391,8 +516,8 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         let rows = sections.rows().unwrap();
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
-        let detail = counter.attachments[counter.value.detail.index()]
-            .redeem_presentation()
+        let detail = counter.links[counter.value.detail.index()]
+            .redeem_presentation(None)
             .await
             .unwrap();
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Active);
@@ -400,7 +525,7 @@ async fn eager_roots_start_and_a_section_starts_its_micro_only_while_mounted() {
         settle(&runtime, || runtime.state(&id(COUNTER)) == MicroState::Idle).await;
         // The runtime-written sample row is bound, so it needs no activation to mount.
         let sample = rows.iter().find(|row| row.key == micro_sample::ID).unwrap();
-        assert!(sample.attachments[0].redeem_presentation().await.is_ok());
+        assert!(sample.links[0].redeem_presentation(None).await.is_ok());
     })
     .await;
 }
@@ -418,7 +543,7 @@ async fn the_lifecycle_controls_are_a_locked_settings_section() {
     let lifecycle = id(lifecycle::ID);
     assert!(runtime.is_locked(&lifecycle));
     let row = runtime
-        .collection(&sections())
+        .collection(&sections_id())
         .unwrap()
         .get(&cbor_key(lifecycle::ID))
         .unwrap()
@@ -448,13 +573,13 @@ async fn a_disabled_micro_keeps_its_row_but_cannot_be_redeemed_until_enabled() {
         supervisor.disable(&supervised(COUNTER)).await.unwrap();
         let rows = sections.rows().unwrap();
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
-        let reference = &counter.attachments[0];
+        let reference = &counter.links[0];
         assert_eq!(
-            reference.redeem_presentation().await.err(),
+            reference.redeem_presentation(None).await.err(),
             Some(Error::Unavailable)
         );
         supervisor.enable(&supervised(COUNTER));
-        assert!(reference.redeem_presentation().await.is_ok());
+        assert!(reference.redeem_presentation(None).await.is_ok());
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Active);
     })
     .await;
@@ -473,7 +598,7 @@ async fn an_unfetchable_guest_faults_alone_until_retried() {
         let rows = sections.rows().unwrap();
         let counter = rows.iter().find(|row| row.key == COUNTER).unwrap();
         assert_eq!(
-            counter.attachments[0].redeem_presentation().await.err(),
+            counter.links[0].redeem_presentation(None).await.err(),
             Some(Error::Unavailable)
         );
         assert!(matches!(
@@ -490,7 +615,7 @@ async fn an_unfetchable_guest_faults_alone_until_retried() {
         ));
         supervisor.retry(&supervised(COUNTER));
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
-        assert!(counter.attachments[0].redeem_presentation().await.is_err());
+        assert!(counter.links[0].redeem_presentation(None).await.is_err());
         assert!(matches!(
             runtime.state(&id(COUNTER)),
             MicroState::Faulted(_)
@@ -537,7 +662,7 @@ async fn a_contribution_through_a_read_only_binding_is_an_installation_error() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_declaration_outside_the_packages_authority_is_an_installation_error() {
     let (runtime, error) = refused(|sidecar| {
-        let hijack = |name: &str| Nsid::literal(&format!("org.example.dayframe.settings.{name}"));
+        let hijack = |name: &str| LexRef::literal(&format!("org.example.dayframe.settings.{name}"));
         sidecar
             .manifest
             .collection_contracts
@@ -572,12 +697,12 @@ async fn a_reboot_over_the_same_sqlite_file_keeps_manifest_row_stamps() {
             let store = clay_store::SqliteStore::open(sqlite.database(
                 &path,
                 &[],
-                "_dayframe_composition_test_unused",
+                "_daytxt_core_test_unused",
             ))
             .await
             .unwrap();
             let mut sidecar = micro_counter_manifest::sidecar();
-            sidecar.manifest.contributions[0].payload["title"] = title.into();
+            sidecar.manifest.contributions[0].value["title"] = title.into();
             let runtime = CompositionRuntime::new(
                 Arc::new(store),
                 catalog(InstalledMicro::new(
@@ -590,7 +715,7 @@ async fn a_reboot_over_the_same_sqlite_file_keeps_manifest_row_stamps() {
             .unwrap();
             assert!(runtime.installation_errors.is_empty());
             let row = runtime
-                .collection(&sections())
+                .collection(&sections_id())
                 .unwrap()
                 .get(&cbor_key(COUNTER))
                 .expect("the manifest row is installed at boot");
@@ -620,7 +745,7 @@ async fn the_replica_id_is_stable_across_boots_and_stamps_rows_with_the_micro_id
                 .unwrap();
             let replica = *runtime.replica();
             let stamp = runtime
-                .collection(&sections())
+                .collection(&sections_id())
                 .unwrap()
                 .get(&cbor_key(COUNTER))
                 .expect("the manifest row is installed at boot")
@@ -641,6 +766,28 @@ async fn the_replica_id_is_stable_across_boots_and_stamps_rows_with_the_micro_id
         [first.as_bytes().as_slice(), id(COUNTER).as_str().as_bytes()].concat(),
         "a writer is the replica's bytes followed by the micro id's"
     );
+}
+
+// A micro that a later build no longer has (removed, or renamed as Drawers was to Cabinet) takes
+// the rows its manifest declared with it, and one that is still there keeps its own.
+#[tokio::test(flavor = "current_thread")]
+async fn a_micro_that_is_gone_from_the_catalog_leaves_no_declared_rows() {
+    let store = Arc::new(clay_store::MemoryStore::new());
+    let sections = async |micros| {
+        let runtime = CompositionRuntime::new(Arc::clone(&store), micros)
+            .await
+            .unwrap();
+        let rows = runtime.collection(&sections_id()).unwrap().snapshot();
+        runtime.host.close();
+        rows
+    };
+    let before = sections(catalog(stub_counter())).await;
+    assert!(before.contains_key(&cbor_key(COUNTER)));
+    let mut without = catalog(stub_counter());
+    without.retain(|micro| micro.id != id(COUNTER));
+    let after = sections(without).await;
+    assert!(!after.contains_key(&cbor_key(COUNTER)));
+    assert_eq!(after.len(), before.len() - 1, "only its rows went");
 }
 
 // Documents live in the same store as collections but in their own subspace. Boot 1 changes a
@@ -828,16 +975,50 @@ fn probe_sidecar(
         1,
         clay_mdk::MicroManifest {
             entrypoints: clay_mdk::Entrypoints::micro_client(),
-            publications: vec![],
+            endpoints: BTreeMap::new(),
             requires: vec![],
             configuration_requests: vec![],
+            schemas: if contracts.is_empty() {
+                vec![]
+            } else {
+                let value = if contracts.contains(&SOURCES) {
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.value",
+                        serde_json::json!({
+                            "type":"object","required":["trigger","provider"],
+                            "properties":{"trigger":{"type":"string"},"provider":{"type":"unknown"}}
+                        }),
+                        [(
+                            "/provider",
+                            clay_mdk::LinkContract::Callback(Nsid::literal(
+                                "org.example.test.editor.complete",
+                            )),
+                        )],
+                    )
+                } else {
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.value",
+                        serde_json::json!({"type":"string"}),
+                        [],
+                    )
+                };
+                vec![
+                    clay_mdk::ValueSchema::main(
+                        "org.example.test.key",
+                        serde_json::json!({"type":"string"}),
+                        [],
+                    ),
+                    value,
+                ]
+            },
+            schema_requests: vec![],
             collection_contracts: contracts
                 .iter()
                 .map(|contract| clay_mdk::CollectionContract {
-                    id: Nsid::literal(contract),
-                    selector_schema: Nsid::literal("org.example.test.selector"),
-                    key_schema: Nsid::literal("org.example.test.key"),
-                    value_schema: Nsid::literal("org.example.test.value"),
+                    id: LexRef::literal(contract),
+                    selector_schema: LexRef::literal("org.example.test.selector"),
+                    key_schema: LexRef::literal("org.example.test.key"),
+                    value_schema: LexRef::literal("org.example.test.value"),
                     write_context_schema: None,
                     offered: vec![clay_mdk::CollectionCapability::Read],
                 })
@@ -877,7 +1058,7 @@ fn probe_asking<C: CollectionDecl>(
         &[],
         vec![clay_mdk::Request {
             binding: BOOK.into(),
-            contract: Nsid::literal(C::NSID),
+            contract: LexRef::literal(C::NSID),
             access: Some(access),
             necessity,
             resolution: clay_mdk::BindingResolution::Configured,
@@ -1056,7 +1237,11 @@ async fn a_widened_request_is_unresolved_until_configured_again_and_enablement_i
             if configure {
                 served(&runtime, async {
                     runtime
-                        .set_binding(&micro, BOOK, Some(&Nsid::literal(ROWS)))
+                        .set_binding(
+                            &micro,
+                            BOOK,
+                            Some(&clay_mdk::CollectionId::minted_for(&LexRef::literal(ROWS))),
+                        )
                         .await;
                 })
                 .await;
@@ -1090,7 +1275,11 @@ async fn a_widened_request_is_unresolved_until_configured_again_and_enablement_i
     assert_eq!(runtime.state(&micro), unconfigured);
     served(&runtime, async {
         runtime
-            .set_binding(&micro, BOOK, Some(&Nsid::literal(ROWS)))
+            .set_binding(
+                &micro,
+                BOOK,
+                Some(&clay_mdk::CollectionId::minted_for(&LexRef::literal(ROWS))),
+            )
             .await;
         assert_eq!(activations(&mut seen, 1).await, [true]);
     })
@@ -1123,7 +1312,7 @@ async fn counter_slot(runtime: &CompositionRuntime) -> (VirtualDom, clay_surface
         slot_app,
         SlotApp {
             components: runtime.components.clone(),
-            reference: counter.attachments[counter.value.detail.index()].clone(),
+            reference: counter.links[counter.value.detail.index()].clone(),
         },
     );
     let mut tree = clay_surface::SurfaceTree::new();
@@ -1259,6 +1448,10 @@ fn toolbar_catalog(activations: Rc<std::cell::Cell<usize>>) -> Vec<InstalledMicr
             },
         )
     };
+    with_toolbar(counter)
+}
+
+fn with_toolbar(counter: InstalledMicro) -> Vec<InstalledMicro> {
     let toolbar = InstalledMicro {
         enabled_on_admission: true,
         ..InstalledMicro::new(
@@ -1282,12 +1475,24 @@ fn toolbar_catalog(activations: Rc<std::cell::Cell<usize>>) -> Vec<InstalledMicr
 
 /// One call of `micro`'s call publication `name`, made by a fresh recipient that holds the
 /// provider only for the length of the call.
-async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+pub(crate) async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     runtime: &CompositionRuntime,
     micro: &str,
     name: &str,
     request: &Req,
 ) -> Resp {
+    try_call_publication(runtime, micro, name, request)
+        .await
+        .unwrap()
+}
+
+/// [`call_publication`] for a call the provider may reject: the rejection is the `Err`.
+pub(crate) async fn try_call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
+    runtime: &CompositionRuntime,
+    micro: &str,
+    name: &str,
+    request: &Req,
+) -> Result<Resp, String> {
     let lease = runtime
         .supervisor
         .acquire(&supervised(micro), name)
@@ -1303,10 +1508,13 @@ async fn call_publication<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     .unwrap();
     let mut bytes = Vec::new();
     ciborium::into_writer(request, &mut bytes).unwrap();
-    let response = reference.call(bytes).await.unwrap();
+    let response = reference
+        .call(bytes)
+        .await
+        .map_err(|error| format!("{error:?}"));
     drop((reference, lease));
     runtime.host.close_instance(&recipient).unwrap();
-    ciborium::from_reader(response.as_slice()).unwrap()
+    response.map(|response| ciborium::from_reader(response.as_slice()).unwrap())
 }
 
 // The counter's Increment button is a manifest-declared row whose action is a lazy endpoint:
@@ -1338,8 +1546,11 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
-                .collection(&Nsid::literal(micro_shell_manifest::PANELS))
+                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
+                    micro_shell_manifest::PANELS,
+                )))
                 .unwrap(),
         )
         .unwrap();
@@ -1357,7 +1568,7 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
             .find(|row| row.key == micro_toolbar_manifest::ID)
             .unwrap();
         assert_eq!(panel.value.sockets, [micro_shell_manifest::Socket::Sidebar]);
-        let toolbar = panel.attachments[panel.value.content.index()].clone();
+        let toolbar = panel.links[panel.value.content.index()].clone();
         let mut dom = VirtualDom::new_with_props(
             slot_app,
             SlotApp {
@@ -1374,8 +1585,11 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
-                .collection(&Nsid::literal(micro_toolbar_manifest::BUTTONS))
+                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
+                    micro_toolbar_manifest::BUTTONS,
+                )))
                 .unwrap(),
         )
         .unwrap();
@@ -1391,7 +1605,7 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
         assert_eq!(button.key, micro_counter_manifest::INCREMENT);
         assert_eq!(button.value.label, "Increment");
         assert_eq!(button.value.icon, "plus");
-        let action = &button.attachments[button.value.action.index()];
+        let action = &button.links[button.value.action.index()];
         assert_eq!(action.status(), clay_mdk::RefStatus::Dormant);
         assert_eq!(runtime.state(&id(COUNTER)), MicroState::Idle);
         assert_eq!(activations.get(), 0);
@@ -1422,11 +1636,11 @@ async fn the_toolbar_renders_the_counters_button_while_it_is_stopped_and_a_press
 const SOURCES: &str = "org.example.test.editor.sources";
 
 /// One completion-source row: when the typed text starts with `trigger`, the provider the
-/// `provider` attachment names is asked for candidates.
+/// `provider` link names is asked for candidates.
 #[derive(Serialize, Deserialize)]
 struct Source {
     trigger: String,
-    provider: clay_mdk::Attachment,
+    provider: clay_mdk::Link,
 }
 
 fn editor_sidecar() -> clay_mdk::Sidecar {
@@ -1435,19 +1649,22 @@ fn editor_sidecar() -> clay_mdk::Sidecar {
         &[SOURCES],
         vec![clay_mdk::Request {
             binding: "sources".into(),
-            contract: Nsid::literal(SOURCES),
+            contract: LexRef::literal(SOURCES),
             access: Some(clay_mdk::Access::Read),
             necessity: clay_mdk::Necessity::Required,
             resolution: clay_mdk::BindingResolution::Configured,
             min_revision: None,
         }],
     );
-    sidecar.manifest.publications = ["complete", "focus", "blur"]
+    sidecar.manifest.endpoints = ["complete", "focus", "blur"]
         .into_iter()
-        .map(|name| clay_mdk::PublicationDeclaration {
-            name: name.into(),
-            kind: clay_mdk::PublicationKind::Call,
-            contract: Some(Nsid::literal(&format!("org.example.test.editor.{name}"))),
+        .map(|name| {
+            (
+                name.into(),
+                Endpoint::Method {
+                    nsid: Nsid::literal(&format!("org.example.test.editor.{name}")),
+                },
+            )
         })
         .collect();
     sidecar
@@ -1480,7 +1697,7 @@ fn editor() -> InstalledMicro {
                             sources.bootstrapped().await;
                             for row in sources.rows()?.iter() {
                                 if typed.starts_with(&row.value.trigger) {
-                                    let provider = &row.attachments[row.value.provider.index()];
+                                    let provider = &row.links[row.value.provider.index()];
                                     let binding = provider.retain_call().await?;
                                     retained
                                         .borrow_mut()
@@ -1513,7 +1730,7 @@ fn editor() -> InstalledMicro {
                                         binding.call::<String, Vec<String>>(&typed).await?
                                     }
                                     None => {
-                                        let provider = &row.attachments[row.value.provider.index()];
+                                        let provider = &row.links[row.value.provider.index()];
                                         provider.call::<String, Vec<String>>(&typed).await?
                                     }
                                 });
@@ -1545,17 +1762,21 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
         1,
         clay_mdk::MicroManifest {
             entrypoints: clay_mdk::Entrypoints::micro_client(),
-            publications: vec![clay_mdk::PublicationDeclaration {
-                name: "complete".into(),
-                kind: clay_mdk::PublicationKind::Call,
-                contract: Some(Nsid::literal(&format!("{authority}.complete"))),
-            }],
+            endpoints: [(
+                "complete".into(),
+                Endpoint::Callback {
+                    implements: Nsid::literal("org.example.test.editor.complete"),
+                },
+            )]
+            .into(),
             requires: vec![],
             configuration_requests: vec![],
+            schemas: vec![],
+            schema_requests: vec![],
             collection_contracts: vec![],
             collection_requests: vec![clay_mdk::Request {
                 binding: "sources".into(),
-                contract: Nsid::literal(SOURCES),
+                contract: LexRef::literal(SOURCES),
                 access: Some(clay_mdk::Access::Write),
                 necessity: clay_mdk::Necessity::Optional,
                 resolution: clay_mdk::BindingResolution::Configured,
@@ -1565,13 +1786,13 @@ fn provider(name: &'static str, trigger: &'static str) -> (InstalledMicro, Serve
                 id: "source".into(),
                 binding: "sources".into(),
                 key: name.into(),
-                payload: serde_json::json!({
+                value: serde_json::json!({
                     "trigger": trigger,
-                    "provider": { "$attachment": 0 },
+                    "provider": clay_mdk::Link::at(0),
                 }),
-                attachments: vec![clay_mdk::AttachmentDeclaration {
+                links: vec![clay_mdk::LinkDeclaration {
                     index: 0,
-                    publication: "complete".into(),
+                    endpoint: "complete".into(),
                 }],
             }],
             extra: BTreeMap::new(),
@@ -1725,8 +1946,11 @@ async fn an_untouched_declared_collection_reads_known_empty_without_starting_its
             &runtime.host,
             runtime.shell(),
             runtime.supervisor.activator(),
+            runtime.inputs(),
             &runtime
-                .collection(&Nsid::literal(SOURCES))
+                .collection(&clay_mdk::CollectionId::minted_for(&LexRef::literal(
+                    SOURCES,
+                )))
                 .expect("the editor's manifest declared the collection"),
         )
         .unwrap();
@@ -1756,6 +1980,9 @@ struct FrameApp {
 /// serving the composition (the scenario serves it).
 fn frame_app(props: FrameApp) -> Element {
     use_context_provider(|| props.components.clone());
+    // Blitz's way of carrying a mount's stylesheet: a light-DOM `<style>` the recording tree
+    // exposes as text, where a browser mount keeps it in an attribute.
+    use_context_provider(|| clay_mdk::host::LightDomStylesheets);
     let width = use_signal(|| props.width).into();
     let height = use_signal(|| 800.0).into();
     let insets = use_signal(Insets::default).into();
@@ -1788,17 +2015,23 @@ async fn slot_lacks(dom: &mut VirtualDom, tree: &mut clay_surface::SurfaceTree, 
 fn sheet_micro() -> InstalledMicro {
     let manifest = clay_mdk::MicroManifest {
         entrypoints: clay_mdk::Entrypoints::micro_client(),
-        publications: vec![clay_mdk::PublicationDeclaration {
-            name: "page".into(),
-            kind: clay_mdk::PublicationKind::Presentation,
-            contract: None,
-        }],
+        endpoints: [(
+            "page".into(),
+            Endpoint::View {
+                props: None,
+                implements: None,
+                parts: vec![],
+            },
+        )]
+        .into(),
         requires: vec![],
         configuration_requests: vec![],
+        schemas: vec![],
+        schema_requests: vec![],
         collection_contracts: vec![],
         collection_requests: vec![clay_mdk::Request {
             binding: "panels".into(),
-            contract: Nsid::literal(micro_shell_manifest::PANELS),
+            contract: LexRef::literal(micro_shell_manifest::PANELS),
             access: Some(clay_mdk::Access::Write),
             necessity: clay_mdk::Necessity::Required,
             resolution: clay_mdk::BindingResolution::Configured,
@@ -1808,14 +2041,14 @@ fn sheet_micro() -> InstalledMicro {
             id: "panel".into(),
             binding: "panels".into(),
             key: "tests.sheet".into(),
-            payload: serde_json::json!({
+            value: serde_json::json!({
                 "title": "Pick a color",
                 "sockets": ["sheet"],
-                "content": { "$attachment": 0 },
+                "content": clay_mdk::Link::at(0),
             }),
-            attachments: vec![clay_mdk::AttachmentDeclaration {
+            links: vec![clay_mdk::LinkDeclaration {
                 index: 0,
-                publication: "page".into(),
+                endpoint: "page".into(),
             }],
         }],
         extra: BTreeMap::new(),
@@ -1867,7 +2100,7 @@ async fn home_opens_settings_then_a_section_and_back_unwinds_to_home() {
             frame_app,
             FrameApp {
                 components: runtime.components.clone(),
-                reference: root.attachments[root.value.content.index()].clone(),
+                reference: root.links[root.value.content.index()].clone(),
                 width: 400.0,
             },
         );
@@ -1961,6 +2194,86 @@ async fn home_opens_settings_then_a_section_and_back_unwinds_to_home() {
             "Settings started once for the whole visit"
         );
 
+        drop(dom);
+    })
+    .await;
+}
+
+// The theme is applied through the shell's `set-theme` call: the frame puts it in the host
+// document in `@layer user` live, `get-theme` reads it back, and CSS that could make the host
+// fetch anything is rejected before anything is stored or applied.
+#[tokio::test(flavor = "current_thread")]
+async fn a_theme_set_through_the_shell_is_applied_live_and_a_fetching_one_is_refused() {
+    use micro_shell_manifest::ThemeSheet;
+    let runtime = memory_runtime(stub_counter()).await;
+    let shell = micro_shell_manifest::ID;
+    served(&runtime, async {
+        let mut roots = runtime.roots.clone();
+        while runtime.roots.rows().unwrap().is_empty() {
+            roots.changed().await.unwrap();
+        }
+        let rows = runtime.roots.rows().unwrap();
+        let root = rows.iter().find(|row| row.key == shell).unwrap();
+        let mut dom = VirtualDom::new_with_props(
+            frame_app,
+            FrameApp {
+                components: runtime.components.clone(),
+                reference: root.links[root.value.content.index()].clone(),
+                width: 400.0,
+            },
+        );
+        let mut tree = clay_surface::SurfaceTree::new();
+        dom.rebuild(&mut tree);
+        slot_shows(&mut dom, &mut tree, "Home").await;
+        assert!(!tree.text_content().contains("theme-probe"));
+
+        let sheet = |css: &str| ThemeSheet { css: css.into() };
+        let theme = sheet(".theme-probe { color: red; }");
+        call_publication::<_, ()>(&runtime, shell, micro_shell_manifest::SET_THEME, &theme).await;
+        slot_shows(&mut dom, &mut tree, "@layer user").await;
+        assert!(tree.text_content().contains(".theme-probe"));
+        assert_eq!(
+            call_publication::<_, ThemeSheet>(
+                &runtime,
+                shell,
+                micro_shell_manifest::GET_THEME,
+                &()
+            )
+            .await,
+            theme
+        );
+
+        // Refused, not repaired: the applied theme stays what it was.
+        let fetching = sheet(".theme-probe { background: url(https://evil.example/x.png); }");
+        let refusal = try_call_publication::<_, ()>(
+            &runtime,
+            shell,
+            micro_shell_manifest::SET_THEME,
+            &fetching,
+        )
+        .await
+        .expect_err("a theme that fetches is rejected");
+        assert!(refusal.contains("url("), "{refusal}");
+        assert_eq!(
+            call_publication::<_, ThemeSheet>(
+                &runtime,
+                shell,
+                micro_shell_manifest::GET_THEME,
+                &()
+            )
+            .await,
+            theme
+        );
+
+        // The empty theme removes the layer again.
+        call_publication::<_, ()>(
+            &runtime,
+            shell,
+            micro_shell_manifest::SET_THEME,
+            &ThemeSheet::default(),
+        )
+        .await;
+        slot_lacks(&mut dom, &mut tree, "@layer user").await;
         drop(dom);
     })
     .await;

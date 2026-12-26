@@ -1,4 +1,4 @@
-//! Shared Dayframe composition: a catalog-driven composition root, its lifecycle controls, and
+//! Shared daytxt composition: a catalog-driven composition root, its lifecycle controls, and
 //! the `Application` shell UI. The root names no micro: launchers (desktop, web) hand it every
 //! installed micro as an [`InstalledMicro`], a manifest plus its static configuration and the
 //! engine-specific factory for it. Engine-specific guest factories (Wasmtime on desktop, `wcmp`
@@ -10,14 +10,18 @@
 //! are a Settings section ([`lifecycle`]).
 //!
 //! The catalog is explicit configuration, not a heuristic: each entry says whether the
-//! supervisor starts the micro eagerly, which provider satisfies each of its requirements, and
-//! which declared collections it may read or write. The root declares the collections the
-//! manifests name and installs every manifest-declared row into the declaring micro's
+//! supervisor starts the micro eagerly, and the manifests say which declared collections a
+//! micro may read or write and what it requires of other micros, which the root resolves over
+//! the catalog by NSID ([`requirements`]). The root declares the collections the manifests name
+//! and installs every manifest-declared row into the declaring micro's
 //! manifest installation scope (ADR 031 §4), so rows are visible while their micro is stopped.
 //! There is no supervisor reconfiguration yet: enablement and startup are fixed by the catalog
 //! except for the enable/disable/retry controls of the lifecycle section.
 mod bindings;
+pub mod browser;
 pub mod lifecycle;
+mod requirements;
+mod tools;
 
 use bindings::BindingsDatum;
 use bindings::DeclaredCollections;
@@ -40,11 +44,11 @@ use clay_host::Instance;
 use clay_host::LocalFuture;
 use clay_host::MicroId as SupervisorId;
 use clay_host::MicroState;
-use clay_host::Requirement;
 use clay_host::Supervisor;
 use clay_mdk::Collection;
+use clay_mdk::CollectionId;
+use clay_mdk::LexRef;
 use clay_mdk::MicroId;
-use clay_mdk::Nsid;
 use clay_mdk::SHELL_ROOTS;
 use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::use_rows;
@@ -55,6 +59,7 @@ use clay_mdk::host::DocumentService;
 use clay_mdk::host::Resources;
 use clay_mdk::host::RootRow;
 use clay_mdk::host::declared_rows;
+use clay_mdk::host::is_manifest_scope;
 use clay_mdk::host::manifest_scope;
 use clay_store::BatchOp;
 use clay_store::OrderedStore;
@@ -96,8 +101,6 @@ pub struct InstalledMicro {
     pub enabled_on_admission: bool,
     /// Offered no enable/disable controls: the shell cannot run without it.
     pub locked: bool,
-    /// Local requirement binding -> the provider's publication that satisfies it.
-    pub requirements: BTreeMap<String, Requirement>,
     /// Builds the supervisor factory from the micro's installed id (so a factory cannot be
     /// built under another id than the one the catalog keys the micro by), the root's resources and the micro's collection
     /// bindings. The bindings handle is the composition's: it resolves the manifest's
@@ -111,54 +114,8 @@ pub type FactoryBuilder = Box<
 >;
 
 impl InstalledMicro {
-    /// Satisfy every requirement of this micro from `provider`, whose package is `offered`:
-    /// each binds the provider's publication of the same name. A catalog convention that
-    /// spares each launcher spelling the same table out; a micro whose requirements come from
-    /// several providers sets `requirements` itself.
-    ///
-    /// A requirement the provider cannot satisfy is refused: it names no publication of the
-    /// provider, or the provider's call publication implements another contract NSID than the
-    /// one required. A presentation publication declares no contract on the wire (every
-    /// presentation shares the reserved presentation-component contract), so a requirement of
-    /// one is checked by name only.
-    pub fn satisfied_by(
-        mut self,
-        provider: &MicroId,
-        offered: &clay_mdk::Sidecar,
-    ) -> Result<Self, String> {
-        for request in &self.sidecar.manifest.requires {
-            let publication = offered
-                .manifest
-                .publications
-                .iter()
-                .find(|publication| publication.name == request.binding)
-                .ok_or_else(|| {
-                    format!(
-                        "{} requires {:?}, which {provider} does not publish",
-                        self.id, request.binding
-                    )
-                })?;
-            match &publication.contract {
-                Some(contract) if *contract != request.contract => {
-                    return Err(format!(
-                        "{} requires {:?} under {}, but {provider} publishes it under {contract}",
-                        self.id, request.binding, request.contract
-                    ));
-                }
-                _ => {}
-            }
-            self.requirements.insert(
-                request.binding.clone(),
-                Requirement {
-                    provider: SupervisorId::from(provider),
-                    publication: request.binding.clone(),
-                },
-            );
-        }
-        Ok(self)
-    }
-
-    /// An on-demand, unlocked micro with no requirements, admitted disabled.
+    /// An on-demand, unlocked micro, admitted disabled. Its requirements resolve against the
+    /// rest of the catalog when the composition is built (see [`requirements`]).
     pub fn new(
         id: MicroId,
         sidecar: clay_mdk::Sidecar,
@@ -175,7 +132,6 @@ impl InstalledMicro {
             eager: false,
             enabled_on_admission: false,
             locked: false,
-            requirements: BTreeMap::new(),
             factory: Box::new(factory),
         }
     }
@@ -185,7 +141,10 @@ impl InstalledMicro {
 /// facet per micro, `{ "enabled": bool, "package_version": u32 }`, keyed by micro id.
 const INSTALLS_DOCUMENT: &str = "dayframe.installs";
 const INSTALLS_BRANCH: &str = "main";
-const INSTALL_TAG: &str = "clay.micro.install";
+/// Facet tags of Clay's own desired-state document are host-formed keys, not NSIDs: an NSID
+/// names a Lexicon (ADR 050 §2) and no other cartridge could provide this datum, so the `/`
+/// keeps the tag out of the Lexicon namespace the node's record tags share.
+const INSTALL_TAG: &str = "clay/micro-install";
 
 fn install_route(micro: &MicroId) -> FacetRoute {
     FacetRoute {
@@ -373,13 +332,34 @@ async fn reconcile_installs(
     }
 }
 
+/// Whether the first boot that admits the discovered package `id` records it as enabled, so it runs
+/// without a click in Settings: any other package stays disabled until a user enables it (see
+/// [`InstalledMicro::enabled_on_admission`]). The theme lab is the app's own editor for the
+/// theme, which a user must be able to reach to repair a theme that made the app unusable.
+pub fn enabled_on_admission(id: &MicroId) -> bool {
+    *id == MicroId::local(micro_theme_lab_manifest::ID)
+}
+
+/// The branch of every configuration document.
+pub const CONFIG_BRANCH: &str = "main";
+
+/// The document that holds the configuration datums a micro reads through its `binding`: a
+/// manifest request names facets by tag and never the document (ADR 028 §4), and the composition
+/// picks one per binding. A host that writes a micro's configuration (an install) addresses it
+/// here.
+pub fn config_document(binding: &str) -> String {
+    format!("{binding}-config")
+}
+
 /// Runtime for one composition: the host, the supervisor over the catalog, and the shell's
 /// mirror of the declared `shell.roots` collection.
 #[derive(Clone)]
 pub struct CompositionRuntime {
+    tools: tools::Tools,
     host: Host,
     supervisor: Rc<Supervisor<CapabilityPublication>>,
     components: NativeComponents,
+    inputs: Arc<clay_guest_session::capabilities::InputContracts>,
     documents: DocumentService,
     collections: CollectionRegistry<BytesRegistrations>,
     micros: Vec<MicroId>,
@@ -409,11 +389,17 @@ pub struct CompositionRuntime {
 
 /// A failed store read is a boot-time external error (disk, browser storage) the launcher
 /// reports; a refused declaration is a catalog defect the caller records per micro.
+///
+/// The rows a manifest declares are stored so that they are there before their micro runs, and
+/// nothing removes them when a later build or catalog no longer has the micro. They would list
+/// something that cannot be opened, so the ones of no scope in `installed` are removed here. What
+/// a micro wrote while it ran is its own and stays: the micro may come back.
 async fn declare<St: OrderedStore + Send + Sync + 'static>(
     collections: &CollectionRegistry<BytesRegistrations>,
     store: &Arc<St>,
+    installed: &BTreeSet<Vec<u8>>,
     contract: CollectionContract,
-) -> Result<Result<BytesRegistrations, clay_host::DeclareError>, StoreError> {
+) -> Result<Result<(CollectionId, BytesRegistrations), clay_host::DeclareError>, StoreError> {
     let registrations = durable_bytes_registrations(
         Arc::clone(store),
         contract.id.as_str().as_bytes().to_vec(),
@@ -421,9 +407,80 @@ async fn declare<St: OrderedStore + Send + Sync + 'static>(
         [0, 0],
     )
     .await?;
+    for scope in registrations.installed_scope_keys() {
+        if is_manifest_scope(&scope) && !installed.contains(&scope) {
+            registrations.uninstall(&scope).await?.dispatch();
+        }
+    }
     Ok(collections
         .declare(contract, registrations.clone())
-        .map(|()| registrations))
+        .map(|id| (id, registrations)))
+}
+
+async fn declare_catalog<St: OrderedStore + Send + Sync + 'static>(
+    installed: &[InstalledMicro],
+    schemas: &clay_mdk::host::ValueSchemas,
+    collections: &CollectionRegistry<BytesRegistrations>,
+    store: &Arc<St>,
+    documents: &DocumentService,
+    errors: &mut Vec<String>,
+) -> Result<(DeclaredCollections, BytesRegistrations), StoreError> {
+    // The host mints each declared collection's id (see `DeclaredCollections`).
+    let mut declared_collections = DeclaredCollections::default();
+
+    let manifest_scopes = installed
+        .iter()
+        .map(|micro| manifest_scope(&SupervisorId::from(&micro.id)))
+        .collect();
+    let shell_roots = LexRef::literal(SHELL_ROOTS);
+    let (shell_roots_id, roots_collection) = declare(
+        collections,
+        store,
+        &manifest_scopes,
+        CollectionContract {
+            id: shell_roots.clone(),
+            key_schema: LexRef::literal("org.example.clay.shell#rootKey"),
+            value_schema: LexRef::literal("org.example.clay.shell#root"),
+        },
+    )
+    .await?
+    .expect("the root declares shell.roots first");
+    declared_collections.declare(&shell_roots, &shell_roots_id);
+    for micro in installed {
+        for request in &micro.sidecar.manifest.configuration_requests {
+            documents.mock_documents().bind_config(
+                request.binding.clone(),
+                config_document(&request.binding),
+                CONFIG_BRANCH.into(),
+            );
+        }
+        for contract in &micro.sidecar.manifest.collection_contracts {
+            if !schemas.contains(&contract.key_schema) || !schemas.contains(&contract.value_schema)
+            {
+                errors.push(format!(
+                    "{}: missing key or value schema for {}",
+                    micro.id, contract.id
+                ));
+                continue;
+            }
+            let declared = declare(
+                collections,
+                store,
+                &manifest_scopes,
+                CollectionContract {
+                    id: contract.id.clone(),
+                    key_schema: contract.key_schema.clone(),
+                    value_schema: contract.value_schema.clone(),
+                },
+            )
+            .await?;
+            match declared {
+                Ok((id, _)) => declared_collections.declare(&contract.id, &id),
+                Err(error) => errors.push(format!("{}: {error}", micro.id)),
+            }
+        }
+    }
+    Ok((declared_collections, roots_collection))
 }
 
 /// The replica identity of this store: read from the `replica` subspace, or generated once and
@@ -451,6 +508,7 @@ async fn load_replica<St: OrderedStore>(store: &St) -> Result<ReplicaId, StoreEr
 /// its contribution's binding resolved to. A binding configuration left unbound has nowhere to
 /// put its rows: that is a configuration decision, not a defect, so those rows are skipped.
 async fn install_declared_rows(
+    schemas: &clay_mdk::host::ValueSchemas,
     collections: &CollectionRegistry<BytesRegistrations>,
     installed: &[InstalledMicro],
     resolutions: &[Resolution],
@@ -465,6 +523,28 @@ async fn install_declared_rows(
                 continue;
             }
         };
+        // Check every bound row first: a later failure must not leave an earlier binding
+        // installed. Unresolved bindings have no destination and grant no write authority.
+        let checked = rows.iter().try_for_each(|(binding, entries)| {
+            let Some(bound) = resolution.bound.get(binding) else {
+                return Ok(());
+            };
+            let contract = collections.contract(&bound.id).unwrap();
+            entries.iter().try_for_each(|(key, value)| {
+                clay_guest_session::values::validate_row(
+                    schemas,
+                    &contract,
+                    clay_guest_session::collections::CollectionLimits::default(),
+                    key,
+                    value.as_ref(),
+                )
+                .map_err(|error| format!("{id}: invalid contribution to {binding}: {error:?}"))
+            })
+        });
+        if let Err(error) = checked {
+            errors.push(error);
+            continue;
+        }
         for (binding, rows) in rows {
             let Some(bound) = resolution.bound.get(&binding) else {
                 continue;
@@ -515,57 +595,37 @@ impl CompositionRuntime {
         let mut errors = Vec::new();
         // Admission gate: a package whose sidecar is incoherent or declares an NSID outside its
         // authority (ADR 028 §5) is refused whole, before anything it names is declared.
+        let mut schemas = clay_mdk::host::ValueSchemas::default();
         let installed: Vec<InstalledMicro> = installed
             .into_iter()
-            .filter(|micro| match micro.sidecar.validate() {
-                Ok(()) => true,
-                Err(error) => {
-                    errors.push(format!("{}: {error}", micro.id));
-                    false
+            .filter(|micro| {
+                match micro
+                    .sidecar
+                    .validate()
+                    .and_then(|()| schemas.admit(&micro.sidecar.manifest.schemas))
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", micro.id));
+                        false
+                    }
                 }
             })
             .collect();
-        // A declared collection's id is its contract's id today (see `DeclaredCollections`).
-        let mut declared_collections = DeclaredCollections::default();
-
-        let shell_roots = Nsid::literal(SHELL_ROOTS);
-        let roots_collection = declare(
+        // What each micro requires of the others resolves over the admitted catalog. A
+        // requirement several micros serve is an installation error and left unsupplied.
+        let tools = tools::Tools::new(&installed);
+        let (requirements, supply_errors) = requirements::resolve(&installed);
+        errors.extend(supply_errors);
+        let (declared_collections, roots_collection) = declare_catalog(
+            &installed,
+            &schemas,
             &collections,
             &store,
-            CollectionContract {
-                id: shell_roots.clone(),
-                key_schema: Nsid::literal("org.example.clay.shell.rootKey"),
-                value_schema: Nsid::literal("org.example.clay.shell.root"),
-            },
+            &documents,
+            &mut errors,
         )
-        .await?
-        .expect("the root declares shell.roots first");
-        declared_collections.declare(&shell_roots, &shell_roots);
-        for micro in &installed {
-            for request in &micro.sidecar.manifest.configuration_requests {
-                documents.mock_documents().bind_config(
-                    request.binding.clone(),
-                    format!("{}-config", request.binding),
-                    "main".into(),
-                );
-            }
-            for contract in &micro.sidecar.manifest.collection_contracts {
-                let declared = declare(
-                    &collections,
-                    &store,
-                    CollectionContract {
-                        id: contract.id.clone(),
-                        key_schema: contract.key_schema.clone(),
-                        value_schema: contract.value_schema.clone(),
-                    },
-                )
-                .await?;
-                match declared {
-                    Ok(_) => declared_collections.declare(&contract.id, &contract.id),
-                    Err(error) => errors.push(format!("{}: {error}", micro.id)),
-                }
-            }
-        }
+        .await?;
         // Collection bindings resolve from the stored datum (or, with none, the manifest's
         // defaults) once every collection is declared; the factory reads the shared handle at
         // each initialize, and a contribution lands in whichever collection its binding resolved
@@ -585,17 +645,34 @@ impl CompositionRuntime {
                 )
             })
             .collect();
-        install_declared_rows(&collections, &installed, &resolutions, &mut errors).await?;
+        install_declared_rows(
+            &schemas,
+            &collections,
+            &installed,
+            &resolutions,
+            &mut errors,
+        )
+        .await?;
 
         let enabled_at_boot = admit_installs(&documents, &installed);
 
-        let resources = Resources::new(components.clone(), documents.clone(), collections.clone());
+        let resources = Resources::new(
+            components.clone(),
+            documents.clone(),
+            collections.clone(),
+            Arc::new(schemas),
+            installed
+                .iter()
+                .map(|micro| (SupervisorId::from(&micro.id), &micro.sidecar.manifest)),
+        );
         let mut micros = Vec::new();
         let mut collection_requests = BTreeMap::new();
         let mut managed = Vec::new();
         let mut locked = BTreeSet::new();
         let mut configured = Vec::new();
-        for (micro, resolution) in installed.into_iter().zip(resolutions) {
+        for ((micro, resolution), requirements) in
+            installed.into_iter().zip(resolutions).zip(requirements)
+        {
             let identity = micro.id.clone();
             micros.push(identity.clone());
             collection_requests.insert(
@@ -611,7 +688,7 @@ impl CompositionRuntime {
                 enabled: enabled_at_boot.get(&identity).copied().unwrap_or(true),
                 identity: SupervisorId::from(&identity),
                 eager: micro.eager,
-                requirements: micro.requirements,
+                requirements,
                 unresolved_bindings: resolution.unresolved.clone(),
                 factory: (micro.factory)(identity.clone(), resources.clone(), bindings.clone()),
             });
@@ -624,9 +701,15 @@ impl CompositionRuntime {
         }
         let supervisor = Rc::new(Supervisor::new(host.clone(), configured));
         let shell = host.start("shell");
-        let (roots, feed) =
-            Collection::observe(&host, &shell, supervisor.activator(), &roots_collection)
-                .expect("the shell instance is live");
+        let inputs = resources.inputs;
+        let (roots, feed) = Collection::observe(
+            &host,
+            &shell,
+            supervisor.activator(),
+            &inputs,
+            &roots_collection,
+        )
+        .expect("the shell instance is live");
         let installs = watch_installs(&documents, &host, &shell);
         let (lifecycle_failure, _) = watch::channel(None);
         let reconcile_installs = reconcile_installs(
@@ -637,9 +720,11 @@ impl CompositionRuntime {
             lifecycle_failure.clone(),
         );
         Ok(Self {
+            tools,
             host,
             supervisor,
             components,
+            inputs,
             documents,
             collections,
             micros,
@@ -725,6 +810,11 @@ impl CompositionRuntime {
         &self.supervisor
     }
 
+    /// Non-micro observers must check the same declarations before redeeming row links.
+    pub fn inputs(&self) -> &Arc<clay_guest_session::capabilities::InputContracts> {
+        &self.inputs
+    }
+
     pub fn host(&self) -> &Host {
         &self.host
     }
@@ -734,7 +824,7 @@ impl CompositionRuntime {
     }
 
     /// A declared collection, for inspection and tests.
-    pub fn collection(&self, id: &Nsid) -> Option<BytesRegistrations> {
+    pub fn collection(&self, id: &CollectionId) -> Option<BytesRegistrations> {
         self.collections.collection(id)
     }
 
@@ -786,7 +876,7 @@ impl CompositionRuntime {
         &self,
         micro: &MicroId,
         binding: &str,
-        collection: Option<&Nsid>,
+        collection: Option<&CollectionId>,
     ) -> impl Future<Output = ()> + use<> {
         let grant = collection.map(|collection| {
             let request = self.collection_requests[micro]
@@ -859,6 +949,7 @@ pub fn Application(runtime: Signal<CompositionRuntime>, host: HostInputs) -> Ele
     let shell = runtime.read().clone();
     use_context_provider(|| shell.components.clone());
     use_context_provider(|| shell.clone());
+    use_context_provider(|| browser::locations(shell.clone()));
     let insets = host.insets;
     let (window_width, window_height) = (host.width, host.height);
     let frame_width = use_memo(move || {
@@ -905,7 +996,7 @@ pub fn Application(runtime: Signal<CompositionRuntime>, host: HostInputs) -> Ele
                     "aria-label": "{row.value.title}",
                     style: "width:100%;height:100%;min-width:0;min-height:0",
                     PresentationSlot {
-                        reference: row.attachments[row.value.content.index()].clone(),
+                        reference: row.links[row.value.content.index()].clone(),
                     }
                 }
             }
