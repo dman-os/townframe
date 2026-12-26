@@ -36,7 +36,6 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 | T23 | Eight broken links in `docs/wiki`: people only, so the operator runs the fix | Waiting for the operator |
 | T24 | 28 decision records are still `proposed` | Waiting for the operator |
 | T25 | mbx 1.31.0 → 2.6.0, which fixes "output file … is not writeable" and one checkout making another rebuild. Every worktree on a machine must use one version | Alpha runs 2.6.0 since 2026-12-26. `src/nix/mbx.nix` still pins 1.31.0 and moves with T20: every local worktree has to switch together |
-| T28 | Delete `src/pauperfuse`, which nothing depends on | Waiting for the operator |
 | T27 | `guardrails debt` lets a rule in that `main` does not know yet | With T10 |
 
 ## Waiting for this lane
@@ -50,7 +49,8 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | What | PR |
 |---|---|
-| `x/` runs on Node instead of Deno, with no npm package. 17 dead scripts deleted | `stack/fp-62-node-scripts` |
+| `src/pauperfuse` and seven unused tools of the dev shell deleted | `stack/fp-63-remove-unused` |
+| `x/` runs on Node instead of Deno, with no npm package. 17 dead scripts deleted | #703 |
 | Dev shells: 207 fewer packages in the default one, `ci-rust` nearly halved, no `LD_LIBRARY_PATH`, and the hook in a script of its own | #702 |
 | `AGENTS.md` and `CONTRIBUTING.md` split into nested files, with a lint for length and links | #701 |
 | WIT dependencies are checked in: 19 files and 137 links, nothing fetched on shell entry or in CI | #700 |

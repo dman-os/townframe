@@ -11213,18 +11213,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
-name = "pauperfuse"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "blake3",
- "sqlite_rs",
- "tempfile",
- "tokio",
- "utils_rs",
-]
-
-[[package]]
 name = "pbjson"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
