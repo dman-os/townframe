@@ -3,7 +3,7 @@
 //! Neither renderer lets a component ask the DOM how wide it is (Blitz panics when
 //! `get_client_rect` runs inside an event handler or `onmounted`, and a guest has no DOM at all),
 //! so the host, which owns the window, classifies its width and passes the class down as a prop
-//! (`KIT-040`). The breakpoints are defined here and nowhere else.
+//! (`KIT-040`; `ScrubStrip` is the one component that measures, its own full-window overlay). The breakpoints are defined here and nowhere else.
 
 /// How much horizontal room the host has, in the Material window-size-class steps.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -38,6 +38,15 @@ impl WidthClass {
         }
     }
 
+    /// The attribute value for `data-width`, which hands the class to a stylesheet.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Medium => "medium",
+            Self::Expanded => "expanded",
+        }
+    }
+
     /// Whether two panels (a list and its details) fit side by side. This is the single rule
     /// every adaptive component derives its arrangement from.
     pub fn fits_side_by_side(self) -> bool {
@@ -62,6 +71,13 @@ mod tests {
     #[should_panic(expected = "finite and non-negative")]
     fn rejects_a_nan_width() {
         WidthClass::from_px(f64::NAN);
+    }
+
+    #[test]
+    fn each_class_names_itself_for_a_stylesheet() {
+        assert_eq!(WidthClass::Compact.as_str(), "compact");
+        assert_eq!(WidthClass::Medium.as_str(), "medium");
+        assert_eq!(WidthClass::Expanded.as_str(), "expanded");
     }
 
     #[test]
