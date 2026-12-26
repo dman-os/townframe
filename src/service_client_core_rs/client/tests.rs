@@ -1,3 +1,5 @@
+mod uploads;
+
 use super::*;
 use crate::xrpc::HttpTransport;
 use crate::xrpc::HttpTransportError;

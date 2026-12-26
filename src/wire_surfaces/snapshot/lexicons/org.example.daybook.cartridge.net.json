@@ -6,6 +6,9 @@
         "port"
       ],
       "properties": {
+        "browser": {
+          "type": "boolean"
+        },
         "description": {
           "type": "string"
         },

@@ -192,7 +192,7 @@
       "description": "List manager-visible invites, incoming bids, and admission records for `drawer`.",
       "errors": [
         {
-          "description": "The capability does not reach what the request names.",
+          "description": "The caller or their capability does not permit this operation.",
           "name": "Denied"
         },
         {
@@ -202,15 +202,20 @@
           "name": "AuthorityUnavailable"
         },
         {
-          "description": "The acting individual does not stand where the operation needs: an Admin of this role.",
-          "name": "NeedsStanding"
+          "name": "CommandReused"
         },
         {
-          "description": "The drawer has no such role.",
-          "name": "NoRole"
+          "name": "CommandInFlight"
         },
         {
-          "description": "This node holds no readable descriptor for the drawer, or the one it holds names another.",
+          "name": "NotListed"
+        },
+        {
+          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "name": "OperationUnavailable"
+        },
+        {
+          "description": "The reference does not match a drawer this node can read.",
           "name": "UnknownDrawer"
         },
         {

@@ -68,6 +68,7 @@ use wasm_rt::HttpWorkload;
 use wasm_rt::Limits;
 use wasm_rt::LoadError;
 use wasm_rt::Runtime;
+use wasmtime_wasi_http::Error as WasiHttpError;
 use wasmtime_wasi_http::RequestOptions;
 use wasmtime_wasi_http::WasiBody;
 
@@ -439,20 +440,18 @@ struct EgressAdapter {
     egresses: Egresses,
 }
 
-fn answer(status: hyper::StatusCode, body: Bytes, content_type: Option<&str>) -> SendResult {
-    let mut builder = hyper::Response::builder().status(status);
-    if let Some(content_type) = content_type {
-        builder = builder.header(hyper::header::CONTENT_TYPE, content_type);
-    }
-    let length = body.len() as u64;
-    let response = builder
-        .header(hyper::header::CONTENT_LENGTH, length)
-        .body(
-            Full::new(body)
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-        )
-        .expect("a well-formed response");
+/// The response a guest reads, with exactly the headers the egress answered with. A guest's
+/// `wasi:http` client decodes `Link` pagination, `ETag` revalidation, `Retry-After` and
+/// `X-RateLimit-*` from them, and which engine hosts the guest must not decide which of them it
+/// sees: the polyfill backend hands every header over.
+fn answer(status: hyper::StatusCode, headers: hyper::HeaderMap, body: Bytes) -> SendResult {
+    let mut response = hyper::Response::new(
+        Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+    );
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
     // Nothing is uploaded out of band: the request body was read in full above.
     let io: RequestIoFuture = Box::new(async { Ok(()) });
     Ok((response, io))
@@ -475,32 +474,190 @@ impl OutgoingHandler for EgressAdapter {
         Box::new(async move {
             // A call that outlives its stopped workload has no egress left: a gone upstream.
             let Some((egress, max)) = egress else {
-                return answer(hyper::StatusCode::SERVICE_UNAVAILABLE, Bytes::new(), None);
+                return answer(
+                    hyper::StatusCode::SERVICE_UNAVAILABLE,
+                    hyper::HeaderMap::new(),
+                    Bytes::new(),
+                );
             };
             let (parts, body) = request.into_parts();
-            let body = match Limited::new(body, max).collect().await {
-                Ok(body) => body.to_bytes(),
-                Err(error) => {
-                    let message = format!("the request body failed or is too large: {error}");
-                    return answer(
-                        hyper::StatusCode::PAYLOAD_TOO_LARGE,
-                        Bytes::from(message),
-                        None,
-                    );
-                }
-            };
-            match egress.send(http::Request::from_parts(parts, body)).await {
-                Ok(response) => {
-                    let (parts, body) = response.into_parts();
-                    let content_type = parts
-                        .headers
-                        .get(hyper::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned);
-                    answer(parts.status, body, content_type.as_deref())
-                }
-                Err(message) => answer(hyper::StatusCode::BAD_GATEWAY, Bytes::from(message), None),
-            }
+            // A body the host will not hold whole never reaches the egress, so nothing was sent
+            // and there is no response to answer with: the guest's own request failed, which
+            // `wasi:http` reports as an error code (the polyfill backend's `internal-error`).
+            let body = Limited::new(body, max).collect().await.map_err(|error| {
+                WasiHttpError::InternalError(Some(format!(
+                    "the request body failed or is over {max} bytes: {error}"
+                )))
+            })?;
+            // An `Egress` `Err` is a transport failure, which `wasi:http` reports as an error
+            // code and never as an HTTP response: a fabricated `502` would tell the guest a
+            // server answered when none did.
+            let response = egress
+                .send(http::Request::from_parts(parts, body.to_bytes()))
+                .await
+                .map_err(|message| WasiHttpError::InternalError(Some(message)))?;
+            let (parts, body) = response.into_parts();
+            answer(parts.status, parts.headers, body)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An egress that answers what the closure says, for the adapter to hand requests to.
+    struct Fake<F>(F);
+
+    #[async_trait]
+    impl<F> RtEgress for Fake<F>
+    where
+        F: Fn(http::Request<Bytes>) -> Result<http::Response<Bytes>, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        async fn send(
+            &self,
+            request: http::Request<Bytes>,
+        ) -> Result<http::Response<Bytes>, String> {
+            (self.0)(request)
+        }
+    }
+
+    fn adapter(
+        workload_id: &str,
+        egress: impl Fn(http::Request<Bytes>) -> Result<http::Response<Bytes>, String>
+        + Send
+        + Sync
+        + 'static,
+        max_body_octets: usize,
+    ) -> EgressAdapter {
+        let egresses = Egresses::default();
+        egresses.lock().expect("egresses lock").insert(
+            workload_id.to_owned(),
+            (Arc::new(Fake(egress)), max_body_octets),
+        );
+        EgressAdapter { egresses }
+    }
+
+    fn request(body: &'static [u8]) -> hyper::Request<WasiBody> {
+        hyper::Request::post("http://example.test/xrpc/org.example.thing")
+            .header(hyper::header::AUTHORIZATION, "Bearer cap")
+            .body(
+                Full::new(Bytes::from_static(body))
+                    .map_err(|never| match never {})
+                    .boxed_unsync(),
+            )
+            .expect("a well-formed request")
+    }
+
+    async fn send(
+        adapter: &EgressAdapter,
+        workload_id: &str,
+        request: hyper::Request<WasiBody>,
+    ) -> SendResult {
+        Box::into_pin(adapter.send_request(workload_id, request, None, Box::new(async { Ok(()) })))
+            .await
+    }
+
+    /// The guest reads every header the egress answered with, repeated ones included: which
+    /// engine hosts a nodule must not decide whether its `Link` pagination, `ETag`,
+    /// `Retry-After` or rate-limit headers reach the guest.
+    #[tokio::test]
+    async fn a_guest_reads_every_header_the_egress_answered_with() {
+        let adapter = adapter(
+            "w",
+            |_| {
+                let mut response = http::Response::builder()
+                    .status(429)
+                    .header("content-type", "application/json")
+                    .header("etag", "\"abc\"")
+                    .header("retry-after", "30")
+                    .header("x-ratelimit-remaining", "0")
+                    .header("link", "<https://api.example/p2>; rel=\"next\"")
+                    .header("link", "<https://api.example/p9>; rel=\"last\"")
+                    .body(Bytes::from_static(b"{}"))
+                    .expect("a well-formed response");
+                response
+                    .headers_mut()
+                    .insert("location", "https://api.example/other".parse().unwrap());
+                Ok(response)
+            },
+            64,
+        );
+        let (response, _io) = send(&adapter, "w", request(b"")).await.expect("an answer");
+        assert_eq!(response.status(), 429);
+        let headers = response.headers();
+        assert_eq!(headers.get("content-type").unwrap(), "application/json");
+        assert_eq!(headers.get("etag").unwrap(), "\"abc\"");
+        assert_eq!(headers.get("retry-after").unwrap(), "30");
+        assert_eq!(headers.get("x-ratelimit-remaining").unwrap(), "0");
+        assert_eq!(
+            headers.get("location").unwrap(),
+            "https://api.example/other"
+        );
+        let links: Vec<_> = headers
+            .get_all("link")
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            links,
+            [
+                "<https://api.example/p2>; rel=\"next\"",
+                "<https://api.example/p9>; rel=\"last\""
+            ]
+        );
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("a complete body")
+            .to_bytes();
+        assert_eq!(body, Bytes::from_static(b"{}"));
+    }
+
+    /// An egress failure is the guest's transport error, which `wasi:http` reports as an error
+    /// code: no HTTP response is fabricated for it, and none of the error's text is lost.
+    #[tokio::test]
+    async fn a_transport_failure_is_a_wasi_http_error_and_never_a_response() {
+        let adapter = adapter("w", |_| Err("the connection was reset".to_owned()), 64);
+        match send(&adapter, "w", request(b"")).await {
+            Err(WasiHttpError::InternalError(Some(message))) => {
+                assert_eq!(message, "the connection was reset");
+            }
+            Err(other) => panic!("a transport failure was not internal-error: {other:?}"),
+            Ok(_) => panic!("a transport failure was answered with an HTTP response"),
+        }
+    }
+
+    /// A request body over the cap never reached the egress, so nothing was sent and no server
+    /// answered: the guest's own request failed, as the polyfill backend reports it.
+    #[tokio::test]
+    async fn a_request_body_over_the_cap_is_a_wasi_http_error() {
+        let adapter = adapter(
+            "w",
+            |_| panic!("an over-cap body must not reach the egress"),
+            4,
+        );
+        match send(&adapter, "w", request(b"12345678")).await {
+            Err(WasiHttpError::InternalError(Some(message))) => {
+                assert!(message.contains("over 4 bytes"), "{message}");
+            }
+            Err(other) => panic!("an over-cap body was not internal-error: {other:?}"),
+            Ok(_) => panic!("an over-cap body was answered with an HTTP response"),
+        }
+    }
+
+    /// A call that outlived its workload has no egress left and is answered like a call to a
+    /// drained upstream.
+    #[tokio::test]
+    async fn a_call_that_outlived_its_workload_is_answered_service_unavailable() {
+        let adapter = adapter("w", |_| panic!("an unknown workload has no egress"), 64);
+        let (response, _io) = send(&adapter, "gone", request(b""))
+            .await
+            .expect("an answer");
+        assert_eq!(response.status(), hyper::StatusCode::SERVICE_UNAVAILABLE);
     }
 }

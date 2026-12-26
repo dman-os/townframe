@@ -179,6 +179,8 @@ pub struct RuntimeExecutor {
     store: Arc<dyn HandlerStore>,
     runtime: RuntimeHandle,
     egress: Arc<dyn NoduleEgress>,
+    /// The client this node performs `#net` requests with (see [`big_nodule_exec::egress::NetPlatform`]).
+    platform: big_nodule_exec::egress::NetPlatform,
     /// The node's switch for `NetTarget::HOST_LOOPBACK`: only when it is on does that name, for
     /// the ports a cartridge holds a `grant/net` for, reach `127.0.0.1`. A guest's own `127.0.0.1`
     /// and `localhost` never do.
@@ -232,6 +234,7 @@ pub fn boot(
     store: Arc<dyn HandlerStore>,
     egress: Arc<dyn NoduleEgress>,
     runtime: Arc<dyn Runtime>,
+    platform: big_nodule_exec::egress::NetPlatform,
     allow_host_loopback: bool,
     mounts: Option<Arc<dyn Mounts>>,
 ) -> Arc<RuntimeExecutor> {
@@ -239,6 +242,7 @@ pub fn boot(
         store,
         runtime: RuntimeHandle::new(runtime),
         egress,
+        platform,
         allow_host_loopback,
         mounts,
         hosted: Mutex::default(),
@@ -273,8 +277,9 @@ impl RuntimeExecutor {
                     Arc::clone(&self.egress),
                     WorkloadCaller {
                         signer: spec.actor.capability,
-                        missing_authority: spec.missing_authority.clone(),
+                        missing_authority: Some(spec.missing_authority.clone()),
                     },
+                    self.platform,
                     self.allow_host_loopback,
                     mount.clone(),
                 )),

@@ -24,7 +24,8 @@ default_features = true
 features = []
 
 # Native links the hyper/rustls `#net` client; `wasm32-unknown-unknown` wraps the single-threaded
-# worker's `Runtime` and `HttpWorkload` handles in `SendWrapper` and refuses `#net` egress.
+# worker's `Runtime` and `HttpWorkload` handles in `SendWrapper` and performs `#net` requests
+# with the worker's `fetch`.
 [builds.native]
 
 [builds.wasm32-unknown-unknown]

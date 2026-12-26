@@ -117,6 +117,7 @@ impl Fixture {
             Arc::clone(&store) as Arc<dyn HandlerStore>,
             Arc::clone(&egress) as Arc<dyn NoduleEgress>,
             runtime,
+            big_nodule_exec::egress::NetPlatform::Native,
             false,
             None,
         );

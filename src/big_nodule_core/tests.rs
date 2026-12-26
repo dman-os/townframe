@@ -1794,6 +1794,7 @@ mod declaration {
         use big_cartridges_core::config::DrawerGrant;
         use big_cartridges_core::config::MethodGrant;
         use big_cartridges_core::config::NetGrant;
+        use big_cartridges_core::config::UnstableDrawerStewardGrant;
 
         let universe = config_universe();
         let ids: Vec<&str> = universe
@@ -1811,13 +1812,14 @@ mod declaration {
                 NetGrant::ID,
                 MethodGrant::ID,
                 AuthorityGrant::ID,
+                UnstableDrawerStewardGrant::ID,
                 NoduleDevTakeover::ID,
                 MethodRoute::ID
             ]
         );
         let bundle = Bundle::new(&universe, Vec::new());
         let lexicons = bundle.lexicons().unwrap();
-        assert_eq!(lexicons.len(), 9);
+        assert_eq!(lexicons.len(), 10);
 
         // The install pins its version by reference: a `#datumPin` position, which indexes find
         // from the schema alone.
@@ -1843,6 +1845,105 @@ mod declaration {
                 .validate_lexicon(&lexicon.id, &lexicon.file, &carried)
                 .unwrap_or_else(|error| panic!("{}: {error}", lexicon.id));
         }
+    }
+}
+
+mod drawer_steward_scope_tests {
+    use crate::config::ResolvedGrants;
+    use crate::inventory::RoutineScopes;
+    use big_cabinet_core::DocId;
+    use big_cabinet_core::doc::DocScope;
+    use big_cabinet_core::drawer::service::HostScope;
+    use big_cartridges_core::Cartridge;
+    use big_cartridges_core::Permbind;
+    use big_cartridges_core::PermbindUnstableDrawerSteward;
+    use big_cartridges_core::ResolvedCartridge;
+    use big_cartridges_core::RoutineUse;
+    use big_cartridges_core::config::GrantBody;
+    use big_cartridges_core::config::GrantKey;
+    use big_dispatch_core::DispatchScope;
+    use std::collections::BTreeMap;
+
+    fn lower(used: bool, granted: bool) -> RoutineScopes {
+        let mut cartridge = Cartridge::new(
+            "did:plc:example/steward".parse().unwrap(),
+            "1.0.0".parse().unwrap(),
+        );
+        cartridge.permbinds.insert(
+            "steward".into(),
+            Permbind::UnstableDrawerSteward(PermbindUnstableDrawerSteward {
+                description: "Manage every drawer".into(),
+                extra: Default::default(),
+            }),
+        );
+        let resolved =
+            ResolvedCartridge::new(cartridge, BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let uses = if used {
+            BTreeMap::from([("steward".into(), RoutineUse::default())])
+        } else {
+            BTreeMap::default()
+        };
+        let body = GrantBody::present();
+        let key = GrantKey::UnstableDrawerSteward;
+        let grants = if granted {
+            ResolvedGrants::from_grants([(&key, &body)]).unwrap()
+        } else {
+            ResolvedGrants::default()
+        };
+        RoutineScopes::lower(
+            &resolved,
+            &DocId::new([1; 32]),
+            &uses,
+            &BTreeMap::new(),
+            grants.drawer_steward,
+            &DispatchScope::default(),
+            &|_| None,
+        )
+    }
+
+    #[test]
+    fn drawer_steward_permbind_without_the_cartridge_grant_is_denied() {
+        let scopes = lower(true, false);
+        assert_eq!(scopes.drawers, None);
+        assert_eq!(scopes.docs, None);
+    }
+
+    #[test]
+    fn drawer_steward_grant_without_the_permbind_use_is_denied() {
+        let scopes = lower(false, true);
+        assert_eq!(scopes.drawers, None);
+        assert_eq!(scopes.docs, None);
+        assert_eq!(scopes.dispatch, None);
+    }
+
+    #[test]
+    fn granted_and_used_drawer_steward_lowers_to_both_wildcards() {
+        let scopes = lower(true, true);
+        assert_eq!(
+            scopes.drawers,
+            Some(HostScope {
+                drawer_steward: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            scopes.docs,
+            Some(DocScope {
+                drawer_steward: true,
+                ..Default::default()
+            })
+        );
+        let dispatch = scopes.dispatch.expect("grant requests remain available");
+        assert!(
+            !dispatch
+                .operations
+                .contains("org.example.daybook.drawers.createDrawer")
+        );
+        assert!(
+            !dispatch
+                .operations
+                .contains("org.example.daybook.docs.readDatums")
+        );
     }
 }
 
@@ -1941,7 +2042,7 @@ mod config_tests {
     }
 
     #[test]
-    fn grant_keys_name_the_five_kinds_of_grant_and_nothing_else() {
+    fn grant_keys_name_the_six_kinds_of_grant_and_nothing_else() {
         let drawer = DocId::random();
         for text in [
             format!("drawer:{drawer}"),
@@ -1951,6 +2052,7 @@ mod config_tests {
             "method:org.example.tags.apply".to_owned(),
             "authority:org.example.tags".to_owned(),
             "authority:*".to_owned(),
+            "unstableDrawerSteward:main".to_owned(),
         ] {
             let key: GrantKey = text.parse().unwrap();
             assert_eq!(key.to_string(), text);

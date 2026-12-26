@@ -5,7 +5,7 @@
 
 impl NoduleExecutor for big_nodule_rt::RuntimeExecutor
 impl Provider for big_nodule_rt::RuntimeProvider
-pub big_nodule_rt::fn boot (store : Arc < dyn HandlerStore > , egress : Arc < dyn NoduleEgress > , runtime : Arc < dyn Runtime > , allow_host_loopback : bool , mounts : Option < Arc < dyn Mounts > > ,) -> Arc < RuntimeExecutor >
+pub big_nodule_rt::fn boot (store : Arc < dyn HandlerStore > , egress : Arc < dyn NoduleEgress > , runtime : Arc < dyn Runtime > , platform : big_nodule_exec :: egress :: NetPlatform , allow_host_loopback : bool , mounts : Option < Arc < dyn Mounts > > ,) -> Arc < RuntimeExecutor >
 pub const big_nodule_rt::MAX_BODY_OCTETS: usize
 pub const big_nodule_rt::MAX_HANDLER_OCTETS: u64
 pub enum big_nodule_rt::HandlerBytes { Present (Vec < u8 >), Missing, TooLarge { octets : u64 } }
