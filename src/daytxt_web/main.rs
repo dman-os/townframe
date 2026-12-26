@@ -6,6 +6,10 @@
 //! renderer, so the native binary is deliberately empty instead of pretending to run.
 
 #[cfg(target_arch = "wasm32")]
+mod access;
+#[cfg(target_arch = "wasm32")]
+mod node;
+#[cfg(target_arch = "wasm32")]
 mod shell;
 
 #[cfg(target_arch = "wasm32")]

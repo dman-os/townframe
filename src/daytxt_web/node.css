@@ -1,0 +1,22 @@
+/* Layout only. Settings owns the page inset; the active theme owns card and text styles. */
+[part~="node-settings"],
+[part~="node-group"],
+[part~="node-group"] dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-3);
+}
+[part~="node-settings"] {
+  gap: var(--ct-dimension-spacing-5);
+  overflow-wrap: anywhere;
+}
+[part~="node-row"] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-3);
+}
+[part~="node-row"] dd {
+  margin-inline-start: auto;
+  text-align: end;
+}

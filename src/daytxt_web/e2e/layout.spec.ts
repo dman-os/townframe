@@ -42,9 +42,9 @@ test("the wcmp layout shows only the arranged panels and a disabled provider lea
   });
   await expect(counterPanel).toBeHidden();
   await openLifecycle(page);
-  await expect(page.getByText(/^dayframe\.counter runtime:/)).toHaveText(
-    "dayframe.counter runtime: Idle",
-  );
+  await expect(
+    page.getByRole("status", { name: "dayframe.counter runtime" }),
+  ).toHaveText("ready");
   await page.getByRole("button", { name: "Show Layout" }).click();
 
   // Showing the panels mounts them in place; showing the counter's starts its guest.
@@ -135,11 +135,11 @@ for (const width of [420, 1200]) {
     await page.setViewportSize({ width, height: 800 });
 
     const layout = page.getByRole("region", { name: "Layout" });
-    // The panel's own way out: at a phone width the layout is reached through the sidebar, so
-    // its app bar offers back (or the sidebar when it is the stack's base); a wide window
-    // shows the sidebar's hide button.
+    // The layout is a main pane: its compact rack always offers the sidebar, even when Back is
+    // present alongside it. On wide, the toggle is in the visible sidebar's header.
     const way = page.getByRole("button", {
-      name: width < 600 ? /^(Back|Open sidebar)$/ : "Hide sidebar",
+      name: width < 600 ? "Open sidebar" : "Hide sidebar",
+      exact: true,
     });
     for (let round = 0; round < 3; round++) {
       await page

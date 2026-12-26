@@ -1,0 +1,48 @@
+From 231fb9b128aaf31e320971ca826dfbe5985060ef Mon Sep 17 00:00:00 2001
+From: Local Fork Repair <fork-repair@localhost>
+Date: Sat, 5 Dec 2026 04:17:12 +0300
+Subject: [PATCH] Preserve the observation timestamp when serializing visible
+ events
+
+get_time represents the observation as UNIX_EPOCH plus its milliseconds. Encode that same offset, not its age at serialization. This also avoids reading an unsupported system clock on wasm32-unknown-unknown.
+---
+ packages/html/src/events/visible.rs | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/packages/html/src/events/visible.rs b/packages/html/src/events/visible.rs
+index f8da32b..39ab990 100644
+--- a/packages/html/src/events/visible.rs
++++ b/packages/html/src/events/visible.rs
+@@ -168,3 +168,7 @@ impl From<&VisibleData> for SerializedVisibleData {
+             data.get_root_bounds().unwrap().into(),
+-            data.get_time().unwrap().elapsed().unwrap().as_millis(),
++            data.get_time()
++                .unwrap()
++                .duration_since(SystemTime::UNIX_EPOCH)
++                .unwrap()
++                .as_millis(),
+         )
+@@ -300 +304,21 @@ impl Display for VisibleError {
+ impl std::error::Error for VisibleError {}
++
++#[cfg(all(test, feature = "serialize"))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn observation_timestamp_round_trips() {
++        let rect: DOMRect = PixelsRect::zero().into();
++        let event = VisibleData::from(SerializedVisibleData::new(
++            rect.clone(),
++            0.0,
++            rect.clone(),
++            false,
++            rect,
++            12_345,
++        ));
++
++        assert_eq!(SerializedVisibleData::from(&event).time_ms, 12_345);
++    }
++}
+
+base-commit: 49e05de24022388ee0e36802edf59897dbe41db3

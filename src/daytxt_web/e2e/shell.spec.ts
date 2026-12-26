@@ -34,13 +34,29 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
     .getByRole("button", { name: "Open Settings", exact: true })
     .click();
   await expect(home).toBeHidden();
+  const originalRow = await sample.evaluateHandle((row) => row);
   await sample.click();
   await expect(flag).toBeVisible();
-  // The list is covered while the details show.
   await expect(sample).toBeHidden();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  // Chromium can hide the pane before it blurs the clicked row. Check focus
+  // loss on the original node, then try to focus it again while still covered.
+  await expect
+    .poll(() => originalRow.evaluate((row) => row.matches(":focus")))
+    .toBe(false);
+  expect(await originalRow.evaluate((row) => row.isConnected)).toBe(true);
+  expect(
+    await originalRow.evaluate((row) => {
+      row.focus();
+      return row.matches(":focus");
+    }),
+  ).toBe(false);
+  await page.goBack();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
+  expect(
+    await sample.evaluate((row, before) => row === before, originalRow),
+  ).toBe(true);
+  await originalRow.dispose();
   // The row that was open is the list's current one only while its details are.
   await expect(sample).not.toHaveAttribute("aria-current", "true");
 
@@ -84,7 +100,7 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
   await expect(sample).toBeVisible();
   // The open row is marked in the list.
   await expect(sample).toHaveAttribute("aria-current", "true");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.goBack();
   await expect(flag).toBeHidden();
   await expect(sample).toBeVisible();
 
@@ -100,7 +116,7 @@ test("home, Settings and a section unwind with back at a compact and a wide widt
 });
 
 // A panel whose micro has no presentation (packages are admitted disabled, so the layout is one
-// on a fresh install) shows a placeholder, and the micro that would place the sidebar/back button
+// on a fresh install) shows a placeholder, and the micro that would place the navigation rack
 // is the one that is absent. The shell supplies the button then, or a compact window is a dead
 // end that only the platform back leaves. Found by the Bombadil exploration (`bombadil/shell.ts`).
 test("a panel that is unavailable still offers the way back or the sidebar", async ({
@@ -116,7 +132,7 @@ test("a panel that is unavailable still offers the way back or the sidebar", asy
   });
   await page.getByRole("button", { name: "Open Layout" }).click();
   await expect(unavailable).toContainText("Section unavailable");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.goBack();
   await expect(page.getByRole("region", { name: "Home" })).toBeVisible();
 
   // Wide with the sidebar hidden is the same dead end one step later.
@@ -126,5 +142,73 @@ test("a panel that is unavailable still offers the way back or the sidebar", asy
   await expect(unavailable).toContainText("Section unavailable");
   await page.getByRole("button", { name: "Open sidebar" }).click();
   await expect(page.getByRole("navigation", { name: "Sidebar" })).toBeVisible();
+  expect(failures).toEqual([]);
+});
+
+// The drawers of the page's own node (`dayframe.cabinet`): a drawer is made, a note written into it
+// on a phone-width window, and the same note is read beside its drawer's list on a wide one and
+// again after a reload. What the note says is its source, never markup of the shell's.
+test("a note is written in a drawer, kept, and read again beside the drawer's list", async ({
+  page,
+}) => {
+  test.slow();
+  const failures = watchFailures(page);
+  const connected = page.locator("html[data-daytxt-node='connected']");
+  const text = "# Written here\n\n<img src=x onerror=alert(1)>";
+  // The live list also shows the first line, even when covered by details.
+  const source = page.locator('pre[data-kind="note"]');
+
+  await page.setViewportSize({ width: 420, height: 800 });
+  await page.goto("/");
+  await expect(connected).toHaveCount(1, { timeout: 120_000 });
+  await page.getByRole("button", { name: "Open Cabinet", exact: true }).click();
+  await page.getByRole("button", { name: "New drawer", exact: true }).click();
+
+  // The new drawer's page opens over the list once the node has made it.
+  await page
+    .getByRole("button", { name: "New note", exact: true })
+    .click({ timeout: 60_000 });
+  const field = page.getByRole("textbox", { name: "Note text" });
+  await field.fill(text);
+
+  // Growing the window mounts the page anew beside the list; what was typed is still there.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(field).toHaveValue(text);
+  await page.setViewportSize({ width: 420, height: 800 });
+  await expect(field).toHaveValue(text);
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(source).toHaveText(text, { timeout: 30_000 });
+  await expect(page.locator("img[src='x']")).toHaveCount(0);
+
+  // The context comes over the page. Back dismisses it, and only then leaves the page.
+  await page.getByRole("button", { name: "Show context", exact: true }).click();
+  const context = page.getByRole("dialog", { name: "Context" });
+  await expect(context.getByText("org.example.note/main")).toBeVisible();
+  await page.goBack();
+  await expect(context).toBeHidden();
+  await expect(source).toBeVisible();
+  await page.goBack();
+  await expect(source).toBeHidden();
+  // The page under it is as it was: the press of Back is not also a press of what it uncovers.
+  await expect(page.getByRole("tab", { name: "Notes" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  const note = page.getByRole("button", { name: /^Open note .* · main$/ });
+  await expect(note).toHaveCount(1, { timeout: 30_000 });
+
+  // The drawer and its note are the node's: a new page finds both.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.reload();
+  await expect(connected).toHaveCount(1, { timeout: 120_000 });
+  await page.getByRole("button", { name: "Show Cabinet", exact: true }).click();
+  await page
+    .getByRole("button", { name: /^Open Drawer / })
+    .click({ timeout: 30_000 });
+  await note.click({ timeout: 30_000 });
+  await expect(source).toHaveText(text, { timeout: 30_000 });
+  // Beside the page the list is of the drawer's notes now, with the open one marked.
+  await expect(note).toHaveAttribute("aria-current", "true");
   expect(failures).toEqual([]);
 });
