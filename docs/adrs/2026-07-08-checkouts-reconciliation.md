@@ -1,9 +1,15 @@
-# ADR 011: Daybook checkouts, staging, and publication
+---
+status: deferred
+date: 2026-07-08
+related: [vtree-store, lens-recognition, doc-branch-identity, dpaths-and-checkouts, checkout-vocabulary, vc-primitives, workspace-cli, drawer-native-blobs]
+---
 
-- **Status:** Accepted (replaces the superseded revision; superseded decisions are listed inline below).
-- **Supersedes:** The original ADR 011's automatic ingestion on read commands, file-deletion-to-trash mapping, separate semantic bounce branches, and unconditional crash-safety claims.
-- **Depends on:** ADR 010 (generic bridge/vtree), FDRs 001–004, and ADR 007's distinct document/branch identities.
-- **Related:** ADR 012 owns lens recognition, preparation, output plans, and effective authority; ADR 013 owns blob retention and GC.
+# Daybook checkouts, staging, and publication
+
+- **Status:** Deferred. Written for the old Daybook stack on `feat/dpaths`, where it was marked accepted, and never landed. The decisions it replaced are listed inline below.
+- **Supersedes:** The original ADR checkouts-reconciliation's automatic ingestion on read commands, file-deletion-to-trash mapping, separate semantic bounce branches, and unconditional crash-safety claims.
+- **Depends on:** ADR vtree-store (generic bridge/vtree), FDR dpaths-and-checkouts, FDRs 002–004, and ADR 034's distinct document/branch identities.
+- **Related:** ADR lens-recognition owns lens recognition, preparation, output plans, and effective authority; the blob design (now ADR 026) owns blob retention and GC.
 
 ## 1. Scope and responsibilities
 
@@ -17,7 +23,7 @@ Correctness must not depend on a running watcher. Explicit operations discover c
 
 ### Dpath checkouts
 
-A dpath checkout selects documents and their dpath facets through its configured selection, such as a drawer or path-prefix query. Lens outputs are allocated usable local paths according to FDR 001. A binding is durable local correspondence, not a dpath facet and not a content-hash-to-document identity rule.
+A dpath checkout selects documents and their dpath facets through its configured selection, such as a drawer or path-prefix query. Lens outputs are allocated usable local paths according to FDR dpaths-and-checkouts. A binding is durable local correspondence, not a dpath facet and not a content-hash-to-document identity rule.
 
 A fresh checkout allocates names from the whole currently known claim/output set, independent of scan order. Established bindings remain sticky as new outputs arrive; late claimants cannot evict incumbents. The preferred `.d` spill marker is not a reserved suffix. Displaced outputs do not automatically acquire a clean name when its previous owner disappears. Literal names, platform name equivalence, file/descendant collisions, and lens sidecars must all be considered by the naming algorithm. Its exact suffix scheme remains separate technical work.
 
@@ -57,7 +63,7 @@ Projection provenance can live in SQLite state, not a literal text log. Lens ins
 
 ## 4. Checkout branches preserve the local base
 
-Before projecting a selected document, create its **checkout branch** from the selected version. Branches are separate documents under ADR 007. Checkout branches are locally controlled, local-only staging documents; they do not receive an origin-to-branch access delegation intended to expose them to the origin's readers. Ownership, local retention, and replication policy must explicitly implement this—not infer locality merely from absence of a delegation.
+Before projecting a selected document, create its **checkout branch** from the selected version. Branches are separate documents under ADR 034. Checkout branches are locally controlled, local-only staging documents; they do not receive an origin-to-branch access delegation intended to expose them to the origin's readers. Ownership, local retention, and replication policy must explicitly implement this—not infer locality merely from absence of a delegation.
 
 Eager creation is intentional: lazy creation after an edit could fail if read authority was revoked in the meantime. Keeping the projected base on a local branch permits preserving and interpreting local work independently of later origin access. A plain JSON mirror or shared-history deduplication might optimize storage later; neither replaces this initial preservation contract. Branch creation must capture the required base before initial projection is acknowledged.
 
@@ -117,7 +123,7 @@ Remote output removal only removes a bound target if it remains unchanged from a
 
 Moves are interpreted using bindings, render bases, and any credible available evidence. Snapshots of identical files can be ambiguous: retain the existing binding at a path, not infer identity from a hash. Better filesystem heuristics may improve recognition without placing Daybook identities in generic inode state. The CLI/GUI must expose consequential ambiguous correspondence and permit explicit correction.
 
-A dpath facet can live in one document while referencing content in another. Moving its address can affect the holder's dpath facet, while content edits affect the referenced owning facets. ADR 012 requires declared write destinations and lens-wide authority; such operations can involve multiple documents and the publication rules above still apply.
+A dpath facet can live in one document while referencing content in another. Moving its address can affect the holder's dpath facet, while content edits affect the referenced owning facets. ADR lens-recognition requires declared write destinations and lens-wide authority; such operations can involve multiple documents and the publication rules above still apply.
 
 ## 9. Filesystem plans, bulk work, and concurrency
 
@@ -131,7 +137,7 @@ One writer operates a checkout at a time. A lock must cover the operation's sema
 
 ## 10. Retention and recovery
 
-Reps are current row sets, so no DAG GC is needed. Detaching a rep can drop its rows, but bindings, local branches, and incomplete operation records need lifecycle-aware cleanup. Blob GC/backup is ADR 013's concern; staging document history does not guarantee blob bytes survive deletion of their only external copy. Keep production inputs/codecs needed by active references or report unavailability explicitly—never fabricate stub files.
+Reps are current row sets, so no DAG GC is needed. Detaching a rep can drop its rows, but bindings, local branches, and incomplete operation records need lifecycle-aware cleanup. Blob GC/backup is the blob design (now ADR 026)'s concern; staging document history does not guarantee blob bytes survive deletion of their only external copy. Keep production inputs/codecs needed by active references or report unavailability explicitly—never fabricate stub files.
 
 Store corruption is not guaranteed to heal by rehashing: a lost binding can lose identity, and a lost checkout branch can lose local work. Rebuild observations where possible, preserve filesystem bytes, and require conservative recovery for missing correspondence. Ordinary branch resolution and detach/recovery UX must expose retained local work, rather than aggressively pruning 'temporary' branches.
 

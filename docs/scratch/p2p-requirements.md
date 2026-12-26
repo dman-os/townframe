@@ -6,7 +6,7 @@ Updated: 2026-11-12
 Scope: What every P2P subsystem asks of a node relationship (D42 "Sisters and mothers"), before the relationship vocabulary is named.
 
 
-**Builds on:** [ADR 038](../adrs/038-node-orientations-and-the-relay-alpha.md), which already settled two things:
+**Builds on:** [ADR 038](../adrs/2026-11-10-node-orientations-and-the-relay-alpha.md), which already settled two things:
 - Per drawer, keyhive's access levels (`relay`, `read`, `write`, `admin`) are the only vocabulary.
 - Orientations (mother and sister) are node-level, live in configuration the user's nodes share, and are compiled down to keyhive membership per drawer.
 

@@ -94,7 +94,7 @@ pub struct WorktreeOp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Location>,
     /// Path → the git blob id of the path's content after this op, for every path the op changed
-    /// and did not delete. The content is a git object (the work-capture ADR §4): committed, or
+    /// and did not delete. The content is a git object (ADR work-capture-datums §4): committed, or
     /// written by the host with `git hash-object -w` and kept under `refs/intxt/keep/<worktree id>`. Renames are
     /// not recorded; a reader pairs `deleted` and `files` with `git diff -M`.
     pub files: BTreeMap<String, String>,

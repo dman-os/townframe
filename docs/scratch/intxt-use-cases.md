@@ -81,7 +81,7 @@ Each use case names what has to be true for it to work. The FDRs should be able 
 
 ### Later (VCS stage; shapes the model, not built now)
 
-**U16. Native edits.** An agent works in a Daybook checkout (`feat/dpaths` FDRs 001–004). Each edit is ingested as a change on the file's document as it happens, and the session records which turn produced which heads. Provenance is exact, not matched.
+**U16. Native edits.** An agent works in a Daybook checkout (`feat/dpaths` FDR dpaths-and-checkouts, FDRs 002–004). Each edit is ingested as a change on the file's document as it happens, and the session records which turn produced which heads. Provenance is exact, not matched.
 
 ## Settled decisions
 

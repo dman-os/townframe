@@ -1,5 +1,5 @@
 //! A worktree's git state: `HEAD`, the refs, the reflog since the last observation, and the
-//! commits those moves made (the capture-adapter ADR §3, the work-capture ADR §3 and §5).
+//! commits those moves made (ADR intxt-capture-adapter §3, ADR work-capture-datums §3 and §5).
 //!
 //! `HEAD`'s reflog is the account of what moved it: each entry's message says whether it was a
 //! commit, an amend, a checkout, a reset or a rebase, and that spelling becomes the op's
@@ -340,7 +340,7 @@ pub(crate) fn parse_reflog_entry(bytes: &[u8]) -> Result<ReflogEntry, Error> {
     })
 }
 
-/// the work-capture ADR's op kind from git's own account of a `HEAD` move.
+/// ADR work-capture-datums's op kind from git's own account of a `HEAD` move.
 fn classify(message: &str) -> OpKind {
     // What a move did, not which command ran: a fast-forward is a plain ref move whether it came
     // from `merge` or `pull`.
@@ -694,7 +694,7 @@ impl GitState {
 ///
 /// `import` are commits to report as made although no move in the reflog made them: history that
 /// predates the first observation (work done before capture was installed, or on another
-/// machine) which an intxt now needs recorded (the November FDR 008 W6). They are reported
+/// machine) which an intxt now needs recorded (FDR intxt-surface W6). They are reported
 /// exactly as a move's commits are, as datums in `commits` and nothing else: no op, no change to
 /// the stored state,
 /// so what the next observation reports is what it would have reported without the import.

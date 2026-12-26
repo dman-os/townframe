@@ -9,8 +9,8 @@ Companion: `big-hive-sync-waiters.md` (the waiter design this accounting motivat
 The operator's rule: if an important machination is missing and nothing justifies it, something went wrong. A row is **dropped-unjustified** when no design document or ADR says the logic is not needed, and no part of big_hive does its job. A row is **justified** only where I can cite the text that says so. Where a justification exists but only for part of the behaviour, the row says which part.
 
 Design documents cited by short name:
-- **ADR 064**: `docs/adrs/064-big-hive-architecture-from-runtime2.md` (what carried over, what was dropped on purpose).
-- **ADR 063**: `docs/adrs/063-the-frontier-part-store.md`. **ADR 065**: storage and the write model. **ADR 066**: `066-open-versus-serve-and-identity-above-nodes.md` (sessions, interest, identities).
+- **ADR 064**: `docs/adrs/2026-11-28-big-hive-architecture-from-runtime2.md` (what carried over, what was dropped on purpose).
+- **ADR 063**: `docs/adrs/2026-11-28-the-frontier-part-store.md`. **ADR 065**: storage and the write model. **ADR 066**: `2026-11-28-open-versus-serve-and-identity-above-nodes.md` (sessions, interest, identities).
 - **Inventory**: `docs/scratch/big-hive-runtime-inventory.md` (per element "big_hive fate" and the "policy versus plumbing" table).
 - **Runtime**: `docs/scratch/big-hive-runtime.md`. **Design**: `docs/scratch/big-hive-design.md`. **Known problems**: `docs/scratch/big-hive-known-problems.md`.
 

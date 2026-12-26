@@ -1,10 +1,18 @@
-# ADR 079: Keyline drawer listings, moderation cutoffs, and role succession
+---
+status: proposed
+date: 2026-12-08
+alias: ADR 079
+amends: [drawers-on-keyline]
+related: [cabinet-drawers-and-selective-mirroring, authority-actors-capabilities-and-grants, default-privacy-identity-per-drawer, author-filtering-at-materialization, keyhive-native-invites]
+---
+
+# Keyline drawer listings, moderation cutoffs, and role succession
 
 **Status:** Proposed follow-up (2026-12-08). This records the agreed direction and explicitly deferred work; it is not a claim that the current implementation already satisfies these rules.
 
 **Amends:** [ADR 073, Drawers on Keyline](2026-12-01-drawers-on-keyline.md), especially §§3–5 and 7–10.
 
-**Related:** [ADR 019](019-cabinet-drawers-and-selective-mirroring.md) (previous roster), [ADR 022](022-authority-actors-capabilities-and-grants.md) (scope and authority), [ADR 067](067-default-privacy-identity-per-drawer.md) (realm identities), [ADR 070](070-author-filtering-at-materialization.md) (content watermarks), [ADR 077](077-keyhive-native-invites.md) (invite custody and admission), and [Keyline's design][keyline].
+**Related:** [ADR 019](2026-10-27-cabinet-drawers-and-selective-mirroring.md) (previous roster), [ADR 022](2026-10-27-authority-actors-capabilities-and-grants.md) (scope and authority), [ADR 067](2026-11-28-default-privacy-identity-per-drawer.md) (realm identities), [ADR 070](2026-11-28-author-filtering-at-materialization.md) (content watermarks), [ADR 077](2026-12-05-keyhive-native-invites.md) (invite custody and admission), and [Keyline's design][keyline].
 
 ## Decision in brief
 

@@ -7,7 +7,7 @@ allow_external_api_types = false
 [[exemptions]]
 code = "ERROR_DOC_LINK"
 path = "docs/scratch/bigsync-reconciliation-open-items.md"
-symbol = "./adrs/012-bigsync-reconciliation-strategy.md"
+symbol = "./adrs/2026-10-02-bigsync-reconciliation-strategy.md"
 ceiling = 1
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: relative link target does not exist; fix it or explicitly classify historical debt"
@@ -498,3 +498,75 @@ ceiling = 1
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: scratch notes need Updated: in the first 25 lines; distinguish decisions from proposals"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/big_repo.md"
+symbol = "../adrs/012-bigsync-reconciliation-strategy.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/big_repo.md"
+symbol = "../adrs/013-keyhive-access-delta-stream.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/big_repo.md"
+symbol = "../adrs/005-relay-sponsorship-retention-admission.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/keyhive.md"
+symbol = "../adrs/013-keyhive-access-delta-stream.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/keyhive.md"
+symbol = "../adrs/006-recovery-principals.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/keyhive.md"
+symbol = "../adrs/012-bigsync-reconciliation-strategy.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/drawer.md"
+symbol = "../adrs/019-cabinet-drawers-and-selective-mirroring.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/wiki/docs.md"
+symbol = "../adrs/020-documents-repo-and-datum-writes.md"
+ceiling = 1
+class = "LEGACY_DEBT"
+reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
+reference = "docs/adrs/2026-12-03-writing-adrs.md"

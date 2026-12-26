@@ -574,12 +574,12 @@ at how the front would serve content to them and make no claim about it.
   reach every document added later through one delegation, with no per-participant step. `:62-63`: participants "present
   their standing with the collection group" to ask any other node for a document. `:60-61`: a principal may sign only
   at a level it holds.
-- `docs/adrs/019-cabinet-drawers-and-selective-mirroring.md:78-92`: anyone with authority over D may grant D to the
+- `docs/adrs/2026-10-27-cabinet-drawers-and-selective-mirroring.md:78-92`: anyone with authority over D may grant D to the
   docs group without the drawer's writers; the grant makes D a candidate, not an entry. Line 90-92 accepts that a reader
   of D may see the group's id, and says that grants "neither the group's roster nor its purpose". There "roster" means the
   list of entries (`:75`). It does not say the group's *members* stay hidden, and under closure they do not (see the
   correction above).
-- `docs/fdrs/001-drawers-as-document-collections.md:402`: Read holders can subdelegate Read.
+- `docs/fdrs/2026-09-23-drawers-as-document-collections.md:402`: Read holders can subdelegate Read.
 
 **Does keyline keep it?** Authority, yes: a delegation needs no proof field and is late-bound (`README.md:129`), one
 certificate covers every member, and issuing needs no Admin (`implementation.md:69`). Decryption, not entirely: a

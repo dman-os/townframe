@@ -25,7 +25,7 @@ look, or on a new theme.
 | `#/datum/<reference>/via/<drawer>/<descriptor>` | the lab on a saved theme |
 
 All three open the Themes panel, which then mounts the lab. A micro cannot claim an address
-([ADR 092](../adrs/092-places-openings-and-shells.md) §5).
+([ADR 092](../adrs/2026-12-24-places-openings-and-shells.md) §5).
 
 ## What it asks of its host
 

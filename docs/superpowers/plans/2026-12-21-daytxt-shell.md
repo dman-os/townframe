@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, Cabinet Lexicons and XRPC, Clay projections/MDK, Dioxus, browser worker and Blitz, nextest and Playwright.
 
-**Spec:** [FDR 010](../../fdrs/010-browsing-and-composing-in-daytxt.md), [ADR 090](../../adrs/090-portable-queries-and-coverage.md) §§2–3, 6, 8 and [ADR 091](../../adrs/091-content-driven-composition.md) §§2–6. [Release and rehearsal gates](../../scratch/clay-pr-ledger.md).
+**Spec:** [FDR 010](../../fdrs/2026-12-21-browsing-and-composing-in-daytxt.md), [ADR 090](../../adrs/2026-12-21-portable-queries-and-coverage.md) §§2–3, 6, 8 and [ADR 091](../../adrs/2026-12-21-content-driven-composition.md) §§2–6. [Release and rehearsal gates](../../scratch/clay-pr-ledger.md).
 
 ## Global constraints
 

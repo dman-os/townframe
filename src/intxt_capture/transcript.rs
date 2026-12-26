@@ -1,4 +1,4 @@
-//! Claude Code transcripts into the work-capture ADR's session datums: the `agentSession`, one
+//! Claude Code transcripts into ADR work-capture-datums's session datums: the `agentSession`, one
 //! `promptTurn` per turn, and the latest `plan`.
 //!
 //! A transcript is JSONL, one record per line, appended as the session runs. A
@@ -11,7 +11,7 @@
 //! persists it between invocations. Importing in any chunking yields the same datums as one call.
 //!
 //! One importer reads one transcript file. A subagent's transcript is its own file and its own
-//! session (the capture-adapter ADR, the November ledger's D30): construct its importer with the
+//! session (ADR intxt-capture-adapter, the intxt ledger's D30): construct its importer with the
 //! `parent` reference, which the caller resolves because only it knows the parent session's
 //! document. The parent's importer
 //! reports the subagents it spawned in [`Imported::spawned`].
@@ -126,7 +126,7 @@ impl Imported {
 pub struct TranscriptImporter {
     offset: u64,
     parent: Option<DatumReference>,
-    /// Whether `thinking` blocks become `agentThought` messages (the November FDR 007: off unless
+    /// Whether `thinking` blocks become `agentThought` messages (FDR intxt-review-loop: off unless
     /// asked).
     record_thinking: bool,
     title: Option<String>,

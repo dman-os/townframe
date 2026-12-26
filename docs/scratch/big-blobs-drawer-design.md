@@ -6,10 +6,10 @@ Updated: 2026-11-01
 Scope: Drawer-native blob design, and the Cabinet changes it needs. [big-blobs-replacement-plan.md](./big-blobs-replacement-plan.md) defers to this file for everything drawer-related. Where this log and an ADR disagree, the ADR wins; this log keeps the discussion trail and the items still [open]. The current gap list is §15, not the pre-cut backlog in §14; §16 is the coherent resolution proposal for §15.
 
 ADRs written from this log:
-- [ADR 023](../adrs/023-cursor-consumption-is-long-poll.md): cursor consumption is long polling (§13).
-- [ADR 024](../adrs/024-indexes-are-fed-by-the-change-stream.md): indexes are fed only by the change stream (§11 "local writes take the remote path", §12 items 3 and 6).
-- [ADR 025](../adrs/025-cabinet-datum-predicates-and-polling.md): Cabinet datum predicates and `PollDatums` (§11, §12 items 1–2).
-- [ADR 026](../adrs/026-drawer-native-blobs.md): drawer-native blobs (§2–§7, §12 items 4–5).
+- [ADR 023](../adrs/2026-10-31-cursor-consumption-is-long-poll.md): cursor consumption is long polling (§13).
+- [ADR 024](../adrs/2026-10-31-indexes-are-fed-by-the-change-stream.md): indexes are fed only by the change stream (§11 "local writes take the remote path", §12 items 3 and 6).
+- [ADR 025](../adrs/2026-10-31-cabinet-datum-predicates-and-polling.md): Cabinet datum predicates and `PollDatums` (§11, §12 items 1–2).
+- [ADR 026](../adrs/2026-10-31-drawer-native-blobs.md): drawer-native blobs (§2–§7, §12 items 4–5).
 
 Legend: **[settled]** operator agreed · **[proposed]** awaiting operator · **[open]** undecided · **[flag]** fact or defect to remember · **[corrected]** an earlier claim in this discussion that was wrong.
 
@@ -372,10 +372,10 @@ Settled context:
     - revocation is just the next request failing authorization;
     - the same shape covers paging a query and waiting for new data.
 - **[flag] Where it is documented today:** only for big_sync.
-  - ADR 012 §9, "Event delivery is a client-driven long-poll page, not a push stream" (`012-bigsync-reconciliation-strategy.md:691–775`): paging is the flow control; there are no unbounded responses and no shared-buffer back-pressure; WebSockets are "an optimization for transport latency, not a protocol requirement".
+  - ADR 012 §9, "Event delivery is a client-driven long-poll page, not a push stream" (`2026-10-02-bigsync-reconciliation-strategy.md:691–775`): paging is the flow control; there are no unbounded responses and no shared-buffer back-pressure; WebSockets are "an optimization for transport latency, not a protocol requirement".
   - `docs/wiki/big_sync.md:157–170`.
 
-  Nothing in `AGENTS.md`, `CONTRIBUTING.md` or the service-framework docs states the rule repo-wide, and ADR 009 (`009-datum-set-routing-frontier.md:149`) describes `ObserveDatums` as a subscription.
+  Nothing in `AGENTS.md`, `CONTRIBUTING.md` or the service-framework docs states the rule repo-wide, and ADR 009 (`2026-09-15-datum-set-routing-frontier.md:149`) describes `ObserveDatums` as a subscription.
 - **What exists, verified:**
   - **The pattern to copy is big_sync's.** `BigSyncRpcClient::replay_page` (`big_sync_core/rpc.rs:37–45`), with `ReplayPageRequest { targets[cursor], limit, hold_ms }` and a server cap of 15 s / 1024 events (`big_sync/rpc.rs:34–51`). The responder is `replay_page_round_with_update` (`big_sync/part_store.rs:497–870`): it answers at once with data, otherwise opens a reader and `select!`s it against the hold, and an expired hold is an ordinary empty page. Clients ask for a hold only when caught up.
   - **The local reader contract is already long-poll shaped.** `RevisionedStoreReader::next` / `KeyedFrontierReader::next` return a bounded page or wait inside the call (`big_sync_core/revisioned_store.rs:28–79`, `keyed_frontier.rs:113–122`; the SQLite implementation waits on a `Notify` at `big_sync/keyed_frontier/sqlite_read.rs:191–224`).
@@ -442,7 +442,7 @@ Work items, in dependency order. Nothing here is authorized for code yet.
 
 ## 15. Critique of the first cut (`afe09255`, 2026-11-01)
 
-Operator direction after the first drawer-native blob cut. This section does not amend [ADR 019](../adrs/019-cabinet-drawers-and-selective-mirroring.md) or [ADR 026](../adrs/026-drawer-native-blobs.md). Where it and an ADR disagree, the ADR still wins for code. Nothing here authorizes an implementation.
+Operator direction after the first drawer-native blob cut. This section does not amend [ADR 019](../adrs/2026-10-27-cabinet-drawers-and-selective-mirroring.md) or [ADR 026](../adrs/2026-10-31-drawer-native-blobs.md). Where it and an ADR disagree, the ADR still wins for code. Nothing here authorizes an implementation.
 
 The old header said implementation was paused and that nothing was authorized for code. The pause sentence is stale for `afe09255` (per-inventory ciphertext parts, the pin worker, self-doc children). The authorization sentence is not: further code is still not authorized. §14 is the pre-cut backlog, not the current gap list.
 

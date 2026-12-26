@@ -213,5 +213,5 @@ store opened without a runtime would pin the floor at 0 forever.
   debug line. Worth adding to the report if that fence ever fires.
 - Daybook's blob-inventory permission consumer registers itself (layering) and relies on its own
   archive-floor repair for the case where pruning outran it.
-- `docs/adrs/002-automerge-heads-worker.md` still shows the dropped
+- `docs/adrs/2026-08-22-automerge-heads-worker.md` still shows the dropped
   `big_repo_sync_commits_watermark` table (historical document, left alone).

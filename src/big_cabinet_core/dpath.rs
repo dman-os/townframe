@@ -1,5 +1,5 @@
 //! The dpath claim: `org.example.daybook.dpath/<dpath>` on a document says "this document claims
-//! this path" (FDR 001), so a file imported from disk keeps its path and a grant can later name
+//! this path" (FDR dpaths-and-checkouts), so a file imported from disk keeps its path and a grant can later name
 //! "documents under /projects".
 //!
 //! The slot is the dpath's bytes, and a slot that is not a valid [`Dpath`] is refused when the

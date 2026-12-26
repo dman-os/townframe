@@ -1,4 +1,11 @@
-# ADR 040: Work capture datums: repositories, worktrees, git, jj, agent sessions
+---
+status: proposed
+date: 2026-11-10
+alias: ADR 040
+related: [intxt-core, references-and-urls, annotation-datums, intxt-capture-adapter]
+---
+
+# Work capture datums: repositories, worktrees, git, jj, agent sessions
 
 **Changed 2026-11-12:** §4 states which datums are content-identified and which are location state (ledger D54), and when a file document may span machines (D55).
 
@@ -12,7 +19,7 @@
 
 **Status:** Proposed. Supersedes the code, history and session sections of the earlier ADR 036 ("intxt datums for the review loop"), including D26's ref-driven file documents (ledger D29).
 
-**Depends on:** ADR 036 (intxt core: layers, generic datums), ADR 035 (references), ADR 041 (annotations, which target these datums). **Capture side:** ADR 039 (the adapter that writes them; to be revised against this ADR). Evidence: ledger F1, F5–F7, F10.
+**Depends on:** ADR 036 (intxt core: layers, generic datums), ADR 035 (references), ADR 041 (annotations, which target these datums). **Capture side:** ADR intxt-capture-adapter (the adapter that writes them; to be revised against this ADR). Evidence: ledger F1, F5–F7, F10.
 
 Datum tags use the placeholder authority `org.example.intxt.work`.
 
@@ -158,7 +165,7 @@ Names follow the Agent Client Protocol (ACP: session, prompt turn, tool call, pl
 ```
 
 - A session is a normalized transcript, never the raw log. Thinking is excluded by default (FDR 007) and recorded as `agentThought` messages only when the operator opts in.
-- **Message kinds** are ACP's (`userMessage`, `agentMessage`, `agentThought`) plus two of ours: `meta`, text the harness injected that the model saw (reminders, compaction summaries), and `crossSession`, a message another agent session sent. This settles ADR 039 open question 2's marking half.
+- **Message kinds** are ACP's (`userMessage`, `agentMessage`, `agentThought`) plus two of ours: `meta`, text the harness injected that the model saw (reminders, compaction summaries), and `crossSession`, a message another agent session sent. This settles ADR intxt-capture-adapter open question 2's marking half.
 - **Tool output** is stored whole in `output`, as the harness showed it to the model (D37); a tool call's `diffs` and `locations` use absolute paths, as ACP does.
 - Keys reuse the harness's ids, so a re-import converges on the same slots.
 - Messages and tool calls live inside their turn: a long session has thousands of messages (3,483 in one, F5) but around a hundred turns, and a document refuses updates at about 500 datums (F10). Updating a datum replaces its signature rather than accumulating one (F10), so appending to the open turn on every hook is cheap. A session past the limit continues in a new document whose `parent` is the previous one.
@@ -183,7 +190,7 @@ For example, one day of this lane's work (one repo, one clone, one worktree, 30 
 
 **Changed 2026-11-17 (operator):** the repository document is the capture drawer's record of every commit the recorder saw. It stays in the capture drawer and is never shipped: an intxt is not given it, because it holds commits the intxt does not reference. An intxt holds the commits it references in its own commits document (above), written by `add`, whose descriptor names it (`commitsDoc/main`). It is a content document, placed in the intxt's drawer, so related intxts share it by adding the same document to their drawers (`day x intxt new --with`).
 
-**Changed 2026-11-17 (operator): rewrites from git's hook.** Capture installs `post-rewrite` in the clones it records (ADR 039 §4); the exact old → new pairs of an amend or a rebase are written to the repository document as `rewrite/<old>` `{successor, how: hook}` and `rewrittenFrom/<new>` `{predecessor, how: hook}`, beside the `gitCommit` datums and never shipped. `add` copies them into the intxt's commits document for a commit it writes whose predecessor (following the pairs back, so repeated amends between two `add`s still reach it) the intxt holds, and a commit with a hook pair is not matched by patch id. The first recorded successor of an old commit stands; when git reports several old commits for one new one (a squash), `rewrittenFrom` names the first listed.
+**Changed 2026-11-17 (operator): rewrites from git's hook.** Capture installs `post-rewrite` in the clones it records (ADR intxt-capture-adapter §4); the exact old → new pairs of an amend or a rebase are written to the repository document as `rewrite/<old>` `{successor, how: hook}` and `rewrittenFrom/<new>` `{predecessor, how: hook}`, beside the `gitCommit` datums and never shipped. `add` copies them into the intxt's commits document for a commit it writes whose predecessor (following the pairs back, so repeated amends between two `add`s still reach it) the intxt holds, and a commit with a hook pair is not matched by patch id. The first recorded successor of an old commit stands; when git reports several old commits for one new one (a squash), `rewrittenFrom` names the first listed.
 
 **Readers must expect gaps.** An intxt spread over many documents, some in other drawers, is never guaranteed to arrive whole or at once: an object may be missing from the pack, a session may be private, a pin may name heads not yet synced. Readers render what resolves and mark the rest, as a browser renders a page with a broken image (ADR 036 §1, ADR 035 §2.1).
 
@@ -192,7 +199,7 @@ For example, one day of this lane's work (one repo, one clone, one worktree, 30 
 ## 8. Settled (operator, 2026-11-10)
 
 - **What ships:** the worktree's documents themselves, at per-document granularity (changed 2026-11-17, operator: not the repository document, which stays in the capture drawer; an intxt ships the commits it references in its own commits document, §7); unwanted documents are removed and replaced, not filtered (§7). Since D59, content ships as packed git objects, and unwanted objects are left out (§4).
-- **Granularity:** per observed change, now one op per tool-call window (D59). The single writer per file doc put this back in scope (D26's commit-only rule existed because ref-driven docs had several writers). Interactive editing over an intxt would edit a fork (ADR 007) live and fold back into the worktree's docs after a debounce, writing one op. The per-write dmeta and signature overhead for such fine-grained writes is not yet measured; the node lane is asked for a measurement and for whether intermediate changes can skip signing (ledger).
+- **Granularity:** per observed change, now one op per tool-call window (D59). The single writer per file doc put this back in scope (D26's commit-only rule existed because ref-driven docs had several writers). Interactive editing over an intxt would edit a fork (ADR 034) live and fold back into the worktree's docs after a debounce, writing one op. The per-write dmeta and signature overhead for such fine-grained writes is not yet measured; the node lane is asked for a measurement and for whether intermediate changes can skip signing (ledger).
 - **Repository matching:** shared root commits only *suggest* that two clones are one project; they never merge repos automatically: two clones' repo documents stay separate even though their `gitRepo` datums share a key, and an intxt's `repoEntry` is keyed by the repo document, not the root. Forks and clones of a starter repo share roots and aren't the same project.
 - **Directories outside any checkout:** an opt-in layer later (a worktree without a clone); nothing here blocks it.
 - **jj:** record jj operations' and changes' identities and structure (ids, parents, descriptions, which changes and bookmarks moved), not the full content of jj's op store. A jj backend on top of intxt is a future VCS conversation.

@@ -308,7 +308,7 @@ fn every_datum_declares_publishes_and_admits() {
     }
 }
 
-/// The work-capture ADR's examples are what an agent writes by hand, so each must pass the whole
+/// ADR work-capture-datums's examples are what an agent writes by hand, so each must pass the whole
 /// chain as written.
 #[test]
 fn the_work_examples_are_valid_datums() {

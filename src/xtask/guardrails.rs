@@ -4,6 +4,7 @@ pub mod docs;
 pub mod manifests;
 pub mod matrix;
 pub mod policy;
+pub mod records;
 pub mod repository;
 pub mod validation;
 
@@ -69,6 +70,15 @@ pub enum GuardrailsCmd {
     Wire {
         #[arg(long)]
         bless: bool,
+    },
+    /// List the decision records (ADRs and FDRs), with what amends each.
+    Records {
+        /// Only the records with this status, e.g. `proposed`.
+        #[arg(long)]
+        status: Option<String>,
+        /// List the records on other branches that this branch never had.
+        #[arg(long, conflicts_with = "status")]
+        stranded: bool,
     },
     /// Record a source-bound validation receipt around a command execution.
     Record {
@@ -176,6 +186,14 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
             json,
         } => contracts::api(&root, package.as_deref(), all, bless, json)?,
         GuardrailsCmd::Wire { bless } => contracts::wire(&root, bless)?,
+        GuardrailsCmd::Records { status, stranded } => {
+            if stranded {
+                records::stranded(&root)?;
+            } else {
+                records::list(&root, status.as_deref())?;
+            }
+            true
+        }
         GuardrailsCmd::Record { output, command } => validation::record(&root, &output, &command)?,
         GuardrailsCmd::Verify { receipt } => validation::verify(&root, &receipt)?,
         GuardrailsCmd::Doctor { json } => validation::doctor(&root, json)?,

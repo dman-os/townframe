@@ -1,5 +1,5 @@
 //! One observation of a worktree: its identity, what changed in its files since the last look,
-//! and what its git state did (the capture-adapter ADR §3 and §4).
+//! and what its git state did (ADR intxt-capture-adapter §3 and §4).
 //!
 //! The caller (a hook's `day` command) holds the per-worktree lock, loads the stored
 //! [`WorktreeState`], calls [`observe`], records the [`Observation`] and stores the returned

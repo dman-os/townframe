@@ -1,4 +1,4 @@
-//! intxt's capture adapter (the capture-adapter ADR): turning what an agent harness leaves behind
+//! intxt's capture adapter (ADR intxt-capture-adapter): turning what an agent harness leaves behind
 //! into the work datums of [`intxt_core::work`].
 //!
 //! Everything here is observation: it reads a transcript, a worktree or a repository and returns
@@ -9,10 +9,8 @@
 //! agent but its protocol; [`hook`] and [`transcript`] are Claude Code's hook input and
 //! transcripts. Both keep the intent lines an agent wrote ([`intent`]).
 //!
-//! "The capture-adapter ADR", "the work-capture ADR" and "the November FDR/ledger" in this crate
-//! are November's `039-intxt-capture-adapter`, `040-work-capture-datums`, `docs/fdrs` and
-//! `docs/scratch/intxt-ledger.md`, kept on `stack/intxt-58-transcript-gaps`. This line reuses
-//! their numbers for other decisions.
+//! The records behind this crate: ADR intxt-capture-adapter, ADR work-capture-datums, FDR intxt-surface and the
+//! intxt ledger (`docs/scratch/intxt-ledger.md`).
 //!
 //! # Open
 //!

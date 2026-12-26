@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, Lexicon, CBOR, WIT, Dioxus, Tokio watch, Wasmtime, WCMP (Wasmi and browser), Playwright.
 
-**Spec:** [Layer 6b — Micro composition contracts](../specs/2026-12-15-clay-micro-contracts-6b-design.md). Read it with [ADR 059](../../adrs/059-web-components.md). Start from `review/claytxt-slot-content-059` at `7e6195aa59f4a9df9ce882a91321125b2b28e833`, not the historical Drawers merge or the retained workspace HEAD.
+**Spec:** [Layer 6b — Micro composition contracts](../specs/2026-12-15-clay-micro-contracts-6b-design.md). Read it with [ADR 059](../../adrs/2026-11-26-web-components.md). Start from `review/claytxt-slot-content-059` at `7e6195aa59f4a9df9ce882a91321125b2b28e833`, not the historical Drawers merge or the retained workspace HEAD.
 
 ## Global Constraints
 
@@ -117,7 +117,7 @@ Paths below are relative to `src/` except `x/` and `docs/`. Each task starts wit
 
 ### Task 8: Prove independent composition in the release browser
 
-**Files:** `clay_mdk/{Cargo.toml,context_micro.rs,context_fixture.rs,props_fixture.rs,props_manifest.rs,emit_props_manifest.rs,wasm/tests.rs}`, `clay_rt_wcmp_wasmi/lifecycle_tests.rs`, `x/daytxt-packages.ts`, `daytxt_web/e2e/props.spec.ts`, `docs/scratch/clay-pr-ledger.md`, `docs/adrs/059-web-components.md`.
+**Files:** `clay_mdk/{Cargo.toml,context_micro.rs,context_fixture.rs,props_fixture.rs,props_manifest.rs,emit_props_manifest.rs,wasm/tests.rs}`, `clay_rt_wcmp_wasmi/lifecycle_tests.rs`, `x/daytxt-packages.ts`, `daytxt_web/e2e/props.spec.ts`, `docs/scratch/clay-pr-ledger.md`, `docs/adrs/2026-11-26-web-components.md`.
 
 **Interface:** In the e2e package set only, emit separate consumer/provider sidecars. Consumer declares a durable test collection. Provider contributes a view link. Shared test input: `{ label: String, itemId: String, compact: bool, onSelect: Link }`; callback request `{ itemId: String }` and empty response. No product route, extra Lab grants or dependency on provider IDs in consumer code. Use the existing test-only package switch, not a new production entrypoint.
 

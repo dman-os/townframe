@@ -1,6 +1,11 @@
-# FDR 010: Why this change: intents, interpretations and tasks
+---
+status: accepted
+date: 2026-11-18
+---
 
-**Status:** Accepted 2026-11-19 (operator; ledger D73), second draft. Its first four open questions are settled below. Builds on FDR 006 (intxt), FDR 008 (the intxt surface), ledger D9 (work structure is its own datums; adapters map harness task systems into them) and D16 (grouping is a datum with references).
+# Why this change: intents, interpretations and tasks
+
+**Status:** Accepted 2026-11-19 (operator; ledger D73), second draft. Its first four open questions are settled below. Builds on FDR intxt-development-context (intxt), FDR 008 (the intxt surface), ledger D9 (work structure is its own datums; adapters map harness task systems into them) and D16 (grouping is a datum with references).
 
 **Changed in the second draft** (operator, 2026-11-19):
 - The principle that governs the rest: record and structure always, and work out use and delivery later.

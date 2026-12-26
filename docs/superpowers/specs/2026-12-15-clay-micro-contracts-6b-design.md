@@ -2,7 +2,7 @@
 
 **2026-12-15 · Approach A approved, not shipped.** Restored from the design discussion after the ignored draft was lost on worktree transfer. The [implementation plan](../plans/2026-12-15-clay-micro-contracts-6b.md) records the source checks and implementation choices separately.
 
-Builds on [ADR 030](../../adrs/030-micro-lifecycle-and-manifest-contract.md), [031](../../adrs/031-manifest-declared-collections-and-lazy-capabilities.md), [050](../../adrs/050-cartridge-surfaces-and-the-micro-manifest.md) and [059](../../adrs/059-web-components.md).
+Builds on [ADR 030](../../adrs/2026-11-04-micro-lifecycle-and-manifest-contract.md), [031](../../adrs/2026-11-04-manifest-declared-collections-and-lazy-capabilities.md), [050](../../adrs/2026-11-18-cartridge-surfaces-and-the-micro-manifest.md) and [059](../../adrs/2026-11-26-web-components.md).
 
 ## 1. Intent
 

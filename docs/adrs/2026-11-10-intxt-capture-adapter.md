@@ -1,4 +1,10 @@
-# ADR 039: The capture adapter
+---
+status: proposed
+date: 2026-11-10
+related: [work-capture-datums, intxt-core, cabinet-drawers-and-selective-mirroring, holder-bound-capabilities-and-channel-identity, intxt-review-loop]
+---
+
+# The capture adapter
 
 **Status:** Proposed. Rewritten 2026-11-10 for worktrees as the capture unit (ledger D29); the earlier ref-driven design (D26) is superseded. §4 revised 2026-11-11 for D41 (observe on the host, record in the nodule).
 

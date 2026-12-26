@@ -44,7 +44,7 @@ routine, against the same micro interface (survey, "Tiered JS").
 ## 2. Files for toolchains: dpaths, volumes and containers (revised again 2026-11-17)
 
 Withdrawn: the earlier datum-backed `wasi:filesystem` and the working-copy mount. Materializing datums as files
-is **dpaths** (FDR 001, `docs/fdrs/001-dpaths.md` on `feat/dpaths`; pre-`dtxt:` terminology), which the nodules lane owns. Toolchains and agents get files through
+is **dpaths** (FDR dpaths-and-checkouts; pre-`dtxt:` terminology), which the nodules lane owns. Toolchains and agents get files through
 Docker-shaped local resources (operator):
 - a **filesystem volume** (VFS) as a local-state resource;
 - a **sandbox/container** as a named local-state resource, which mounts volumes and dpaths.

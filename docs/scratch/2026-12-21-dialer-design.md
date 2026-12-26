@@ -6,9 +6,9 @@ Updated: 2026-12-21
 Status: Implementation design for Chunk 1 on `stack/node-186-browser-net-e2e`; reflects the code in this worktree, not a wire protocol or qualification claim.
 
 **Date:** 2026-12-21. Short code-level note for the first exercise of
-[ADR 083](../adrs/083-dialer-demand-contacts-and-scheduling-policy.md) with
-[ADR 085](../adrs/085-invitations-across-disconnected-lifetimes.md) and the provisional profile of
-[ADR 086 §4](../adrs/086-participant-identity-and-drawer-association.md). This is an implementation
+[ADR 083](../adrs/2026-12-20-dialer-demand-contacts-and-scheduling-policy.md) with
+[ADR 085](../adrs/2026-12-21-invitations-across-disconnected-lifetimes.md) and the provisional profile of
+[ADR 086 §4](../adrs/2026-12-21-participant-identity-and-drawer-association.md). This is an implementation
 note, not a wire protocol or a claim that receipt is observed.
 
 ## Shape in code

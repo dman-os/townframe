@@ -85,7 +85,7 @@ Shared: `Replica`, `Ledger`. Not shared — three live data paths:
 - Generic views: `Batch`/`DemandToken`/`Coverage`/`OperationId`.
 - WIT document transport is a fourth bespoke protocol (`clay_guest_session/wit`).
 - Collection WIT transport (needed for guest→guest collections) is explicitly unbuilt:
-  `docs/adrs/017-clay-collection-substrate.md:241-248`.
+  `docs/adrs/2026-10-23-clay-collection-substrate.md:241-248`.
 
 ADR 017 §1 "no second mechanism exists for guest-provided collections" is false as built.
 
@@ -104,7 +104,7 @@ carry docs, cross-micro collections, and host-side collection services uniformly
 - Web shell `expect`s on fetch and on compile/instantiate:
   `src/dayframe_web/shell.rs:41-48`.
 - Contradicts ADR 014 amendment ("activation failures are retained … unrelated edits do not
-  repeatedly invoke a failing provider", `docs/adrs/014-dayframe-dx-application-architecture.md:518-520`).
+  repeatedly invoke a failing provider", `docs/adrs/2026-10-23-dayframe-dx-application-architecture.md:518-520`).
 
 The reconciler has a `Failed` state; the shipped composition refuses to tolerate it.
 
@@ -119,7 +119,7 @@ there is no intentional stop other than disablement. Pinned by
 ### F4 (S1) The "no suspension point" invariant behind `first_poll` is false — fixed 2026-10-30 (W2)
 
 - ADR 018 §3 (as originally written) justified synchronous presentation calls by "our WIT has no
-  suspension point": `docs/adrs/018-browser-guest-engine.md`.
+  suspension point": `docs/adrs/2026-10-23-browser-guest-engine.md`.
 - The host links async imports, `wasi:clocks/monotonic-clock`'s `wait-for` and `wait-until`
   (`func_wrap_concurrent`; the world imports the whole interface, so both must be registered —
   a guest using `std::thread::sleep` pulls in `wait-until`): `src/clay_rt_wcmp/wasi/clocks.rs`.

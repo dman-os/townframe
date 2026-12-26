@@ -1,6 +1,12 @@
-# FDR 008: The intxt surface
+---
+status: accepted
+date: 2026-11-11
+alias: FDR 008
+---
 
-**Status:** Accepted 2026-11-19 (operator; ledger D71), third draft, written after the operator's first round of dogfooding. Its open questions stay open. How people and agents use intxt (FDR 006): which commands exist, what each one means, and how someone finds them. It is derived from the use cases in `docs/scratch/intxt-use-cases.md` (U1–U16). Datum shapes are in ADRs 036, 040 and 041; working notes are in `docs/scratch/intxt-ledger.md`.
+# The intxt surface
+
+**Status:** Accepted 2026-11-19 (operator; ledger D71), third draft, written after the operator's first round of dogfooding. Its open questions stay open. How people and agents use intxt (FDR intxt-development-context): which commands exist, what each one means, and how someone finds them. It is derived from the use cases in `docs/scratch/intxt-use-cases.md` (U1–U16). Datum shapes are in ADRs 036, 040 and 041; working notes are in `docs/scratch/intxt-ledger.md`.
 
 **Changed in the third draft:**
 - Commands are grouped into families that mirror the data's layers, replacing the loaded `add` and `rm` verbs.
@@ -13,7 +19,7 @@
 
 ## Commands mirror the layers
 
-intxt holds several layers of data: git and jj history, recorded sessions, comments, and later intents and tasks (FDR 010). Each layer has its own family of commands, named after the layer. A person who knows the data model can guess the command; a person who knows the command learns the data model. No verb is overloaded across layers.
+intxt holds several layers of data: git and jj history, recorded sessions, comments, and later intents and tasks (FDR why-this-change). Each layer has its own family of commands, named after the layer. A person who knows the data model can guess the command; a person who knows the command learns the data model. No verb is overloaded across layers.
 
 ```
 day x intxt                                  # what's going on here, and bring in what can be brought in
@@ -62,7 +68,7 @@ A comment targets any object an intxt holds, by its short id:
 - an entry;
 - a session, or a turn or tool call in it;
 - another comment;
-- later, FDR 010's intents and tasks.
+- later, FDR why-this-change's intents and tasks.
 
 Code keeps its own form, `<commit>:<path>:<lines>`. Every object `show` prints has a short id, so whatever can be seen can be commented on.
 
@@ -189,7 +195,7 @@ The operator comments on a commit with `comment add`. The agent, running `day` i
 | **comment** | A note on any object, in a thread of replies; generic, not intxt's alone. |
 | **participant** | Who wrote something: a person, or an agent session (D69); later, a long-lived identity. |
 
-Reading order is no longer only a choice of sort: FDR 010's guides give an authored order where one is wanted.
+Reading order is no longer only a choice of sort: FDR why-this-change's guides give an authored order where one is wanted.
 
 ## Behaviour that must hold
 

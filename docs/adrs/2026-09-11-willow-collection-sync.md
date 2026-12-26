@@ -1,6 +1,12 @@
-# ADR 010: Willow-Native Group Collection Synchronization
+---
+status: superseded
+date: 2026-09-11
+superseded_by: [bigsync-reconciliation-strategy]
+---
 
-**Status:** Proposed.
+# Willow-Native Group Collection Synchronization
+
+**Status:** Superseded by ADR 012, which abandons this exploration as a data model and keeps several of its results. Recovered from `sketch/willow`; it never landed.
 
 ## Context
 

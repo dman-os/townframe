@@ -3,8 +3,8 @@
 The shared Dioxus component library for Clay compositions (claytxt, the agentic IDE). It links
 into native hosts, the browser build and Wasm guest micros alike, so it depends on Dioxus (default
 features off) and the design-token vocabulary only: no backend, no renderer, no `clay_*` crate.
-Design: [ADR 032 section 7](../../docs/adrs/032-shell-micro-and-component-kit.md); vocabulary:
-[FDR 006](../../docs/fdrs/006-shell-grammar.md); styling:
+Design: [ADR 032 section 7](../../docs/adrs/2026-11-05-shell-micro-and-component-kit.md); vocabulary:
+[FDR 006](../../docs/fdrs/2026-11-05-shell-grammar.md); styling:
 [the styling contract](../../docs/design-language/styling-contract.md). Every later component
 copies what is already here, so the rules below are binding; a change to a rule is a change to
 this file.

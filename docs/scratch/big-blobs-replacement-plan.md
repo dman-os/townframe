@@ -24,10 +24,10 @@ If any of those answers differ, change this plan first; do not let the explorato
 
 Superseded content was removed from this section. The drawer-native design is maintained in [big-blobs-drawer-design.md](./big-blobs-drawer-design.md) (design log: settled/proposed/open items, corrections, flags), and its settled parts are now ADRs:
 
-- [ADR 023](../adrs/023-cursor-consumption-is-long-poll.md): cursor consumption is long polling.
-- [ADR 024](../adrs/024-indexes-are-fed-by-the-change-stream.md): indexes are fed only by the change stream; the drawer projection is frontier-fed; datum_ref edges fold into the datum-set worker.
-- [ADR 025](../adrs/025-cabinet-datum-predicates-and-polling.md): the Cabinet datum predicate language and `PollDatums`.
-- [ADR 026](../adrs/026-drawer-native-blobs.md): drawer-native blobs — co-located JWK, per-doc slots, inventories as drawer meta docs, self-doc children, inventory-bound partitions, relay sponsorship walk.
+- [ADR 023](../adrs/2026-10-31-cursor-consumption-is-long-poll.md): cursor consumption is long polling.
+- [ADR 024](../adrs/2026-10-31-indexes-are-fed-by-the-change-stream.md): indexes are fed only by the change stream; the drawer projection is frontier-fed; datum_ref edges fold into the datum-set worker.
+- [ADR 025](../adrs/2026-10-31-cabinet-datum-predicates-and-polling.md): the Cabinet datum predicate language and `PollDatums`.
+- [ADR 026](../adrs/2026-10-31-drawer-native-blobs.md): drawer-native blobs — co-located JWK, per-doc slots, inventories as drawer meta docs, self-doc children, inventory-bound partitions, relay sponsorship walk.
 
 Where this plan, the log and an ADR disagree, the ADR wins, including ADR 026's
 authoritative 2026-11 amendment. The log's §§15–17 record the first-cut critique and
@@ -50,13 +50,13 @@ The intended end state is that `daybook_core/blobs.rs` no longer owns the blob s
 
 Primary design sources:
 
-- [ADR 001 — Blob inventories](../adrs/001-blob-inventories.md): logical plaintext identity is separate from physical representation identity; relays see representation digests only.
-- [ADR 003 — Encrypted blob mirrors and key storage](../adrs/003-cipherblob.md): encryption is a representation concern; RFC 8188 `aes128gcm`; deterministic ciphertext regeneration; virtual ciphertext serving; pins are derived, never independently authored. Its §19 key documents, `keyScope` and `grp:` domains are withdrawn by ADR 026: the JWK is co-located with the cipherBlob in the content doc.
-- [ADR 013 — Keyhive access delta stream](../adrs/013-keyhive-access-delta-stream.md) (**Status: Proposed**): access changes are durable wake-ups; consumers seed inventory parts from live inventory-document authority before opening streams so archive-floor gaps are safe. The legacy `daybook_core` permission writer and `big_blobs/permissions.rs` consume this stream; Cabinet-side admission wakes off the authority stream (ADR 015 §3) instead, merged with the datum frontier as in `doc/observe.rs`.
-- [ADR 019 — Cabinet drawers](../adrs/019-cabinet-drawers-and-selective-mirroring.md): Cabinet owns generic drawer/document semantics; blob-specific behavior stays out of Cabinet. Amended for meta docs, self-doc children and the publicness contract.
-- [ADR 020 — Documents and datum writes](../adrs/020-documents-repo-and-datum-writes.md): consumers must read through the signed Docs gate at pinned heads; pending/rejected/undecodable states are distinct.
-- [ADR 021 — Datum schema language](../adrs/021-datum-schema-language-and-automerge-codecs.md): datum types state openness explicitly and preserve unknown members.
-- [ADR 022 — Authority, actors, capabilities, and grants](../adrs/022-authority-actors-capabilities-and-grants.md): resource calls carry one scoped domain capability; no identity fallback.
+- [ADR 001 — Blob inventories](../adrs/2026-08-22-blob-inventories.md): logical plaintext identity is separate from physical representation identity; relays see representation digests only.
+- [ADR 003 — Encrypted blob mirrors and key storage](../adrs/2026-08-22-cipherblob-format.md): encryption is a representation concern; RFC 8188 `aes128gcm`; deterministic ciphertext regeneration; virtual ciphertext serving; pins are derived, never independently authored. Its §19 key documents, `keyScope` and `grp:` domains are withdrawn by ADR 026: the JWK is co-located with the cipherBlob in the content doc.
+- [ADR 013 — Keyhive access delta stream](../adrs/2026-10-02-keyhive-access-delta-stream.md) (**Status: Proposed**): access changes are durable wake-ups; consumers seed inventory parts from live inventory-document authority before opening streams so archive-floor gaps are safe. The legacy `daybook_core` permission writer and `big_blobs/permissions.rs` consume this stream; Cabinet-side admission wakes off the authority stream (ADR 015 §3) instead, merged with the datum frontier as in `doc/observe.rs`.
+- [ADR 019 — Cabinet drawers](../adrs/2026-10-27-cabinet-drawers-and-selective-mirroring.md): Cabinet owns generic drawer/document semantics; blob-specific behavior stays out of Cabinet. Amended for meta docs, self-doc children and the publicness contract.
+- [ADR 020 — Documents and datum writes](../adrs/2026-10-27-documents-repo-and-datum-writes.md): consumers must read through the signed Docs gate at pinned heads; pending/rejected/undecodable states are distinct.
+- [ADR 021 — Datum schema language](../adrs/2026-10-27-datum-schema-language-and-automerge-codecs.md): datum types state openness explicitly and preserve unknown members.
+- [ADR 022 — Authority, actors, capabilities, and grants](../adrs/2026-10-27-authority-actors-capabilities-and-grants.md): resource calls carry one scoped domain capability; no identity fallback.
 - [Multiprocessing notes](../DEVDOC/log.md): prefer actor/service boundaries that can work in-process today and cross-process later; sync ownership is single-instance; derived-state workers need durable, deduplicated progress.
 
 Non-negotiable invariants:
@@ -157,7 +157,7 @@ Rules:
 - Every request carries exactly one domain capability. The service inspects it and requires: issuer = the blob namespace, `Rights::USE`, and the exact object (`big_blobs/put/v1` for put; `big_blobs/read/v1/<blob_id>` for read/stat).
 - Bounds are explicit: portable put and read are capped; large content uses native streaming import, not ever-larger unary payloads.
 - Errors distinguish context failure, denial, not-found, invalid input, and storage failure. A revoked or wrong-object capability must fail closed.
-- The native service additionally exposes streaming import, local availability (long-polled from a cursor per [ADR 023](../adrs/023-cursor-consumption-is-long-poll.md), not pushed), and store/provider handles to trusted in-process embedders. Those are not portable protocol operations and must not become a remote master-key/path API by accident.
+- The native service additionally exposes streaming import, local availability (long-polled from a cursor per [ADR 023](../adrs/2026-10-31-cursor-consumption-is-long-poll.md), not pushed), and store/provider handles to trusted in-process embedders. Those are not portable protocol operations and must not become a remote master-key/path API by accident.
 
 Open design question: does the portable surface need a streaming/chunked transfer operation now, or is unary-small + native-streaming sufficient for this PR? Recommendation: keep unary small in this PR; design chunked transfer separately if a real cross-process large-blob consumer appears.
 
@@ -194,12 +194,12 @@ Worker responsibilities:
 1. **Projection**: maintain digest → routes from accepted Blob datums. Unavailable/pending reads park durably and preserve prior rows; absent/rejected removes exactly that route.
 2. **Document reconciliation**: for each dirty document, read Blob/CipherBlob/JWK/BlobPin datums through DocsRepo; create or reuse deterministic representations; register virtual pairs; report retained pairs, claims, and deferrals.
 3. **Retention**: own the durable (document → representation) ownership ledger and the inventory-effect outbox. Only after ownership commits may inventory pins, part membership, tags, provider registrations, and pair-root ledger rows change.
-4. **Permissions**: one `inventory_part(inventory_doc)` per inventory, for opaque digest-addressed bytes regardless of representation. Seed each known writer-target or mirrored inventory part from live Keyhive standing on that exact inventory document, including empty inventories, before following ADR 013's access-delta stream. Read+ means Read, Write/Edit, or Admin on that doc. Relay drawer paths obtain Read on public metadata inventories and no sensitive metadata membership; docs-group access never seeds a blob part ([ADR 026](../adrs/026-drawer-native-blobs.md) §7). Removing the drawer-keyed plaintext part is Phase B.
+4. **Permissions**: one `inventory_part(inventory_doc)` per inventory, for opaque digest-addressed bytes regardless of representation. Seed each known writer-target or mirrored inventory part from live Keyhive standing on that exact inventory document, including empty inventories, before following ADR 013's access-delta stream. Read+ means Read, Write/Edit, or Admin on that doc. Relay drawer paths obtain Read on public metadata inventories and no sensitive metadata membership; docs-group access never seeds a blob part ([ADR 026](../adrs/2026-10-31-drawer-native-blobs.md) §7). Removing the drawer-keyed plaintext part is Phase B.
 5. **Sync backend**: download missing inventory-named bytes or prove rooted virtual possession only after inventory-specific admission. Transport does not interpret plaintext versus ciphertext. Stock iroh-blobs GETs are hash-only, not requester-aware inventory authorization; the accepted interim plaintext boundary is Keyhive-gated discovery plus strict non-disclosure of sensitive inventory ids, pins, plaintext digests, part membership, and availability. Exact-inventory byte authorization is deferred Phase F hardening, not an implemented second check.
 
 All five share one durable work queue discipline: source revision + document generation are committed atomically, stale completions cannot erase newer work, and parked work is re-armed by the event that could change its outcome (bytes available, key accepted, policy changed, document edited, restart).
 
-**Observation scoping (drawer-native).** See [ADR 025](../adrs/025-cabinet-datum-predicates-and-polling.md) and [ADR 026](../adrs/026-drawer-native-blobs.md) §9: workers long-poll member docs' datums through `PollDatums` with an `InDrawer` clause, from a cursor they persist. Roster changes arrive in the same cursor, because the drawer projection is fed from the datum-set frontier. Group parts and `WorkerGroupScope` are never the gate. The repo-wide `automerge_frontier_group_scope` stays untouched.
+**Observation scoping (drawer-native).** See [ADR 025](../adrs/2026-10-31-cabinet-datum-predicates-and-polling.md) and [ADR 026](../adrs/2026-10-31-drawer-native-blobs.md) §9: workers long-poll member docs' datums through `PollDatums` with an `InDrawer` clause, from a cursor they persist. Roster changes arrive in the same cursor, because the drawer projection is fed from the datum-set frontier. Group parts and `WorkerGroupScope` are never the gate. The repo-wide `automerge_frontier_group_scope` stays untouched.
 
 ### 4.5 Retention and GC ownership
 

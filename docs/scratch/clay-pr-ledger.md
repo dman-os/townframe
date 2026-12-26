@@ -47,15 +47,15 @@ _Early checks (2026-12-21): (3) `CabinetDocs::poll_datums` needs `Send`; `Operat
 
 Read in order:
 
-1. [FDR 010 — default shell](../fdrs/010-browsing-and-composing-in-daytxt.md): browse and inspect
+1. [FDR 010 — default shell](../fdrs/2026-12-21-browsing-and-composing-in-daytxt.md): browse and inspect
    drawers and documents outside Lab, contextual sidebar, links distinct from invitations, read/edit
    sharing and admission. The built-in shell is trusted for operator actions, not a privileged guest API.
-2. [ADR 090 — portable queries and coverage](../adrs/090-portable-queries-and-coverage.md): bind a
+2. [ADR 090 — portable queries and coverage](../adrs/2026-12-21-portable-queries-and-coverage.md): bind a
    real note query to one drawer, show partial answers and exclude a second drawer. For the later cold
    visit distinguish a defining list from an optional index; trace typed paths into bounded interests.
    Nodules/Clay need selective following, bounded discovery and cache reclamation before claiming cheap
    transfer. The current follower independently takes interests in listed documents.
-3. [ADR 091 — content-driven composition](../adrs/091-content-driven-composition.md): same query,
+3. [ADR 091 — content-driven composition](../adrs/2026-12-21-content-driven-composition.md): same query,
    independently referenced list and tile presentations, unsaved variation → save a copy → reopen.
    Open a **specific** note in Slides and generically. Check schema registration on both hosts and
    the actual Slides grant: web registers a note schema, native starts without shell registrations,
@@ -68,8 +68,8 @@ integration. Can the same implementation be used temporarily inside a drawer, em
 installed permanently, without committing document readers to Clay's lifecycle ABI? Decide which contracts
 must outlive the host, how to verify and scope a release, and which registrations or background behavior
 require installation. Pressure test two contexts with the same provider and different grants: no data,
-configuration or lifetime leakage. A mount is not an isolation boundary. Revisit [ADR 049](../adrs/049-one-permission-model-for-nodules-and-micros.md),
-[ADR 050](../adrs/050-cartridge-surfaces-and-the-micro-manifest.md) and [ADR 052](../adrs/052-the-node-manages-micros.md)
+configuration or lifetime leakage. A mount is not an isolation boundary. Revisit [ADR 049](../adrs/2026-11-17-one-permission-model-for-nodules-and-micros.md),
+[ADR 050](../adrs/2026-11-18-cartridge-surfaces-and-the-micro-manifest.md) and [ADR 052](../adrs/2026-11-24-the-node-manages-micros.md)
 with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge redesign this week.
 
 ### First deliverable: a link we can keep using as the demo improves
@@ -215,13 +215,13 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
 
 **Direction agreed with the operator.** Finish Web Components and make the micro extension contracts usable before starting the editor. The test of malleability is whether someone can change a working, permissioned, local-first application without rebuilding it, forking it or asking its author to add a special case. Use Drawers, not a new dashboard. Ship the default features through the same contracts an independent author gets.
 
-**Two different jobs.** Web Components describe how presentations fit together. Clay decides what each participant may do. A named slot is a place to render, not a grant. A DOM event is not a privileged call, and selecting a document does not grant a widget access to it. Build on [registration collections and lazy publications](../adrs/031-manifest-declared-collections-and-lazy-capabilities.md) and [manifest contributions](../adrs/050-cartridge-surfaces-and-the-micro-manifest.md), not a second plugin registry. The host owns consent, binding and revocation. Dioxus is an adapter, not the extension language.
+**Two different jobs.** Web Components describe how presentations fit together. Clay decides what each participant may do. A named slot is a place to render, not a grant. A DOM event is not a privileged call, and selecting a document does not grant a widget access to it. Build on [registration collections and lazy publications](../adrs/2026-11-04-manifest-declared-collections-and-lazy-capabilities.md) and [manifest contributions](../adrs/2026-11-18-cartridge-surfaces-and-the-micro-manifest.md), not a second plugin registry. The host owns consent, binding and revocation. Dioxus is an adapter, not the extension language.
 
 **Proposed acceptance story.** Start with real shared notes. Install a card view from a different cartridge and switch between cards and the original list without copying the notes. Add a reading-time widget and a toolbar command. Move the widget to the footer, restyle the selected card across a nested mount, and replace the details view with Markdown preview. Revoke the widget's access: it stops receiving data, the rest keeps working, and its place is remembered. Reload and restore the user's arrangement without restoring revoked access. Verify another authorized peer still sees the same notes. The default app must not know the extensions' identities. The particular widgets are examples, not required host APIs.
 
 **Inspector, before source editing.** From a visible feature, find its provider, presentation, parent and slot, public inputs, parts, contributions, active binding and requested versus effective access. Show why something is unavailable without activating a dormant provider. Use host-owned metadata, never capability values, document contents or a guest's claim about its grants. Start read-only, then offer configure, move, replace, disable and reset through ordinary authorized operations. Keep a way back to the defaults even if a customization fails. Later, the same selection leads to view source, fork and edit. Aim for settings → arrangement → CSS → extensions → replacement without source edits; editing and authoring come next.
 
-**Sequence and evidence** (extends [ADR 059](../adrs/059-web-components.md#4-order-of-work); numbering preserves the deferred SSR layer):
+**Sequence and evidence** (extends [ADR 059](../adrs/2026-11-26-web-components.md#4-order-of-work); numbering preserves the deferred SSR layer):
 
 1. **3 — Live mounts.** Close the release-browser gate: ordinary Large diff scrolling, theme changes, teardown and the three-origin Drawers canary. Keep static rendering off the critical path.
 2. **5 — Public styling.** Specify kit and micro part names, state tokens, nested `exportparts` and precedence. Prove that an outside stylesheet can reach the intended nested parts without injecting a sheet into every root. Test a non-forwarded part too. Preserve the user's more powerful in-app theme path.
@@ -247,11 +247,11 @@ with [Intxt's context proposal](intxt-context-and-composition.md); no cartridge 
 
 - *Before (gone):* `use_host_inputs` in `src/daytxt_web/shell.rs` kept one spare history entry in front of the user and turned `popstate` into a shell back. The URL never changed as you moved, the browser's Forward did nothing, and a reload or a copied address opened `?open=` or Home, not where you were. The rack drew back and forward to make up for it.
 - *Wanted:* every destination has a route and is one browser history entry. The shell's history follows the browser's instead of running beside it: a visit pushes, previewing another row replaces, and `popstate` in either direction takes the shell to the entry it names. Reload and a pasted address open the same destination.
-- *Rules already written:* [FDR 010](../fdrs/010-browsing-and-composing-in-daytxt.md) says what is a visit, that Back closes a temporary pane first and Forward doesn't bring it back, that resizing doesn't navigate, and that credentials, queries and invitation secrets stay out of routes and history. [ADR 035](../adrs/035-references-and-urls.md) keeps a document's portable reference distinct from this shell's web address for it.
-- *Needs a decision:* [ADR 058 §2.1](../adrs/058-the-navigation-rack.md#21-the-rack-replaces-the-button) puts back and forward in the rack on every wide host. Amend it so the rack leaves them out where the host has its own, as a capability the host reports and not a check for "web". Native keeps them, and so does an installed web app shown without browser controls. A phone's details page still needs its way back to the list.
+- *Rules already written:* [FDR 010](../fdrs/2026-12-21-browsing-and-composing-in-daytxt.md) says what is a visit, that Back closes a temporary pane first and Forward doesn't bring it back, that resizing doesn't navigate, and that credentials, queries and invitation secrets stay out of routes and history. [ADR 035](../adrs/2026-11-10-references-and-urls.md) keeps a document's portable reference distinct from this shell's web address for it.
+- *Needs a decision:* [ADR 058 §2.1](../adrs/2026-11-25-the-navigation-rack.md#21-the-rack-replaces-the-button) puts back and forward in the rack on every wide host. Amend it so the rack leaves them out where the host has its own, as a capability the host reports and not a check for "web". Native keeps them, and so does an installed web app shown without browser controls. A phone's details page still needs its way back to the list.
 - *Address identity:* use Cabinet references and tool contracts, not micro IDs. Renaming Drawers to Cabinet (`dayframe.cabinet`) must not break content links.
 - *Evidence wanted:* a browser test that opens a drawer, a note and its details, goes back and forward through all of them with the browser's buttons, reloads in the middle and pastes the address into a second tab.
-- *Revised (2026-12-24):* [ADR 092 — address content and tools](../adrs/092-places-openings-and-shells.md) and [navigation slice](../superpowers/plans/2026-12-24-daytxt-navigation.md). Its first form had a Cabinet profile program the navigation; that part is withdrawn (below). Panels are still the guest grammar; tools start without subjects. The `big-node-web` lock rules out simultaneous same-origin tabs as a demonstration.
+- *Revised (2026-12-24):* [ADR 092 — address content and tools](../adrs/2026-12-24-places-openings-and-shells.md) and [navigation slice](../superpowers/plans/2026-12-24-daytxt-navigation.md). Its first form had a Cabinet profile program the navigation; that part is withdrawn (below). Panels are still the guest grammar; tools start without subjects. The `big-node-web` lock rules out simultaneous same-origin tabs as a demonstration.
 - *Profile built, tried and removed (2026-12-24):* Home had a composer that kept a chosen arrangement of entries in Cabinet. The operator found it confusing, so the composer, the profile adapter and the saved Themes view are gone. `daytxt_views` keeps the address formats, which the shell uses, and the profile, table, navigation, entry and view records, which nothing reads now. Home and the sidebar list the installed panels.
 - *Integrated:* the [router](../../src/daytxt_core/browser/locations.rs) sends an address to a trusted panel: Settings, Themes, a new theme and Cabinet by tool contract, and a stored theme by its datum address. Themes is the library: it lists, applies, saves and opens themes. Theme Lab has no panel; Themes mounts it as the editor of one theme ([theme-lab-micro.md](theme-lab-micro.md)). Slides and Intxt publish to Layout, not to the shell, and no address is handed to a guest. In an ordinary browser tab the shell leaves out its own Back and Forward; the native app and an installed web app keep them.
 - *Evidence:* see the [handoff](intxt-shell-handoff.md#evidence). The browser test is [locations.spec.ts](../../src/daytxt_web/e2e/locations.spec.ts).
@@ -306,7 +306,7 @@ The [design](../superpowers/specs/2026-12-15-clay-micro-contracts-6b-design.md) 
 
 ## Live Web Components (2026-12-13)
 
-**[ADR 059 layer 3](../adrs/059-web-components.md#4-order-of-work) passed local acceptance** on the `review/claytxt-live-mounts-059` series (runtime through `9024ca35d`, Dioxus `6cc735d`). Next: layer 5, public styling. The intxt MVP uses a sandboxed micro on daytxt_web; standalone server rendering is later. This is not a merge or full desktop/mobile sign-off.
+**[ADR 059 layer 3](../adrs/2026-11-26-web-components.md#4-order-of-work) passed local acceptance** on the `review/claytxt-live-mounts-059` series (runtime through `9024ca35d`, Dioxus `6cc735d`). Next: layer 5, public styling. The intxt MVP uses a sandboxed micro on daytxt_web; standalone server rendering is later. This is not a merge or full desktop/mobile sign-off.
 
 - Built with `DAYTXT_WEB_TRAPPER=1 deno run --allow-all x/daytxt-web.ts --build`. Three isolated origins served identical host, Lab, node and nodule Wasm with the same relay. `e2e/mounts.spec.ts` passed 2/2 separately. The measured Pierre binding in the 3,000-line Large diff scrolled to `handler_499` without synthetic observer events, then unmounted on Back. The shell theme propagated without leaking the Lab draft.
 - `pnpm -C src/daytxt_web exec playwright test --grep-invert @bombadil --trace off --workers 1` passed 20/20 in 8.8 minutes on Chromium. All five Drawers cases passed, including independent browser nodes inviting, admitting, syncing and reloading, then revoking one peer while an online control still received changes. Traces stayed off to protect invitations.

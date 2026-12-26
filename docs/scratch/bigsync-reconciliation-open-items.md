@@ -1,7 +1,7 @@
 # BigSync reconciliation — open items
 
 Tracker for the PR that implements
-[ADR-012](./adrs/012-bigsync-reconciliation-strategy.md). It exists so that
+[ADR-012](./adrs/2026-10-02-bigsync-reconciliation-strategy.md). It exists so that
 review findings, unresolved design calls, and half-finished investigations are
 not lost between sessions.
 
@@ -205,7 +205,7 @@ Design from the study, with my calls on the questions it raised:
   restated under that constraint; whether an absolute `agents_after` full reader
   set violates it is open. The answer that landed: keep one sparse row per watched
   subject (its closure and agent map) in the consumer's own walker-state
-  namespace, and never a hive-wide mirror. See `docs/adrs/013-keyhive-access-delta-stream.md`
+  namespace, and never a hive-wide mirror. See `docs/adrs/2026-10-02-keyhive-access-delta-stream.md`
   §3-§4, and ADR-008 for the walker contract.
 - The store question is answered: `keyhive_admission::Store` is ALREADY a
   `RevisionedStore` over the admission log and `group_part_worker` already drives
@@ -214,7 +214,7 @@ Design from the study, with my calls on the questions it raised:
   ordering signal, not a replay source: the payload is read-time keyhive state
   (`agents_for_membered`), which is always >= the revision being reported, so a
   crash replays into an unchanged closure and emits nothing.
-- ADR written: `docs/adrs/013-keyhive-access-delta-stream.md` (Proposed). My calls
+- ADR written: `docs/adrs/2026-10-02-keyhive-access-delta-stream.md` (Proposed). My calls
   on the three questions it raised: (1) the mapping stays in big_repo and is
   exported in the frontier store's shape (selector carries the consumer's memory),
   rather than widening `keyhive_admission`/`AdmittedRow` to `pub` for a
