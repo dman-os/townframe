@@ -1,0 +1,37 @@
+/*
+ * The layout's own stylesheet (a micro's rules sit above the kit and the user's theme, so this
+ * sets layout only and names no colour). Parts are local to this micro: `.ct-layout` and its
+ * `part`s. The panel toggles are kit buttons and each panel sits in a kit card.
+ */
+.ct-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-4);
+}
+
+/* A list of every panel, with what can be done to it at the end of its line. It is as narrow as a
+ * list in a book, so that the eye finds the end of the line. */
+.ct-layout [part~="layout-toggles"] {
+  display: flex;
+  flex-direction: column;
+  max-width: 26rem;
+  margin: 0 var(--ct-dimension-spacing-4);
+  padding: 0;
+  list-style: none;
+}
+
+.ct-layout [part~="layout-panel"] {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ct-dimension-spacing-4);
+}
+
+.ct-layout [part~="layout-name"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.ct-layout [part~="layout-problem"],
+.ct-layout [part~="layout-slot"] {
+  margin: 0 var(--ct-dimension-spacing-4);
+}

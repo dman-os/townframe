@@ -1,5 +1,5 @@
 //! The shell (ADR 032): a native micro that owns the frame, the navigation stack and the
-//! sidebar/back button, and arranges the panels other micros contribute. It is native because it
+//! navigation rack, and arranges the panels other micros contribute. It is native because it
 //! is on every startup path and owns the frame, not because it needs a platform API; its
 //! contract ([`micro_shell_manifest`]) is backend-free so any micro can contribute to it and an
 //! alternative shell can implement it.
@@ -19,18 +19,26 @@
 //! measures the DOM, `KIT-040`) and the platform back gesture.
 pub use clay_dioxus_kit::Renderer;
 pub use micro_shell_manifest as contract;
+pub use plates::Plate;
+pub use plates::PlateFigure;
+pub mod history;
+pub mod locations;
 mod navigation;
+mod plates;
 mod view;
 
 use clay_mdk::Collection;
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::Facet;
+use clay_mdk::FacetState;
+use clay_mdk::OperationStatus;
 use contract::NavigateRequest;
 use contract::OpenSheetRequest;
 use contract::Panel;
 use contract::ShellConfig;
 use contract::Socket;
+use contract::ThemeSheet;
 use dioxus::prelude::*;
 use navigation::Entry;
 use navigation::Navigation;
@@ -82,7 +90,7 @@ pub struct HostInputs {
     /// Comma-separated entries opened in order: `panel` opens a panel, `panel/row` opens one of
     /// its rows, `@sidebar` opens the compact sidebar. A name without a dot is shorthand for
     /// `dayframe.<name>`, so `settings,settings/counter` starts on the counter's Settings
-    /// section. The desktop launcher fills it from `DAYFRAME_SHELL_OPEN`.
+    /// section. The desktop launcher fills it from `DAYTXT_SHELL_OPEN`.
     pub start: Option<String>,
 }
 
@@ -100,6 +108,8 @@ struct Shell {
     state: Rc<watch::Sender<State>>,
     panels: Collection<String, Panel>,
     config: Facet<ShellConfig>,
+    /// The end user's theme: the one place the applied CSS is stored (see [`Shell::set_theme`]).
+    theme: Facet<ThemeSheet>,
     /// Whether the development seed ([`HostInputs::start`]) has been applied: the frame remounts
     /// when the window crosses a breakpoint, and that must not reset the user's place.
     started: Rc<Cell<bool>>,
@@ -137,6 +147,15 @@ fn parse_start(spec: &str) -> Vec<Option<NavigateRequest>> {
         .collect()
 }
 
+/// How opening a row treats the row of the same list that is already open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Opening {
+    /// From the list beside it: the new row takes its place, so back leaves the list.
+    Preview,
+    /// From inside the open row: the new row goes over it, so back returns to it.
+    Follow,
+}
+
 impl PartialEq for Shell {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
@@ -161,8 +180,41 @@ impl Shell {
             .expect("the shell may write its own configuration");
     }
 
+    /// The theme the host applies now: an absent facet is no theme. A facet still loading is
+    /// [`Error::Unavailable`], not an empty theme, so a caller that reads before it writes
+    /// cannot mistake loading for "nothing applied".
+    fn theme(&self) -> Result<ThemeSheet, Error> {
+        Ok(match self.theme.current()?.state {
+            FacetState::Loading => return Err(Error::Unavailable),
+            FacetState::Absent => ThemeSheet::default(),
+            FacetState::Present(sheet) => sheet,
+        })
+    }
+
+    /// Apply `sheet` to the host and every micro's mount, and keep it. CSS that could make the
+    /// host fetch anything is refused (the guest stylesheet rule, applied to a theme without the
+    /// repair), and refused before anything is stored. The frame observes the facet, so the
+    /// write is what applies the theme live; this returns once it is settled, so an `Ok` is a
+    /// theme that will survive a restart.
+    async fn set_theme(&self, sheet: ThemeSheet) -> Result<(), Error> {
+        clay_mdk::host::refuse_fetching_stylesheet(&sheet.css).map_err(Error::Rejected)?;
+        let operation = self.theme.write(sheet)?;
+        // Revision 0 is the local application; the next receipt is the settlement.
+        let settled = operation
+            .next(0)
+            .await?
+            .expect("a pending operation delivers its settlement");
+        match settled.status {
+            OperationStatus::Accepted => Ok(()),
+            OperationStatus::RolledBack(failure) => Err(Error::Rejected(failure.to_string())),
+            OperationStatus::LocallyApplied => {
+                unreachable!("a settlement receipt is not the local application")
+            }
+        }
+    }
+
     /// Fold the sidebar of a wide host away (the "Hide sidebar" button, dragging it shut) or
-    /// bring it back (the sidebar/back button, its edge strip).
+    /// bring it back (the navigation rack, its edge strip).
     fn set_sidebar_hidden(&self, hidden: bool) {
         self.edit(|state| {
             state.sidebar_hidden = hidden;
@@ -177,7 +229,8 @@ impl Shell {
         self.panels.rows()
     }
 
-    async fn navigate(&self, request: NavigateRequest) -> Result<(), Error> {
+    /// Open what `request` names. `opening` says how a row stands to the row already open.
+    async fn navigate(&self, request: NavigateRequest, opening: Opening) -> Result<(), Error> {
         let rows = self.loaded_panels().await?;
         let panel = rows
             .iter()
@@ -187,6 +240,7 @@ impl Shell {
         let entry = match request.row {
             Some(row) if panel.value.details.is_some() => Entry::Details {
                 panel: request.panel,
+                registration: panel.stamp.clone(),
                 row: Some(row),
             },
             Some(_) => {
@@ -198,6 +252,7 @@ impl Shell {
             None if sockets.contains(&Socket::List) => Entry::Main(request.panel),
             None if sockets.contains(&Socket::Details) => Entry::Details {
                 panel: request.panel,
+                registration: panel.stamp.clone(),
                 row: None,
             },
             None => {
@@ -208,7 +263,10 @@ impl Shell {
             }
         };
         self.edit(|state| {
-            state.navigation.push(entry);
+            match opening {
+                Opening::Preview => state.navigation.push(entry),
+                Opening::Follow => state.navigation.follow(entry),
+            }
             true
         });
         Ok(())
@@ -241,7 +299,7 @@ impl Shell {
         }
         for step in parse_start(spec) {
             match step {
-                Some(request) => self.navigate(request).await?,
+                Some(request) => self.navigate(request, Opening::Preview).await?,
                 None => {
                     self.edit(|state| {
                         state.navigation.push(Entry::Sidebar);
@@ -266,11 +324,19 @@ impl Shell {
     }
 
     fn opened(&self, panel: &str) -> Option<String> {
-        self.state
-            .borrow()
-            .navigation
-            .opened(panel)
-            .map(str::to_owned)
+        // The panel mirror can change before the prune task has run.
+        let state = self.state.borrow();
+        let (open, token, stamp) = state.navigation.frame().details?;
+        let rows = self
+            .panels
+            .rows()
+            .expect("the panels mirror outlives the shell");
+        (open == panel
+            && rows
+                .iter()
+                .any(|row| row.key == panel && &row.stamp == stamp))
+        .then(|| token.map(str::to_owned))
+        .flatten()
     }
 
     /// Drop stack entries whose panel is gone (a sheet goes with its panel, ADR 032 §6).
@@ -281,9 +347,10 @@ impl Shell {
             .expect("the panels mirror outlives the shell");
         self.edit(|state| {
             let before = state.navigation.clone();
-            state
-                .navigation
-                .retain_panels(|panel| rows.iter().any(|row| row.key == panel));
+            state.navigation.retain_panels(|panel, stamp| {
+                rows.iter()
+                    .any(|row| row.key == panel && stamp.is_none_or(|s| s == &row.stamp))
+            });
             before != state.navigation
         });
     }
@@ -299,11 +366,15 @@ pub async fn activate(context: Context) -> Result<(), Error> {
     let config = context
         .config::<contract::ShellArrangement>()?
         .expect("manifest declares the shell configuration");
+    let theme = context
+        .config::<contract::ShellTheme>()?
+        .expect("manifest declares the theme configuration");
     let (state, _) = watch::channel(State::default());
     let shell = Shell {
         state: Rc::new(state),
         panels,
         config,
+        theme,
         started: Rc::default(),
     };
 
@@ -315,16 +386,16 @@ pub async fn activate(context: Context) -> Result<(), Error> {
         let shell = shell.clone();
         move || view::home(shell.clone())
     })?;
-    context.publish::<contract::ShellNavButton>({
+    context.publish::<contract::ShellNavigationRack>({
         let shell = shell.clone();
-        move || view::navigation_button(shell.clone())
+        move || view::navigation_rack(shell.clone())
     })?;
 
     context.publish_call(contract::NAVIGATE, {
         let shell = shell.clone();
         move |request: NavigateRequest| {
             let shell = shell.clone();
-            async move { shell.navigate(request).await }
+            async move { shell.navigate(request, Opening::Preview).await }
         }
     })?;
     context.publish_call(contract::OPEN_SHEET, {
@@ -349,6 +420,21 @@ pub async fn activate(context: Context) -> Result<(), Error> {
         move |panel: String| {
             let shell = shell.clone();
             async move { Ok(shell.opened(&panel)) }
+        }
+    })?;
+
+    context.publish_call(contract::GET_THEME, {
+        let shell = shell.clone();
+        move |(): ()| {
+            let shell = shell.clone();
+            async move { shell.theme() }
+        }
+    })?;
+    context.publish_call(contract::SET_THEME, {
+        let shell = shell.clone();
+        move |sheet: ThemeSheet| {
+            let shell = shell.clone();
+            async move { shell.set_theme(sheet).await }
         }
     })?;
 

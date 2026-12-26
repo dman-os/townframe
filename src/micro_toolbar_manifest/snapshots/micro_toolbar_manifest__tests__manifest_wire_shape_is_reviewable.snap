@@ -9,12 +9,41 @@ entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
   presentation: "townframe:dayframe/presentation-events@0.4.0"
   installer: ~
-publications:
-  - name: view
-    kind: presentation
-    contract: ~
+endpoints:
+  view:
+    $type: "org.example.clay.micro.manifestV2#viewEndpoint"
 requires: []
 configuration_requests: []
+schemas:
+  - id: org.example.dayframe.toolbar.buttonKey
+    document:
+      defs:
+        main:
+          type: string
+      id: org.example.dayframe.toolbar.buttonKey
+      lexicon: 1
+    links: {}
+  - id: org.example.dayframe.toolbar.button
+    document:
+      defs:
+        main:
+          properties:
+            action:
+              type: unknown
+            icon:
+              type: string
+            label:
+              type: string
+          required:
+            - label
+            - icon
+            - action
+          type: object
+      id: org.example.dayframe.toolbar.button
+      lexicon: 1
+    links:
+      /action:
+        callback: org.example.dayframe.toolbar.action
 collection_contracts:
   - id: org.example.dayframe.toolbar.buttons
     selector_schema: org.example.dayframe.toolbar.buttonSelector
@@ -35,12 +64,13 @@ contributions:
   - id: panel
     binding: panels
     key: dayframe.toolbar
-    payload:
+    value:
       content:
-        $attachment: 0
+        $type: "org.example.clay.micro.manifestV2#link"
+        index: 0
       sockets:
         - sidebar
       title: Toolbar
-    attachments:
+    links:
       - index: 0
-        publication: view
+        endpoint: view
