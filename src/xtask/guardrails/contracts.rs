@@ -34,20 +34,25 @@ pub struct OverlapReport {
     pub api_contract_overlaps: BTreeMap<String, Vec<String>>,
 }
 
-fn api_packages(repo: &Repository) -> Vec<String> {
+fn api_packages(repo: &Repository) -> Res<Vec<String>> {
     let mut result = Vec::new();
-    for name in repo.packages.keys() {
-        if let Ok(path) = repo.policy_path(name)
-            && path.is_file()
-            && let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(policy) = toml::from_str::<Policy>(&text)
-            && policy.api.is_some()
-        {
-            result.push(name.clone());
+    for package in repo
+        .packages
+        .values()
+        .filter(|package| package.is_linkable())
+    {
+        if read_policy(repo, &package.name)?.api.opt_out.is_none() {
+            result.push(package.name.clone());
         }
     }
-    result.sort();
-    result
+    Ok(result)
+}
+
+fn read_policy(repo: &Repository, name: &str) -> Res<Policy> {
+    let path = repo.policy_path(name)?;
+    let text =
+        std::fs::read_to_string(&path).wrap_err_with(|| format!("reading {}", path.display()))?;
+    toml::from_str(&text).wrap_err_with(|| format!("invalid policy {}", path.display()))
 }
 
 pub fn api(
@@ -59,16 +64,13 @@ pub fn api(
 ) -> Res<bool> {
     let repo = Repository::load(root)?;
     let targets: Vec<String> = if all || package_name.is_none() {
-        api_packages(&repo)
+        api_packages(&repo)?
     } else if let Some(pkg) = package_name {
         vec![pkg.to_string()]
     } else {
         Vec::new()
     };
-    eyre::ensure!(
-        !targets.is_empty(),
-        "no packages configured with [api] in guardrails.toml"
-    );
+    eyre::ensure!(!targets.is_empty(), "no package can be linked by another");
 
     let mut all_ok = true;
     let mut reports = Vec::new();
@@ -77,17 +79,12 @@ pub fn api(
             .packages
             .get(name)
             .ok_or_else(|| eyre::eyre!("unknown package `{name}`"))?;
-        let policy_path = repo.policy_path(name)?;
-        let policy: Policy = toml::from_str(
-            &std::fs::read_to_string(&policy_path)
-                .wrap_err_with(|| format!("reading {}", policy_path.display()))?,
-        )?;
-        let allowed = policy
-            .api
-            .ok_or_else(|| eyre::eyre!("package `{name}` has no [api] section in guardrails.toml"))?
-            .external_crates;
+        let policy = read_policy(&repo, name)?;
+        if let Some(reason) = policy.api.opt_out {
+            eyre::bail!("`{name}` keeps no public.md: {reason}");
+        }
+        let allowed = policy.api.external_crates;
         let api = read_public_api(&repo, package)?;
-        eyre::ensure!(!api.is_empty(), "the public API of `{name}` is empty");
         let snapshot = api.render();
         if api.external_crates != allowed {
             all_ok = false;

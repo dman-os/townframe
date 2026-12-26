@@ -3,6 +3,9 @@ dependency_reason = "thin Dioxus web layer over the pure pierre_diffs port: DOM 
 allowed_dependencies = ["pierre_diffs"]
 allowed_dev_dependencies = ["clay_surface"]
 
+[api]
+external_crates = ["dioxus"]
+
 [builds.native]
 
 [builds.wasm32-unknown-unknown]

@@ -10,7 +10,4 @@ allowed_dependencies = [
 ]
 allowed_dev_dependencies = ["big_ndk_testing"]
 
-[api]
-external_crates = []
-
 [builds.native]

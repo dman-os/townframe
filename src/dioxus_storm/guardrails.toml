@@ -4,4 +4,7 @@ allowed_dependencies = [
 ]
 # Every public type is a Dioxus type (`VirtualDom`, `Element`) or a std one.
 
+[api]
+external_crates = ["dioxus_core"]
+
 [builds.native]

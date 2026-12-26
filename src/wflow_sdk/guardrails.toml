@@ -5,12 +5,12 @@ allowed_dependencies = [
     "wasm_utils_rs",
 ]
 
+[api]
+external_crates = ["serde"]
+
 [builds.native]
 
 [builds.wasm32-wasip3]
-
-[api]
-external_crates = ["serde"]
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

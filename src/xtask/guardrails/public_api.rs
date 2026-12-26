@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
@@ -52,10 +53,6 @@ impl PublicApi {
     pub fn read(package: &str, entry: &Path, external_crates: &BTreeSet<String>) -> Res<Self> {
         let source = Source::load(entry)?;
         Ok(source.public_api(package, external_crates))
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.modules.is_empty()
     }
 
     pub fn render(&self) -> String {
@@ -174,7 +171,7 @@ impl Source {
             if is_cfg_test(&item.attrs) {
                 continue;
             }
-            let name = item.ident.to_string();
+            let name = item.ident.unraw().to_string();
             let child = self.modules.len();
             self.modules.push(Module {
                 name: name.clone(),
@@ -662,9 +659,17 @@ struct PublicPart;
 impl VisitMut for PublicPart {
     fn visit_attributes_mut(&mut self, attrs: &mut Vec<syn::Attribute>) {
         attrs.retain(|attr| {
-            ["cfg", "deprecated", "derive", "non_exhaustive"]
-                .iter()
-                .any(|kept| attr.path().is_ident(kept))
+            [
+                "cfg",
+                "deprecated",
+                "derive",
+                "non_exhaustive",
+                "proc_macro",
+                "proc_macro_attribute",
+                "proc_macro_derive",
+            ]
+            .iter()
+            .any(|kept| attr.path().is_ident(kept))
                 || is_datum(attr)
         });
     }

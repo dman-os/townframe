@@ -5,6 +5,9 @@ allowed_dependencies = [
     "wflow_core",
 ]
 
+[api]
+external_crates = ["async_channel", "tokio", "tokio_util"]
+
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
 path = "src/wflow_tokio/lib.rs"

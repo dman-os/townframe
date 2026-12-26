@@ -34,9 +34,6 @@ allowed_dependencies = [
 ]
 allowed_dev_dependencies = ["big_sync_core"]
 
-[api]
-external_crates = []
-
 [builds.native]
 features = ["test-support"]
 

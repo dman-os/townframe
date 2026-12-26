@@ -2,6 +2,9 @@ version = 1
 dependency_reason = "Test support for deterministic simulation: seed streams, a paused single-thread runtime, a virtual clock and wall clock, a simulated link, and the trace recorder that proves two runs of a seed are one run. Generic over the system simulated, so it names no product crate; a consumer lists it under dev-dependencies only."
 allowed_dependencies = []
 
+[api]
+external_crates = ["blake3", "rand_chacha"]
+
 [builds.native]
 features = []
 required_features = []

@@ -9,9 +9,6 @@ allowed_dependencies = [
     "service_utils_rs",
 ]
 
-[api]
-external_crates = []
-
 [builds.native]
 
 # Both halves: the serving half sits on the portable cores of service_utils_rs and service_client_core_rs.

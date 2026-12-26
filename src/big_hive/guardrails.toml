@@ -13,6 +13,30 @@ allowed_dependencies = [
 ]
 allowed_dev_dependencies = ["sim_rs"]
 
+[api]
+external_crates = [
+    "async_channel",
+    "automerge",
+    "beekem",
+    "ed25519_dalek",
+    "future_form",
+    "futures",
+    "keyhive_codec",
+    "keyhive_content",
+    "keyhive_core",
+    "keyhive_crypto",
+    "keyline",
+    "rand08",
+    "sedimentree_core",
+    "subduction_core",
+    "subduction_crypto",
+    "subduction_ephemeral",
+    "subduction_keyhive",
+    "tokio",
+    "web_time",
+    "zeroize",
+]
+
 [builds.native]
 features = ["test-support"]
 required_features = []

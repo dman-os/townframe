@@ -4,6 +4,9 @@ allowed_dependencies = [
     "clay_collection",
 ]
 
+[api]
+external_crates = ["tokio"]
+
 # The browser host (ADR 018) links this crate on wasm32, so both targets are contracts.
 [builds.native]
 

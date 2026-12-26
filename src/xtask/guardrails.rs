@@ -368,7 +368,7 @@ mod tests {
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
             allowed_dev_dependencies: std::collections::BTreeSet::new(),
-            api: None,
+            api: policy::Api::default(),
             exemptions: vec![exemption],
             migrations: std::collections::BTreeMap::new(),
             builds: std::collections::BTreeMap::new(),
@@ -455,7 +455,7 @@ mod tests {
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
             allowed_dev_dependencies: std::collections::BTreeSet::new(),
-            api: None,
+            api: policy::Api::default(),
             exemptions: vec![Exemption {
                 code: "ERROR_MODULE_ITEMS".into(),
                 path: "src/foo/lib.rs".into(),

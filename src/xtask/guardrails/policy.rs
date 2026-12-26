@@ -16,8 +16,8 @@ pub struct Policy {
     /// Crates of this repository that only the package's tests, benches and examples use.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed_dev_dependencies: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api: Option<Api>,
+    #[serde(default, skip_serializing_if = "Api::is_default")]
+    pub api: Api,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exemptions: Vec<Exemption>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -26,14 +26,24 @@ pub struct Policy {
     pub builds: BTreeMap<String, super::matrix::Build>,
 }
 
-/// Present when other crates or third parties build against the package: its public API is then kept
-/// in `public.md`.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Every package that another can link keeps its public API in `public.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Api {
     /// Crates from outside the repository whose types the public API may name. Upgrading one of
     /// them can break a caller, so exposing another is a decision and `api --bless` never adds it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub external_crates: BTreeSet<String>,
+    /// Why the package keeps no `public.md`. It is for code nobody builds against, such as the
+    /// fixtures of one test suite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opt_out: Option<String>,
+}
+
+impl Api {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -72,6 +82,12 @@ impl Policy {
         eyre::ensure!(
             !self.dependency_reason.trim().is_empty(),
             "dependency policy needs a reason"
+        );
+        eyre::ensure!(
+            self.api.opt_out.as_ref().is_none_or(
+                |reason| !reason.trim().is_empty() && self.api.external_crates.is_empty()
+            ),
+            "`[api] opt_out` states a reason, and leaves no `external_crates` to check"
         );
         let mut selectors = BTreeSet::new();
         for exemption in &self.exemptions {

@@ -8,9 +8,6 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 
-[api]
-external_crates = []
-
 [builds.native]
 features = ["schemars"]
 

@@ -2,6 +2,32 @@ version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = []
 
+[api]
+external_crates = [
+    "anyhow",
+    "async_trait",
+    "bs58",
+    "color_eyre",
+    "dashmap",
+    "displaydoc",
+    "dotenv_flow",
+    "educe",
+    "futures",
+    "indexmap",
+    "jiff",
+    "regex",
+    "serde",
+    "serde_json",
+    "structstruck",
+    "surelock",
+    "tokio",
+    "tracing",
+    "tracing_futures",
+    "tracing_unwrap",
+    "url",
+    "uuid",
+]
+
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
 path = "src/utils_rs/lib.rs"

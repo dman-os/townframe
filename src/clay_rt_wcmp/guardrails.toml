@@ -9,6 +9,9 @@ allowed_dependencies = [
     "wcmp_wasi",
 ]
 
+[api]
+external_crates = ["tokio", "wcmp"]
+
 # test-utils is exercised only by the native Wasmi adapter's tests.
 [builds.native]
 features = ["test-utils"]

@@ -11,6 +11,9 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 
+[api]
+external_crates = ["serde_json"]
+
 [builds.native]
 
 [builds.wasm32-wasip3]

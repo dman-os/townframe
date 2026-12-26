@@ -34,6 +34,9 @@ allowed_dev_dependencies = [
     "sqlite_rs",
 ]
 
+[api]
+external_crates = ["serde_json", "tokio"]
+
 # Shared composition runs under the desktop (native) and web (wasm32) shells.
 [builds.native]
 

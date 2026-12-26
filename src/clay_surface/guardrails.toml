@@ -3,6 +3,9 @@ dependency_reason = "claytxt microkernel layering: engine-neutral contracts at t
 allowed_dependencies = [
 ]
 
+[api]
+external_crates = ["dioxus_core", "dioxus_html", "tokio"]
+
 # The browser host (ADR 018) links this crate on wasm32, so both targets are contracts.
 [builds.native]
 
