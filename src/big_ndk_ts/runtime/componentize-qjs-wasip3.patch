@@ -1,0 +1,77 @@
+Build componentize-qjs's QuickJS runtime (v0.6.2, 2720c11a) for wasm32-wasip3.
+
+The upstream runtime targets wasm32-wasip2, so every component it builds imports WASI 0.2 through
+the preview1 adapter. Built for wasm32-wasip3 it links a wasi-libc that imports WASI 0.3 directly.
+Two things change on p3 only:
+
+- There is no preview1 adapter whose state to reset after Wizer.
+- wasi-libc keeps the task's stack pointer in context slot 0 (WebAssembly/wasi-libc#870), where the
+  runtime parks a suspended task's state between callbacks; the two overwrite each other and the
+  runtime frees the stack pointer as its state. wasi-libc instead gives every task its own
+  thread-local storage (WebAssembly/wasi-libc#872), so the task state is kept in a thread local.
+
+diff --git a/crates/runtime/src/abi.rs b/crates/runtime/src/abi.rs
+index 0757958..c56c848 100644
+--- a/crates/runtime/src/abi.rs
++++ b/crates/runtime/src/abi.rs
+@@ -179,9 +179,11 @@ mod async_builtins {
+         #[link_name = "[subtask-cancel]"]
+         pub(crate) fn subtask_cancel(task: u32) -> u32;
+
++        #[cfg(not(target_env = "p3"))]
+         #[link_name = "[context-get-0]"]
+         pub(crate) fn context_get() -> u32;
+
++        #[cfg(not(target_env = "p3"))]
+         #[link_name = "[context-set-0]"]
+         pub(crate) fn context_set(value: u32);
+
+@@ -199,6 +201,25 @@ mod async_builtins {
+         #[allow(dead_code)]
+         pub(crate) fn backpressure_set(enabled: u32);
+     }
++
++    // On wasm32-wasip3, wasi-libc keeps the task's stack pointer in context slot 0, so a suspended
++    // task's state cannot be parked there. wasi-libc gives every task its own thread-local storage
++    // instead (allocated when the task starts and restored on each callback), so it lives in a
++    // thread local.
++    #[cfg(target_env = "p3")]
++    std::thread_local! {
++        static TASK_STATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++    }
++
++    #[cfg(target_env = "p3")]
++    pub(crate) unsafe fn context_get() -> u32 {
++        TASK_STATE.get()
++    }
++
++    #[cfg(target_env = "p3")]
++    pub(crate) unsafe fn context_set(value: u32) {
++        TASK_STATE.set(value)
++    }
+ }
+
+ #[cfg(not(feature = "component-model-async"))]
+@@ -286,7 +307,9 @@ mod async_builtins {
+
+ pub(crate) use async_builtins::*;
+
+-// WASI adapter state reset that is used during Wizer pre-initialization
++// WASI adapter state reset that is used during Wizer pre-initialization. A wasm32-wasip3 runtime
++// links a wasi-libc that imports WASI 0.3 directly, so there is no preview1 adapter to reset.
++#[cfg(not(target_env = "p3"))]
+ #[link(wasm_import_module = "wasi_snapshot_preview1")]
+ unsafe extern "C" {
+     #[link_name = "reset_adapter_state"]
+diff --git a/crates/runtime/src/lib.rs b/crates/runtime/src/lib.rs
+index b451f4f..f8c6b7a 100644
+--- a/crates/runtime/src/lib.rs
++++ b/crates/runtime/src/lib.rs
+@@ -248,6 +248,7 @@ fn init_js(
+     })?;
+
+     unsafe {
++        #[cfg(not(target_env = "p3"))]
+         abi::reset_adapter_state();
+         abi::__wasilibc_reset_preopens();
+     }

@@ -1,0 +1,22 @@
+{
+  "name": "@townframe/big_ndk_ts",
+  "dependencies": {
+    "whatwg-url": "14.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "componentize-qjs": "0.6.2",
+    "typescript": "~5.9.3"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./wasi": "./src/wasi.ts"
+  },
+  "private": true,
+  "scripts": {
+    "fetch:wit": "wash wit fetch",
+    "test": "node --test 'src/**/*.test.ts'",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module"
+}
