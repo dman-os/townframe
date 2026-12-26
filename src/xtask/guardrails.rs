@@ -4,6 +4,7 @@ pub mod docs;
 pub mod manifests;
 pub mod matrix;
 pub mod policy;
+pub mod public_api;
 pub mod records;
 pub mod repository;
 pub mod validation;
@@ -52,7 +53,7 @@ pub enum GuardrailsCmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Check or bless public-API snapshots and print change-impact reports.
+    /// Check or bless each crate's `public.md` and print change-impact reports.
     Api {
         #[arg(long)]
         package: Option<String>,
