@@ -97,4 +97,4 @@ pub use service_core_rs::service_method;
 pub use xrpc::XrpcRouter;
 
 #[cfg(test)]
-mod e2e;
+mod tests;

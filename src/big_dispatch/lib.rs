@@ -526,4 +526,4 @@ pub fn boot(config: DispatchConfig) -> (Dispatch, StopToken) {
 }
 
 #[cfg(test)]
-mod e2e;
+mod tests;

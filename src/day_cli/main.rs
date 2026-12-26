@@ -37,9 +37,10 @@ mod client;
 mod cmds;
 mod config;
 mod context;
-mod e2e;
 mod lazy;
 mod out;
+#[cfg(test)]
+mod tests;
 
 shadow_rs::shadow!(build);
 

@@ -1,6 +1,6 @@
 //! Behaviour of the sample itself, driven through the direct transport. The
 //! transport-independent contracts (parity, admission, shutdown) live in the
-//! crate's `e2e` module and use the sample as their subject.
+//! crate's `tests` module and use the sample as their subject.
 
 use super::GetValue;
 use super::PutValue;
@@ -24,7 +24,7 @@ fn nsid_log(nsid: &str) -> Vec<String> {
 
 /// A direct call from outside any handler is a fresh request: it runs through the host's layers
 /// on a task of the host's own, not on the caller's (whose task-local it does not see). A hop
-/// made from inside a handler stays inline: see the crate's `e2e::runtime`.
+/// made from inside a handler stays inline: see the crate's `tests::runtime`.
 #[tokio::test]
 async fn a_fresh_direct_call_runs_through_the_layers_on_the_hosts_own_task() {
     let (sample, stop) = boot("initial");

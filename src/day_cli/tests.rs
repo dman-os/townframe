@@ -18,8 +18,6 @@
 //! The blackbox layer needs `cargo build -p day_cli` first, as cargo does not build a package's
 //! binary for its own unit tests; it refuses a binary older than the CLI's sources.
 
-#![cfg(test)]
-
 mod library {
     mod invite;
     use crate::client::Mode;
@@ -973,7 +971,7 @@ mod blackbox {
             let built = std::fs::metadata(&bin)
                 .unwrap_or_else(|_| {
                     panic!(
-                        "e2e tests need the built binary at {}; run `cargo build -p day_cli` first",
+                        "the blackbox tests need the built binary at {}; run `cargo build -p day_cli` first",
                         bin.display()
                     )
                 })
@@ -1118,13 +1116,13 @@ mod blackbox {
     /// Runs every case in `dir`, each in a sandbox of its own, one after another.
     fn run_cases(dir: &str) {
         let mut cases: Vec<_> =
-            std::fs::read_dir(format!("{}/e2e/{dir}", env!("CARGO_MANIFEST_DIR")))
+            std::fs::read_dir(format!("{}/tests/{dir}", env!("CARGO_MANIFEST_DIR")))
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
                 .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
                 .collect();
         cases.sort();
-        assert!(!cases.is_empty(), "no cases in e2e/{dir}");
+        assert!(!cases.is_empty(), "no cases in tests/{dir}");
         for case in cases {
             // Only the Linux command tree includes `node pin-credentials`.
             #[cfg(not(target_os = "linux"))]
