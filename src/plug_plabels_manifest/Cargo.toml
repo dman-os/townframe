@@ -6,9 +6,6 @@ edition.workspace = true
 [package.metadata.townframe]
 routines = "../plug_plabels_routines"
 
-[package.metadata.cargo-machete]
-ignored = ["serde"]
-
 [lints]
 workspace = true
 

@@ -4,9 +4,6 @@ workspace = "../wasm_utils_rs"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["serde", "color-eyre"]
-
 [lints]
 workspace = true
 

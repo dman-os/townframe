@@ -3,9 +3,6 @@ name = "wash_plugin_wflow"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["tracing"]
-
 [lints]
 workspace = true
 

@@ -22,7 +22,6 @@ in
       "rust-src"
       "clippy"
       "rustfmt"
-      "llvm-tools-preview"
     ];
     targets = [
       "wasm32-unknown-unknown"

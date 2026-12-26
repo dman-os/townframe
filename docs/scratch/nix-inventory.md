@@ -74,7 +74,7 @@ Same machine, after carrying out the verdicts.
 | `rustRust` | D R K C | builds, clippy, `packages.nix` | `3089f89b5` | keep |
 | `rustAndroid` | N | Android targets | `3089f89b5` | keep |
 | `rustFull` | A | identical definition to `rustAndroid` | `3089f89b5` | remove, use `rustAndroid` |
-| `llvm-tools-preview` | in `rustRust` | only `cargo llvm-cov`; no job or script runs it | `d6a713441` | unsure |
+| `llvm-tools-preview` | in `rustRust` | only `cargo llvm-cov`; no job or script runs it | `d6a713441` | remove, with `cargo-llvm-cov` |
 | `aarch64-unknown-linux-gnu` std | in `rustRust` | nothing in the repo names the target outside `toolchains.nix`; it is the native one on aarch64 | `3089f89b5` | unsure |
 
 ## Packages: native libraries
@@ -94,7 +94,7 @@ Crate evidence: the `pkg-config` names asked for by build scripts of crates in `
 | `wayland` | D K | `wayland-sys` (link and dlopen) | `fe13928f0` | keep |
 | `glib`, `gtk3`, `gdk-pixbuf`, `pango`, `libsoup_3`, `webkitgtk_4_1` | D K | `glib-sys`, `gtk-sys`, `gdk-pixbuf-sys`, `pango-sys`, `soup3-sys`, `webkit2gtk-sys` | `fe13928f0` | keep |
 | `at-spi2-atk`, `harfbuzz`, `librsvg` | D K | pkg-config requirements of GTK (atk, pango, SVG icon loader) | `fe13928f0` | keep |
-| `xdotool` | D K | no crate links `libxdo`; the tool itself may be used by hand | `fe13928f0` | unsure |
+| `xdotool` | D K | no crate links `libxdo`; the tool itself may be used by hand | `fe13928f0` | remove |
 | `atkmm` | D K | the C++ binding of atk; no crate asks for it | `fe13928f0` | remove |
 | `wayland-protocols`, `wayland-scanner` | D K | the C code generator and its XML; the Rust crates carry their own | `fe13928f0` | remove |
 | `alsa-lib` | D K | no `alsa-sys` in `Cargo.lock`; the Kotlin app plays audio through the JVM | `fe13928f0` | move to A |
@@ -130,8 +130,8 @@ These are in D (and K) only to be on `LD_LIBRARY_PATH`.
 | the webkit `libmanette` re-link | D R K C N | nothing: the pinned nixpkgs' `webkit.nix` lists `libmanette`. The guard compares another output, never matches, and so builds a second webkit | `585d804c9` | remove, use `playwright-driver.browsers` |
 | `libarchive` | D R K C N | `bsdtar` in the Kotlin app's Android packaging | `a8b669736` | move to A |
 | `cargo-nextest` | D R K | tests | `820a555b1` | keep |
-| `cargo-llvm-cov` | D R K | no job or script | `d6a713441` | unsure: keep in D, remove from the CI shells |
-| `cargo-udeps`, `cargo-machete` | D R K | no job or script | `ef1087e4a`, `d6a713441` | unsure: keep in D, remove from the CI shells |
+| `cargo-llvm-cov` | D R K | no job or script | `d6a713441` | remove |
+| `cargo-udeps`, `cargo-machete` | D R K | no job or script | `ef1087e4a`, `d6a713441` | remove |
 | `quint` (`formal-tools.nix`) | D R K | specs under `src/big_automata`, `src/big_hive`; run by hand | `595fe820b` | keep in D; no CI job runs it |
 | `valgrind` | D R | instruction-count benches (`x/bench.ts`), run by `bench.yml` in R | `b25858df9` | keep |
 | `python314` | D K | `stylo`'s build script, and the spec scripts (`walk.py`, `server.py`, …) | `fe13928f0` | keep |
@@ -143,7 +143,7 @@ These are in D (and K) only to be on `LD_LIBRARY_PATH`.
 | `rogcat` | D | nothing | `73ea0bad7` | remove |
 | `opentofu`, `terragrunt` | D P | `src/infra` | `23deca12c` | move: P already has both |
 | `infisical` | D | `src/infra` secrets, `.infisical.json` | `23deca12c` | move to P |
-| `tokio-console` | D | by hand, against `tokio_unstable` builds | `3df95ac17` | unsure |
+| `tokio-console` | D | by hand, against `tokio_unstable` builds | `3df95ac17` | remove |
 | `cargo-ndk` | D | Android builds; no script calls it | `73ea0bad7` | move to A |
 | `ktlint` | A | Kotlin formatting | `c817547bf` | keep in A |
 | `bundletool`, Android SDK and NDK | A N | Android builds | `f3169273d` | keep |
@@ -154,7 +154,7 @@ These are in D (and K) only to be on `LD_LIBRARY_PATH`.
 | `cargo-leptos` | D | `src/btress_sysadmin` | `e0ed6fad2` | keep |
 | `wac-cli` | D | only `x/build-btress-http.ts`, whose crates do not exist any more | `17e12f27e` | remove |
 | `trunk` | D | only `x/dev-gran.ts`, whose directory does not exist any more | `d66583d4b` | remove |
-| `watchexec` | D | no script | `585d804c9` | unsure |
+| `watchexec` | D | no script | `585d804c9` | remove |
 | `gh` | D | the `pr-stacks` skill, `x/` CI scripts | `c696214a0` | keep |
 | `caddy`, static caddy, `crane`, `openssh` | P | `x/daytxt-deploy.ts` | `7e8312fca` | keep |
 
@@ -201,9 +201,8 @@ What used `LD_LIBRARY_PATH`:
 
 Kept because nothing in the repo proves or disproves the need:
 
-1. `tokio-console`, `watchexec`, `xdotool`, `cargo-udeps`, `cargo-machete`, `cmake`, `curl`: does anyone run these by hand?
-2. `cargo-llvm-cov` with `llvm-tools-preview`: is coverage still planned?
-3. `GDK_SCALE=2`: a personal setting that belongs in `.env`?
-4. `CARGO_BUILD_JOBS=8`: still wanted now that mbx budgets the whole machine?
-5. The `aarch64-unknown-linux-gnu` standard library on x86_64: does anyone cross-compile?
-6. The `dev` alias of the default shell.
+1. `cmake`, `curl`: does anyone run these by hand?
+2. `GDK_SCALE=2`: a personal setting that belongs in `.env`?
+3. `CARGO_BUILD_JOBS=8`: still wanted now that mbx budgets the whole machine?
+4. The `aarch64-unknown-linux-gnu` standard library on x86_64: does anyone cross-compile?
+5. The `dev` alias of the default shell.

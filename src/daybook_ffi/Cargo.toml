@@ -3,9 +3,6 @@ name = "daybook_ffi"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["am_utils_rs"]
-
 [lints]
 workspace = true
 

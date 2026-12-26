@@ -3,9 +3,6 @@ name = "daybook_cli"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["serde"]
-
 [lints]
 workspace = true
 
