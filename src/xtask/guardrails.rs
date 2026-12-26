@@ -3,6 +3,7 @@ pub mod contracts;
 pub mod debt;
 mod declared;
 pub mod docs;
+pub mod layout;
 pub mod manifests;
 pub mod matrix;
 pub mod policy;
@@ -443,16 +444,31 @@ mod tests {
     }
 
     #[test]
-    fn path_attribute_is_rejected_on_modules() {
-        let src = "#[cfg(test)]\n#[path = \"foo_tests.rs\"]\nmod tests;\n";
-        let (_, findings) = analysis::scan("src/foo/lib.rs", src);
-        assert!(
-            findings
-                .iter()
-                .any(|finding| finding.code == "ERROR_PATH_ATTRIBUTE" && finding.line == 2)
-        );
-        let (_, clean) = analysis::scan("src/foo/lib.rs", "#[cfg(test)]\nmod tests;\n");
-        assert!(clean.is_empty());
+    fn a_test_module_stays_inline_up_to_its_limit() {
+        let module = |lines: usize| {
+            let body = "    // a line\n".repeat(lines - 2);
+            format!("#[cfg(test)]\nmod tests {{\n{body}}}\n")
+        };
+        let (_, fits) = analysis::scan("src/foo/bar.rs", &module(199));
+        assert!(fits.is_empty());
+        let (_, long) = analysis::scan("src/foo/bar.rs", &module(200));
+        assert_eq!(long.len(), 1);
+        assert_eq!(long[0].code, "ERROR_INLINE_TEST_MOD");
+        assert_eq!((long[0].actual, long[0].limit), (201, 200));
+    }
+
+    #[test]
+    fn test_code_is_known_by_its_path() {
+        for path in [
+            "src/foo/tests.rs",
+            "src/foo/bar_tests.rs",
+            "src/foo/bar/tests/topic.rs",
+        ] {
+            assert!(analysis::is_test_path(path), "{path}");
+        }
+        for path in ["src/foo/bar.rs", "src/foo/contests.rs"] {
+            assert!(!analysis::is_test_path(path), "{path}");
+        }
     }
 
     #[test]

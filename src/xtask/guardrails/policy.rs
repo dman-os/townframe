@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::guardrails::Finding;
+use crate::guardrails::analysis::is_test_path;
 use crate::interlude::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -135,9 +136,7 @@ impl Policy {
                 exemption.class != Reason::DriverTest
                     || (exemption.code == "ERROR_INLINE_SQL"
                         && (exemption.symbol.split("::").any(|part| part == "tests")
-                            || exemption.path.split('/').any(|part| {
-                                part == "tests" || part.strip_suffix(".rs") == Some("tests")
-                            }))),
+                            || is_test_path(&exemption.path))),
                 "exemption {}:{}: DRIVER_TEST covers only inline SQL in test code",
                 exemption.path,
                 exemption.symbol
