@@ -18,8 +18,8 @@ up. `nix develop .#deploy` has the tools, and is small because it has no Rust.
 Below, `release` and `deploy` stand for:
 
 ```sh
-alias release='nix develop -c deno run -A x/daytxt-release.ts'
-alias deploy='nix develop .#deploy -c deno run -A x/daytxt-deploy.ts'
+alias release='nix develop -c node x/daytxt-release.ts'
+alias deploy='nix develop .#deploy -c node x/daytxt-deploy.ts'
 ```
 
 ## An ordinary update

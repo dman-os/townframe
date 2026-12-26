@@ -53,13 +53,13 @@ export async function withMother(
         RELAY_URL: relay_url,
         DAYTXT_DEFAULT_MOTHER_TICKET: host_ticket,
       };
-      const command = ["run", "-A", "x/daytxt-web.ts"];
-      execFileSync("deno", [...command, "--build"], {
+      const command = ["x/daytxt-web.ts"];
+      execFileSync("node", [...command, "--build"], {
         cwd: root,
         env,
         stdio: "inherit",
       });
-      const server = spawn("deno", [...command, "--serve-only"], {
+      const server = spawn("node", [...command, "--serve-only"], {
         cwd: root,
         env,
         stdio: "inherit",

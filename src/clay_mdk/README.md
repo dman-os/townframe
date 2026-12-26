@@ -113,7 +113,7 @@ Requires the repository Nix development shell and the Dioxus path dependency. Fr
 repository root, prepare the guest fixtures and run the scoped tests plus clippy:
 
 ```sh
-CARGO_BUILD_JOBS=2 nix develop --command deno run --allow-all x/check-daytxt.ts -j 2
+CARGO_BUILD_JOBS=2 nix develop --command node x/check-daytxt.ts -j 2
 ```
 
 For a narrower run, use `--prepare-only`, export the printed absolute

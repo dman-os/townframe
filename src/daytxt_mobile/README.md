@@ -4,7 +4,7 @@ Android composition root for daytxt. Shared design tokens and components live in
 
 ```sh
 nix develop .#android
-deno run --allow-all x/daytxt.ts android --install   # builds the APK, with its guests, and installs it over adb
+node x/daytxt.ts android --install   # builds the APK, with its guests, and installs it over adb
 ```
 
 `--abi x86_64` builds for an emulator on this machine. `x/daytxt.ts --help` has the rest.

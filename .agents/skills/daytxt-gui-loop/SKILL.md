@@ -18,11 +18,11 @@ specifics, the node); the operator's own session is never driven by an agent.
 Run inside `nix develop` from the repo root (first run: `nix develop -c pnpm install --frozen-lockfile --filter @townframe/daytxt_web`; the first build is a cold wasm32 build of several minutes).
 
 ```sh
-deno run --allow-all x/daytxt-gui.ts shot home out.png
-deno run --allow-all x/daytxt-gui.ts shot settings out.png --browser chromium
-deno run --allow-all x/daytxt-gui.ts shot theme-lab out.png --theme my.css
-deno run --allow-all x/daytxt-gui.ts inspect "button" --route settings
-deno run --allow-all x/daytxt-gui.ts run script.ts --route home
+node x/daytxt-gui.ts shot home out.png
+node x/daytxt-gui.ts shot settings out.png --browser chromium
+node x/daytxt-gui.ts shot theme-lab out.png --theme my.css
+node x/daytxt-gui.ts inspect "button" --route settings
+node x/daytxt-gui.ts run script.ts --route home
 ```
 
 - `<route>` is `home`, `settings`, `themes` (the library), `theme-lab` (the editor on a new theme),

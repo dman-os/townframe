@@ -6,9 +6,9 @@ components live in [`../clay_dioxus_kit`](../clay_dioxus_kit/README.md); the eng
 package's guest (the counter, the layout) as an asset during activation.
 
 ```sh
-deno run --allow-all x/daytxt-web.ts            # build, then serve on HOST:PORT
-deno run --allow-all x/daytxt-web.ts --build    # build only
-pnpm -C src/daytxt_web run e2e                  # headless-Chromium counter and layout round trips
+node x/daytxt-web.ts                # build, then serve on HOST:PORT
+node x/daytxt-web.ts --build        # build only
+pnpm -C src/daytxt_web run e2e      # headless-Chromium counter and layout round trips
 ```
 
 `x/daytxt-web.ts` prepares every package's `<name>.component.wasm`, builds the

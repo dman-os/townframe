@@ -318,7 +318,7 @@
         pkgs.runCommand "daytxt-web"
           {
             nativeBuildInputs = [
-              pkgs.deno
+              pkgs.nodejs_24
               # Must match the single wasm-bindgen crate in Cargo.lock; the site
               # script asserts it. Same pin as the dev shells.
               pkgs.wasm-bindgen-cli_0_2_128
@@ -328,9 +328,7 @@
             ];
           }
           ''
-            export DENO_DIR=$TMPDIR/deno
-            deno run --no-config --no-remote --allow-read --allow-write --allow-run \
-              ${siteSrc}/x/daytxt-site.ts \
+            node ${siteSrc}/x/daytxt-site.ts \
               --wasm ${daytxt-web-wasm}/daytxt_web.wasm \
               --node-wasm ${big-node-web-wasm}/big_node_web.wasm \
               --core-nodule ${micros-nodule-guest}/micros_nodule_guest.wasm \

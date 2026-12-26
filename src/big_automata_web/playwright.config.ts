@@ -18,7 +18,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "deno run --allow-all ../../x/big-automata-web.ts",
+    command: "node ../../x/big-automata-web.ts",
     env: { HOST: "127.0.0.1", PORT: String(port) },
     url: `http://127.0.0.1:${port}/`,
     reuseExistingServer: !process.env.CI,

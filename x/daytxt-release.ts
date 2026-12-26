@@ -6,8 +6,8 @@
 //   nix develop -c node x/daytxt-release.ts build      build the site from a clean commit, then pack it
 //   nix develop -c node x/daytxt-release.ts pack       pack the site an earlier build left
 //   nix develop .#deploy -c node x/daytxt-release.ts serve [release]
-//                                                             serve one as the container will, on HOST:PORT
-//   node x/daytxt-release.ts list                             the releases on this machine
+//                                                      serve one as the container will, on HOST:PORT
+//   node x/daytxt-release.ts list                      the releases on this machine
 //
 // `--allow-dirty` builds from a tree with uncommitted changes. The release says so in its name, and
 // deploying one takes the same flag.

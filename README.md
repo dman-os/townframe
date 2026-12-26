@@ -29,8 +29,8 @@ You need [Nix](https://nixos.org/download/) with flakes, and patience: the first
 ```sh
 nix develop
 # the app, on the desktop or in a browser
-deno run --allow-all x/daytxt.ts desktop
-deno run --allow-all x/daytxt.ts web
+node x/daytxt.ts desktop
+node x/daytxt.ts web
 # the CLI
 cargo r -p day_cli -- --help
 ```

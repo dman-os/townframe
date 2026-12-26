@@ -29,7 +29,7 @@ least once. Read the **False signals** section before concluding a build failed.
 ## The one command
 
 ```sh
-deno run --allow-all x/daytxt.ts desktop
+node x/daytxt.ts desktop
 ```
 
 This builds the Wasm packages, exports `DAYTXT_PACKAGE_DIR`, then runs `x/dx.ts serve --desktop -p daytxt_desktop --renderer webview --hot-patch false`, printing the package dir and store path. `--fresh` starts from an empty temp store, `--store <path>` picks one, `--native` switches to Blitz. `x/daytxt.ts --help` lists the other commands (`web`, `showcase`, `packages`, `test`).
@@ -38,14 +38,14 @@ This builds the Wasm packages, exports `DAYTXT_PACKAGE_DIR`, then runs `x/dx.ts 
 - **Webview for interaction checks.** Its AT-SPI tree exposes element titles, so `accessibility-cli --click '[title="..."]'` can verify real callbacks, which Blitz cannot dispatch.
 - **Do not pass `-p clay_dioxus_kit`.** The kit is a lib crate, so the Dioxus CLI cannot target it. Target the binary crate `daytxt_desktop` (the script does).
 - **Let the serve process own compilation.** Do not run `cargo build` alongside it. The wrapper forwards the arguments to the repository-local Dioxus CLI, and installs that CLI through `x/install-dx.ts` when needed.
-- Use the same wrapper for other Dioxus commands, for example `deno run --allow-all x/dx.ts check ...`.
+- Use the same wrapper for other Dioxus commands, for example `node x/dx.ts check ...`.
 
 ### Use the repository wrapper
 
-Do not invoke a bare `dx` from the shell. On this machine it can resolve to deno's `dx` shim rather than the Dioxus CLI. Always use:
+Do not invoke a bare `dx` from the shell. On this machine it can resolve to another tool's `dx` rather than the Dioxus CLI. Always use:
 
 ```sh
-deno run --allow-all x/dx.ts <command> [args...]
+node x/dx.ts <command> [args...]
 ```
 
 The wrapper selects the repository-local CLI under `$CARGO_TARGET_DIR/dioxus-cli` (or `target/dioxus-cli` when `CARGO_TARGET_DIR` is not configured), installs it through `x/install-dx.ts` when absent, and forwards the command unchanged.
@@ -53,7 +53,7 @@ The wrapper selects the repository-local CLI under `$CARGO_TARGET_DIR/dioxus-cli
 The installer follows the root `[patch.crates-io].dioxus` source. A local `path` patch uses Cargo
 metadata to find `dioxus-cli` in that workspace; a Git patch requires both `git` and `rev`. It never
 substitutes a registry CLI when the local fork is absent. Validate the installer with
-`nix develop --command deno test --allow-all x/install-dx.ts`; its bounded local-workspace fixture
+`nix develop --command node --test x/install-dx.test.ts`; its bounded local-workspace fixture
 checks package discovery, installation, spaced paths and the `no-downloads` feature without compiling
 Dioxus. Before launching the document-backed counter, `x/daytxt.ts desktop` prepares the packages itself (`x/daytxt.ts packages` prints the env for hand runs).
 
@@ -62,7 +62,7 @@ Dioxus. Before launching the document-backed counter, `x/daytxt.ts desktop` prep
 The operator's convention is tmux session **`townframe`**, window **4**:
 
 ```sh
-tmux send-keys -t townframe:4 'deno run --allow-all x/daytxt.ts desktop' Enter
+tmux send-keys -t townframe:4 'node x/daytxt.ts desktop' Enter
 ```
 
 Do not launch detached background processes. The tmux pane keeps the server's own keybindings
@@ -146,9 +146,9 @@ stack instead of home: comma-separated entries, each `panel`, `panel/row` or `@s
 compact drawer). A name without a dot is shorthand for `dayframe.<name>`.
 
 ```sh
-DAYTXT_SHELL_OPEN=settings deno run --allow-all x/daytxt.ts desktop            # Settings list
-DAYTXT_SHELL_OPEN=settings,settings/counter deno run --allow-all x/daytxt.ts desktop  # a section
-DAYTXT_SHELL_OPEN=@sidebar deno run --allow-all x/daytxt.ts desktop            # drawer (narrow window)
+DAYTXT_SHELL_OPEN=settings node x/daytxt.ts desktop            # Settings list
+DAYTXT_SHELL_OPEN=settings,settings/counter node x/daytxt.ts desktop  # a section
+DAYTXT_SHELL_OPEN=@sidebar node x/daytxt.ts desktop            # drawer (narrow window)
 ```
 
 Panel keys are plug ids (`dayframe.settings`, `dayframe.layout`); a Settings row key is the
@@ -166,7 +166,7 @@ seed.
 
 ```sh
 DAYTXT_ENABLE_MICROS=all DAYTXT_LAYOUT_SHOW=slides DAYTXT_SHELL_OPEN=layout \
-  deno run --allow-all x/daytxt.ts desktop --native --fresh
+  node x/daytxt.ts desktop --native --fresh
 ```
 
 ### Native node access: `DAYTXT_GRANT_MICROS=all`
@@ -181,7 +181,7 @@ that a bundled micro may read and write:
 
 ```sh
 DAYTXT_ENABLE_MICROS=all DAYTXT_GRANT_MICROS=all DAYTXT_LAYOUT_SHOW=slides \
-  DAYTXT_SHELL_OPEN=layout deno run --allow-all x/daytxt.ts desktop --native --fresh
+  DAYTXT_SHELL_OPEN=layout node x/daytxt.ts desktop --native --fresh
 ```
 
 ## False signals
@@ -192,7 +192,7 @@ These have each caused a wrong conclusion. Check them before reporting a build f
 |---|---|
 | `Build failed` in the wrapped Dioxus serve pane while you were running clippy/tests | Target-dir contention between the wrapped serve process and cargo. The build succeeds on retry. Serialise heavy cargo commands with the serve process. |
 | A CSS-only edit has no effect | The stylesheet is baked into the binary as an asset, so the wrapped `serve` process does **not** rebuild on a CSS-only change. Touch a `.rs` file, or press `r` in the pane. |
-| `deno run --allow-all x/dx.ts check` reports "No issues found" after a change | Stale cache; it does not reliably recheck. Trust `cargo check -p <crate>` for iteration. |
+| `node x/dx.ts check` reports "No issues found" after a change | Stale cache; it does not reliably recheck. Trust `cargo check -p <crate>` for iteration. |
 | Tailwind classes silently do nothing | The Tailwind watcher has died. Restart it; this can make an entire CSS change inert. |
 | The app process "disappeared" | It can exit when a stylesheet hot-reloads. Re-check the pane before assuming a crash. |
 | A glyph appears missing / a label misreads | Screenshot legibility, not layout. Verify contiguity with a test or an annotated capture before chasing it — a real session lost four rebuild cycles to a letter that was present but overlapping other text. |

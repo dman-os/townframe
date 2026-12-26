@@ -30,7 +30,7 @@ the kit needs one that imports WASI 0.3 only, so it builds the same release for 
 In the dev shell (`nix develop`), from the repository root:
 
 ```sh
-export BIG_NDK_TS_RUNTIME=$(deno run --allow-all x/big-ndk-ts-runtime.ts)
+export BIG_NDK_TS_RUNTIME=$(node x/big-ndk-ts-runtime.ts)
 ```
 
 The [script](../../../x/big-ndk-ts-runtime.ts) prints the path of a runtime with the pinned

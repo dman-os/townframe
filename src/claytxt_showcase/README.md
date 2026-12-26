@@ -7,7 +7,7 @@ view. It is built from kit components only: the one styling it carries is layout
 specimens.
 
 ```sh
-deno run --allow-all x/daytxt.ts showcase
+node x/daytxt.ts showcase
 ```
 
 The stylesheet bundle is a manganis asset, which only the Dioxus CLI resolves, so run the showcase

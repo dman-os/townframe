@@ -6,7 +6,7 @@
 
 **Architecture:** Carry the node stack onto `8f1643be0` in an isolated handoff series. Pass a build-time ticket to the existing worker, and use the trusted operator port in a locked local Settings contribution. Leave the router, guests and deployment to the other lanes.
 
-**Tech Stack:** Rust, Dioxus, Clay, wasm-bindgen, Deno, Playwright.
+**Tech Stack:** Rust, Dioxus, Clay, wasm-bindgen, Node, Playwright.
 
 **Spec:** [Web node settings and default mother](../specs/2026-12-24-web-node-settings-design.md)
 
@@ -44,7 +44,7 @@
 
 - [ ] Assert `expect(worker).not.toContain('searchParams.get("mother")')` and exercise the actual browser with a URL override and no configured ticket. Verify an opted-in test build fails to connect before wiring.
 - [ ] Serialize the optional value as a JS literal in the generated worker. Match HTTP/WS or HTTPS/WSS to the configured relay only. No extra HTTP discovery or wildcard CSP.
-- [ ] Run `deno check x/daytxt-site.ts x/daytxt-web.ts` and test builds with and without the fixture ticket; commit.
+- [ ] Run `pnpm exec tsc -p x` and test builds with and without the fixture ticket; commit.
 
 ### Task 3: Trusted Node section
 

@@ -62,7 +62,7 @@ Keep artifacts out of the checkout (`/tmp`, `$TMPDIR`); specs write `test-result
   `panicked at` console line). Specs collect `pageerror` and `console` errors and assert there
   are none, so a panic fails the test immediately instead of surfacing as a locator timeout.
 - A spec that times out waiting on the web server is usually still building: run the
-  `webServer` command by hand (`deno run --allow-all x/daytxt-web.ts --build`) to see the
+  `webServer` command by hand (`node x/daytxt-web.ts --build`) to see the
   build's own output.
 - Prefer role and label locators (`getByRole("button", { name: ... })`): they are what the
   daytxt components expose for accessibility, and they survive markup changes.
