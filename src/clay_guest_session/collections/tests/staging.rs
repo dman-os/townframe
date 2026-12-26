@@ -54,7 +54,7 @@ async fn staged_rows_and_capabilities_become_visible_together_on_commit() {
         CollectionSession::new(host.clone(), provider.clone(), CollectionLimits::default());
     let capabilities =
         CapabilitySession::new(host.clone(), provider.clone(), CapabilityLimits::default());
-    let published = capabilities.publish_presentation("view").unwrap();
+    let published = capabilities.publish_presentation("view", None).unwrap();
     let first = collections
         .grant_writer(full_grant(&shelf, "provider"))
         .unwrap();
@@ -96,13 +96,13 @@ async fn staged_rows_and_capabilities_become_visible_together_on_commit() {
     // The staged publication is redeemable by its owner only.
     let staged = consumer.mint(&published.publication()).unwrap();
     assert_eq!(
-        staged.redeem_presentation().await.err(),
+        staged.redeem_presentation(None).await.err(),
         Some(CapabilityFailure::Revoked)
     );
     published
         .reference()
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
 
@@ -132,10 +132,10 @@ async fn staged_rows_and_capabilities_become_visible_together_on_commit() {
     consumer
         .mint_attachment(&row.attachments[0])
         .unwrap()
-        .redeem_presentation()
+        .redeem_presentation(None)
         .await
         .unwrap();
-    staged.redeem_presentation().await.unwrap();
+    staged.redeem_presentation(None).await.unwrap();
     assert_eq!(shelf.snapshot().len(), 2);
     assert_eq!(menu.snapshot().len(), 1);
 
@@ -168,7 +168,7 @@ async fn failed_initialization_exposes_no_rows_or_capabilities() {
                 CollectionSession::new(host.clone(), provider.clone(), CollectionLimits::default());
             let capabilities =
                 CapabilitySession::new(host.clone(), provider, CapabilityLimits::default());
-            let published = capabilities.publish_presentation("view").unwrap();
+            let published = capabilities.publish_presentation("view", None).unwrap();
             let writer = collections
                 .grant_writer(full_grant(&shelf, "provider"))
                 .unwrap();
@@ -188,7 +188,7 @@ async fn failed_initialization_exposes_no_rows_or_capabilities() {
                 consumer
                     .mint(&publication)
                     .unwrap()
-                    .redeem_presentation()
+                    .redeem_presentation(None)
                     .now_or_never()
                     .unwrap()
                     .err(),
@@ -211,7 +211,7 @@ async fn failed_initialization_exposes_no_rows_or_capabilities() {
         consumer
             .mint(&publication)
             .unwrap()
-            .redeem_presentation()
+            .redeem_presentation(None)
             .await
             .err(),
         Some(CapabilityFailure::Revoked)

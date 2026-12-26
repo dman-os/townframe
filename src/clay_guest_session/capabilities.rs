@@ -11,7 +11,12 @@
 //! duration of one `call`, and for the lifetime of a retained [`CallBinding`] or
 //! [`PresentationComponent`]. Requests and responses are opaque bytes (CBOR by convention).
 
+use crate::collections::CollectionValue;
+use clay_collection::LexRef;
 use clay_collection::Nsid;
+use clay_surface::PropsFeed;
+use clay_surface::PropsSnapshot;
+mod inputs;
 use clay_host::AccessError;
 use clay_host::Activator;
 use clay_host::ComponentRef;
@@ -23,6 +28,7 @@ use clay_host::MicroId;
 use clay_host::MicroState;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+pub use inputs::InputContracts;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -34,18 +40,29 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
-/// The one contract every Presentation publication has (ADR 031 §5): the shared
-/// presentation-component contract the runtime itself defines. A Call can never have it, so a
-/// contract alone tells a redeemer which kind to expect.
-pub fn presentation_component() -> Nsid {
-    static CONTRACT: OnceLock<Nsid> = OnceLock::new();
-    CONTRACT
-        .get_or_init(|| Nsid::literal("org.example.clay.presentationComponent"))
-        .clone()
+/// What a publication promises its redeemer (ADR 031 §5). A call is keyed by the NSID of the
+/// Lexicon of its request and response, which many providers may implement. A presentation is
+/// a runtime kind, not a schema: every presentation shares the WIT interface of a presentation
+/// component, so no NSID stands for it and a call's NSID can never be mistaken for it.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Contract {
+    Presentation,
+    Call(Nsid),
+}
+
+impl Contract {
+    /// The kind of publication that can promise this contract.
+    pub fn kind(&self) -> PublicationKind {
+        match self {
+            Self::Presentation => PublicationKind::Presentation,
+            Self::Call(_) => PublicationKind::Call,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CapabilityFailure {
+    InvalidProps(&'static str),
     ContractMismatch,
     Revoked,
     LimitExceeded,
@@ -186,8 +203,8 @@ impl Drop for InFlightCall {
 /// name must be (ADR 031 §8).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeclaredPublication {
-    pub kind: PublicationKind,
-    pub contract: Nsid,
+    pub contract: Contract,
+    pub props_schema: Option<clay_collection::LexRef>,
 }
 
 /// Check what an incarnation's `initialize` returned against what its manifest declares, and
@@ -206,11 +223,16 @@ pub fn admit_publications(
             ));
         };
         let publication = lease.publication();
-        if publication.kind() != declaration.kind {
+        if publication.kind() != declaration.contract.kind() {
             return Err(format!(
                 "guest published {name:?} as {:?}, but its manifest declares {:?}",
                 publication.kind(),
-                declaration.kind
+                declaration.contract.kind()
+            ));
+        }
+        if publication.inner.props_schema != declaration.props_schema {
+            return Err(format!(
+                "guest published {name:?} with a different input contract"
             ));
         }
         if *publication.contract() != declaration.contract {
@@ -233,7 +255,7 @@ pub fn admit_publications(
 pub struct PublicationEndpoint {
     pub micro: MicroId,
     pub publication: String,
-    pub contract: Nsid,
+    pub contract: Contract,
 }
 
 /// What one collection-value attachment slot holds. A bound attachment names a live
@@ -272,7 +294,8 @@ enum Behavior {
 struct PublicationInner {
     id: u64,
     name: String,
-    contract: Nsid,
+    contract: Contract,
+    props_schema: Option<LexRef>,
     behavior: Behavior,
     host: Host,
     /// The publishing incarnation. Until it commits initialization the publication is staged
@@ -286,7 +309,7 @@ impl PublicationInner {
         self.revoked.store(true, Ordering::Release);
     }
     fn live(&self, recipient: &Instance) -> Result<&Behavior, CapabilityFailure> {
-        if self.revoked.load(Ordering::Acquire) {
+        if self.revoked.load(Ordering::Acquire) || self.host.check(&self.owner).is_err() {
             return Err(CapabilityFailure::Revoked);
         }
         if *recipient != self.owner
@@ -335,7 +358,7 @@ impl CapabilityPublication {
     pub fn id(&self) -> u64 {
         self.inner.id
     }
-    pub fn contract(&self) -> &Nsid {
+    pub fn contract(&self) -> &Contract {
         &self.inner.contract
     }
     pub fn name(&self) -> &str {
@@ -357,6 +380,7 @@ impl CapabilityPublication {
     }
     pub fn is_revoked(&self) -> bool {
         self.inner.revoked.load(Ordering::Acquire)
+            || self.inner.host.check(&self.inner.owner).is_err()
             || matches!(&self.inner.behavior, Behavior::Presentation(component)
                 if self.inner.host.check_component(*component).is_err())
     }
@@ -400,7 +424,8 @@ struct SessionState {
     activator: OnceLock<Activator<CapabilityPublication>>,
     /// The endpoints of the publications this incarnation's manifest declares, by name; see
     /// [`CapabilitySession::own_endpoint`].
-    own: OnceLock<BTreeMap<String, PublicationEndpoint>>,
+    own: OnceLock<(MicroId, BTreeMap<String, DeclaredPublication>)>,
+    inputs: OnceLock<Arc<InputContracts>>,
 }
 
 #[derive(Default)]
@@ -460,6 +485,7 @@ impl CapabilitySession {
                 counts: Mutex::new(Counts::default()),
                 activator: OnceLock::new(),
                 own: OnceLock::new(),
+                inputs: OnceLock::new(),
             }),
         }
     }
@@ -477,22 +503,9 @@ impl CapabilitySession {
     /// attach one by name (see [`Self::own_endpoint`]). Attached once, when the incarnation is
     /// set up.
     pub fn attach_own(&self, micro: &MicroId, declared: &BTreeMap<String, DeclaredPublication>) {
-        let endpoints = declared
-            .iter()
-            .map(|(name, declaration)| {
-                (
-                    name.clone(),
-                    PublicationEndpoint {
-                        micro: micro.clone(),
-                        publication: name.clone(),
-                        contract: declaration.contract.clone(),
-                    },
-                )
-            })
-            .collect();
         self.state
             .own
-            .set(endpoints)
+            .set((micro.clone(), declared.clone()))
             .unwrap_or_else(|_| panic!("a session's own publications are attached once"));
     }
 
@@ -502,8 +515,12 @@ impl CapabilitySession {
     /// row is written after `initialize` returned. `None` when the manifest declares no such
     /// publication, which a write reports as an invalid attachment.
     pub fn own_endpoint(&self, name: &str) -> Option<RowAttachment> {
-        let own = self.state.own.get()?;
-        Some(RowAttachment::Endpoint(own.get(name)?.clone()))
+        let (micro, own) = self.state.own.get()?;
+        Some(RowAttachment::Endpoint(PublicationEndpoint {
+            micro: micro.clone(),
+            publication: name.to_owned(),
+            contract: own.get(name)?.contract.clone(),
+        }))
     }
 
     pub fn publication_count(&self) -> usize {
@@ -520,13 +537,18 @@ impl CapabilitySession {
     pub fn publish_presentation(
         &self,
         name: &str,
+        props: Option<&str>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
+        let schema = props
+            .map(clay_collection::LexRef::parse)
+            .transpose()
+            .map_err(|_| CapabilityFailure::ContractMismatch)?;
         let component = self
             .state
             .host
             .publish_component(&self.state.instance)
             .map_err(|_| CapabilityFailure::Revoked)?;
-        self.publish_component(name, component)
+        self.publish_component(name, component, schema)
     }
 
     /// Deposit an existing component reference, named `name`, under the presentation
@@ -535,33 +557,33 @@ impl CapabilitySession {
         &self,
         name: &str,
         component: ComponentRef,
+        props_schema: Option<clay_collection::LexRef>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
         self.publish(
             name,
-            presentation_component(),
+            Contract::Presentation,
             Behavior::Presentation(component),
+            props_schema,
         )
     }
 
-    /// Publish a call named `name` under `contract` that `target` serves inside this
-    /// incarnation. The presentation contract is reserved for presentations.
+    /// Publish a call named `name` under the Lexicon `contract` that `target` serves inside
+    /// this incarnation.
     pub fn publish_call(
         &self,
         name: &str,
         contract: Nsid,
         target: Arc<dyn CallTarget>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
-        if contract == presentation_component() {
-            return Err(CapabilityFailure::ContractMismatch);
-        }
-        self.publish(name, contract, Behavior::Call(target))
+        self.publish(name, Contract::Call(contract), Behavior::Call(target), None)
     }
 
     fn publish(
         &self,
         name: &str,
-        contract: Nsid,
+        contract: Contract,
         behavior: Behavior,
+        props_schema: Option<clay_collection::LexRef>,
     ) -> Result<PublishedCapability, CapabilityFailure> {
         self.state.check()?;
         if let Behavior::Presentation(component) = &behavior {
@@ -584,6 +606,9 @@ impl CapabilitySession {
             inner: Arc::new(PublicationInner {
                 id: NEXT_PUBLICATION.fetch_add(1, Ordering::Relaxed),
                 name: name.to_owned(),
+                // Admission compares the implementation's claim to the installed sidecar.
+                // Copying the sidecar here would admit even a parameterless implementation.
+                props_schema,
                 contract,
                 behavior,
                 host: self.state.host.clone(),
@@ -591,20 +616,8 @@ impl CapabilitySession {
                 revoked: AtomicBool::new(false),
             }),
         };
-        // Provider-incarnation closure revokes exactly this publication.
-        let inner = Arc::clone(&publication.inner);
-        let registered = self
-            .state
-            .host
-            .own(&self.state.instance, Box::new(move || inner.revoke()));
-        if let Err(error) = registered {
-            let mut counts = self.state.counts.lock().unwrap();
-            counts.publications -= 1;
-            return Err(match error {
-                AccessError::Revoked => CapabilityFailure::Revoked,
-                AccessError::Denied => CapabilityFailure::ContractMismatch,
-            });
-        }
+        // The owner identity includes its incarnation. Checking it on access avoids
+        // registering a host cleanup (and retaining a target) per short-lived callback.
         Ok(PublishedCapability {
             publication,
             session: Arc::clone(&self.state),
@@ -675,8 +688,28 @@ impl CapabilityRef {
         Self(Arc::clone(&self.0))
     }
 
+    /// Equality for a supplier's local inputs, before converting to stored attachments.
+    /// A different session's handle cannot substitute for this one, even for the same target.
+    pub fn same_reference(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.recipient, &other.0.recipient)
+            && match (&self.0.target, &other.0.target) {
+                (Target::Bound(a), Target::Bound(b)) => a == b,
+                (Target::Lazy(a, _), Target::Lazy(b, _)) => a == b,
+                _ => false,
+            }
+    }
+
     pub fn recipient_scope(&self) -> u64 {
         self.0.recipient.instance.scope_id().0
+    }
+
+    /// Inspect a lazy link without activating its provider or cloning its stored attachment.
+    /// A bound publication has no durable endpoint identity.
+    pub fn lazy_endpoint(&self) -> Option<&PublicationEndpoint> {
+        match &self.0.target {
+            Target::Lazy(endpoint, _) => Some(endpoint),
+            Target::Bound(_) => None,
+        }
     }
 
     /// What attaching this reference to a collection value stores: the live publication for a
@@ -762,11 +795,23 @@ impl CapabilityRef {
     }
 
     /// A retained presentation proxy: strong while held, inert once its publication closes.
-    pub async fn redeem_presentation(&self) -> Result<PresentationComponent, CapabilityFailure> {
+    pub async fn redeem_presentation(
+        &self,
+        initial: Option<CollectionValue>,
+    ) -> Result<PresentationComponent, CapabilityFailure> {
+        let schema = self.input_schema()?;
+        self.0.recipient.validate_input(schema, initial.as_ref())?;
         let (publication, lease) = self.resolve(PublicationKind::Presentation).await?;
         publication.inner.live(&self.0.recipient.instance)?;
+        if publication.inner.props_schema.as_ref() != schema {
+            return Err(CapabilityFailure::ContractMismatch);
+        }
+        if let Some(value) = &initial {
+            self.0.recipient.check_links(value)?;
+        }
         self.0.recipient.take_proxy()?;
         Ok(PresentationComponent {
+            feed: initial.map(inputs::InputFeed::new),
             publication,
             recipient: Arc::clone(&self.0.recipient),
             changes: self.status_changes(),
@@ -788,10 +833,7 @@ impl CapabilityRef {
                 Err(CapabilityFailure::ContractMismatch)
             }
             Target::Bound(publication) => Ok((publication.clone(), None)),
-            Target::Lazy(endpoint, _)
-                if (endpoint.contract == presentation_component())
-                    != (kind == PublicationKind::Presentation) =>
-            {
+            Target::Lazy(endpoint, _) if endpoint.contract.kind() != kind => {
                 Err(CapabilityFailure::ContractMismatch)
             }
             Target::Lazy(endpoint, activator) => {
@@ -868,6 +910,7 @@ impl Drop for BindingState {
 /// normally; provider closure makes it inert (`component()` reports
 /// `Revoked`) without removing it from its owner.
 pub struct PresentationComponent {
+    feed: Option<inputs::InputFeed>,
     publication: CapabilityPublication,
     recipient: Arc<SessionState>,
     /// The provider's status ticks (lazy references), which is when its incarnation ends.
@@ -881,10 +924,13 @@ impl PresentationComponent {
         &self.recipient.instance
     }
 
-    pub fn component(&self) -> Result<ComponentRef, CapabilityFailure> {
+    pub fn component(&self) -> Result<clay_surface::MountTarget<ComponentRef>, CapabilityFailure> {
         self.recipient.check()?;
         match self.publication.inner.live(&self.recipient.instance)? {
-            Behavior::Presentation(component) => Ok(*component),
+            Behavior::Presentation(component) => Ok(clay_surface::MountTarget {
+                component: *component,
+                props: self.props(),
+            }),
             Behavior::Call(_) => unreachable!("redeemed under the presentation contract"),
         }
     }

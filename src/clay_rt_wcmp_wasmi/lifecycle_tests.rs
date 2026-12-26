@@ -81,10 +81,23 @@ impl Incarnations for Wasmi {
 }
 
 impl GuestIncarnations for Wasmi {
+    fn mount_inputs(
+        runtime: &WcmpRuntime,
+        input: clay_surface::PropsSnapshot,
+    ) -> (clay_surface::SurfaceSession, Box<dyn Fn() -> String>) {
+        let sink = Arc::new(RecordingSink::new());
+        let session = runtime
+            .mount("detail", Arc::clone(&sink) as _, Some(input))
+            .unwrap();
+        (
+            session,
+            Box::new(move || sink.tree(SurfaceTree::text_content)),
+        )
+    }
     fn mount(runtime: &WcmpRuntime, publication: &str) -> Result<Box<dyn std::any::Any>, String> {
         let sink = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount(publication, Arc::clone(&sink) as _)
+            .mount(publication, Arc::clone(&sink) as _, None)
             .map_err(|error| format!("{error:?}"))?;
         let rendered = sink.tree(SurfaceTree::text_content);
         if rendered != "lifecycle provider" {
@@ -120,6 +133,7 @@ conformance! {
     undeclared_publications_fail_initialization => undeclared_publications_fail_initialization,
     overlapping_calls_complete_out_of_order => overlapping_calls_complete_out_of_order,
     many_overlapping_calls_complete => many_overlapping_calls_complete,
+    view_props_callback_dispatch => view_props_callback_dispatch,
     calls_reenter_their_provider => calls_reenter_their_provider,
     disable_with_calls_in_flight_revokes_callers => disable_with_calls_in_flight_revokes_callers,
     shutdown_with_calls_in_flight_revokes_callers => shutdown_with_calls_in_flight_revokes_callers,
@@ -127,6 +141,7 @@ conformance! {
 
 conformance! {
     "lifecycle":
+    view_props_engine => view_props_engine,
     sync_exports_interleave_with_suspended_calls => sync_exports_interleave_with_suspended_calls,
     guest_trap_fails_outstanding_calls => guest_trap_fails_outstanding_calls,
     dropped_call_finishes_in_the_guest_without_leaks => dropped_call_finishes_in_the_guest_without_leaks,

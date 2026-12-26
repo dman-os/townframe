@@ -20,7 +20,7 @@ fn engine() -> Engine {
 }
 
 pub(super) struct RecordingSink {
-    tree: Mutex<Option<SurfaceTree<ComponentRef>>>,
+    tree: Mutex<Option<SurfaceTree<clay_surface::MountTarget<ComponentRef>>>>,
     changed: tokio::sync::Notify,
 }
 
@@ -32,7 +32,10 @@ impl RecordingSink {
         }
     }
 
-    pub(super) fn tree<R>(&self, read: impl FnOnce(&SurfaceTree<ComponentRef>) -> R) -> R {
+    pub(super) fn tree<R>(
+        &self,
+        read: impl FnOnce(&SurfaceTree<clay_surface::MountTarget<ComponentRef>>) -> R,
+    ) -> R {
         read(self.tree.lock().unwrap().as_ref().expect("surface is live"))
     }
 
@@ -48,12 +51,15 @@ impl RecordingSink {
     }
 }
 
-impl SurfaceSink<ComponentRef> for RecordingSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for RecordingSink {
     fn is_live(&self) -> bool {
         self.tree.lock().unwrap().is_some()
     }
 
-    fn apply(&self, edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         let result = self
             .tree
             .lock()
@@ -86,6 +92,7 @@ async fn redeem(
             HasSelf::<WasmStoreState>::redeem_presentation(
                 accessor,
                 Resource::new_borrow(reference),
+                None,
             )
             .await
         })
@@ -98,12 +105,11 @@ async fn redeem(
 /// manifest has to declare.
 fn counter_context() -> InitialContext {
     use clay_collection::Nsid;
+    use clay_guest_session::capabilities::Contract;
     use clay_guest_session::capabilities::DeclaredPublication;
-    use clay_guest_session::capabilities::PublicationKind;
-    use clay_guest_session::capabilities::presentation_component;
     let presentation = || DeclaredPublication {
-        kind: PublicationKind::Presentation,
-        contract: presentation_component(),
+        props_schema: None,
+        contract: Contract::Presentation,
     };
     InitialContext {
         publications: BTreeMap::from([
@@ -112,15 +118,15 @@ fn counter_context() -> InitialContext {
             (
                 "count".to_owned(),
                 DeclaredPublication {
-                    kind: PublicationKind::Call,
-                    contract: Nsid::literal("org.example.dayframe.counter.count"),
+                    props_schema: None,
+                    contract: Contract::Call(Nsid::literal("org.example.dayframe.counter.count")),
                 },
             ),
             (
                 "increment".to_owned(),
                 DeclaredPublication {
-                    kind: PublicationKind::Call,
-                    contract: Nsid::literal("org.example.dayframe.toolbar.action"),
+                    props_schema: None,
+                    contract: Contract::Call(Nsid::literal("org.example.dayframe.toolbar.action")),
                 },
             ),
         ]),
@@ -168,6 +174,7 @@ fn full_grant(
     micro: &str,
 ) -> clay_host::Grant<clay_guest_session::collections::BytesRegistrations> {
     clay_host::Grant {
+        contract: None,
         collection: registrations.clone(),
         micro: clay_host::MicroId::new(micro),
         writer: clay_collection::WriterId::new(
@@ -269,10 +276,13 @@ fn component_resource_borrows_resolve_only_granted_handles_and_release_capacity(
     assert_eq!(
         map_mutations(
             vec![convert_mutation(Wire::MountComponent(borrowed))],
-            |reference| state.table.get(&reference).map(|component| component.0),
+            |reference| state
+                .table
+                .get(&reference)
+                .map(|component| component.0.clone()),
         )
         .unwrap(),
-        [Mutation::MountComponent(component)]
+        [Mutation::MountComponent(component.into())]
     );
     assert!(matches!(
         state.grant_components(&[component]),
@@ -286,7 +296,10 @@ fn component_resource_borrows_resolve_only_granted_handles_and_release_capacity(
             vec![convert_mutation(Wire::MountComponent(
                 Resource::new_borrow(stale_rep,)
             ))],
-            |reference| state.table.get(&reference).map(|component| component.0),
+            |reference| state
+                .table
+                .get(&reference)
+                .map(|component| component.0.clone()),
         )
         .is_err()
     );
@@ -297,7 +310,10 @@ fn component_resource_borrows_resolve_only_granted_handles_and_release_capacity(
             vec![convert_mutation(Wire::MountComponent(
                 Resource::new_borrow(wrong_type.rep(),)
             ))],
-            |reference| state.table.get(&reference).map(|component| component.0),
+            |reference| state
+                .table
+                .get(&reference)
+                .map(|component| component.0.clone()),
         )
         .is_err()
     );
@@ -645,7 +661,7 @@ async fn capability_delivery_mints_distinct_recipient_refs_that_redeem_independe
         host.start("capability-provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let projection =
         BytesProjection::with_source(BytesSource, NonZeroUsize::new(8).unwrap(), [41, 42]);
     projection.publish(vec![Change::Upsert {
@@ -699,7 +715,7 @@ async fn capability_delivery_mints_distinct_recipient_refs_that_redeem_independe
             HostPresentationComponent::component(state, Resource::new_borrow(proxy_a.rep()))
                 .unwrap()
                 .unwrap();
-        let component = state.table.get(&resource).unwrap().0;
+        let component = state.table.get(&resource).unwrap().0.clone();
         wit_presentation::HostComponentRef::drop(state, resource).unwrap();
         component
     };
@@ -709,7 +725,7 @@ async fn capability_delivery_mints_distinct_recipient_refs_that_redeem_independe
             HostPresentationComponent::component(state, Resource::new_borrow(proxy_b.rep()))
                 .unwrap()
                 .unwrap();
-        let component = state.table.get(&resource).unwrap().0;
+        let component = state.table.get(&resource).unwrap().0.clone();
         wit_presentation::HostComponentRef::drop(state, resource).unwrap();
         component
     };
@@ -764,7 +780,7 @@ async fn retained_presentation_proxy_survives_row_removal_but_turns_inert_when_l
         host.start("retained-provider"),
         CapabilityLimits::default(),
     );
-    let lease = provider.publish_presentation("view").unwrap();
+    let lease = provider.publish_presentation("view", None).unwrap();
     let projection =
         BytesProjection::with_source(BytesSource, NonZeroUsize::new(8).unwrap(), [43, 44]);
     projection.publish(vec![Change::Upsert {
@@ -851,7 +867,7 @@ async fn registration_writer_surfaces_invalid_attachment_for_fabricated_capabili
         )
         .unwrap();
     let writer_rep = writer.rep();
-    let lease = cap_wit::Host::publish_presentation(&mut state, "view".into())
+    let lease = cap_wit::Host::publish_presentation(&mut state, "view".into(), None)
         .unwrap()
         .unwrap();
     let publication = state.table.get(&lease).unwrap().publication();
@@ -947,7 +963,7 @@ async fn capability_bank_table_drops_release_reference_and_proxy_capacity() {
         },
     );
     let mut store = Store::new(&engine(), state);
-    let lease = cap_wit::Host::publish_presentation(store.data_mut(), "view".into())
+    let lease = cap_wit::Host::publish_presentation(store.data_mut(), "view".into(), None)
         .unwrap()
         .unwrap();
     assert_eq!(store.data().capabilities.publication_count(), 1);
@@ -1001,7 +1017,7 @@ fn ingress_budget_rejects_oversized_batches_before_conversion() {
     assert_eq!(
         ingress_budget::<ComponentRef>(
             &std::iter::repeat_with(|| Mutation::Pop)
-                .take(clay_surface::SurfaceTree::<ComponentRef>::MAX_BATCH_MUTATIONS + 1)
+                .take(clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_MUTATIONS + 1)
                 .collect::<Vec<_>>()
         ),
         Err("batch mutation limit")
@@ -1011,16 +1027,18 @@ fn ingress_budget_rejects_oversized_batches_before_conversion() {
             "title".into(),
             None,
             AttributeValue::Text(
-                "x".repeat(clay_surface::SurfaceTree::<ComponentRef>::MAX_STRING_BYTES + 1)
+                "x".repeat(clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES + 1)
             ),
         ))]),
         Err("string byte limit")
     );
-    let text = "x".repeat(clay_surface::SurfaceTree::<ComponentRef>::MAX_STRING_BYTES);
+    let text = "x".repeat(
+        clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES,
+    );
     let batch = std::iter::repeat_with(|| Mutation::CreateText(text.clone()))
         .take(
-            clay_surface::SurfaceTree::<ComponentRef>::MAX_BATCH_BYTES
-                / clay_surface::SurfaceTree::<ComponentRef>::MAX_STRING_BYTES
+            clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_BYTES
+                / clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES
                 + 1,
         )
         .collect::<Vec<_>>();
@@ -1029,32 +1047,34 @@ fn ingress_budget_rejects_oversized_batches_before_conversion() {
         Err("batch byte limit")
     );
 
-    let final_text_bytes = clay_surface::SurfaceTree::<ComponentRef>::MAX_BATCH_BYTES
-        - 3 * clay_surface::SurfaceTree::<ComponentRef>::MAX_STRING_BYTES
-        - 4 * std::mem::size_of::<Mutation<ComponentRef>>()
+    // As many full strings as fit, then one final string that takes the batch exactly one
+    // byte over: each mutation is charged its in-memory size plus its string bytes, and the
+    // final string stays within the per-string limit, so only the batch limit can refuse it.
+    let mutation_bytes = std::mem::size_of::<Mutation<clay_surface::MountTarget<ComponentRef>>>();
+    let full_texts = clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_BYTES
+        / (clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES + mutation_bytes);
+    let final_text_bytes = clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_BYTES
+        - full_texts
+            * (clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES + mutation_bytes)
+        - mutation_bytes
         + 1;
-    let texts = [
-        text.clone(),
-        text.clone(),
-        text,
-        "x".repeat(final_text_bytes),
-    ];
+    assert!(final_text_bytes <= clay_surface::SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_STRING_BYTES);
+    let texts = std::iter::repeat_n(text, full_texts)
+        .chain(["x".repeat(final_text_bytes)])
+        .collect::<Vec<_>>();
     let resolved = texts
         .iter()
         .cloned()
         .map(Mutation::CreateText)
-        .collect::<Vec<Mutation<ComponentRef>>>();
+        .collect::<Vec<Mutation<clay_surface::MountTarget<ComponentRef>>>>();
     let wire = texts
         .into_iter()
         .map(Mutation::CreateText)
         .collect::<Vec<Mutation<Resource<WasmComponentRef>>>>();
-    assert_eq!(
-        ingress_budget::<ComponentRef>(&resolved),
-        Err("batch byte limit")
-    );
+    assert_eq!(ingress_budget(&resolved), Err("batch byte limit"));
     assert_eq!(
         ingress_budget::<Resource<WasmComponentRef>>(&wire),
-        ingress_budget::<ComponentRef>(&resolved)
+        ingress_budget(&resolved)
     );
 }
 
@@ -1065,7 +1085,8 @@ fn oversized_adapter_batch_withdraws_before_resolving_component_handles() {
 
     let host = Host::new();
     let owner = host.start("ingress-budget");
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     let (mut state, _incoming) =
         WasmStoreState::detached(host.clone(), owner.clone(), DocumentLimits::default()).unwrap();
     let placement = state
@@ -1079,7 +1100,7 @@ fn oversized_adapter_batch_withdraws_before_resolving_component_handles() {
         .unwrap()
         .unwrap();
     let mut edits = std::iter::repeat_with(|| wit_presentation::Mutation::Pop)
-        .take(SurfaceTree::<ComponentRef>::MAX_BATCH_MUTATIONS + 1)
+        .take(SurfaceTree::<clay_surface::MountTarget<ComponentRef>>::MAX_BATCH_MUTATIONS + 1)
         .collect::<Vec<_>>();
     *edits.last_mut().unwrap() =
         wit_presentation::Mutation::MountComponent(Resource::new_borrow(u32::MAX));
@@ -1151,9 +1172,12 @@ async fn close_before_mount_revokes_and_releases_incarnation_owners() {
     .unwrap();
     let fuel = runtime.fuel_budget();
     host.close_instance(&owner).unwrap();
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     assert_eq!(
-        runtime.mount("view", std::sync::Arc::clone(&writer)).err(),
+        runtime
+            .mount("view", std::sync::Arc::clone(&writer), None)
+            .err(),
         Some(PresentationError::Revoked)
     );
     assert!(writer.is_live());
@@ -1172,12 +1196,15 @@ async fn close_before_mount_revokes_and_releases_incarnation_owners() {
 async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
     struct LiveSink(AtomicBool);
 
-    impl SurfaceSink<ComponentRef> for LiveSink {
+    impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for LiveSink {
         fn is_live(&self) -> bool {
             !self.0.load(Ordering::Acquire)
         }
 
-        fn apply(&self, _edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+        fn apply(
+            &self,
+            _edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+        ) -> Result<u64, PresentationError> {
             Ok(0)
         }
 
@@ -1198,7 +1225,7 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
             .unwrap();
     let writer = Arc::new(LiveSink(AtomicBool::new(false)));
     let session = runtime
-        .mount("view", Arc::clone(&writer) as _)
+        .mount("view", Arc::clone(&writer) as _, None)
         .expect("mount must complete before dispatch blocks");
     assert!(writer.is_live());
 
@@ -1213,6 +1240,13 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
     });
     // Trap-equivalent: default response, surface withdrawn, instance closed.
     assert_eq!(response, EventResponse::default());
+    let fault = host
+        .fault(&owner)
+        .expect("a trapped dispatch records its cause");
+    assert!(
+        fault.starts_with("guest trapped during dispatch: ") && fault.len() > 40,
+        "the fault must carry the trap's reason, got: {fault}"
+    );
     assert!(
         !writer.is_live(),
         "a blocked dispatch withdraws the surface"
@@ -1239,6 +1273,79 @@ async fn guest_blocking_in_dispatch_fails_as_trap_not_panic_or_pending() {
     host.close();
 }
 
+/// The guest `WasiCtx` grants nothing (`WasmStoreState::new`), although the linker offers all of
+/// WASI p3 including sockets and filesystem. The `egress` fixture tries TCP, UDP, name lookup,
+/// directory listing, absolute and relative file opens when it mounts and renders what each
+/// returned; every channel must fail and the environment must be empty. Adding
+/// `inherit_network()`, `allow_*`, a preopen, or an env var to the context breaks this test.
+#[tokio::test]
+async fn guest_wasi_context_grants_no_network_filesystem_or_environment() {
+    struct CapturingSink(Mutex<Vec<String>>);
+
+    impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for CapturingSink {
+        fn is_live(&self) -> bool {
+            true
+        }
+
+        fn apply(
+            &self,
+            edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+        ) -> Result<u64, PresentationError> {
+            let mut texts = self.0.lock().unwrap();
+            for edit in edits {
+                if let Mutation::CreateText(text) = edit {
+                    texts.push(text.clone());
+                }
+            }
+            Ok(0)
+        }
+
+        fn withdraw(&self) {}
+    }
+
+    let host = Host::new();
+    let owner = host.start("egress");
+    let package = WasmPackage::from_env(shared(), "egress")
+        .await
+        .expect("prepared egress component is valid");
+    let (runtime, driver) =
+        WasmRuntime::initialize(&host, owner.clone(), &package, InitialContext::default())
+            .await
+            .unwrap();
+    let sink = Arc::new(CapturingSink(Mutex::new(Vec::new())));
+    let session = runtime
+        .mount("view", Arc::clone(&sink) as _, None)
+        .unwrap_or_else(|error| {
+            panic!(
+                "the probe mounts: {error:?}, fault {:?}",
+                host.fault(&owner)
+            )
+        });
+    let reports = sink.0.lock().unwrap().clone();
+    let [report] = reports.as_slice() else {
+        panic!("the probe renders one report, got {reports:?}");
+    };
+    let attempts: std::collections::BTreeMap<&str, &str> = report
+        .split(';')
+        .map(|attempt| attempt.split_once('=').expect("name=outcome"))
+        .collect();
+    for channel in ["tcp", "udp", "dns", "read_dir", "open", "open_relative"] {
+        let outcome = attempts
+            .get(channel)
+            .unwrap_or_else(|| panic!("{channel} missing from {report}"));
+        assert!(
+            outcome.starts_with("err("),
+            "{channel} must fail inside the guest, got {outcome}: {report}"
+        );
+    }
+    assert_eq!(attempts["env"], "0", "{report}");
+    // The program name is the only argument a command-line guest sees; none are granted.
+    assert!(attempts["args"].parse::<usize>().unwrap() <= 1, "{report}");
+    drop(session);
+    drop(driver);
+    host.close();
+}
+
 /// A guest whose `dispatch` commits a batch over the surface mutation budget faults only its own
 /// micro: the surface is withdrawn, the instance closes, and the budget is the recorded cause,
 /// reached through the guest's graceful `Revoked` unwind, not a trap. Pinned by
@@ -1256,12 +1363,15 @@ async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
             .unwrap();
     struct LiveSink(AtomicBool);
 
-    impl SurfaceSink<ComponentRef> for LiveSink {
+    impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for LiveSink {
         fn is_live(&self) -> bool {
             !self.0.load(Ordering::Acquire)
         }
 
-        fn apply(&self, _edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+        fn apply(
+            &self,
+            _edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+        ) -> Result<u64, PresentationError> {
             Ok(0)
         }
 
@@ -1272,7 +1382,7 @@ async fn over_budget_batch_faults_the_micro_with_the_budget_as_cause() {
 
     let writer = Arc::new(LiveSink(AtomicBool::new(false)));
     let session = runtime
-        .mount("view", Arc::clone(&writer) as _)
+        .mount("view", Arc::clone(&writer) as _, None)
         .expect("mount stays inside the budget");
     assert!(writer.is_live());
 
@@ -1371,7 +1481,7 @@ async fn document_driver_delivers_neutral_updates_and_closes_on_guest_trap() {
     .unwrap();
     let writer = Arc::new(RecordingSink::new());
     let surface = runtime
-        .mount("view", Arc::<RecordingSink>::clone(&writer))
+        .mount("view", Arc::<RecordingSink>::clone(&writer), None)
         .unwrap();
     assert_eq!(
         writer.tree(SurfaceTree::text_content),
@@ -1405,6 +1515,13 @@ async fn document_driver_delivers_neutral_updates_and_closes_on_guest_trap() {
     );
     assert_eq!(*ended.borrow(), Some(clay_host::CloseReason::Requested));
     assert_eq!(host.check(&owner), Err(clay_host::AccessError::Revoked));
+    assert!(
+        host.fault(&owner).is_some_and(|fault| fault
+            .contains("guest trapped in a document delivery")
+            && fault.contains("all fuel consumed")),
+        "an event-loop trap records its reason: {:?}",
+        host.fault(&owner)
+    );
     assert!(!writer.is_live());
     drop(surface);
     host.close();
@@ -1466,7 +1583,7 @@ async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() 
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         let text = writer
             .wait_for(|text| text.contains("status=live") && text.contains("beta=two"))
@@ -1583,7 +1700,7 @@ async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         writer.wait_for(|text| text.contains("status=live")).await;
         let command = |element: u32| {
@@ -1686,7 +1803,7 @@ async fn collection_probe_capability_publication_redemption_and_closure_cross_th
     let scenario = async move {
         let writer = Arc::new(RecordingSink::new());
         let session = runtime
-            .mount("view", Arc::<RecordingSink>::clone(&writer))
+            .mount("view", Arc::<RecordingSink>::clone(&writer), None)
             .unwrap();
         writer.wait_for(|text| text.contains("status=live")).await;
         let command = |element: u32| {
@@ -1743,12 +1860,15 @@ async fn collection_probe_capability_publication_redemption_and_closure_cross_th
 #[derive(Default)]
 struct TestSink(AtomicBool);
 
-impl SurfaceSink<ComponentRef> for TestSink {
+impl SurfaceSink<clay_surface::MountTarget<ComponentRef>> for TestSink {
     fn is_live(&self) -> bool {
         !self.0.load(Ordering::Acquire)
     }
 
-    fn apply(&self, _edits: &[Mutation<ComponentRef>]) -> Result<u64, PresentationError> {
+    fn apply(
+        &self,
+        _edits: &[Mutation<clay_surface::MountTarget<ComponentRef>>],
+    ) -> Result<u64, PresentationError> {
         unreachable!("handle-budget test does not render")
     }
 
@@ -1764,7 +1884,8 @@ fn retained_surface_handles_are_bounded_and_release_capacity() {
 
     let host = Host::new();
     let owner = host.start("surface-budget");
-    let writer: Arc<dyn SurfaceSink<ComponentRef>> = Arc::new(TestSink::default());
+    let writer: Arc<dyn SurfaceSink<clay_surface::MountTarget<ComponentRef>>> =
+        Arc::new(TestSink::default());
     let (mut state, _incoming) =
         WasmStoreState::detached(host.clone(), owner.clone(), DocumentLimits::default()).unwrap();
     let placement = state
@@ -1865,8 +1986,8 @@ async fn packages_share_one_engine_and_one_linker() {
 
 #[tokio::test]
 async fn precompiled_artifacts_are_reused_by_content() {
-    let path = std::env::var("DAYFRAME_COUNTER_COMPONENT")
-        .expect("DAYFRAME_COUNTER_COMPONENT must name a prepared counter component");
+    let path = std::env::var("DAYTXT_COUNTER_COMPONENT")
+        .expect("DAYTXT_COUNTER_COMPONENT must name a prepared counter component");
     let bytes = std::fs::read(path).unwrap();
     let directory = std::env::temp_dir().join(format!(
         "clay-component-cache-{}-{}",
@@ -1909,8 +2030,8 @@ async fn precompiled_artifacts_are_reused_by_content() {
 /// payload, so its cache key is its own and a compile of it is cold even when the artifact cache
 /// is warm.
 fn uniquely_padded_counter() -> Vec<u8> {
-    let path = std::env::var("DAYFRAME_COUNTER_COMPONENT")
-        .expect("DAYFRAME_COUNTER_COMPONENT must name a prepared counter component");
+    let path = std::env::var("DAYTXT_COUNTER_COMPONENT")
+        .expect("DAYTXT_COUNTER_COMPONENT must name a prepared counter component");
     let mut bytes = std::fs::read(path).unwrap();
     // A trailing custom section (id 0, name "pad") with a unique payload gives these bytes a
     // cache key of their own, so the compile is cold even when the artifact cache is warm.

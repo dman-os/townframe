@@ -30,6 +30,58 @@ fn session(limits: CollectionLimits) -> (CollectionSession, Host, Instance) {
 }
 
 #[test]
+fn declared_row_validation_refuses_before_claiming_a_key() {
+    struct Text;
+    impl crate::values::ValueValidator for Text {
+        fn validate(
+            &self,
+            _: &clay_collection::LexRef,
+            body: &ciborium::Value,
+            _: &[RowAttachment],
+        ) -> Result<(), String> {
+            body.as_text()
+                .map(|_| ())
+                .ok_or_else(|| "expected text".into())
+        }
+    }
+    let (session, _, _) = session(CollectionLimits {
+        rows_per_writer: 1,
+        ..CollectionLimits::default()
+    });
+    let rows = registrations();
+    let mut grant = full_grant(&rows, "w");
+    grant.contract = Some(clay_host::CollectionContract {
+        id: clay_collection::LexRef::literal("org.example.test.rows"),
+        key_schema: clay_collection::LexRef::literal("org.example.test.key"),
+        value_schema: clay_collection::LexRef::literal("org.example.test.value"),
+    });
+    let writer = session
+        .with_validator(Arc::new(Text))
+        .grant_writer(grant)
+        .unwrap();
+    let text = |letter| vec![0x61, letter];
+    assert_eq!(
+        writer.put(text(b'a'), WriteBasis::Concurrent, vec![0]),
+        Err(WriteFailure::InvalidValue)
+    );
+    assert_eq!(
+        writer.delete(vec![0], WriteBasis::Concurrent),
+        Err(WriteFailure::InvalidValue)
+    );
+    assert!(rows.snapshot().is_empty());
+    let stamp = writer
+        .put(text(b'b'), WriteBasis::Concurrent, text(b'x'))
+        .unwrap();
+    assert_eq!(stamp.lamport, 1);
+    let before = rows.snapshot();
+    assert_eq!(
+        writer.put(text(b'b'), WriteBasis::Concurrent, vec![0xff]),
+        Err(WriteFailure::InvalidValue)
+    );
+    assert_eq!(rows.snapshot(), before);
+}
+
+#[test]
 fn key_value_and_row_limits_refuse_before_the_collection_changes() {
     let (session, _, _) = session(CollectionLimits {
         key_bytes: 2,
