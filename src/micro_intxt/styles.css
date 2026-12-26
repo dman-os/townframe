@@ -13,10 +13,22 @@
  */
 .ct-intxt {
   --intxt-ink: var(--ct-color-text);
-  --intxt-ink-2: color-mix(in oklab, var(--ct-color-text) 74%, var(--ct-color-canvas));
-  --intxt-ink-quiet: color-mix(in oklab, var(--ct-color-text) 54%, var(--ct-color-canvas));
+  --intxt-ink-2: color-mix(
+    in oklab,
+    var(--ct-color-text) 74%,
+    var(--ct-color-canvas)
+  );
+  --intxt-ink-quiet: color-mix(
+    in oklab,
+    var(--ct-color-text) 54%,
+    var(--ct-color-canvas)
+  );
   --intxt-rule: color-mix(in oklab, var(--ct-color-text) 14%, transparent);
-  --intxt-rule-strong: color-mix(in oklab, var(--ct-color-text) 30%, transparent);
+  --intxt-rule-strong: color-mix(
+    in oklab,
+    var(--ct-color-text) 30%,
+    transparent
+  );
   --intxt-well: color-mix(in oklab, var(--ct-color-text) 4.5%, transparent);
   --intxt-wash: color-mix(in oklab, var(--ct-color-text) 6%, transparent);
 
@@ -77,7 +89,8 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-2);
   padding-bottom: var(--ct-dimension-spacing-4);
-  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule);
   min-width: 0;
 }
 
@@ -135,7 +148,8 @@
   gap: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-4);
   margin: 0;
   padding: var(--ct-dimension-spacing-3) 0;
-  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule);
   font-size: calc(var(--ct-dimension-font-size-sm) * 0.875);
 }
 
@@ -154,7 +168,8 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-3);
   padding: var(--ct-dimension-spacing-3) 0;
-  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule);
   min-width: 0;
 }
 
@@ -178,7 +193,8 @@
 
 .ct-intxt-turn + .ct-intxt-turn {
   padding-top: var(--ct-dimension-spacing-6);
-  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule-strong);
+  border-top: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule-strong);
 }
 
 .ct-intxt-turn-head {
@@ -328,7 +344,8 @@
 .ct-intxt-prose th,
 .ct-intxt-prose td {
   padding: var(--ct-dimension-spacing-1) var(--ct-dimension-spacing-2);
-  border-bottom: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule);
+  border-bottom: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule);
   text-align: left;
 }
 
@@ -545,7 +562,8 @@
   flex-direction: column;
   gap: var(--ct-dimension-spacing-3);
   padding-top: var(--ct-dimension-spacing-6);
-  border-top: var(--ct-dimension-border-width-hairline) solid var(--intxt-rule-strong);
+  border-top: var(--ct-dimension-border-width-hairline) solid
+    var(--intxt-rule-strong);
   min-width: 0;
 }
 

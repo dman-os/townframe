@@ -144,7 +144,9 @@
   padding: 0.625rem;
   background: color-mix(in oklab, var(--ink) 6%, transparent);
   color: var(--ink);
-  font: 0.8125rem / 1.4 ui-monospace, monospace;
+  font:
+    0.8125rem / 1.4 ui-monospace,
+    monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
