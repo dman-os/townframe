@@ -81,8 +81,6 @@ _: {
         libsoup_3
         pango
         webkitgtk_4_1
-        alsa-lib
-        xdotool
       ];
 
       androidEnvVars =
@@ -134,15 +132,16 @@ _: {
         curl
         mold
         deno
-        b3sum
+      ];
 
+      # Node and the formatters and linters of the git hooks.
+      repoTools = with pkgs; [
+        b3sum
         pnpm
         nodejs_24
         biome
         # The kit's bundle check (`x/check-kit-bundle.ts`) regenerates the stylesheet.
         tailwindcss_4
-
-        libarchive
         prek
         treefmt
         nixfmt
@@ -152,51 +151,43 @@ _: {
         zizmor
       ];
 
-      # `cargo-llvm-cov` drives the `rust-tests` lane (coverage collection), so it stays in
-      # `rustLintInputs` and is reachable from both `ci-rust` and `ci-desktop`. Upstream 0.9.0's
-      # own integration tests build fixture crates under `-C instrument-coverage` and then
-      # `llvm-profdata merge` them; in the Nix sandbox the fixtures emit no profile data
-      # (`no profile can be merged`), so 14 of them fail and the derivation never installs. The
-      # shell only needs the tool binary, so skip that check phase.
       rustLintInputs = with pkgs; [
-        (cargo-llvm-cov.overrideAttrs (_previousAttrs: {
-          doCheck = false;
-        }))
+        # 0.9.0's own tests expect profile data that the Nix sandbox does not produce
+        # (`no profile can be merged`), so they fail there.
+        (cargo-llvm-cov.overrideAttrs { doCheck = false; })
         cargo-udeps
-        cargo-nextest
         cargo-machete
         formalTools
       ];
 
-      kotliLintTools = with pkgs; [
-        ktlint
-      ];
-
-      # Android and the Kotlin app only (off the validation path): the SDK/NDK, two of the three
-      # JDKs and bundletool, about 4 GiB of every shell that carries them. The default shell
-      # does not; `nix develop .#android` does.
       androidBuildInputs = with pkgs; [
         androidSdkOnly.androidsdk
         openjdk21
         bundletool
+        cargo-ndk
+        libarchive
       ];
 
-      desktopBuildInputs = with pkgs; [
-        openjdk21
+      # The Kotlin app (`src/daybook_compose`), which is off the validation path.
+      kotlinInputs = with pkgs; [
+        ktlint
         appimage-run
         v4l-utils
         libv4l
+        libxtst
+        freetype
+        pulseaudio
+        alsa-lib
       ];
 
       devTools = with pkgs; [
         mbx
         # refreshes the checked-in src/wit_deps (x/wit-fetch.ts)
         wash
-        opentofu
-        terragrunt
         tokio-console
-        infisical
-        cargo-ndk
+        xdotool
+        # the TLA+ checker the `spec` scripts run
+        openjdk21
 
         wasmBindgenCli
         binaryen
@@ -204,9 +195,6 @@ _: {
         wasm-tools
         cargo-leptos
         watchexec
-      ];
-
-      devOnlyInputs = with pkgs; [
         gh
       ];
 
@@ -215,18 +203,14 @@ _: {
         llvmPackages.libclang
         libxrender
         libxext
-        libxtst
         libx11
         libxi
         libxrandr
         libxcb
         libxkbcommon
-        freetype
         fontconfig
         libglvnd
         vulkan-loader
-        pulseaudio
-        alsa-lib
         at-spi2-core
       ];
 
@@ -238,13 +222,15 @@ _: {
       # shell each add their own) and without Android.
       devShellCommonInputs =
         baseBuildInputs
+        ++ repoTools
         ++ rustLintInputs
         ++ dioxusBuildInputs
-        ++ desktopBuildInputs
         ++ devTools
-        ++ devOnlyInputs
         ++ desktopRuntimeLibPackages
-        ++ [ pkgs.cmake ]
+        ++ [
+          pkgs.cargo-nextest
+          pkgs.cmake
+        ]
         ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
           pkgs.valgrind
         ];
@@ -254,9 +240,9 @@ _: {
           name = "ci-rust";
           buildInputs =
             baseBuildInputs
-            ++ rustLintInputs
             ++ [
               rustRust
+              pkgs.cargo-nextest
               pkgs.llvmPackages.clang
               pkgs.llvmPackages.libclang
               pkgs.stdenv.cc.cc.lib
@@ -298,11 +284,11 @@ _: {
           name = "ci-desktop";
           buildInputs =
             baseBuildInputs
+            ++ repoTools
             ++ dioxusBuildInputs
-            ++ desktopBuildInputs
-            ++ rustLintInputs
             ++ [
               rustRust
+              pkgs.cargo-nextest
               pkgs.wasm-tools
               wasmBindgenCli
             ];
@@ -339,7 +325,8 @@ _: {
             tar -xzf $src -C $out/bin caddy
           '';
 
-      # Deploying the web app needs no Rust, so it can be done from a machine that built nothing.
+      # Deploying the web app and running `src/infra` need no Rust, so either can be done from a
+      # machine that built nothing.
       deployShell = pkgs.mkShell {
         name = "deploy";
         buildInputs = with pkgs; [
@@ -349,6 +336,7 @@ _: {
           openssh
           opentofu
           terragrunt
+          infisical
         ];
         DAYTXT_CADDY = "${deployedCaddy}/bin/caddy";
       };
@@ -363,7 +351,7 @@ _: {
         let
           devShellBuildInputs =
             devShellCommonInputs
-            ++ (if android then androidBuildInputs ++ kotliLintTools ++ [ rustAndroid ] else [ rustRust ]);
+            ++ (if android then androidBuildInputs ++ kotlinInputs ++ [ rustAndroid ] else [ rustRust ]);
         in
         pkgs.mkShell (
           {
