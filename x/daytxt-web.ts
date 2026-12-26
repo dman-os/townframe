@@ -27,42 +27,47 @@ const root = $.relativeDir("../");
 // renderer's native-tls into wasm32. See CONTRIBUTING.md on `resolver.feature-unification`.
 const isolated = ["--config", 'resolver.feature-unification="selected"'];
 
-const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-  .json<{ target_directory: string }>();
+const metadata =
+  await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+    target_directory: string;
+  }>();
 const target = $.path(metadata.target_directory);
 const site = target.join("daytxt_web/site");
 
 if (uiOnly) {
-  const packageDirectory =
-    (await prepareDaytxtPackages({ testFixtures: false }))[
-      "DAYTXT_PACKAGE_DIR"
-    ];
+  const packageDirectory = (
+    await prepareDaytxtPackages({ testFixtures: false })
+  )["DAYTXT_PACKAGE_DIR"];
   await $`cargo build --locked ${isolated} -p daytxt_web --bin daytxt_web --target wasm32-unknown-unknown --profile wasm-ui`;
-  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts --shell-only --wasm ${
-    target.join("wasm32-unknown-unknown/wasm-ui/daytxt_web.wasm")
-  } --packages ${packageDirectory} --out ${site}`;
+  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts --shell-only --wasm ${target.join(
+    "wasm32-unknown-unknown/wasm-ui/daytxt_web.wasm",
+  )} --packages ${packageDirectory} --out ${site}`;
 } else if (!serveOnly) {
   // Only e2e builds include the trapper and the supplier/cards pair. Playwright sets
   // DAYTXT_WEB_TRAPPER=1; a plain serve never packages these test guests.
-  const packageDirectory = (await prepareDaytxtPackages({
-    testFixtures: false,
-    trapper: Deno.env.get("DAYTXT_WEB_TRAPPER") === "1",
-  }))["DAYTXT_PACKAGE_DIR"];
+  const packageDirectory = (
+    await prepareDaytxtPackages({
+      testFixtures: false,
+      trapper: Deno.env.get("DAYTXT_WEB_TRAPPER") === "1",
+    })
+  )["DAYTXT_PACKAGE_DIR"];
 
   // `wasm-release`, as `cargo x guardrails check-matrix` builds it: a debug build also links
   // Dioxus devtools, whose hot-reload socket finds no `dx serve` here and logs an error per retry.
   await $`cargo build --locked ${isolated} -p daytxt_web --bin daytxt_web --target wasm32-unknown-unknown --profile wasm-release`;
-  await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile wasm-release`
-    .env({
+  await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile wasm-release`.env(
+    {
       CC_wasm32_unknown_unknown: "clang",
       CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
       NIX_HARDENING_ENABLE: "",
-    });
+    },
+  );
   const guestManifest = root.join("src/wasm_utils_rs/Cargo.toml");
   await $`cargo build --locked --manifest-path ${guestManifest} -p micros_nodule_guest --target wasm32-wasip3 --release`;
   const guestMetadata =
-    await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`
-      .json<{ target_directory: string }>();
+    await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`.json<{
+      target_directory: string;
+    }>();
   const coreNodule = $.path(guestMetadata.target_directory).join(
     "wasm32-wasip3/release/micros_nodule_guest.wasm",
   );
@@ -94,20 +99,20 @@ if (uiOnly) {
   const mother = Deno.env.get("DAYTXT_DEFAULT_MOTHER_TICKET");
   const hosting = mother ? ["--default-mother-ticket", mother] : [];
   await $`rm -rf ${site}`;
-  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts ${hosting} --wasm ${
-    target.join("wasm32-unknown-unknown/wasm-release/daytxt_web.wasm")
-  } --node-wasm ${
-    target.join("wasm32-unknown-unknown/wasm-release/big_node_web.wasm")
-  } --core-nodule ${coreNodule} --packages ${packageDirectory} --cargo-lock ${
-    root.join("Cargo.lock")
-  } --out ${site} ${
+  await $`deno run --no-config --allow-read --allow-write --allow-run x/daytxt-site.ts ${hosting} --wasm ${target.join(
+    "wasm32-unknown-unknown/wasm-release/daytxt_web.wasm",
+  )} --node-wasm ${target.join(
+    "wasm32-unknown-unknown/wasm-release/big_node_web.wasm",
+  )} --core-nodule ${coreNodule} --packages ${packageDirectory} --cargo-lock ${root.join(
+    "Cargo.lock",
+  )} --out ${site} ${
     forged
       ? [
-        "--service-manifest",
-        root.join("src/forges_nodule/dist/forges.json").toString(),
-        "--service-wasm",
-        root.join("src/forges_nodule/dist/forges_nodule.wasm").toString(),
-      ]
+          "--service-manifest",
+          root.join("src/forges_nodule/dist/forges.json").toString(),
+          "--service-wasm",
+          root.join("src/forges_nodule/dist/forges_nodule.wasm").toString(),
+        ]
       : []
   }`;
 }
@@ -170,15 +175,17 @@ if (!buildOnly && !uiOnly) {
     ) {
       return new Response("[]", { headers: headersFor("application/json") });
     }
-    const name = path === "/" || path === "/invite-unstable"
-      ? "index.html"
-      : path.slice(1);
+    const name =
+      path === "/" || path === "/invite-unstable"
+        ? "index.html"
+        : path.slice(1);
     if (name === "favicon.ico") {
       return Response.redirect(new URL("/icon-32.png", request.url), 302);
     }
     const file = site.resolve(name);
     if (
-      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
+      !file.toString().startsWith(`${site}/`) ||
+      !(await file.stat())?.isFile
     ) {
       return new Response("not found", { status: 404 });
     }

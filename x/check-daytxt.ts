@@ -32,11 +32,9 @@ const rootGuests = [
 ];
 const resolutions = [
   ...rootGuests.map((guest) =>
-    $`cargo tree --locked --offline ${isolated} -p ${guest} --target wasm32-wasip3 ${witBindgen}`
-      .text()
+    $`cargo tree --locked --offline ${isolated} -p ${guest} --target wasm32-wasip3 ${witBindgen}`.text(),
   ),
-  $`cargo tree --locked --offline --manifest-path src/wasm_utils_rs/Cargo.toml --workspace --target wasm32-wasip3 ${witBindgen}`
-    .text(),
+  $`cargo tree --locked --offline --manifest-path src/wasm_utils_rs/Cargo.toml --workspace --target wasm32-wasip3 ${witBindgen}`.text(),
 ];
 for (const resolved of await Promise.all(resolutions)) {
   if (resolved.includes('feature "std"')) {
@@ -49,8 +47,10 @@ for (const resolved of await Promise.all(resolutions)) {
 const componentEnv = await prepareDaytxtPackages({ testFixtures: true });
 
 if (!prepareOnly) {
-  const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-    .json<{ packages: { name: string }[] }>();
+  const metadata =
+    await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+      packages: { name: string }[];
+    }>();
   // Every clay_*/claytxt_*/micro_*/daytxt_* workspace crate is gated; a new micro crate joins by name,
   // no allowlist edit.
   const packages = metadata.packages
@@ -60,6 +60,7 @@ if (!prepareOnly) {
   await $`cargo nextest run --locked ${packages} ${Deno.args}`.env(
     componentEnv,
   );
-  await $`cargo clippy --locked --no-deps --all-targets --all-features ${packages}`
-    .env(componentEnv);
+  await $`cargo clippy --locked --no-deps --all-targets --all-features ${packages}`.env(
+    componentEnv,
+  );
 }

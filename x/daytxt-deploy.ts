@@ -26,11 +26,11 @@
 // tunnelled, passwords are read when they are needed and never printed, and the one credential that
 // has to be a file (OpenTofu's) is in a private directory that goes when the command ends.
 
+import { walk } from "jsr:@std/fs@1.0.23/walk";
 import { Buffer } from "node:buffer";
 import http from "node:http";
 import https from "node:https";
 import { brotliDecompressSync } from "node:zlib";
-import { walk } from "jsr:@std/fs@1.0.23/walk";
 import { contentSecurityPolicy } from "./daytxt-csp.ts";
 import {
   type Component,
@@ -81,7 +81,7 @@ function freePort() {
 /** Waits until something accepts connections on `port`, or `child` has ended. */
 async function listening(port: number, child: Deno.ChildProcess, what: string) {
   let ended = false;
-  child.status.then(() => ended = true);
+  child.status.then(() => (ended = true));
   while (!ended) {
     try {
       (await Deno.connect({ hostname: "127.0.0.1", port })).close();
@@ -94,11 +94,7 @@ async function listening(port: number, child: Deno.ChildProcess, what: string) {
   throw new Error(`${what} did not start`);
 }
 
-async function running(
-  child: Deno.ChildProcess,
-  port: number,
-  what: string,
-) {
+async function running(child: Deno.ChildProcess, port: number, what: string) {
   await listening(port, child, what);
   return {
     port,
@@ -132,17 +128,22 @@ function tunnel(remote: string) {
 async function onHost(command: string[], stdin?: string) {
   const quoted = command.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`);
   return await $`ssh -o BatchMode=yes ${SSH_HOST} ${quoted.join(" ")}`
-    .printCommand(false).stdinText(stdin ?? "").text();
+    .printCommand(false)
+    .stdinText(stdin ?? "")
+    .text();
 }
 
 const kubectl = (args: string[], stdin?: string) =>
-  onHost([
-    "sudo",
-    "-n",
-    "kubectl",
-    "--kubeconfig=/etc/rancher/k3s/k3s.yaml",
-    ...args,
-  ], stdin);
+  onHost(
+    [
+      "sudo",
+      "-n",
+      "kubectl",
+      "--kubeconfig=/etc/rancher/k3s/k3s.yaml",
+      ...args,
+    ],
+    stdin,
+  );
 
 /** The object, or `undefined` if there is none. */
 async function get<T>(...args: string[]): Promise<T | undefined> {
@@ -187,18 +188,26 @@ type ReplicaSet = {
 const deployment = () => get<Deployment>("-n", NAMESPACE, "deployment", NAME);
 
 const relayOf = ({ spec }: Deployment) =>
-  spec.template.spec.containers[0].env
-    ?.find(({ name }) => name === "DAYTXT_RELAY_HOST")?.value ?? "";
+  spec.template.spec.containers[0].env?.find(
+    ({ name }) => name === "DAYTXT_RELAY_HOST",
+  )?.value ?? "";
 
 /** Every image the deployment has had and Kubernetes still knows of, newest first. */
 async function history() {
-  const { items } =
-    (await get<{ items: ReplicaSet[] }>("-n", NAMESPACE, "replicasets"))!;
-  return items.map(({ metadata, spec }) => ({
-    revision: Number(metadata.annotations["deployment.kubernetes.io/revision"]),
-    created: metadata.creationTimestamp,
-    image: spec.template.spec.containers[0].image,
-  })).sort((a, b) => b.revision - a.revision);
+  const { items } = (await get<{ items: ReplicaSet[] }>(
+    "-n",
+    NAMESPACE,
+    "replicasets",
+  ))!;
+  return items
+    .map(({ metadata, spec }) => ({
+      revision: Number(
+        metadata.annotations["deployment.kubernetes.io/revision"],
+      ),
+      created: metadata.creationTimestamp,
+      image: spec.template.spec.containers[0].image,
+    }))
+    .sort((a, b) => b.revision - a.revision);
 }
 
 /**
@@ -219,8 +228,9 @@ async function pushImage(
   await using work = await privateLayers();
   // The server is a layer of its own, so a release that keeps it sends and stores only the site.
   const tar = (output: string, ...rest: string[]) =>
-    $`tar --create --file=${output} --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX ${rest}`
-      .printCommand(false);
+    $`tar --create --file=${output} --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX ${rest}`.printCommand(
+      false,
+    );
   const server = `${work.path}/server.tar`;
   const site = `${work.path}/site.tar`;
   await tar(server, "-C", $.path(caddy).parentOrThrow().toString(), "caddy");
@@ -238,10 +248,16 @@ async function pushImage(
   const tag = `${name}:${release.version}`;
   const env = { DOCKER_CONFIG: dockerConfig };
   await $`crane append --platform=linux/amd64 --oci-empty-base --new_layer=${server} --new_layer=${site} --new_tag=${tag}`
-    .env(env).quiet("stdout").printCommand(false);
+    .env(env)
+    .quiet("stdout")
+    .printCommand(false);
   await $`crane mutate ${tag} --set-platform=linux/amd64 --user=65532:65532 --exposed-ports=8080/tcp --entrypoint=/caddy,run,--adapter,caddyfile,--config,/etc/caddy/Caddyfile --label=org.opencontainers.image.revision=${release.commit} --label=org.opencontainers.image.version=${release.version} --tag=${tag}`
-    .env(env).quiet("stdout").printCommand(false);
-  const digest = await $`crane digest ${tag}`.env(env).printCommand(false)
+    .env(env)
+    .quiet("stdout")
+    .printCommand(false);
+  const digest = await $`crane digest ${tag}`
+    .env(env)
+    .printCommand(false)
     .text();
   return { digest, local: `${name}@${digest}` };
 }
@@ -259,7 +275,7 @@ const digestFile = ({ directory }: Located) => directory.join("image-digest");
 
 async function imageOf(located: Located) {
   const file = digestFile(located);
-  if (!await file.exists()) {
+  if (!(await file.exists())) {
     throw new Error(
       `${located.release.version} has no image yet: run \`image\` first`,
     );
@@ -291,7 +307,8 @@ async function image(located: Located) {
   const root = `${work.path}/root`;
   await Deno.mkdir(root);
   await $`crane export ${local} - | tar --extract --directory=${root}`
-    .env({ DOCKER_CONFIG: work.path }).printCommand(false);
+    .env({ DOCKER_CONFIG: work.path })
+    .printCommand(false);
   const relayHost = "relay.example.org";
   const port = freePort();
   await using server = await running(
@@ -313,7 +330,8 @@ async function image(located: Located) {
   // OCI preserves the manifest digest; a Docker tarball can change it on import.
   const layout = `${work.path}/oci`;
   await $`crane pull --format=oci ${local} ${layout}`
-    .env({ DOCKER_CONFIG: work.path }).printCommand(false);
+    .env({ DOCKER_CONFIG: work.path })
+    .printCommand(false);
   const archive = located.directory.join("image.oci.tar");
   await $`tar --create --file=${archive} -C ${layout} oci-layout index.json blobs`;
   await digestFile(located).writeText(digest);
@@ -325,9 +343,9 @@ async function image(located: Located) {
 /** Refuses a push that would leave the host so full that Kubernetes starts evicting its pods. */
 async function requireRoom({ directory }: Located) {
   let size = 0;
-  for await (
-    const { path } of walk(directory.toString(), { includeDirs: false })
-  ) {
+  for await (const { path } of walk(directory.toString(), {
+    includeDirs: false,
+  })) {
     if (path !== directory.join("image.oci.tar").toString()) {
       size += (await Deno.stat(path)).size;
     }
@@ -338,11 +356,11 @@ async function requireRoom({ directory }: Located) {
   const { available, floor } = await room();
   if (available - needed < floor) {
     throw new Error(
-      `${SSH_HOST} has ${gib(available)} free and this release can take ${
-        gib(needed)
-      }. Below ${
-        gib(floor)
-      } Kubernetes evicts pods, every site's. Free some space first.`,
+      `${SSH_HOST} has ${gib(available)} free and this release can take ${gib(
+        needed,
+      )}. Below ${gib(
+        floor,
+      )} Kubernetes evicts pods, every site's. Free some space first.`,
     );
   }
 }
@@ -384,7 +402,9 @@ async function push(located: Located) {
     "registry-auth",
   ))!;
   await $`crane auth login 127.0.0.1:${registry.port} --username=publisher --password-stdin`
-    .env({ DOCKER_CONFIG: secrets.path }).printCommand(false).quiet()
+    .env({ DOCKER_CONFIG: secrets.path })
+    .printCommand(false)
+    .quiet()
     .stdinText(
       new TextDecoder().decode(
         Uint8Array.fromBase64(secret.data["publisher-password"]),
@@ -435,7 +455,8 @@ const terragrunt = (
   ...args: string[]
 ) =>
   $`terragrunt ${args}`
-    .cwd($.relativeDir(`../src/infra/daytxt_web/${unit}`)).env(env);
+    .cwd($.relativeDir(`../src/infra/daytxt_web/${unit}`))
+    .env(env);
 
 /** What the site at `origin` says it is. */
 async function deployedRelease(origin: string) {
@@ -459,28 +480,32 @@ async function inside<T>(use: (origin: string) => Promise<T>) {
  * New bytes under an old version would reach new readers and never the ones who came before.
  */
 async function requireNewVersions(next: Release) {
-  if (await deployment() === undefined) return;
+  if ((await deployment()) === undefined) return;
   const current = await inside(deployedRelease);
   const stale = (kind: "packages" | "services") =>
-    next[kind].filter((component: Component) =>
-      current[kind].some(({ name, version, source }) =>
-        name === component.name && version === component.version &&
-        source !== component.source
+    next[kind]
+      .filter((component: Component) =>
+        current[kind].some(
+          ({ name, version, source }) =>
+            name === component.name &&
+            version === component.version &&
+            source !== component.source,
+        ),
       )
-    ).map(({ name, version }) => `${name} ${version}`);
+      .map(({ name, version }) => `${name} ${version}`);
   const names = [...stale("packages"), ...stale("services")];
   if (names.length > 0) {
     throw new Error(
-      `${
-        names.join(", ")
-      } changed since ${current.version} and kept the same version, so returning browsers would keep the old one. Raise the version, or pass --allow-same-version if only the build differs.`,
+      `${names.join(
+        ", ",
+      )} changed since ${current.version} and kept the same version, so returning browsers would keep the old one. Raise the version, or pass --allow-same-version if only the build differs.`,
     );
   }
 }
 
 async function rollOut(site: string) {
   await withCluster((env) =>
-    terragrunt("site", { ...env, DAYTXT_IMAGE: site }, "apply")
+    terragrunt("site", { ...env, DAYTXT_IMAGE: site }, "apply"),
   );
 }
 
@@ -542,28 +567,32 @@ async function addListener() {
     kind: "Gateway",
     metadata: GATEWAY,
     spec: {
-      listeners: [{
-        name: `https-${NAMESPACE}`,
-        hostname: SITE_HOST,
-        port: 443,
-        protocol: "HTTPS",
-        allowedRoutes: {
-          namespaces: {
-            from: "Selector",
-            selector: {
-              matchLabels: { "kubernetes.io/metadata.name": NAMESPACE },
+      listeners: [
+        {
+          name: `https-${NAMESPACE}`,
+          hostname: SITE_HOST,
+          port: 443,
+          protocol: "HTTPS",
+          allowedRoutes: {
+            namespaces: {
+              from: "Selector",
+              selector: {
+                matchLabels: { "kubernetes.io/metadata.name": NAMESPACE },
+              },
             },
           },
+          tls: {
+            mode: "Terminate",
+            certificateRefs: [
+              {
+                group: "",
+                kind: "Secret",
+                name: `${NAMESPACE}-tls`,
+              },
+            ],
+          },
         },
-        tls: {
-          mode: "Terminate",
-          certificateRefs: [{
-            group: "",
-            kind: "Secret",
-            name: `${NAMESPACE}-tls`,
-          }],
-        },
-      }],
+      ],
     },
   });
   console.log("waiting for the certificate, up to five minutes");
@@ -577,14 +606,17 @@ async function addListener() {
   ]);
 
   const applied = (...more: string[]) =>
-    kubectl([
-      "apply",
-      "--server-side",
-      `--field-manager=${NAMESPACE}`,
-      "-f",
-      "-",
-      ...more,
-    ], listener);
+    kubectl(
+      [
+        "apply",
+        "--server-side",
+        `--field-manager=${NAMESPACE}`,
+        "-f",
+        "-",
+        ...more,
+      ],
+      listener,
+    );
   const names = ({ spec }: Gateway) => spec.listeners.map(({ name }) => name);
   const before = names(await gateway());
   const after = names(
@@ -596,7 +628,7 @@ async function addListener() {
   }
   console.log(`listeners now:   ${before.join(", ")}`);
   console.log(`listeners after: ${after.join(", ")}`);
-  if (!await $.confirm(`Change ${GATEWAY.name}?`, { default: false })) return;
+  if (!(await $.confirm(`Change ${GATEWAY.name}?`, { default: false }))) return;
   await applied();
   await kubectl([
     "-n",
@@ -610,39 +642,43 @@ async function addListener() {
 }
 
 async function printListeners() {
-  for (
-    const { name, attachedRoutes, conditions } of (await gateway()).status
-      .listeners
-  ) {
-    const failing = conditions.filter(({ type, status }) =>
-      ["Accepted", "Programmed", "ResolvedRefs"].includes(type) &&
-      status !== "True"
+  for (const { name, attachedRoutes, conditions } of (await gateway()).status
+    .listeners) {
+    const failing = conditions.filter(
+      ({ type, status }) =>
+        ["Accepted", "Programmed", "ResolvedRefs"].includes(type) &&
+        status !== "True",
     );
     console.log(
-      `  ${name}: ${attachedRoutes} routes${
-        failing.map(({ type, message }) => `, not ${type}: ${message}`).join("")
-      }`,
+      `  ${name}: ${attachedRoutes} routes${failing
+        .map(({ type, message }) => `, not ${type}: ${message}`)
+        .join("")}`,
     );
   }
 }
 
 /** One request as a browser would send it, with the answer's bytes as they came. */
 function request(url: string, headers: Record<string, string> = {}) {
-  return new Promise<
-    { status: number; headers: http.IncomingHttpHeaders; body: Buffer }
-  >((resolve, reject) => {
+  return new Promise<{
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+  }>((resolve, reject) => {
     const client = url.startsWith("https:") ? https : http;
-    client.get(url, { headers }, (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk) => chunks.push(chunk));
-      response.on("error", reject);
-      response.on("end", () =>
-        resolve({
-          status: response.statusCode!,
-          headers: response.headers,
-          body: Buffer.concat(chunks),
-        }));
-    }).on("error", reject);
+    client
+      .get(url, { headers }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("error", reject);
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode!,
+            headers: response.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      })
+      .on("error", reject);
   });
 }
 
@@ -721,24 +757,24 @@ async function verify(origin: string, { release, relayHost }: Expected) {
 
   if (problems.length > 0) {
     throw new Error(
-      `${origin} is not ${release.version} as built:\n  ${
-        problems.join("\n  ")
-      }`,
+      `${origin} is not ${release.version} as built:\n  ${problems.join(
+        "\n  ",
+      )}`,
     );
   }
   console.log(
-    `${origin} serves ${release.version}: ${names.length} files as built, ${
-      (transferred / 1024 ** 2).toFixed(1)
-    } MiB sent`,
+    `${origin} serves ${release.version}: ${names.length} files as built, ${(
+      transferred / 1024 ** 2
+    ).toFixed(1)} MiB sent`,
   );
 }
 
 async function status() {
   const { available, floor } = await room();
   console.log(
-    `room:  ${gib(available)} free on the host; pods are evicted below ${
-      gib(floor)
-    }`,
+    `room:  ${gib(available)} free on the host; pods are evicted below ${gib(
+      floor,
+    )}`,
   );
   const found = await deployment();
   if (found === undefined) {
@@ -754,14 +790,12 @@ async function status() {
       console.log(`  ${revision}  ${created}  ${image}`);
     }
   }
-  const certificate = await get<
-    {
-      status?: {
-        conditions?: { type: string; status: string }[];
-        notAfter?: string;
-      };
-    }
-  >("-n", GATEWAY.namespace, "certificate", `${NAMESPACE}-tls`);
+  const certificate = await get<{
+    status?: {
+      conditions?: { type: string; status: string }[];
+      notAfter?: string;
+    };
+  }>("-n", GATEWAY.namespace, "certificate", `${NAMESPACE}-tls`);
   const ready =
     certificate?.status?.conditions?.find(({ type }) => type === "Ready")
       ?.status === "True";
@@ -770,8 +804,8 @@ async function status() {
       certificate === undefined
         ? "none"
         : ready
-        ? `ready, until ${certificate.status!.notAfter}`
-        : "not ready"
+          ? `ready, until ${certificate.status!.notAfter}`
+          : "not ready"
     }`,
   );
   const addresses: string[] = await Deno.resolveDns(SITE_HOST, "A").catch(
@@ -804,7 +838,7 @@ if (import.meta.main) {
     case "plan": {
       const planned = await imageOf(await findRelease(argument));
       await withCluster((env) =>
-        terragrunt("site", { ...env, DAYTXT_IMAGE: planned }, "plan")
+        terragrunt("site", { ...env, DAYTXT_IMAGE: planned }, "plan"),
       );
       break;
     }

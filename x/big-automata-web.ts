@@ -22,15 +22,19 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 // The browser endpoint's rustls provider is `ring`, which compiles C (and assembly) for wasm32.
 // A shell that exports `CC=gcc` (ci-desktop) would hand it a host compiler, whose objects fail at
 // link, so the target-specific variable names a clang, which targets wasm32 itself.
-await $`cargo build --locked ${isolated} -p big_automata_web --bin big_automata_web --target wasm32-unknown-unknown --profile wasm-release`
-  .env({ CC_wasm32_unknown_unknown: "clang" });
+await $`cargo build --locked ${isolated} -p big_automata_web --bin big_automata_web --target wasm32-unknown-unknown --profile wasm-release`.env(
+  { CC_wasm32_unknown_unknown: "clang" },
+);
 await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
-const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-  .json<{ target_directory: string }>();
+const metadata =
+  await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+    target_directory: string;
+  }>();
 const target = $.path(metadata.target_directory);
 
-const lockedBindgen = (await root.join("Cargo.lock").readText())
-  .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
+const lockedBindgen = (await root.join("Cargo.lock").readText()).match(
+  /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+)?.[1];
 const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
 if (lockedBindgen !== cliBindgen) {
   throw new Error(
@@ -41,9 +45,9 @@ if (lockedBindgen !== cliBindgen) {
 const site = target.join("big_automata_web/site");
 await $`rm -rf ${site}`;
 await Deno.mkdir(site.toString(), { recursive: true });
-await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_automata_web ${
-  target.join("wasm32-unknown-unknown/wasm-release/big_automata_web.wasm")
-}`;
+await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_automata_web ${target.join(
+  "wasm32-unknown-unknown/wasm-release/big_automata_web.wasm",
+)}`;
 await site.join("index.html").writeText(`<!doctype html>
 <html lang="en">
   <head>
@@ -97,7 +101,10 @@ if (!buildOnly) {
       await peerStdin.write(new TextEncoder().encode(`${line}\n`));
       return await readLine();
     });
-    commands = answer.then(() => {}, () => {});
+    commands = answer.then(
+      () => {},
+      () => {},
+    );
     return answer;
   };
   JSON.parse(fixture); // a malformed line fails here, not in the page
@@ -136,7 +143,8 @@ if (!buildOnly) {
     }
     const file = site.resolve(name);
     if (
-      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
+      !file.toString().startsWith(`${site}/`) ||
+      !(await file.stat())?.isFile
     ) {
       return new Response("not found", { status: 404 });
     }

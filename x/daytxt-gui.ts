@@ -44,9 +44,11 @@ async function descendants(pid: number): Promise<number[]> {
     args: ["-P", String(pid)],
     stdout: "piped",
   }).output();
-  const kids = new TextDecoder().decode(listed.stdout).split("\n").filter(
-    Boolean,
-  ).map(Number);
+  const kids = new TextDecoder()
+    .decode(listed.stdout)
+    .split("\n")
+    .filter(Boolean)
+    .map(Number);
   const deeper = await Promise.all(kids.map(descendants));
   return [...deeper.flat(), ...kids];
 }
@@ -56,10 +58,12 @@ async function cleanup() {
   if (cleaned) return;
   cleaned = true;
   for (const child of children) {
-    for (const pid of [...await descendants(child.pid), child.pid]) {
+    for (const pid of [...(await descendants(child.pid)), child.pid]) {
       try {
         Deno.kill(pid, "SIGTERM");
-      } catch { /* already gone */ }
+      } catch {
+        /* already gone */
+      }
     }
     await child.status.catch(() => {});
   }
@@ -93,15 +97,15 @@ async function main(): Promise<number> {
   children.push(server);
   const tail: string[] = [];
   const pump = async (stream: ReadableStream<Uint8Array>) => {
-    for await (
-      const line of stream.pipeThrough(new TextDecoderStream()).pipeThrough(
+    for await (const line of stream
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(
         new TransformStream({
           transform(chunk, controller) {
             for (const l of chunk.split("\n")) controller.enqueue(l);
           },
         }),
-      )
-    ) {
+      )) {
       if (flags.verbose) console.error(line);
       tail.push(line);
       if (tail.length > 60) tail.shift();
@@ -110,23 +114,25 @@ async function main(): Promise<number> {
   pump(server.stdout);
   pump(server.stderr);
   let serverExit: Deno.CommandStatus | undefined;
-  server.status.then((status) => serverExit = status);
+  server.status.then((status) => (serverExit = status));
 
   // Ready is the server answering, not a delay; a build that dies stops the wait at once.
   console.error(`daytxt-gui: building and serving the web shell on ${base}`);
   for (;;) {
     if (serverExit) {
       return fail(
-        `the web shell server exited (${serverExit.code}) before it was ready:\n${
-          tail.join("\n")
-        }`,
+        `the web shell server exited (${serverExit.code}) before it was ready:\n${tail.join(
+          "\n",
+        )}`,
       );
     }
     try {
       const response = await fetch(`${base}/`);
       await response.body?.cancel();
       if (response.ok) break;
-    } catch { /* not listening yet */ }
+    } catch {
+      /* not listening yet */
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 

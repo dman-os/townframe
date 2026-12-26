@@ -18,8 +18,7 @@ type Path = ReturnType<typeof $.path>;
 
 const upstream = "https://github.com/andreiltd/componentize-qjs";
 const wasiSdk = {
-  url:
-    "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz",
+  url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz",
   sha256: "92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72",
 };
 
@@ -37,8 +36,9 @@ const recipe = root.join("src/big_ndk_ts/runtime");
 
 /** The absolute path of a runtime whose SHA-256 is the pinned one, built if there is none yet. */
 export async function bigNdkTsRuntime(): Promise<string> {
-  const pinned = (await recipe.join("componentize-qjs-runtime.sha256")
-    .readText()).split(/\s/)[0];
+  const pinned = (
+    await recipe.join("componentize-qjs-runtime.sha256").readText()
+  ).split(/\s/)[0];
 
   const given = Deno.env.get("BIG_NDK_TS_RUNTIME");
   if (given) {
@@ -91,8 +91,9 @@ async function build(work: Path): Promise<Path> {
 
   const script = recipe.join("build.sh");
   // `build.sh` refuses any other commit, so it holds the pin.
-  const commit = (await script.readText()).match(/^pinned=([0-9a-f]{40})$/m)
-    ?.[1];
+  const commit = (await script.readText()).match(
+    /^pinned=([0-9a-f]{40})$/m,
+  )?.[1];
   if (!commit) throw new Error(`${script} names no pinned commit`);
 
   const sdk = await timed("WASI SDK", () => fetchSdk(work));
@@ -100,15 +101,18 @@ async function build(work: Path): Promise<Path> {
   await timed("componentize-qjs checkout", async () => {
     await $`git init --quiet ${checkout}`;
     await $`git fetch --quiet --depth 1 ${upstream} ${commit}`.cwd(checkout);
-    await $`git -c advice.detachedHead=false checkout --quiet FETCH_HEAD`
-      .cwd(checkout);
+    await $`git -c advice.detachedHead=false checkout --quiet FETCH_HEAD`.cwd(
+      checkout,
+    );
   });
 
   const out = work.join("componentize_qjs_runtime.wasm");
   const libraries = await loaderPath(sdk, work.join("lib"));
   await timed("runtime build", async () => {
-    await $`bash ${script} ${checkout} ${out} 1>&2`
-      .env({ WASI_SDK: sdk.toString(), LD_LIBRARY_PATH: libraries });
+    await $`bash ${script} ${checkout} ${out} 1>&2`.env({
+      WASI_SDK: sdk.toString(),
+      LD_LIBRARY_PATH: libraries,
+    });
   });
   return out;
 }
@@ -140,20 +144,22 @@ async function download(url: string, to: Path): Promise<void> {
   const length = Math.ceil(size / connections);
   await Deno.create(to.toString()).then((file) => file.close());
   using client = Deno.createHttpClient({ http2: false });
-  await Promise.all(Array.from({ length: connections }, async (_, index) => {
-    const start = index * length;
-    const end = Math.min(start + length, size) - 1;
-    const response = await fetch(url, {
-      client,
-      headers: { range: `bytes=${start}-${end}` },
-    });
-    if (response.status !== 206 || !response.body) {
-      throw new Error(`${url} answered ${response.status} to a range`);
-    }
-    const file = await Deno.open(to.toString(), { write: true });
-    await file.seek(start, Deno.SeekMode.Start);
-    await response.body.pipeTo(file.writable);
-  }));
+  await Promise.all(
+    Array.from({ length: connections }, async (_, index) => {
+      const start = index * length;
+      const end = Math.min(start + length, size) - 1;
+      const response = await fetch(url, {
+        client,
+        headers: { range: `bytes=${start}-${end}` },
+      });
+      if (response.status !== 206 || !response.body) {
+        throw new Error(`${url} answered ${response.status} to a range`);
+      }
+      const file = await Deno.open(to.toString(), { write: true });
+      await file.seek(start, Deno.SeekMode.Start);
+      await response.body.pipeTo(file.writable);
+    }),
+  );
 }
 
 /**
@@ -178,11 +184,10 @@ async function loaderPath(sdk: Path, links: Path): Promise<string | undefined> {
     if (!name) throw new Error(`the WASI SDK needs ${library}: ${install}`);
     // The nixpkgs this repository's flake.lock pins, so its glibc is the dev shell's.
     const store =
-      await $`nix --extra-experimental-features ${"nix-command flakes"} build --inputs-from ${root} --no-link --print-out-paths ${`nixpkgs#${name}`}`
-        .text();
-    await links.join(library).symlinkTo(
-      $.path(store).join("lib", library).toString(),
-    );
+      await $`nix --extra-experimental-features ${"nix-command flakes"} build --inputs-from ${root} --no-link --print-out-paths ${`nixpkgs#${name}`}`.text();
+    await links
+      .join(library)
+      .symlinkTo($.path(store).join("lib", library).toString());
   }
 
   const extended = current ? `${current}:${links}` : links.toString();
@@ -198,11 +203,12 @@ async function missingLibraries(
   libraryPath: string | undefined,
 ): Promise<string[]> {
   const listing = await $`ldd ${binaries}`
-    .env({ LD_LIBRARY_PATH: libraryPath }).text();
+    .env({ LD_LIBRARY_PATH: libraryPath })
+    .text();
   return [
     ...new Set(
-      [...listing.matchAll(/^\s*(\S+) => not found/gm)].map((match) =>
-        match[1]
+      [...listing.matchAll(/^\s*(\S+) => not found/gm)].map(
+        (match) => match[1],
       ),
     ),
   ];

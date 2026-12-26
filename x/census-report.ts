@@ -106,16 +106,20 @@ function main() {
     .map(([name, e]) => ({
       name,
       ...e,
-      p50: pct(e.durs.sort((a, b) => a - b), 50),
+      p50: pct(
+        e.durs.sort((a, b) => a - b),
+        50,
+      ),
       p99: pct(e.durs, 99),
     }))
     .sort((a, b) => b.total - a.total)
     .slice(0, top);
 
   console.log(
-    `busy time by span name (top ${top} of ${byName.size}), ${rows.length} records, total ${
-      rows.reduce((s, r) => s + r.dur, 0)
-    }ms`,
+    `busy time by span name (top ${top} of ${byName.size}), ${rows.length} records, total ${rows.reduce(
+      (s, r) => s + r.dur,
+      0,
+    )}ms`,
   );
   console.log("total_ms\tcount\tp50_ms\tp99_ms\tname");
   for (const e of ranked) {
@@ -181,7 +185,14 @@ function main() {
       e.durs.push(r.dur);
     }
     const lines = [...edges.entries()]
-      .map(([k, e]) => ({ k, e, p99: pct(e.durs.sort((a, b) => a - b), 99) }))
+      .map(([k, e]) => ({
+        k,
+        e,
+        p99: pct(
+          e.durs.sort((a, b) => a - b),
+          99,
+        ),
+      }))
       .sort((a, b) => b.e.total - a.e.total)
       .slice(0, 40);
     for (const l of lines) {

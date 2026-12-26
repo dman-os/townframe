@@ -19,18 +19,20 @@ async function runExample(
   output: string,
 ): Promise<void> {
   const messages =
-    await $`cargo build --locked ${options} --example ${example} --message-format json-render-diagnostics`
-      .text();
-  const executable = messages.split("\n")
+    await $`cargo build --locked ${options} --example ${example} --message-format json-render-diagnostics`.text();
+  const executable = messages
+    .split("\n")
     .filter((line) => line.startsWith("{"))
-    .map((line) =>
-      JSON.parse(line) as {
-        target?: { name: string };
-        executable?: string | null;
-      }
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          target?: { name: string };
+          executable?: string | null;
+        },
     )
-    .find((message) => message.executable && message.target?.name === example)
-    ?.executable;
+    .find(
+      (message) => message.executable && message.target?.name === example,
+    )?.executable;
   if (!executable) throw new Error(`cargo named no executable for ${example}`);
   await $`${executable} ${output}`;
 }
@@ -49,13 +51,15 @@ export const packagedMicros: readonly string[] = [
 // Build the guests and print the DAYTXT_* paths for the shells and native tests.
 // `testFixtures` adds components that tests load by environment variable, not packages.
 // `trapper` adds sidecars for the e2e trapper and supplier/cards pair opened through the shell.
-export async function prepareDaytxtPackages(
-  { testFixtures, trapper = false, guestProfile = "wasm-release" }: {
-    testFixtures: boolean;
-    trapper?: boolean;
-    guestProfile?: "dev" | "wasm-release";
-  },
-): Promise<Record<string, string>> {
+export async function prepareDaytxtPackages({
+  testFixtures,
+  trapper = false,
+  guestProfile = "wasm-release",
+}: {
+  testFixtures: boolean;
+  trapper?: boolean;
+  guestProfile?: "dev" | "wasm-release";
+}): Promise<Record<string, string>> {
   // Resolve features without the workspace's native closure. Optimize guests by default:
   // the lab's first diff render burns ~95M fuel with dev, ~9.6M optimized, against a 50M budget.
   const isolated = ["--config", 'resolver.feature-unification="selected"'];
@@ -63,9 +67,10 @@ export async function prepareDaytxtPackages(
   const micros = testFixtures
     ? [...packagedMicros, "collection_probe"]
     : packagedMicros;
-  await $`cargo build --locked ${isolated} ${
-    micros.flatMap((name) => ["-p", `micro_${name}`])
-  } ${targetArgs}`;
+  await $`cargo build --locked ${isolated} ${micros.flatMap((name) => [
+    "-p",
+    `micro_${name}`,
+  ])} ${targetArgs}`;
   const examples = testFixtures
     ? ["sleeper", "egress", "dispatch", "overbudget", "lifecycle", "context"]
     : [];
@@ -74,13 +79,15 @@ export async function prepareDaytxtPackages(
     examples.push("props_supplier", "props_provider");
   }
   if (examples.length) {
-    await $`cargo build --locked ${isolated} -p clay_mdk ${
-      examples.flatMap((name) => ["--example", name])
-    } ${targetArgs}`;
+    await $`cargo build --locked ${isolated} -p clay_mdk ${examples.flatMap(
+      (name) => ["--example", name],
+    )} ${targetArgs}`;
   }
 
-  const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-    .json<{ target_directory: string }>();
+  const metadata =
+    await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+      target_directory: string;
+    }>();
   const target = $.path(metadata.target_directory);
   const wasm = target.join(
     "wasm32-wasip3",
@@ -122,10 +129,9 @@ export async function prepareDaytxtPackages(
     }
   }
   for (const name of examples) {
-    env[`DAYTXT_${name.toUpperCase()}_COMPONENT`] = wasm.join(
-      "examples",
-      `${name}.wasm`,
-    ).toString();
+    env[`DAYTXT_${name.toUpperCase()}_COMPONENT`] = wasm
+      .join("examples", `${name}.wasm`)
+      .toString();
   }
   if (trapper) {
     await stripDebug(

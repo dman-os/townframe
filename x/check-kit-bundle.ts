@@ -51,9 +51,11 @@ try {
     const committed = await Deno.readTextFile(bundle);
     const regenerated = await Deno.readTextFile(fresh);
     if (committed !== regenerated) {
-      const line = committed.split("\n").findIndex((text, index) =>
-        text !== regenerated.split("\n")[index]
-      ) + 1;
+      const line =
+        committed
+          .split("\n")
+          .findIndex((text, index) => text !== regenerated.split("\n")[index]) +
+        1;
       console.error(
         `assets/tailwind.css is stale (first difference at line ${line}). ` +
           "Regenerate it: deno run --allow-all x/check-kit-bundle.ts --write",

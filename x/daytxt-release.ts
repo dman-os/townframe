@@ -17,9 +17,9 @@
 // which says what it was built from and what is in it. There is no gzip: every browser that can run
 // the app takes Brotli over HTTPS.
 
-import { brotliCompress, constants } from "node:zlib";
-import { promisify } from "node:util";
 import { walk } from "jsr:@std/fs@1.0.23/walk";
+import { promisify } from "node:util";
+import { brotliCompress, constants } from "node:zlib";
 import { bigNdkTsRuntime } from "./big-ndk-ts-runtime.ts";
 import { contentSecurityPolicy } from "./daytxt-csp.ts";
 import { $ } from "./utils.ts";
@@ -67,26 +67,28 @@ const RELEASES = $.relativeDir("../.releases/daytxt-web");
 
 async function targetDirectory() {
   const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-    .printCommand(false).json<{ target_directory: string }>();
+    .printCommand(false)
+    .json<{ target_directory: string }>();
   return $.path(metadata.target_directory).join("daytxt_web");
 }
 
 /** The releases on this machine, oldest first. */
 export async function releases() {
-  if (!await RELEASES.exists()) return [];
+  if (!(await RELEASES.exists())) return [];
   const names = [];
   for await (const entry of RELEASES.readDir()) {
     if (await entry.path.join("release.json").exists()) names.push(entry.path);
   }
-  return names.sort((a, b) => a.basename() < b.basename() ? -1 : 1);
+  return names.sort((a, b) => (a.basename() < b.basename() ? -1 : 1));
 }
 
 /** The release named by `version`, or the newest. */
 export async function findRelease(version?: string) {
   const all = await releases();
-  const found = version === undefined
-    ? all.at(-1)
-    : all.find((path) => path.basename() === version);
+  const found =
+    version === undefined
+      ? all.at(-1)
+      : all.find((path) => path.basename() === version);
   if (found === undefined) {
     throw new Error(
       version === undefined
@@ -105,8 +107,9 @@ export async function sha256(bytes: Uint8Array<ArrayBuffer>) {
 
 async function commitOf(allowDirty: boolean) {
   const commit = (await $`git rev-parse HEAD`.text()).trim();
-  const changed = (await $`git status --porcelain --untracked-files=no`.text())
-    .trim();
+  const changed = (
+    await $`git status --porcelain --untracked-files=no`.text()
+  ).trim();
   if (changed !== "" && !allowDirty) {
     throw new Error(
       `the tree has uncommitted changes, so a release could not be traced to a commit:\n${changed}\nCommit them, or pass --allow-dirty.`,
@@ -123,12 +126,17 @@ async function build() {
   });
 }
 
-async function serviceSource(
-  { handler, ...recipe }: { name: string; handler: { digest: string } },
-) {
+async function serviceSource({
+  handler,
+  ...recipe
+}: {
+  name: string;
+  handler: { digest: string };
+}) {
   const root = $.relativeDir("../src");
   const built = root.join(`${recipe.name}_nodule/dist`);
-  const last = await built.join(`${recipe.name}.json`)
+  const last = await built
+    .join(`${recipe.name}.json`)
     .readJson<{ handler: { digest: string } }>();
   if (last.handler.digest !== handler.digest) {
     throw new Error(
@@ -137,9 +145,9 @@ async function serviceSource(
   }
   const parts = [
     await built.join(`${recipe.name}_nodule.js`).readText(),
-    await root.join(
-      "big_ndk_ts/runtime/componentize-qjs-runtime.sha256",
-    ).readText(),
+    await root
+      .join("big_ndk_ts/runtime/componentize-qjs-runtime.sha256")
+      .readText(),
     JSON.stringify(recipe),
   ];
   return await sha256(new TextEncoder().encode(parts.join("\0")));
@@ -161,18 +169,14 @@ async function contents(site: ReturnType<typeof $.path>) {
     source: digest,
   }));
   const services = [];
-  for (
-    const { manifest, wasm } of await site.join("services/index.json").readJson<
-      { manifest: string; wasm: string }[]
-    >()
-  ) {
-    const recipe = await site.join(manifest).readJson<
-      {
-        name: string;
-        version: string;
-        handler: { digest: string; size: number };
-      }
-    >();
+  for (const { manifest, wasm } of await site
+    .join("services/index.json")
+    .readJson<{ manifest: string; wasm: string }[]>()) {
+    const recipe = await site.join(manifest).readJson<{
+      name: string;
+      version: string;
+      handler: { digest: string; size: number };
+    }>();
     const size = (await Deno.stat(site.join(wasm).toString())).size;
     if (recipe.handler.size !== size) {
       throw new Error(
@@ -188,16 +192,16 @@ async function contents(site: ReturnType<typeof $.path>) {
   }
   const same = (found: Component[], expected: string[]) =>
     JSON.stringify(found.map(({ name }) => name).sort()) ===
-      JSON.stringify([...expected].sort());
+    JSON.stringify([...expected].sort());
   if (!same(packages, PACKAGES) || !same(services, SERVICES)) {
     throw new Error(
-      `the site has the micros ${
-        packages.map(({ name }) => name).join(", ")
-      } and the services ${
+      `the site has the micros ${packages
+        .map(({ name }) => name)
+        .join(", ")} and the services ${
         services.map(({ name }) => name).join(", ") || "none"
-      }; a release has exactly ${PACKAGES.join(", ")} and ${
-        SERVICES.join(", ")
-      }`,
+      }; a release has exactly ${PACKAGES.join(", ")} and ${SERVICES.join(
+        ", ",
+      )}`,
     );
   }
   return { packages, services };
@@ -209,7 +213,9 @@ async function pack(allowDirty: boolean) {
   const { packages, services } = await contents(site);
 
   const built = new Date().toISOString();
-  const stamp = built.replace(/\.\d+Z$/, "").replaceAll(/[-:]/g, "")
+  const stamp = built
+    .replace(/\.\d+Z$/, "")
+    .replaceAll(/[-:]/g, "")
     .replace("T", "-");
   const version = `${stamp}-${commit.slice(0, 12)}${dirty ? "-dirty" : ""}`;
   // Named only once it is whole, so a pack that stopped half way is never taken for a release.
@@ -267,28 +273,36 @@ async function pack(allowDirty: boolean) {
   // The site carries what it is, so a deployed release can be compared with the next one. It lists
   // only what a browser is served anyway.
   await partial.join("site/release.json").writeJsonPretty(release);
-  await $.path(import.meta.resolve("../tools/daytxt-web/Caddyfile"))
-    .copyFile(partial.join("Caddyfile"));
-  await partial.join("csp.caddy").writeText(
-    `header Content-Security-Policy "${
-      contentSecurityPolicy("{relay_sources}")
-    }"\n`,
+  await $.path(import.meta.resolve("../tools/daytxt-web/Caddyfile")).copyFile(
+    partial.join("Caddyfile"),
   );
+  await partial
+    .join("csp.caddy")
+    .writeText(
+      `header Content-Security-Policy "${contentSecurityPolicy(
+        "{relay_sources}",
+      )}"\n`,
+    );
   const directory = RELEASES.join(version);
   await partial.rename(directory);
 
   const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
   console.log(
-    `${version}: ${Object.keys(files).length} files, ${mib(totals.plain)}, ${
-      mib(totals.brotli)
-    } in Brotli\n${directory}`,
+    `${version}: ${Object.keys(files).length} files, ${mib(totals.plain)}, ${mib(
+      totals.brotli,
+    )} in Brotli\n${directory}`,
   );
 }
 
 /** Starts `caddy` on a release's own configuration. Ends when the server does. */
 export function serveRelease(
   [command, ...before]: string[],
-  { configuration, root, address, relayHost }: {
+  {
+    configuration,
+    root,
+    address,
+    relayHost,
+  }: {
     configuration: string;
     root: string;
     address: string;

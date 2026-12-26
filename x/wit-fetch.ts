@@ -32,21 +32,24 @@ function tagBareDocFences(source: string): string {
   // fence must stay bare or CommonMark keeps the block open. Track fence state
   // so the two are told apart.
   let inFence = false;
-  return source.split("\n").map((line) => {
-    const fence = /^([ \t]*(?:\/\/\/|\/\/!)[ \t]*)(```)(.*)$/.exec(line);
-    if (!fence) return line;
-    if (inFence) {
-      inFence = false;
-      return line;
-    }
-    inFence = true;
-    if (fence[3].trim() !== "") return line;
-    return `${fence[1]}${fence[2]}text`;
-  }).join("\n");
+  return source
+    .split("\n")
+    .map((line) => {
+      const fence = /^([ \t]*(?:\/\/\/|\/\/!)[ \t]*)(```)(.*)$/.exec(line);
+      if (!fence) return line;
+      if (inFence) {
+        inFence = false;
+        return line;
+      }
+      inFence = true;
+      if (fence[3].trim() !== "") return line;
+      return `${fence[1]}${fence[2]}text`;
+    })
+    .join("\n");
 }
 
 const sorted = (path: string) =>
-  [...Deno.readDirSync(path)].sort((a, b) => a.name < b.name ? -1 : 1);
+  [...Deno.readDirSync(path)].sort((a, b) => (a.name < b.name ? -1 : 1));
 const exists = (path: string) => $.path(path).existsSync();
 const depsOf = (crate: string) => `src/${crate}/wit/deps`;
 
@@ -58,8 +61,8 @@ function ownerLink(crate: string, link: string): string | undefined {
   if (!exists(config)) return undefined;
   const { overrides = {} } = parse(Deno.readTextFileSync(config)) as Config;
   const unversioned = link.replace(/-\d.*$/, "");
-  const owner = Object.entries(overrides).find(([name]) =>
-    name.replace(":", "-") === unversioned
+  const owner = Object.entries(overrides).find(
+    ([name]) => name.replace(":", "-") === unversioned,
   );
   return owner && `../../${owner[1].path}`;
 }
@@ -67,8 +70,8 @@ function ownerLink(crate: string, link: string): string | undefined {
 const crates = sorted("src")
   .filter((entry) => entry.isDirectory)
   .map((entry) => entry.name)
-  .filter((name) =>
-    exists(`src/${name}/wkg.toml`) || exists(`src/${name}/wkg.lock`)
+  .filter(
+    (name) => exists(`src/${name}/wkg.toml`) || exists(`src/${name}/wkg.lock`),
   );
 
 async function fetchPackages() {
@@ -81,10 +84,9 @@ async function fetchPackages() {
   for (const crate of crates) {
     const crateDir = $.path(`src/${crate}`).resolve();
     console.log(`== wash wit fetch in ${crate} ==`);
-    await $`wash wit fetch`.cwd(crateDir).env(
-      "WKG_CONFIG_FILE",
-      $.path(".config/wkg.toml").resolve().toString(),
-    );
+    await $`wash wit fetch`
+      .cwd(crateDir)
+      .env("WKG_CONFIG_FILE", $.path(".config/wkg.toml").resolve().toString());
     if (crate === "btress_auth") {
       await $`node patch-wit-deps.mjs`.cwd(crateDir);
     }
@@ -116,9 +118,12 @@ async function linkPackages() {
           "SHA-256",
           new TextEncoder().encode(JSON.stringify(files)),
         ),
-      ).toHex().slice(0, 8);
+      )
+        .toHex()
+        .slice(0, 8);
       const variants = packages.getOrInsertComputed(name, () => new Map());
-      variants.getOrInsertComputed(digest, () => ({ files, links: [] }))
+      variants
+        .getOrInsertComputed(digest, () => ({ files, links: [] }))
         .links.push(link);
     }
   }
@@ -152,9 +157,9 @@ function check(): string[] {
   };
   const problems: string[] = [];
   const unused = new Set(
-    sorted(store).filter((entry) => entry.isDirectory).map((entry) =>
-      entry.name
-    ),
+    sorted(store)
+      .filter((entry) => entry.isDirectory)
+      .map((entry) => entry.name),
   );
   const stored = new Set(unused);
   for (const crate of crates) {
@@ -183,9 +188,9 @@ function check(): string[] {
         const wanted = `${name.replace(":", "-")}-${version}`;
         if (!links.some((link) => link.name === wanted)) {
           problems.push(
-            `${lockPath} has ${name}@${version}, which ${
-              depsOf(crate)
-            } does not`,
+            `${lockPath} has ${name}@${version}, which ${depsOf(
+              crate,
+            )} does not`,
           );
         }
       }

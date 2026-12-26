@@ -102,9 +102,11 @@ if ((serviceManifest === undefined) !== (serviceWasm === undefined)) {
 }
 
 if (cargoLock !== undefined) {
-  const lockedBindgen = (await Deno.readTextFile(cargoLock))
-    .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
-  const cliBindgen = (await run("wasm-bindgen", ["--version"])).split(" ")[1]
+  const lockedBindgen = (await Deno.readTextFile(cargoLock)).match(
+    /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+  )?.[1];
+  const cliBindgen = (await run("wasm-bindgen", ["--version"]))
+    .split(" ")[1]
     .trim();
   if (lockedBindgen !== cliBindgen) {
     throw new Error(
@@ -189,7 +191,8 @@ if (!shellOnly) {
     await stripDebug(serviceWasm, target);
     const before = await Deno.readFile(serviceWasm);
     const after = await Deno.readFile(target);
-    const unchanged = before.length === after.length &&
+    const unchanged =
+      before.length === after.length &&
       before.every((byte, i) => byte === after[i]);
     if (unchanged) {
       await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
@@ -266,7 +269,8 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
     let mapStart = -1;
     for (let i = at; i >= 3; i--) {
       if (
-        wasm[i] === 0xa3 && wasm[i + 1] === 0x74 &&
+        wasm[i] === 0xa3 &&
+        wasm[i + 1] === 0x74 &&
         matchesAt(wasm, i + 2, srcKey)
       ) {
         mapStart = i;
@@ -287,7 +291,7 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
       );
     }
     let pathLength = wasm[pathAt++];
-    if (header === 0x59) pathLength = pathLength << 8 | wasm[pathAt++];
+    if (header === 0x59) pathLength = (pathLength << 8) | wasm[pathAt++];
     const sourcePath = new TextDecoder().decode(
       wasm.subarray(pathAt, pathAt + pathLength),
     );
@@ -336,10 +340,12 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
 if (!shellOnly) {
   const hostWasm = `${site}/daytxt_web_bg.wasm`;
   const hostBytes = (await Deno.stat(hostWasm)).size;
-  const gzipped = (await new Deno.Command("gzip", {
-    args: ["-c", "-9", hostWasm],
-    stdout: "piped",
-  }).output()).stdout.length;
+  const gzipped = (
+    await new Deno.Command("gzip", {
+      args: ["-c", "-9", hostWasm],
+      stdout: "piped",
+    }).output()
+  ).stdout.length;
   console.log(
     `bundle-size daytxt_web host=${hostBytes} gzip=${gzipped} guests=${guestBytes}`,
   );
@@ -347,7 +353,8 @@ if (!shellOnly) {
 
 // Fetch streams report decoded bytes, regardless of how the server compressed the files.
 // The same static head serves Home and invitations without reading a fragment.
-const startupBytes = (await Deno.stat(`${site}/daytxt_web_bg.wasm`)).size +
+const startupBytes =
+  (await Deno.stat(`${site}/daytxt_web_bg.wasm`)).size +
   (await Deno.stat(`${site}/big_node_web_bg.wasm`)).size;
 const publicDir = new URL("../src/daytxt_web/public/", import.meta.url);
 for await (const { name } of Deno.readDir(publicDir)) {

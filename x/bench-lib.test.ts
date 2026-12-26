@@ -3,8 +3,8 @@
 
 import {
   type BenchRecord,
-  compare,
   CrossBasisError,
+  compare,
   failures,
   fromDivanOutput,
   fromGungraunSummary,
@@ -20,14 +20,12 @@ import {
 
 // JSON with keys in order, so two objects are equal whatever order their keys came in.
 function canonical(value: unknown): string {
-  return JSON.stringify(
-    value,
-    (_key, entry) =>
-      entry && typeof entry === "object" && !Array.isArray(entry)
-        ? Object.fromEntries(
+  return JSON.stringify(value, (_key, entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(
           Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)),
         )
-        : entry,
+      : entry,
   );
 }
 
@@ -50,9 +48,10 @@ function throws(
   try {
     run();
   } catch (error) {
-    const matches = expected instanceof RegExp
-      ? expected.test(String((error as Error).message))
-      : error instanceof expected;
+    const matches =
+      expected instanceof RegExp
+        ? expected.test(String((error as Error).message))
+        : error instanceof expected;
     if (!matches) throw new Error(`threw the wrong error: ${error}`);
     return;
   }
@@ -109,13 +108,13 @@ Deno.test("records are read out of a run's mixed output", () => {
     "running 1 test",
     `        PASS [ 0.1s] c SCALING x BENCH_RECORD {"bench":"c::b","metric":"allocations","unit":"count","value":7,"params":{"n":"10"}}`,
     "BENCH_RECORD " +
-    JSON.stringify({
-      bench: "c::b",
-      metric: "sim_time",
-      unit: "s",
-      value: 1.5,
-      params: {},
-    }),
+      JSON.stringify({
+        bench: "c::b",
+        metric: "sim_time",
+        unit: "s",
+        value: 1.5,
+        params: {},
+      }),
     "unrelated",
   ].join("\n");
   const records = recordsFromOutput(output);
@@ -130,17 +129,19 @@ Deno.test("gungraun's summary becomes an instruction-count record", () => {
     module_path: "instr::layers::okv_write",
     function_name: "okv_write",
     id: "n10k",
-    profiles: [{
-      tool: "Callgrind",
-      data: {
-        total: {
-          metrics: {
-            Ir: { values: { new: 1234 } },
-            Dr: { values: { new: 5 } },
+    profiles: [
+      {
+        tool: "Callgrind",
+        data: {
+          total: {
+            metrics: {
+              Ir: { values: { new: 1234 } },
+              Dr: { values: { new: 5 } },
+            },
           },
         },
       },
-    }],
+    ],
   };
   const [one] = fromGungraunSummary(summary, "big_automata");
   eq(one.bench, "big_automata::instr::layers::okv_write");
@@ -174,9 +175,11 @@ Deno.test("divan's tree becomes wall_ns records by median", () => {
     "   ╰─ 1000                         30.91 ms      │ 124.6 ms      │ 0.5 s         │ 52.02 ms      │ 100     │ 100",
   ].join("\n");
   eq(
-    fromDivanOutput(output, "big_automata").map((
-      r,
-    ) => [r.bench, r.params.n, r.value]),
+    fromDivanOutput(output, "big_automata").map((r) => [
+      r.bench,
+      r.params.n,
+      r.value,
+    ]),
     [
       ["big_automata::wall::okv_write", "10000", 4_444_000],
       ["big_automata::wall::okv_write", "100000", 58_250_000],
@@ -236,11 +239,13 @@ Deno.test("a threshold override moves the line", () => {
 
 Deno.test("comparison refuses another machine, toolchain or profile unless forced", () => {
   const here = [record({ value: 10 })];
-  for (
-    const other of [{ machine: "other (cpu)" }, { toolchain: "rustc 2.0" }, {
+  for (const other of [
+    { machine: "other (cpu)" },
+    { toolchain: "rustc 2.0" },
+    {
       profile: "release",
-    }]
-  ) {
+    },
+  ]) {
     throws(
       () => compare(here, [record({ value: 10, ...other })]),
       CrossBasisError,
@@ -272,26 +277,30 @@ Deno.test("only the basis both sides share is compared", () => {
 });
 
 Deno.test("the latest of a measurement recorded twice counts", () => {
-  const result = compare([record({ value: 10 }), record({ value: 20 })], [
-    record({ value: 20 }),
-  ]);
+  const result = compare(
+    [record({ value: 10 }), record({ value: 20 })],
+    [record({ value: 20 })],
+  );
   eq(result.changes[0].before, 20);
   eq(result.changes[0].verdict, "unchanged");
 });
 
 Deno.test("accepts name a bench glob and a reason", () => {
-  const accepts = parseAccepts([
-    "feat: slower but right",
-    "",
-    "Bench-Accept: big_automata::scaling::okv* -- the row now carries a checksum",
-    "Bench-Accept: nonsense without a reason",
-  ].join("\n"));
+  const accepts = parseAccepts(
+    [
+      "feat: slower but right",
+      "",
+      "Bench-Accept: big_automata::scaling::okv* -- the row now carries a checksum",
+      "Bench-Accept: nonsense without a reason",
+    ].join("\n"),
+  );
   eq(accepts.length, 1);
   ok(accepts[0].pattern.test("big_automata::scaling::okv_write"));
   ok(!accepts[0].pattern.test("big_automata::scaling::rev"));
-  const regression = compare([record({ value: 100 })], [
-    record({ value: 200 }),
-  ]);
+  const regression = compare(
+    [record({ value: 100 })],
+    [record({ value: 200 })],
+  );
   eq(failures(regression).length, 1);
   eq(
     failures(regression, parseAccepts("Bench-Accept: big_automata::* -- why"))
@@ -336,14 +345,20 @@ Deno.test("scaling ratios catch a tenfold input costing a hundredfold", () => {
       params: { n: "10" },
     }),
   ]);
-  eq(found.map((s) => [s.bench, Math.round(s.ratio)]), [
-    ["b", 10],
-    ["bytes", 16],
-    ["n-param", 10],
-    ["odd", 16],
-    ["quadratic", 100],
-  ]);
-  eq(overScaled(found).map((s) => s.bench), ["odd", "quadratic"]);
+  eq(
+    found.map((s) => [s.bench, Math.round(s.ratio)]),
+    [
+      ["b", 10],
+      ["bytes", 16],
+      ["n-param", 10],
+      ["odd", 16],
+      ["quadratic", 100],
+    ],
+  );
+  eq(
+    overScaled(found).map((s) => s.bench),
+    ["odd", "quadratic"],
+  );
 });
 
 Deno.test("trends flag steps beyond noise and skip dirty and foreign records", () => {
@@ -361,10 +376,9 @@ Deno.test("trends flag steps beyond noise and skip dirty and foreign records", (
     profile: env.profile,
     target: env.target,
   });
-  eq(trend.steps.map((step) => step.flagged), [
-    false,
-    false,
-    true,
-  ]);
+  eq(
+    trend.steps.map((step) => step.flagged),
+    [false, false, true],
+  );
   eq(trend.steps.at(-1)!.relative, 0.5);
 });

@@ -28,8 +28,8 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 // `CC=gcc` (ci-desktop) would hand it a host compiler, whose objects fail at link, so the
 // target-specific variable names a clang, which targets wasm32 itself (and the wrapper's
 // hardening flags, which wasm32 rejects, are switched off).
-await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`
-  .env({
+await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`.env(
+  {
     CC_wasm32_unknown_unknown: "clang",
     // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
     // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
@@ -40,14 +40,18 @@ await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --ta
     // stubs a 64-bit glibc lacks. wasm32-unknown-unknown has no libc to include, so say so.
     // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
     NIX_HARDENING_ENABLE: "",
-  });
+  },
+);
 await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
-const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-  .json<{ target_directory: string }>();
+const metadata =
+  await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+    target_directory: string;
+  }>();
 const target = $.path(metadata.target_directory);
 
-const lockedBindgen = (await root.join("Cargo.lock").readText())
-  .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
+const lockedBindgen = (await root.join("Cargo.lock").readText()).match(
+  /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+)?.[1];
 const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
 if (lockedBindgen !== cliBindgen) {
   throw new Error(
@@ -58,9 +62,9 @@ if (lockedBindgen !== cliBindgen) {
 const site = target.join("big_hive_web/site");
 await $`rm -rf ${site}`;
 await Deno.mkdir(site.toString(), { recursive: true });
-await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${
-  target.join("wasm32-unknown-unknown/wasm-release/big_hive_web.wasm")
-}`;
+await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${target.join(
+  "wasm32-unknown-unknown/wasm-release/big_hive_web.wasm",
+)}`;
 await site.join("worker.js").writeText(
   `// The node's dedicated worker: the same wasm module, which serves messages when it finds
 // itself without a window (OPFS's synchronous access handles exist only here).
@@ -212,7 +216,8 @@ if (!buildOnly) {
     }
     const file = site.resolve(name);
     if (
-      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
+      !file.toString().startsWith(`${site}/`) ||
+      !(await file.stat())?.isFile
     ) {
       return new Response("not found", { status: 404 });
     }

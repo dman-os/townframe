@@ -68,8 +68,9 @@ async function install(rootPath: string, installPath: string) {
   const executableName = Deno.build.os === "windows" ? "dx.exe" : "dx";
   const executable = installRoot.join("bin", executableName);
 
-  await $`cargo install --locked ${source} dioxus-cli --features no-downloads --root ${installRoot} --force --debug`
-    .cwd(root);
+  await $`cargo install --locked ${source} dioxus-cli --features no-downloads --root ${installRoot} --force --debug`.cwd(
+    root,
+  );
   await $`${executable} --version`;
   $.logLight(`Installed Dioxus CLI from ${source.join(" ")} at ${executable}`);
 }
@@ -92,19 +93,16 @@ Deno.test("Dioxus CLI install root prefers DIOXUS_CLI_ROOT, then CARGO_TARGET_DI
       },
       "/custom/dx-root",
     ],
-    [
-      { CARGO_TARGET_DIR: "/elsewhere/target" },
-      "/elsewhere/target/dioxus-cli",
-    ],
+    [{ CARGO_TARGET_DIR: "/elsewhere/target" }, "/elsewhere/target/dioxus-cli"],
     [{}, "/workspace/repo/target/dioxus-cli"],
   ];
   for (const [env, expected] of cases) {
     const actual = resolveInstallRoot(root, env).toString();
     if (actual !== expected) {
       throw new Error(
-        `install root for ${
-          JSON.stringify(env)
-        } was ${actual}, expected ${expected}`,
+        `install root for ${JSON.stringify(
+          env,
+        )} was ${actual}, expected ${expected}`,
       );
     }
   }
@@ -119,7 +117,7 @@ opt-level = 0
 `);
   if (
     JSON.stringify(actual) !==
-      JSON.stringify(["--path", "../fork with spaces/packages/dioxus"])
+    JSON.stringify(["--path", "../fork with spaces/packages/dioxus"])
   ) {
     throw new Error(`incorrect local source: ${JSON.stringify(actual)}`);
   }
@@ -138,16 +136,14 @@ dioxus = { git = "${repository}", rev = "pinned-revision" }
 });
 
 Deno.test("Dioxus CLI source rejects absent, ambiguous and unpinned patches", () => {
-  for (
-    const cargoToml of [
-      "[workspace]\n",
-      '[patch.crates-io]\nother = { path = "../other" }\n',
-      '# [patch.crates-io]\ndioxus = { path = "../other" }\n',
-      '[patch.crates-io]\n[profile.dev]\ndioxus = { path = "../other" }\n',
-      '[patch.crates-io]\ndioxus = { git = "repository" }\n',
-      '[patch.crates-io]\ndioxus = { path = "local", git = "repository", rev = "pin" }\n',
-    ]
-  ) {
+  for (const cargoToml of [
+    "[workspace]\n",
+    '[patch.crates-io]\nother = { path = "../other" }\n',
+    '# [patch.crates-io]\ndioxus = { path = "../other" }\n',
+    '[patch.crates-io]\n[profile.dev]\ndioxus = { path = "../other" }\n',
+    '[patch.crates-io]\ndioxus = { git = "repository" }\n',
+    '[patch.crates-io]\ndioxus = { path = "local", git = "repository", rev = "pin" }\n',
+  ]) {
     let rejected = false;
     try {
       installationSource(cargoToml);
@@ -172,25 +168,37 @@ Deno.test("Dioxus CLI installs the metadata-selected local package with spaced p
     for (const path of [app, cli, library]) {
       await Deno.mkdir(path.toString(), { recursive: true });
     }
-    await app.join("Cargo.toml").writeText(
-      '[patch.crates-io]\ndioxus = { path = "../fork with spaces/library" }\n',
-    );
-    await fork.join("Cargo.toml").writeText(
-      '[workspace]\nmembers = ["library", "tools/cli"]\nresolver = "3"\n',
-    );
-    await library.join("Cargo.toml").writeText(
-      '[package]\nname = "dioxus"\nversion = "0.0.0"\nedition = "2024"\n[lib]\npath = "lib.rs"\n',
-    );
+    await app
+      .join("Cargo.toml")
+      .writeText(
+        '[patch.crates-io]\ndioxus = { path = "../fork with spaces/library" }\n',
+      );
+    await fork
+      .join("Cargo.toml")
+      .writeText(
+        '[workspace]\nmembers = ["library", "tools/cli"]\nresolver = "3"\n',
+      );
+    await library
+      .join("Cargo.toml")
+      .writeText(
+        '[package]\nname = "dioxus"\nversion = "0.0.0"\nedition = "2024"\n[lib]\npath = "lib.rs"\n',
+      );
     await library.join("lib.rs").writeText("");
-    await cli.join("Cargo.toml").writeText(
-      '[package]\nname = "dioxus-cli"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "dx"\npath = "main.rs"\n[features]\nno-downloads = []\n',
-    );
-    await cli.join("main.rs").writeText(
-      '#[cfg(not(feature = "no-downloads"))]\ncompile_error!("no-downloads feature is required");\nfn main() { println!("fixture dx"); }\n',
-    );
-    await fork.join("Cargo.lock").writeText(
-      'version = 4\n[[package]]\nname = "dioxus"\nversion = "0.0.0"\n[[package]]\nname = "dioxus-cli"\nversion = "0.0.0"\n',
-    );
+    await cli
+      .join("Cargo.toml")
+      .writeText(
+        '[package]\nname = "dioxus-cli"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "dx"\npath = "main.rs"\n[features]\nno-downloads = []\n',
+      );
+    await cli
+      .join("main.rs")
+      .writeText(
+        '#[cfg(not(feature = "no-downloads"))]\ncompile_error!("no-downloads feature is required");\nfn main() { println!("fixture dx"); }\n',
+      );
+    await fork
+      .join("Cargo.lock")
+      .writeText(
+        'version = 4\n[[package]]\nname = "dioxus"\nversion = "0.0.0"\n[[package]]\nname = "dioxus-cli"\nversion = "0.0.0"\n',
+      );
     Deno.env.delete("CARGO_TARGET_DIR");
     const destination = directory.join("dx root");
     await install(app.toString(), destination.toString());

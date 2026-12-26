@@ -20,17 +20,17 @@
 
 import {
   type BenchRecord,
-  compare,
   CrossBasisError,
+  compare,
   type Env,
   failures,
   formatParams,
   fromDivanOutput,
   fromGungraunSummary,
   overScaled,
+  type Partial,
   parseAccepts,
   parseRecord,
-  type Partial,
   percent,
   recordsFromOutput,
   scalings,
@@ -39,7 +39,7 @@ import {
 } from "./bench-lib.ts";
 
 const TIERS = ["counts", "instr", "wall", "web"] as const;
-type Tier = typeof TIERS[number];
+type Tier = (typeof TIERS)[number];
 
 // Tiers a gate compares: the ones whose numbers do not depend on how busy the machine is.
 const GATED: Tier[] = ["counts", "instr"];
@@ -53,8 +53,11 @@ interface Selection {
 
 async function run(
   cmd: string[],
-  options: { env?: Record<string, string>; cwd?: string; allowFail?: boolean } =
-    {},
+  options: {
+    env?: Record<string, string>;
+    cwd?: string;
+    allowFail?: boolean;
+  } = {},
 ): Promise<{ code: number; output: string }> {
   const child = new Deno.Command(cmd[0], {
     args: cmd.slice(1),
@@ -91,8 +94,7 @@ async function text(cmd: string[]): Promise<string> {
     args: cmd.slice(1),
     stdout: "piped",
     stderr: "piped",
-  })
-    .output();
+  }).output();
   if (out.code !== 0) {
     throw new Error(
       `${cmd.join(" ")}: ${new TextDecoder().decode(out.stderr)}`,
@@ -120,7 +122,7 @@ async function environment(
     commit: await text(["git", "rev-parse", "HEAD"]),
     dirty:
       (await text(["git", "status", "--porcelain", "--untracked-files=no"])) !==
-        "",
+      "",
     machine: await machine(),
     toolchain: await text(["rustc", "--version"]),
     profile,
@@ -131,13 +133,13 @@ async function environment(
 
 const historyDir = () =>
   Deno.env.get("BENCH_HISTORY_DIR") ??
-    `${Deno.env.get("HOME")}/.local/share/townframe-bench`;
+  `${Deno.env.get("HOME")}/.local/share/townframe-bench`;
 const historyFile = () => `${historyDir()}/${Deno.hostname()}.jsonl`;
 
 async function append(records: BenchRecord[]) {
   await Deno.mkdir(historyDir(), { recursive: true });
-  const lines = records.map((record) => JSON.stringify(record)).join("\n") +
-    "\n";
+  const lines =
+    records.map((record) => JSON.stringify(record)).join("\n") + "\n";
   await Deno.writeTextFile(historyFile(), lines, { append: true });
 }
 
@@ -196,9 +198,10 @@ function select(
   const chosen = new Set<Selection>();
   for (const selector of selectors) {
     const [crate, tier] = selector.split(":");
-    const hits = all.filter((entry) =>
-      entry.crate === crate &&
-      (tier ? entry.tier === tier : defaults.includes(entry.tier))
+    const hits = all.filter(
+      (entry) =>
+        entry.crate === crate &&
+        (tier ? entry.tier === tier : defaults.includes(entry.tier)),
     );
     if (hits.length === 0) {
       throw new Error(
@@ -406,22 +409,25 @@ function printComparison(
   );
   for (const change of comparison.changes) {
     if (change.verdict === "unchanged") continue;
-    const verdict = change.verdict === "regression" && accepted(change.bench)
-      ? "regression (accepted)"
-      : change.verdict;
-    console.log([
-      change.bench,
-      formatParams(change.params),
-      change.metric,
-      change.before,
-      change.after,
-      percent(change.relative),
-      verdict,
-    ].join("\t"));
+    const verdict =
+      change.verdict === "regression" && accepted(change.bench)
+        ? "regression (accepted)"
+        : change.verdict;
+    console.log(
+      [
+        change.bench,
+        formatParams(change.params),
+        change.metric,
+        change.before,
+        change.after,
+        percent(change.relative),
+        verdict,
+      ].join("\t"),
+    );
   }
-  const unchanged =
-    comparison.changes.filter((change) => change.verdict === "unchanged")
-      .length;
+  const unchanged = comparison.changes.filter(
+    (change) => change.verdict === "unchanged",
+  ).length;
   console.log(
     `${unchanged} unchanged, ${comparison.onlyBefore.length} only before, ${comparison.onlyAfter.length} only after`,
   );
@@ -433,8 +439,8 @@ function flag(args: string[], name: string): string | undefined {
 }
 
 const positional = (args: string[], valued: string[]) =>
-  args.filter((arg, at) =>
-    !arg.startsWith("--") && !valued.includes(args[at - 1] ?? "")
+  args.filter(
+    (arg, at) => !arg.startsWith("--") && !valued.includes(args[at - 1] ?? ""),
   );
 
 async function recordsAt(
@@ -443,8 +449,8 @@ async function recordsAt(
   dirty: boolean,
 ): Promise<BenchRecord[]> {
   const sha = await text(["git", "rev-parse", rev]);
-  return (await readHistory(files)).filter((record) =>
-    record.commit === sha && (dirty || !record.dirty)
+  return (await readHistory(files)).filter(
+    (record) => record.commit === sha && (dirty || !record.dirty),
   );
 }
 
@@ -474,9 +480,9 @@ async function main() {
       const force = args.includes("--force-cross-machine");
       const dir = historyDir();
       const files = force
-        ? [...Deno.readDirSync(dir)].filter((entry) =>
-          entry.name.endsWith(".jsonl")
-        ).map((entry) => `${dir}/${entry.name}`)
+        ? [...Deno.readDirSync(dir)]
+            .filter((entry) => entry.name.endsWith(".jsonl"))
+            .map((entry) => `${dir}/${entry.name}`)
         : [flag(args, "--history") ?? historyFile()];
       const dirty = args.includes("--include-dirty");
       const comparison = compare(
@@ -492,51 +498,57 @@ async function main() {
     }
     case "report": {
       const last = Number(flag(args, "--last") ?? 10);
-      const records =
-        (await readHistory([flag(args, "--history") ?? historyFile()]))
-          .filter((record) =>
+      const records = (
+        await readHistory([flag(args, "--history") ?? historyFile()])
+      )
+        .filter(
+          (record) =>
             !flag(args, "--bench") ||
-            record.bench.includes(flag(args, "--bench")!)
-          )
-          .filter((record) =>
-            !flag(args, "--metric") || record.metric === flag(args, "--metric")
-          );
+            record.bench.includes(flag(args, "--bench")!),
+        )
+        .filter(
+          (record) =>
+            !flag(args, "--metric") || record.metric === flag(args, "--metric"),
+        );
       if (records.length === 0) {
         throw new Error(`no records in ${historyFile()}`);
       }
-      const newest = [...records].sort((a, b) => a.ts.localeCompare(b.ts)).at(
-        -1,
-      )!;
-      const commits = (await text([
-        "git",
-        "log",
-        "--first-parent",
-        `-${last}`,
-        "--format=%H",
-        "HEAD",
-      ])).split("\n").reverse();
+      const newest = [...records]
+        .sort((a, b) => a.ts.localeCompare(b.ts))
+        .at(-1)!;
+      const commits = (
+        await text([
+          "git",
+          "log",
+          "--first-parent",
+          `-${last}`,
+          "--format=%H",
+          "HEAD",
+        ])
+      )
+        .split("\n")
+        .reverse();
       console.log(
-        `basis: ${newest.machine}, ${newest.toolchain}, ${newest.profile}, ${newest.target}; commits oldest first: ${
-          commits.map((c) => c.slice(0, 8)).join(" ")
-        }`,
+        `basis: ${newest.machine}, ${newest.toolchain}, ${newest.profile}, ${newest.target}; commits oldest first: ${commits
+          .map((c) => c.slice(0, 8))
+          .join(" ")}`,
       );
-      for (
-        const trend of trends(records, commits, {
-          machine: newest.machine,
-          toolchain: newest.toolchain,
-          profile: newest.profile,
-          target: newest.target,
-        })
-      ) {
-        const cells = trend.steps.map((step) =>
-          `${step.commit.slice(0, 8)}=${step.value}${
-            step.flagged ? `[${percent(step.relative!)}]` : ""
-          }`
+      for (const trend of trends(records, commits, {
+        machine: newest.machine,
+        toolchain: newest.toolchain,
+        profile: newest.profile,
+        target: newest.target,
+      })) {
+        const cells = trend.steps.map(
+          (step) =>
+            `${step.commit.slice(0, 8)}=${step.value}${
+              step.flagged ? `[${percent(step.relative!)}]` : ""
+            }`,
         );
         console.log(
-          `${trend.bench} ${
-            formatParams(trend.params)
-          } ${trend.metric} (${trend.unit}): ${cells.join("  ")}`,
+          `${trend.bench} ${formatParams(
+            trend.params,
+          )} ${trend.metric} (${trend.unit}): ${cells.join("  ")}`,
         );
       }
       break;
@@ -576,15 +588,14 @@ async function main() {
         // pull request that introduces it) has no base to regress from.
         const declared = await crates();
         const onBase = selections.filter((wanted) =>
-          declared.some((entry) =>
-            entry.crate === wanted.crate && entry.tier === wanted.tier
-          )
+          declared.some(
+            (entry) =>
+              entry.crate === wanted.crate && entry.tier === wanted.tier,
+          ),
         );
-        for (
-          const skipped of selections.filter((wanted) =>
-            !onBase.includes(wanted)
-          )
-        ) {
+        for (const skipped of selections.filter(
+          (wanted) => !onBase.includes(wanted),
+        )) {
           console.error(
             `gate: ${skipped.crate}:${skipped.tier} is new in this change, nothing to compare`,
           );
@@ -611,17 +622,17 @@ async function main() {
       const scaling = scalings(headRecords);
       for (const row of scaling) {
         console.log(
-          `scaling ${row.bench} ${row.metric} n=${row.small}->${row.large}: x${
-            row.ratio.toFixed(2)
-          } (limit x${row.limit})`,
+          `scaling ${row.bench} ${row.metric} n=${row.small}->${row.large}: x${row.ratio.toFixed(
+            2,
+          )} (limit x${row.limit})`,
         );
       }
       for (const row of overScaled(scaling)) {
         failed = true;
         console.log(
-          `gate FAILED: ${row.bench} ${row.metric} grew x${
-            row.ratio.toFixed(2)
-          } for a tenfold input (limit x${row.limit})`,
+          `gate FAILED: ${row.bench} ${row.metric} grew x${row.ratio.toFixed(
+            2,
+          )} for a tenfold input (limit x${row.limit})`,
         );
       }
       if (baseRecords.length === 0) {
@@ -629,9 +640,8 @@ async function main() {
       } else {
         const comparison = compare(baseRecords, headRecords);
         const accepts = parseAccepts(messages);
-        printComparison(
-          comparison,
-          (bench) => accepts.some((accept) => accept.pattern.test(bench)),
+        printComparison(comparison, (bench) =>
+          accepts.some((accept) => accept.pattern.test(bench)),
         );
         for (const accept of accepts) {
           console.log(`Bench-Accept ${accept.glob}: ${accept.reason}`);
@@ -640,11 +650,11 @@ async function main() {
         for (const change of regressions) {
           failed = true;
           console.log(
-            `gate FAILED: ${change.key.replaceAll("\u0000", " ")} ${
-              percent(change.relative)
-            } (limit ${
-              percent(change.noise)
-            }); if intentional, say so in the causing commit: Bench-Accept: <bench-glob> -- <reason>`,
+            `gate FAILED: ${change.key.replaceAll("\u0000", " ")} ${percent(
+              change.relative,
+            )} (limit ${percent(
+              change.noise,
+            )}); if intentional, say so in the causing commit: Bench-Accept: <bench-glob> -- <reason>`,
           );
         }
       }

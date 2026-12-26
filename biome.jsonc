@@ -36,7 +36,6 @@
       "!**/build",
       "!**/messages.ts",
       "!symlinks",
-      "!x",
       "!play.ts"
     ]
   },

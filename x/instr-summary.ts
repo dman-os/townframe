@@ -26,7 +26,7 @@ const skip = skipAt >= 0 ? Number(args[skipAt + 1]) : 0;
 
 const UNITS: Record<string, number> = {
   ns: 1e-6,
-  "µs": 1e-3,
+  µs: 1e-3,
   us: 1e-3,
   ms: 1,
   s: 1e3,
@@ -60,11 +60,9 @@ for (const line of text.split("\n")) {
     if (Number(ordinal) < skip) continue;
     const metrics = samples.get(op) ?? new Map();
     samples.set(op, metrics);
-    for (
-      const [, name, value, unit] of rest.matchAll(
-        /([a-z_]+) ([\d.]+)\s?(ns|µs|us|ms|s)?\b/g,
-      )
-    ) {
+    for (const [, name, value, unit] of rest.matchAll(
+      /([a-z_]+) ([\d.]+)\s?(ns|µs|us|ms|s)?\b/g,
+    )) {
       const key = unit ? `${name} (ms)` : name;
       const list = metrics.get(key) ?? [];
       list.push([Number(ordinal), unit ? toMs(value, unit) : Number(value)]);
@@ -77,11 +75,9 @@ for (const line of text.split("\n")) {
     const [, name, rest] = timing;
     const metrics = timings.get(name) ?? new Map();
     timings.set(name, metrics);
-    for (
-      const [, key, value, unit] of rest.matchAll(
-        /(\w+)=([\d.]+)(ns|µs|us|ms|s)\b/g,
-      )
-    ) {
+    for (const [, key, value, unit] of rest.matchAll(
+      /(\w+)=([\d.]+)(ns|µs|us|ms|s)\b/g,
+    )) {
       const list = metrics.get(key) ?? [];
       list.push(toMs(value, unit));
       metrics.set(key, list);

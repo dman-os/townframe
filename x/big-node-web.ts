@@ -36,20 +36,23 @@ const netOrigin = `https://${netHost}:${tlsPort}`;
 // `resolver.feature-unification`).
 const isolated = ["--config", 'resolver.feature-unification="selected"'];
 
-const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-  .json<{ target_directory: string }>();
+const metadata =
+  await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+    target_directory: string;
+  }>();
 const target = $.path(metadata.target_directory);
 const site = target.join("big_node_web/site");
 
 if (!serveOnly) {
   // SQLite's C amalgamation is compiled for wasm32 by `sqlite-wasm-rs`: see `x/big-hive-web.ts` for
   // why the compiler and its flags are named here.
-  await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`
-    .env({
+  await $`cargo build --locked ${isolated} -p big_node_web --bin big_node_web --target wasm32-unknown-unknown --profile ${profile}`.env(
+    {
       CC_wasm32_unknown_unknown: "clang",
       CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
       NIX_HARDENING_ENABLE: "",
-    });
+    },
+  );
 
   // The node's core cartridge (`micros_nodule_guest`) and the e2e test fixture (`test_nodule_guest`)
   // are wasip3 components built in the guest workspace and served as plain `.wasm` assets alongside
@@ -57,8 +60,9 @@ if (!serveOnly) {
   const guestManifest = root.join("src/wasm_utils_rs/Cargo.toml");
   await $`cargo build --locked --manifest-path ${guestManifest} -p micros_nodule_guest -p test_nodule_guest --target wasm32-wasip3 --release`;
   const guestMetadata =
-    await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`
-      .json<{ target_directory: string }>();
+    await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${guestManifest}`.json<{
+      target_directory: string;
+    }>();
   const guestTarget = $.path(guestMetadata.target_directory).join(
     "wasm32-wasip3/release",
   );
@@ -68,8 +72,9 @@ if (!serveOnly) {
   // Native opt-in ciphertext host connected only through that relay.
   await $`cargo build --locked -p big_node --example cipher_host_fixture`;
 
-  const lockedBindgen = (await root.join("Cargo.lock").readText())
-    .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
+  const lockedBindgen = (await root.join("Cargo.lock").readText()).match(
+    /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+  )?.[1];
   const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
   if (lockedBindgen !== cliBindgen) {
     throw new Error(
@@ -79,9 +84,9 @@ if (!serveOnly) {
 
   await $`rm -rf ${site}`;
   await Deno.mkdir(site.toString(), { recursive: true });
-  await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${
-    target.join(`wasm32-unknown-unknown/${profile}/big_node_web.wasm`)
-  }`;
+  await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_node_web ${target.join(
+    `wasm32-unknown-unknown/${profile}/big_node_web.wasm`,
+  )}`;
   for (const guest of ["micros_nodule_guest.wasm", "test_nodule_guest.wasm"]) {
     await Deno.copyFile(
       guestTarget.join(guest).toString(),
@@ -476,7 +481,8 @@ if (!buildOnly) {
     }
     const file = site.resolve(name);
     if (
-      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
+      !file.toString().startsWith(`${site}/`) ||
+      !(await file.stat())?.isFile
     ) {
       return new Response("not found", { status: 404 });
     }
@@ -501,9 +507,8 @@ if (!buildOnly) {
     const url = new URL(request.url);
     const headers = new Headers({
       "access-control-allow-origin": "*",
-      "access-control-allow-headers": request.headers.get(
-        "access-control-request-headers",
-      ) ?? "*",
+      "access-control-allow-headers":
+        request.headers.get("access-control-request-headers") ?? "*",
       "access-control-allow-methods": "GET, POST, OPTIONS",
     });
     if (request.method === "OPTIONS") {
@@ -520,7 +525,7 @@ if (!buildOnly) {
     headers.set("content-type", "application/json");
     headers.set("set-cookie", "session=1; Secure");
     const seen: Record<string, string> = {};
-    request.headers.forEach((value, name) => seen[name] = value);
+    request.headers.forEach((value, name) => (seen[name] = value));
     return new Response(
       JSON.stringify({ path: url.pathname, search: url.search, seen }),
       { headers },

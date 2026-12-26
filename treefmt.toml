@@ -28,13 +28,7 @@ command = "deadnix"
 options = ["--edit"]
 includes = ["*.nix"]
 
-[formatter.deno]
-command = "deno"
-options = ["fmt"]
-includes = ["x/*.ts"]
-
 [formatter.biome]
 command = "biome"
 options = ["check", "--write", "--diagnostic-level=error", "--no-errors-on-unmatched"]
 includes = ["*.js", "*.cjs", "*.mjs", "*.jsx", "*.ts", "*.cts", "*.mts", "*.tsx", "*.css", "*.json", "*.jsonc", "*.html"]
-excludes = ["x/**"]

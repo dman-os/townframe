@@ -99,7 +99,8 @@ function validateMetadata(
       fail(`$description at ${path} must be a string`);
     }
     if (
-      name === "$deprecated" && typeof metadata !== "boolean" &&
+      name === "$deprecated" &&
+      typeof metadata !== "boolean" &&
       typeof metadata !== "string"
     ) {
       fail(`$deprecated at ${path} must be a boolean or string`);
@@ -150,9 +151,9 @@ function collect(
         !supportedTypes.has(tokenType as TokenType)
       ) {
         fail(
-          `token ${path} needs one of the supported $type values: ${
-            [...supportedTypes].join(", ")
-          }`,
+          `token ${path} needs one of the supported $type values: ${[
+            ...supportedTypes,
+          ].join(", ")}`,
         );
       }
       tokens.set(path, {
@@ -209,19 +210,20 @@ function validateAliases(
   }
   if (Array.isArray(value)) {
     value.forEach((item, index) =>
-      validateAliases(item, owner, expectedType, `${path}[${index}]`)
+      validateAliases(item, owner, expectedType, `${path}[${index}]`),
     );
     return;
   }
   if (!isObject(value)) return;
   for (const [key, child] of Object.entries(value)) {
-    const childType = owner.type === "shadow"
-      ? key === "color"
-        ? "color"
-        : ["offsetX", "offsetY", "blur", "spread"].includes(key)
-        ? "dimension"
-        : undefined
-      : expectedType;
+    const childType =
+      owner.type === "shadow"
+        ? key === "color"
+          ? "color"
+          : ["offsetX", "offsetY", "blur", "spread"].includes(key)
+            ? "dimension"
+            : undefined
+        : expectedType;
     validateAliases(child, owner, childType, `${path}.${key}`);
   }
 }
@@ -238,17 +240,17 @@ function resolveToken(path: string, stack: string[]): unknown {
 function resolveValue(value: unknown, stack: string[]): unknown {
   const target = alias(value);
   if (target) return resolveToken(target, stack);
-  if (
-    typeof value === "string" || typeof value === "number" || value === null
-  ) return value;
+  if (typeof value === "string" || typeof value === "number" || value === null)
+    return value;
   if (Array.isArray(value)) {
     return value.map((item) => resolveValue(item, stack));
   }
   if (isObject(value)) {
     return Object.fromEntries(
-      Object.entries(value).map((
-        [key, child],
-      ) => [key, resolveValue(child, stack)]),
+      Object.entries(value).map(([key, child]) => [
+        key,
+        resolveValue(child, stack),
+      ]),
     );
   }
   fail(`unsupported value at ${stack.at(-1) ?? "unknown"}`);
@@ -256,8 +258,10 @@ function resolveValue(value: unknown, stack: string[]): unknown {
 
 function dimension(value: unknown, path: string): string {
   if (
-    !isObject(value) || typeof value.value !== "number" ||
-    !Number.isFinite(value.value) || typeof value.unit !== "string"
+    !isObject(value) ||
+    typeof value.value !== "number" ||
+    !Number.isFinite(value.value) ||
+    typeof value.unit !== "string"
   ) {
     fail(
       `dimension ${path} must be a DTCG object with numeric value and explicit unit`,
@@ -267,8 +271,8 @@ function dimension(value: unknown, path: string): string {
   const isShadow = path.startsWith("shadow.") || path.startsWith("elevation.");
   const isSpacing = /(^|\.)spacing(?:\.|$)/.test(path);
   const isRadius = /(^|\.)radius(?:[-.]|$)/.test(path);
-  const isPill = path === "dimension.radius.pill" ||
-    path === "dimension.radius-pill";
+  const isPill =
+    path === "dimension.radius.pill" || path === "dimension.radius-pill";
   const isBorder = /(^|\.)border(?:[-.]|$)/.test(path);
   const isFontSize = /(^|\.)font-size(?:[-.]|$)/.test(path);
   const isTarget = /(^|\.)target(?:[-.]|$)/.test(path);
@@ -290,14 +294,17 @@ function dimension(value: unknown, path: string): string {
 
 function color(value: unknown, path: string): string {
   if (
-    !isObject(value) || value.colorSpace !== "srgb" ||
-    !Array.isArray(value.components) || value.components.length !== 3
+    !isObject(value) ||
+    value.colorSpace !== "srgb" ||
+    !Array.isArray(value.components) ||
+    value.components.length !== 3
   ) {
     fail(`color ${path} must use an srgb colorSpace with three components`);
   }
   if (
-    !value.components.every((component) =>
-      typeof component === "number" && component >= 0 && component <= 1
+    !value.components.every(
+      (component) =>
+        typeof component === "number" && component >= 0 && component <= 1,
     )
   ) {
     fail(`color ${path} has components outside the srgb range`);
@@ -307,20 +314,23 @@ function color(value: unknown, path: string): string {
     fail(`color ${path} has an invalid alpha`);
   }
   const channels = value.components.map((component) =>
-    Math.round((component as number) * 255)
+    Math.round((component as number) * 255),
   );
   if (alpha === 1) {
-    return `#${
-      channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")
-    }`;
+    return `#${channels
+      .map((channel) => channel.toString(16).padStart(2, "0"))
+      .join("")}`;
   }
   return `rgba(${channels.join(", ")}, ${alpha})`;
 }
 
 function duration(value: unknown, path: string): string {
   if (
-    !isObject(value) || typeof value.value !== "number" ||
-    !Number.isFinite(value.value) || value.value < 0 || value.unit !== "ms"
+    !isObject(value) ||
+    typeof value.value !== "number" ||
+    !Number.isFinite(value.value) ||
+    value.value < 0 ||
+    value.unit !== "ms"
   ) {
     fail(
       `duration ${path} must be a DTCG object with a non-negative value in ms`,
@@ -331,7 +341,8 @@ function duration(value: unknown, path: string): string {
 
 function cubicBezier(value: unknown, path: string): string {
   if (
-    !Array.isArray(value) || value.length !== 4 ||
+    !Array.isArray(value) ||
+    value.length !== 4 ||
     !value.every((point) => typeof point === "number" && Number.isFinite(point))
   ) {
     fail(`cubicBezier ${path} must be four finite numbers`);
@@ -346,31 +357,37 @@ function cubicBezier(value: unknown, path: string): string {
 function fontFamily(value: unknown, path: string): string {
   const families = typeof value === "string" ? [value] : value;
   if (
-    !Array.isArray(families) || families.length === 0 ||
+    !Array.isArray(families) ||
+    families.length === 0 ||
     !families.every((item) => typeof item === "string" && item.length > 0)
   ) {
     fail(`fontFamily ${path} must be a non-empty string array`);
   }
-  return (families as string[]).map((family) =>
-    /\s/.test(family) ? `"${family}"` : family
-  ).join(", ");
+  return (families as string[])
+    .map((family) => (/\s/.test(family) ? `"${family}"` : family))
+    .join(", ");
 }
 
 function shadow(value: unknown, path: string): string {
   if (!Array.isArray(value)) fail(`shadow ${path} must be an array`);
-  return value.map((entry, index) => {
-    if (!isObject(entry)) fail(`shadow ${path}[${index}] must be an object`);
-    const entryPath = `${path}[${index}]`;
-    const colorValue = color(entry.color, `${entryPath}.color`);
-    const x = dimension(entry.offsetX, `${entryPath}.offsetX`);
-    const y = dimension(entry.offsetY, `${entryPath}.offsetY`);
-    const blur = dimension(entry.blur, `${entryPath}.blur`);
-    const spread = dimension(
-      entry.spread ?? { value: 0, unit: "px" },
-      `${entryPath}.spread`,
-    );
-    return `${x} ${y} ${blur} ${spread} ${colorValue}`;
-  }).join(", ") || "none";
+  return (
+    value
+      .map((entry, index) => {
+        if (!isObject(entry))
+          fail(`shadow ${path}[${index}] must be an object`);
+        const entryPath = `${path}[${index}]`;
+        const colorValue = color(entry.color, `${entryPath}.color`);
+        const x = dimension(entry.offsetX, `${entryPath}.offsetX`);
+        const y = dimension(entry.offsetY, `${entryPath}.offsetY`);
+        const blur = dimension(entry.blur, `${entryPath}.blur`);
+        const spread = dimension(
+          entry.spread ?? { value: 0, unit: "px" },
+          `${entryPath}.spread`,
+        );
+        return `${x} ${y} ${blur} ${spread} ${colorValue}`;
+      })
+      .join(", ") || "none"
+  );
 }
 
 function cssValue(token: Token, value: unknown): string {
@@ -387,7 +404,9 @@ function cssValue(token: Token, value: unknown): string {
       return fontFamily(value, token.path);
     case "fontWeight":
       if (
-        typeof value !== "number" || !Number.isInteger(value) || value < 1 ||
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < 1 ||
         value > 1000
       ) {
         fail(`fontWeight ${token.path} must be an integer from 1 through 1000`);
@@ -462,9 +481,9 @@ const rampNames = [
   "warning",
   "info",
 ] as const;
-type RampName = typeof rampNames[number];
+type RampName = (typeof rampNames)[number];
 const schemes = ["light", "dark"] as const;
-type Scheme = typeof schemes[number];
+type Scheme = (typeof schemes)[number];
 type ContrastLevel = "standard" | "more";
 type Step = number | "contrast" | "sunken";
 /** The keys of a ramp: its twelve steps and `contrast`, plus the neutral's own `sunken` value. */
@@ -535,30 +554,21 @@ const roles: Role[] = [
 ];
 
 /** Foreground role, background role and the least ratio: 4.5 for text, 3 for non-text UI. */
-const surfaceRoles = [
-  "canvas",
-  "surface-sunken",
-  "surface",
-  "surface-raised",
-];
+const surfaceRoles = ["canvas", "surface-sunken", "surface", "surface-raised"];
 const requiredPairs: [string, string, number][] = [
   ...["text", "text-muted", "text-subtle"].flatMap((text) =>
     surfaceRoles.map((surface): [string, string, number] => [
       text,
       surface,
       4.5,
-    ])
+    ]),
   ),
   ...statusFamilies.flatMap((family): [string, string, number][] => [
     [`on-${family}`, family, 4.5],
     [`on-${family}-container`, `${family}-container`, 4.5],
   ]),
   ...["focus", "border-strong"].flatMap((line) =>
-    surfaceRoles.map((surface): [string, string, number] => [
-      line,
-      surface,
-      3,
-    ])
+    surfaceRoles.map((surface): [string, string, number] => [line, surface, 3]),
   ),
 ];
 /** Under `more` the plain border is the strong one, so it carries the same 3:1. */
@@ -600,8 +610,8 @@ function parsePalette(source: unknown): Palette {
     fail(`${paletteSource} needs a ramps object`);
   }
   const ramps = source.ramps;
-  const unknown = Object.keys(ramps).filter((name) =>
-    !(rampNames as readonly string[]).includes(name)
+  const unknown = Object.keys(ramps).filter(
+    (name) => !(rampNames as readonly string[]).includes(name),
   );
   if (unknown.length) fail(`${paletteSource} has unknown ramps ${unknown}`);
   const palette = {} as Palette;
@@ -630,11 +640,7 @@ function parsePalette(source: unknown): Palette {
   return palette;
 }
 
-function stepValue(
-  palette: Palette,
-  ref: RoleRef,
-  scheme: Scheme,
-): string {
+function stepValue(palette: Palette, ref: RoleRef, scheme: Scheme): string {
   return palette[ref.ramp][String(ref.step)][scheme];
 }
 
@@ -655,11 +661,9 @@ function contrastFailures(
       return stepValue(palette, ref, scheme);
     };
     for (const scheme of schemes) {
-      for (
-        const [foreground, background, least] of level === "more"
-          ? requiredPairsMore
-          : requiredPairs
-      ) {
+      for (const [foreground, background, least] of level === "more"
+        ? requiredPairsMore
+        : requiredPairs) {
         const fg = resolved(foreground, scheme);
         const bg = resolved(background, scheme);
         const ratio = contrastRatio(fg, bg);
@@ -667,17 +671,16 @@ function contrastFailures(
           tightest.checked++;
           if (ratio - least < tightest.margin) {
             tightest.margin = ratio - least;
-            tightest.label =
-              `${scheme}/${level}: ${foreground} on ${background} ${
-                ratio.toFixed(2)
-              }:1 (needs ${least}:1)`;
+            tightest.label = `${scheme}/${level}: ${foreground} on ${background} ${ratio.toFixed(
+              2,
+            )}:1 (needs ${least}:1)`;
           }
         }
         if (ratio < least) {
           failures.push(
-            `${scheme}/${level}: ${foreground} ${fg} on ${background} ${bg} is ${
-              ratio.toFixed(2)
-            }:1, needs ${least}:1`,
+            `${scheme}/${level}: ${foreground} ${fg} on ${background} ${bg} is ${ratio.toFixed(
+              2,
+            )}:1, needs ${least}:1`,
           );
         }
       }
@@ -691,9 +694,9 @@ function checkContrast(palette: Palette): void {
   const failures = contrastFailures(palette, tightest);
   if (failures.length) {
     fail(
-      `the palette fails WCAG AA for ${failures.length} pair(s):\n  ${
-        failures.join("\n  ")
-      }`,
+      `the palette fails WCAG AA for ${failures.length} pair(s):\n  ${failures.join(
+        "\n  ",
+      )}`,
     );
   }
   console.log(
@@ -733,21 +736,21 @@ const elevationCss = [
 
 function generatePaletteCss(palette: Palette): string {
   const ramps = rampNames.flatMap((ramp) =>
-    rampKeys(ramp)
-      .map((step) => {
-        const pair = palette[ramp][String(step)];
-        return `    ${
-          paletteName(ramp, (/^\d+$/.test(step) ? Number(step) : step) as Step)
-        }: light-dark(${pair.light}, ${pair.dark});`;
-      })
+    rampKeys(ramp).map((step) => {
+      const pair = palette[ramp][String(step)];
+      return `    ${paletteName(
+        ramp,
+        (/^\d+$/.test(step) ? Number(step) : step) as Step,
+      )}: light-dark(${pair.light}, ${pair.dark});`;
+    }),
   );
   const reference = (ref: RoleRef) => `var(${paletteName(ref.ramp, ref.step)})`;
-  const derived = roles.map((role) =>
-    `    --ct-color-${role.name}: ${reference(role.standard)};`
+  const derived = roles.map(
+    (role) => `    --ct-color-${role.name}: ${reference(role.standard)};`,
   );
-  const more = roles.filter((role) => role.more).map((role) =>
-    `    --ct-color-${role.name}: ${reference(role.more!)};`
-  );
+  const more = roles
+    .filter((role) => role.more)
+    .map((role) => `    --ct-color-${role.name}: ${reference(role.more!)};`);
   return [
     "/* @generated by x/design-tokens.ts from tokens/palette.tokens.json; edit the JSON instead. */",
     "",
@@ -786,9 +789,9 @@ const declarations = [...tokens.values()].flatMap((token) => {
   const css = cssValue(token, value);
   const names = [
     ...new Set(
-      [cssName(token.path), runtimeName(token.path)].filter((
-        name,
-      ): name is string => Boolean(name)),
+      [cssName(token.path), runtimeName(token.path)].filter(
+        (name): name is string => Boolean(name),
+      ),
     ),
   ].filter((name) => {
     if (emittedCssNames.has(name)) return false;
@@ -812,8 +815,8 @@ const tailwindAliases = [...tokens.values()]
  * `bg-surface`, `text-on-primary-container` and so on utilities.
  */
 const colourTailwindAliases = () =>
-  [...roles.map((role) => role.name), "scrim"].map((name) =>
-    `  --color-${name}: var(--ct-color-${name});`
+  [...roles.map((role) => role.name), "scrim"].map(
+    (name) => `  --color-${name}: var(--ct-color-${name});`,
   );
 
 /** Legacy Tailwind names, kept for existing utility vocabulary: legacy name, then the role it reads. */
@@ -886,82 +889,66 @@ function selfTest(): void {
   ) {
     fail("self-test px border serialization failed");
   }
-  expectFailure(
-    "legacy dimension string",
-    () => dimension("4px", "dimension.spacing.1"),
+  expectFailure("legacy dimension string", () =>
+    dimension("4px", "dimension.spacing.1"),
   );
-  expectFailure(
-    "spacing px",
-    () => dimension({ value: 4, unit: "px" }, "dimension.spacing.1"),
+  expectFailure("spacing px", () =>
+    dimension({ value: 4, unit: "px" }, "dimension.spacing.1"),
   );
-  expectFailure(
-    "radius px",
-    () => dimension({ value: 4, unit: "px" }, "dimension.radius.sm"),
+  expectFailure("radius px", () =>
+    dimension({ value: 4, unit: "px" }, "dimension.radius.sm"),
   );
-  expectFailure(
-    "radius rem",
-    () => dimension({ value: 999, unit: "rem" }, "dimension.radius.pill"),
+  expectFailure("radius rem", () =>
+    dimension({ value: 999, unit: "rem" }, "dimension.radius.pill"),
   );
-  expectFailure(
-    "invalid pill sentinel",
-    () => dimension({ value: 998, unit: "px" }, "dimension.radius.pill"),
+  expectFailure("invalid pill sentinel", () =>
+    dimension({ value: 998, unit: "px" }, "dimension.radius.pill"),
   );
-  expectFailure(
-    "misplaced pill sentinel",
-    () =>
-      dimension({ value: 999, unit: "px" }, "dimension.spacing.radius-pill"),
+  expectFailure("misplaced pill sentinel", () =>
+    dimension({ value: 999, unit: "px" }, "dimension.spacing.radius-pill"),
   );
-  expectFailure(
-    "border rem",
-    () => dimension({ value: 1, unit: "rem" }, "dimension.border.hairline"),
+  expectFailure("border rem", () =>
+    dimension({ value: 1, unit: "rem" }, "dimension.border.hairline"),
   );
-  expectFailure(
-    "shadow em",
-    () => dimension({ value: 1, unit: "em" }, "shadow.sm[0].offsetX"),
+  expectFailure("shadow em", () =>
+    dimension({ value: 1, unit: "em" }, "shadow.sm[0].offsetX"),
   );
   if (
     dimension({ value: 3, unit: "rem" }, "dimension.target-coarse") !== "3rem"
   ) {
     fail("self-test rem target serialization failed");
   }
-  expectFailure(
-    "target px",
-    () => dimension({ value: 48, unit: "px" }, "dimension.target-coarse"),
+  expectFailure("target px", () =>
+    dimension({ value: 48, unit: "px" }, "dimension.target-coarse"),
   );
-  expectFailure(
-    "unclassified dimension",
-    () => dimension({ value: 1, unit: "px" }, "dimension.unknown"),
+  expectFailure("unclassified dimension", () =>
+    dimension({ value: 1, unit: "px" }, "dimension.unknown"),
   );
   if (
     duration({ value: 250, unit: "ms" }, "motion.duration.medium") !== "250ms"
   ) {
     fail("self-test duration serialization failed");
   }
-  expectFailure(
-    "duration in seconds",
-    () => duration({ value: 0.25, unit: "s" }, "motion.duration.medium"),
+  expectFailure("duration in seconds", () =>
+    duration({ value: 0.25, unit: "s" }, "motion.duration.medium"),
   );
-  expectFailure(
-    "negative duration",
-    () => duration({ value: -1, unit: "ms" }, "motion.duration.medium"),
+  expectFailure("negative duration", () =>
+    duration({ value: -1, unit: "ms" }, "motion.duration.medium"),
   );
   if (
     cubicBezier([0.05, 0.7, 0.1, 1], "motion.easing.decelerate") !==
-      "cubic-bezier(0.05, 0.7, 0.1, 1)"
+    "cubic-bezier(0.05, 0.7, 0.1, 1)"
   ) {
     fail("self-test cubicBezier serialization failed");
   }
-  expectFailure(
-    "cubicBezier x outside range",
-    () => cubicBezier([1.5, 0, 0, 1], "motion.easing.decelerate"),
+  expectFailure("cubicBezier x outside range", () =>
+    cubicBezier([1.5, 0, 0, 1], "motion.easing.decelerate"),
   );
-  expectFailure(
-    "cubicBezier arity",
-    () => cubicBezier([0, 0, 1], "motion.easing.decelerate"),
+  expectFailure("cubicBezier arity", () =>
+    cubicBezier([0, 0, 1], "motion.easing.decelerate"),
   );
-  expectFailure(
-    "unknown metadata",
-    () => validateMetadata({ $unknown: true }, "self-test", false),
+  expectFailure("unknown metadata", () =>
+    validateMetadata({ $unknown: true }, "self-test", false),
   );
 
   const primitive: Token = {
@@ -989,20 +976,11 @@ function selfTest(): void {
   tokens.set(primitive.path, primitive);
   tokens.set(semantic.path, semantic);
   tokens.set(dimensionToken.path, dimensionToken);
-  expectFailure(
-    "primitive layer dependency",
-    () =>
-      validateAliases("{color.semantic}", primitive, "color", primitive.path),
+  expectFailure("primitive layer dependency", () =>
+    validateAliases("{color.semantic}", primitive, "color", primitive.path),
   );
-  expectFailure(
-    "alias type mismatch",
-    () =>
-      validateAliases(
-        "{dimension.primitive}",
-        semantic,
-        "color",
-        semantic.path,
-      ),
+  expectFailure("alias type mismatch", () =>
+    validateAliases("{dimension.primitive}", semantic, "color", semantic.path),
   );
   if (!generated.includes("--ct-font-family: var(--ct-font-family-sans);")) {
     fail("self-test generated legacy font alias is missing");
@@ -1016,9 +994,8 @@ function selfTest(): void {
   if (contrastRatio("#767676", "#ffffff").toFixed(2) !== "4.54") {
     fail("self-test #767676 on white must be 4.54:1");
   }
-  expectFailure(
-    "non-hex palette colour",
-    () => hexChannels("red", "self-test"),
+  expectFailure("non-hex palette colour", () =>
+    hexChannels("red", "self-test"),
   );
   const failing = structuredClone(palette);
   failing.neutral["12"].light = failing.neutral["1"].light;
@@ -1028,10 +1005,7 @@ function selfTest(): void {
     Record<string, unknown>
   >;
   delete missing.primary["9"];
-  expectFailure(
-    "missing step",
-    () => parsePalette({ ramps: missing }),
-  );
+  expectFailure("missing step", () => parsePalette({ ramps: missing }));
   if (!paletteCss.includes("--ct-palette-neutral-1: light-dark(")) {
     fail("self-test generated palette ramps are missing");
   }
@@ -1053,12 +1027,10 @@ if (mode === "--self-test") {
   await Deno.writeTextFile(paletteOutputUrl, paletteCss);
   console.log(`wrote ${outputUrl.pathname} and ${paletteOutputUrl.pathname}`);
 } else if (mode === "--check") {
-  for (
-    const [url, expected] of [[outputUrl, generated], [
-      paletteOutputUrl,
-      paletteCss,
-    ]] as const
-  ) {
+  for (const [url, expected] of [
+    [outputUrl, generated],
+    [paletteOutputUrl, paletteCss],
+  ] as const) {
     let existing: string;
     try {
       existing = await Deno.readTextFile(url);

@@ -108,9 +108,13 @@ export function parsePartial(value: unknown): Partial {
 export function parseRecord(value: unknown): BenchRecord {
   const partial = parsePartial(value);
   const env = value as Record<string, unknown>;
-  for (
-    const field of ["commit", "machine", "toolchain", "profile", "ts"] as const
-  ) {
+  for (const field of [
+    "commit",
+    "machine",
+    "toolchain",
+    "profile",
+    "ts",
+  ] as const) {
     if (typeof env[field] !== "string" || env[field] === "") {
       throw new Error(`record.${field} must be a non-empty string`);
     }
@@ -150,10 +154,11 @@ export function fromGungraunSummary(
   crate: string,
 ): Partial[] {
   if (!isObject(summary)) throw new Error("a gungraun summary is an object");
-  const { module_path: modulePath, function_name: fn, id } = summary as Record<
-    string,
-    unknown
-  >;
+  const {
+    module_path: modulePath,
+    function_name: fn,
+    id,
+  } = summary as Record<string, unknown>;
   if (typeof modulePath !== "string" || typeof fn !== "string") {
     throw new Error("a gungraun summary names its module path and function");
   }
@@ -194,7 +199,7 @@ export function fromGungraunSummary(
 const DIVAN_UNITS: Record<string, number> = {
   ps: 1e-3,
   ns: 1,
-  "µs": 1e3,
+  µs: 1e3,
   us: 1e3,
   ms: 1e6,
   s: 1e9,
@@ -223,9 +228,10 @@ export function fromDivanOutput(output: string, crate: string): Partial[] {
     if (!median || fastest.length === 0) continue;
     const value = Number(median[1]) * DIVAN_UNITS[median[2]];
     // `fn` then its argument, or the function alone
-    const [fn, arg] = names.length >= 2 && /^[\d_]+$/.test(name)
-      ? [names[depth - 1], name]
-      : [name, undefined];
+    const [fn, arg] =
+      names.length >= 2 && /^[\d_]+$/.test(name)
+        ? [names[depth - 1], name]
+        : [name, undefined];
     records.push({
       bench: `${crate}::wall::${fn}`,
       metric: "wall_ns",
@@ -239,18 +245,16 @@ export function fromDivanOutput(output: string, crate: string): Partial[] {
 
 /** The value at `keys` under nested objects, or undefined where the path breaks. */
 const path = (value: unknown, ...keys: string[]): unknown =>
-  keys.reduce((node, key) => isObject(node) ? node[key] : undefined, value);
+  keys.reduce((node, key) => (isObject(node) ? node[key] : undefined), value);
 
 // # Comparison
 
 /** Records are the same measurement when their name, metric and parameters agree. */
 export const keyOf = (record: Partial): string =>
-  `${record.bench}\u0000${record.metric}\u0000${
-    Object.entries(record.params).sort(([a], [b]) => a.localeCompare(b)).map((
-      [k, v],
-    ) => `${k}=${v}`)
-      .join(",")
-  }`;
+  `${record.bench}\u0000${record.metric}\u0000${Object.entries(record.params)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(",")}`;
 
 export interface Basis {
   machine: string;
@@ -316,9 +320,12 @@ export function compare(
   const forced = sharedBases.size === 0;
   const forcedAcross: string[] = [];
   if (forced) {
-    for (
-      const field of ["machine", "toolchain", "profile", "target"] as const
-    ) {
+    for (const field of [
+      "machine",
+      "toolchain",
+      "profile",
+      "target",
+    ] as const) {
       for (const a of before) {
         if (a[field] !== after[0][field]) {
           forcedAcross.push(`${field}: ${a[field]} vs ${after[0][field]}`);
@@ -327,9 +334,9 @@ export function compare(
     }
     if (!options.force) {
       throw new CrossBasisError(
-        `the two sides share no machine, toolchain, profile and target (${
-          [...new Set(forcedAcross)].join("; ")
-        }); pass --force-cross-machine to compare anyway`,
+        `the two sides share no machine, toolchain, profile and target (${[
+          ...new Set(forcedAcross),
+        ].join("; ")}); pass --force-cross-machine to compare anyway`,
       );
     }
   }
@@ -357,9 +364,12 @@ export function compare(
       continue;
     }
     const noise = options.thresholds?.[a.metric] ?? noiseOf(a.metric);
-    const relative = a.value === 0
-      ? (b.value === 0 ? 0 : Infinity)
-      : (b.value - a.value) / a.value;
+    const relative =
+      a.value === 0
+        ? b.value === 0
+          ? 0
+          : Infinity
+        : (b.value - a.value) / a.value;
     const worse = HIGHER_IS_BETTER.has(a.metric) ? -relative : relative;
     changes.push({
       key: keyOf(a),
@@ -371,11 +381,12 @@ export function compare(
       after: b.value,
       relative,
       noise,
-      verdict: worse > noise
-        ? "regression"
-        : worse < -noise
-        ? "improvement"
-        : "unchanged",
+      verdict:
+        worse > noise
+          ? "regression"
+          : worse < -noise
+            ? "improvement"
+            : "unchanged",
     });
   }
   for (const [id, b] of right) if (!left.has(id)) onlyAfter.push(keyOf(b));
@@ -401,9 +412,12 @@ export function parseAccepts(
     if (!found) continue;
     const glob = found[1];
     const pattern = new RegExp(
-      "^" + glob.split("*").map((part) =>
-        part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-      ).join(".*") + "$",
+      "^" +
+        glob
+          .split("*")
+          .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+          .join(".*") +
+        "$",
     );
     accepts.push({ pattern, glob, reason: found[2] });
   }
@@ -415,9 +429,10 @@ export function failures(
   comparison: Comparison,
   accepts: { pattern: RegExp }[] = [],
 ): Change[] {
-  return comparison.changes.filter((change) =>
-    change.verdict === "regression" &&
-    !accepts.some((accept) => accept.pattern.test(change.bench))
+  return comparison.changes.filter(
+    (change) =>
+      change.verdict === "regression" &&
+      !accepts.some((accept) => accept.pattern.test(change.bench)),
   );
 }
 
@@ -458,8 +473,11 @@ export function scalings(records: BenchRecord[]): Scaling[] {
   for (const record of records) {
     const size = sizeOf(record.params);
     if (
-      size === undefined || !(record.metric in SCALING_LIMITS) || record.dirty
-    ) continue;
+      size === undefined ||
+      !(record.metric in SCALING_LIMITS) ||
+      record.dirty
+    )
+      continue;
     const key = `${record.bench}\u0000${record.metric}`;
     const sizes = bySeries.get(key) ?? new Map<number, number>();
     sizes.set(size, record.value);
@@ -469,8 +487,8 @@ export function scalings(records: BenchRecord[]): Scaling[] {
   for (const [key, sizes] of bySeries) {
     const [bench, metric] = key.split("\u0000");
     for (const [small, smallValue] of sizes) {
-      const large = [...sizes.keys()].find((size) =>
-        Math.abs(size / small - 10) < 0.05
+      const large = [...sizes.keys()].find(
+        (size) => Math.abs(size / small - 10) < 0.05,
       );
       if (large === undefined) continue;
       out.push({
@@ -545,15 +563,16 @@ export function trends(
       const values = byCommit.get(commit);
       if (!values) continue;
       const value = median(values);
-      const relative = previous === undefined || previous === 0
-        ? undefined
-        : (value - previous) / previous;
+      const relative =
+        previous === undefined || previous === 0
+          ? undefined
+          : (value - previous) / previous;
       steps.push({
         commit,
         value,
         relative,
-        flagged: relative !== undefined &&
-          Math.abs(relative) > noiseOf(sample.metric),
+        flagged:
+          relative !== undefined && Math.abs(relative) > noiseOf(sample.metric),
       });
       previous = value;
     }
@@ -572,9 +591,10 @@ export function trends(
 }
 
 export const formatParams = (params: Record<string, string>): string =>
-  Object.entries(params).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) =>
-    `${k}=${v}`
-  ).join(" ");
+  Object.entries(params)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
 
 export const percent = (relative: number): string =>
   Number.isFinite(relative)

@@ -31,7 +31,9 @@ const opt = (name: string): string | undefined => {
   return at >= 0 ? args[at + 1] : undefined;
 };
 const home = Deno.env.get("HOME") ?? ".";
-const out = opt("--out") ?? Deno.env.get("BUILD_TIMINGS") ??
+const out =
+  opt("--out") ??
+  Deno.env.get("BUILD_TIMINGS") ??
   `${home}/.local/state/townframe/build-timings.jsonl`;
 if (mode !== "mbx" && mode !== "gh") {
   console.error(
@@ -88,12 +90,14 @@ if (mode === "mbx") {
     file.readSync(tail);
     file.close();
     const dec = new TextDecoder();
-    const started = dec.decode(head).split("\n").find((l) =>
-      l.includes('"type":"session_started"')
-    );
-    const finished = dec.decode(tail).split("\n").find((l) =>
-      l.includes('"type":"session_finished"')
-    );
+    const started = dec
+      .decode(head)
+      .split("\n")
+      .find((l) => l.includes('"type":"session_started"'));
+    const finished = dec
+      .decode(tail)
+      .split("\n")
+      .find((l) => l.includes('"type":"session_finished"'));
     if (!started || !finished) continue; // still running, or killed before it could write stats
     const start = JSON.parse(started);
     const stats = JSON.parse(finished).stats;
@@ -150,11 +154,15 @@ if (mode === "mbx") {
     );
     for (const job of view.jobs) {
       if (
-        !job.startedAt || !job.completedAt || job.startedAt.startsWith("0001")
-      ) continue; // skipped
+        !job.startedAt ||
+        !job.completedAt ||
+        job.startedAt.startsWith("0001")
+      )
+        continue; // skipped
       const steps = (job.steps ?? [])
-        .filter((s: { startedAt?: string; completedAt?: string }) =>
-          s.startedAt && s.completedAt
+        .filter(
+          (s: { startedAt?: string; completedAt?: string }) =>
+            s.startedAt && s.completedAt,
         )
         .map((s: { name: string; startedAt: string; completedAt: string }) => ({
           name: s.name,

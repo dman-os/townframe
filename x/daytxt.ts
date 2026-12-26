@@ -46,8 +46,9 @@ function flag(name: string): boolean {
 }
 
 function dx(...args: string[]) {
-  return $`deno run --allow-all ${root.join("x/dx.ts")} serve --desktop ${args}`
-    .cwd(root);
+  return $`deno run --allow-all ${root.join("x/dx.ts")} serve --desktop ${args}`.cwd(
+    root,
+  );
 }
 
 switch (command) {
@@ -87,9 +88,8 @@ switch (command) {
   }
   case "android": {
     const guestProfileFlag = rest.indexOf("--guest-profile");
-    const guestProfile = guestProfileFlag >= 0
-      ? rest[guestProfileFlag + 1]
-      : "wasm-release";
+    const guestProfile =
+      guestProfileFlag >= 0 ? rest[guestProfileFlag + 1] : "wasm-release";
     if (guestProfile !== "dev" && guestProfile !== "wasm-release") {
       throw new Error(
         `--guest-profile must be dev or wasm-release, got ${guestProfile}`,
@@ -106,9 +106,9 @@ switch (command) {
     await Deno.mkdir(staged.toString(), { recursive: true });
     for (const name of ["counter", "layout"]) {
       for (const suffix of ["manifest.json", "component.wasm"]) {
-        await $`cp ${
-          $.path(env["DAYTXT_PACKAGE_DIR"]).join(`${name}.${suffix}`)
-        } ${staged.join(`${name}.${suffix}`)}`;
+        await $`cp ${$.path(env["DAYTXT_PACKAGE_DIR"]).join(
+          `${name}.${suffix}`,
+        )} ${staged.join(`${name}.${suffix}`)}`;
       }
     }
     const abiFlag = rest.indexOf("--abi");
@@ -137,20 +137,24 @@ switch (command) {
     }
     // `dx build` assembles through Gradle into the target dir; `--release` also needs a
     // signing config in Dioxus.toml to yield a signed APK.
-    await $`deno run --allow-all ${
-      root.join("x/dx.ts")
-    } build --platform android --target ${androidTarget} --renderer webview -p daytxt_mobile ${
+    await $`deno run --allow-all ${root.join(
+      "x/dx.ts",
+    )} build --platform android --target ${androidTarget} --renderer webview -p daytxt_mobile ${
       flag("--release") ? ["--release"] : []
     }`.cwd(root);
     const metadata =
-      await $`cargo metadata --locked --no-deps --format-version 1`
-        .json<{ target_directory: string }>();
+      await $`cargo metadata --locked --no-deps --format-version 1`.json<{
+        target_directory: string;
+      }>();
     const apks =
-      await $`find -H ${metadata.target_directory} -name '*.apk' -path '*daytxt_mobile*' -printf '%T@ %p\n'`
-        .text();
-    const apk = apks.trim().split("\n").filter(Boolean).sort().pop()?.split(
-      " ",
-    )[1];
+      await $`find -H ${metadata.target_directory} -name '*.apk' -path '*daytxt_mobile*' -printf '%T@ %p\n'`.text();
+    const apk = apks
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .sort()
+      .pop()
+      ?.split(" ")[1];
     if (!apk) {
       throw new Error("dx reported success but no daytxt_mobile APK exists");
     }
@@ -159,9 +163,7 @@ switch (command) {
     // APK's manifest rather than trust that dx still honors `android_manifest`: without the
     // attribute, API 33 ignores `MainActivity`'s back callback and back at Home does nothing.
     const shippedManifest = await $`apkanalyzer manifest print ${apk}`.text();
-    if (
-      !/android:enableOnBackInvokedCallback="true"/.test(shippedManifest)
-    ) {
+    if (!/android:enableOnBackInvokedCallback="true"/.test(shippedManifest)) {
       throw new Error(
         `${apk} lacks android:enableOnBackInvokedCallback="true"; ` +
           "dx did not use src/daytxt_mobile/AndroidManifest.xml (Dioxus.toml android_manifest)",
@@ -196,7 +198,7 @@ switch (command) {
     await Deno.mkdir(served.toString(), { recursive: true });
     const override = Deno.env.get("DAYTXT_LAB_DIFF");
     const diff = override ? $.path(override) : served.join("pr84.diff");
-    if (override && await diff.exists()) {
+    if (override && (await diff.exists())) {
       await diff.copyFile(served.join("pr84.diff"));
     } else if (!(await diff.exists())) {
       console.warn(
@@ -205,9 +207,9 @@ switch (command) {
     }
     // Isolated feature resolution: workspace unification would pull the desktop renderer into
     // the wasm32 build (CONTRIBUTING.md, `resolver.feature-unification`).
-    await $`deno run --allow-all ${
-      root.join("x/dx.ts")
-    } serve --web -p claytxt_showcase --no-default-features --features web --profile wasm-release --addr 127.0.0.1 --port ${port} --open false --interactive false --hot-reload false --hot-patch false`
+    await $`deno run --allow-all ${root.join(
+      "x/dx.ts",
+    )} serve --web -p claytxt_showcase --no-default-features --features web --profile wasm-release --addr 127.0.0.1 --port ${port} --open false --interactive false --hot-reload false --hot-patch false`
       .cwd(root)
       .env({ CARGO_RESOLVER_FEATURE_UNIFICATION: "selected" });
     break;
