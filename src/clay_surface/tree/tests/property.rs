@@ -614,6 +614,7 @@ fn dump(tree: &SurfaceTree, id: SurfaceNodeId, out: &mut String) {
             element_id,
         } => {
             let element_id = element_id.map(|id| id.raw() as NodeId);
+            let listeners: BTreeSet<_> = listeners.keys().collect();
             write!(
                 out,
                 "(element {tag} {namespace:?} {element_id:?} {attributes:?} {listeners:?}"
