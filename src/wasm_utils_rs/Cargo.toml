@@ -85,6 +85,8 @@ clippy.clone_on_ref_ptr = "warn"
 clippy.dbg_macro = "warn"
 clippy.let_underscore_must_use = "warn"
 clippy.let_underscore_untyped = "deny"
+# `foo.rs` beside `foo/`, never `foo/mod.rs`.
+clippy.mod_module_files = "deny"
 clippy.print_stdout = "warn"
 rust.let_underscore_drop = "deny"
 
