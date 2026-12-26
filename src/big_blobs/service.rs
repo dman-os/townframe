@@ -338,7 +338,14 @@ pub async fn boot(config: Config) -> Res<(Blobs, StopToken)> {
         .await?;
         let (ownership, ownership_stop) =
             ByteOwnership::boot(config.sql.clone(), store.clone(), Arc::clone(&provider)).await?;
-        let lost_digests = ownership.lost_digests(&lost).await?;
+        let lost_digests = match ownership.lost_digests(&lost).await {
+            Ok(digests) => digests,
+            Err(error) => {
+                // The owner writes to the store as it stops, so it goes before the store does.
+                ownership_stop.stop().await;
+                return Err(error);
+            }
+        };
         Ok::<_, utils_rs::prelude::eyre::Report>((
             roots,
             ownership,

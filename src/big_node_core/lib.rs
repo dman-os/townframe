@@ -731,6 +731,11 @@ async fn boot_cabinet(
     (docs_namespace, drawers_namespace, blobs_namespace): (Namespace, Namespace, Namespace),
     stop: &mut StopToken,
 ) -> Res<CabinetBoot> {
+    // Read before the hive opens: a failure between that and its stage would leave it running.
+    let endpoint_key = match config.peers {
+        Some(_) => Some(peers::endpoint_key(&config.secrets, node_id).await?),
+        None => None,
+    };
     tracing::debug!("boot: hive");
     let node_hive = hive::NodeHive::boot(
         config.hive.clone(),
@@ -745,10 +750,7 @@ async fn boot_cabinet(
     let invite_net = invite_net::PeersInviteNetwork::new();
     let attachments = Attachments {
         peers: config.peers.clone(),
-        endpoint_key: match config.peers {
-            Some(_) => Some(peers::endpoint_key(&config.secrets, node_id).await?),
-            None => None,
-        },
+        endpoint_key,
         serving: Arc::clone(&node_hive.serving),
         realm_servings: Arc::clone(&node_hive.realm_servings),
         invite_net: Arc::clone(&invite_net),

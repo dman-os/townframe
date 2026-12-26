@@ -250,39 +250,50 @@ pub async fn boot(config: WorkerConfig) -> Res<(BlobWorkers, StopToken)> {
         queue.clone(),
     )
     .await?;
-    // What the store lost between runs is not held: the pairs that had it retract, and the workers
-    // fetch again the ones an inventory still pins.
-    mirrors
-        .admission
-        .bytes_lost(
-            &config
-                .service
-                .lost_digests
-                .iter()
-                .copied()
-                .collect::<Vec<_>>(),
-        )
-        .await?;
     let follower_passes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let started = async {
+        // What the store lost between runs is not held: the pairs that had it retract, and the workers
+        // fetch again the ones an inventory still pins.
+        mirrors
+            .admission
+            .bytes_lost(
+                &config
+                    .service
+                    .lost_digests
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>(),
+            )
+            .await?;
+        // The drawers the individual stands in are mirrored before any worker runs: the content
+        // capability they all read with reaches exactly those drawers.
+        Follower::start(
+            config.sql.clone(),
+            Arc::clone(&config.drawers),
+            Arc::clone(&config.hive),
+            queue.clone(),
+            mirrors.clone(),
+            Arc::clone(&config.mint),
+            Arc::clone(&follower_passes),
+        )
+        .await
+    }
+    .await;
+    let (follower, capability) = match started {
+        Ok(started) => started,
+        Err(error) => {
+            // The mirrors' projection already runs, and holds the hive and the blob service.
+            mirror_stop.stop().await;
+            return Err(error);
+        }
+    };
     let workers = BlobWorkers {
         projection: Arc::clone(&projection),
         parts: config.parts.clone(),
         mirrors: mirrors.clone(),
-        follower_passes: Arc::clone(&follower_passes),
+        follower_passes,
     };
     let (stop, tasks) = StopToken::new();
-    // The drawers the individual stands in are mirrored before any worker runs: the content
-    // capability they all read with reaches exactly those drawers.
-    let (follower, capability) = Follower::start(
-        config.sql.clone(),
-        Arc::clone(&config.drawers),
-        Arc::clone(&config.hive),
-        queue.clone(),
-        mirrors.clone(),
-        Arc::clone(&config.mint),
-        follower_passes,
-    )
-    .await?;
     // INSTR: every task of this node's blob workers runs in this span so a two-node log separates
     let node = tracing::info_span!("blob_node", reader = ?config.acting.identity()); // INSTR
     let follower_span = node.clone(); // INSTR
