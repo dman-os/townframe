@@ -16,6 +16,7 @@ allowed_dependencies = [
     "method_core",
     "secret_utils_rs",
     "service_client_core_rs",
+    "service_client_native_rs",
     "service_utils_rs",
     "utils_rs",
 ]

@@ -6,10 +6,9 @@ allowed_dependencies = [
     "method_core",
     "service_client_core_rs",
     "service_client_iroh_rs",
-    "service_client_native_rs",
     "service_core_rs",
 ]
-allowed_dev_dependencies = ["service_utils_rs"]
+allowed_dev_dependencies = ["service_client_native_rs", "service_utils_rs"]
 
 [api]
 external_crates = [

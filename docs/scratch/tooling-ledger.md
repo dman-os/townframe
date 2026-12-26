@@ -16,7 +16,6 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 | T4 | Nix directory and shell hook cleanup | Decided. Nothing that a shell needs may be lost: every removal is listed in the PR |
 | T5 | Split `AGENTS.md` and `CONTRIBUTING.md` into nested `README.md` and `AGENTS.md` files, and fix what is stale | Built on `stack/fp-docs-lane`. Being finished: lint checks line budgets and links |
 | T6 | Green #689 and fix the seed 1 hang | Subagents on alpha |
-| T7 | Remove the WebSocket and XRPC subscription transport | Decided. `stack/fp-subs-remove-subscriptions`, needs restacking and `public.md` |
 
 ## Next
 
@@ -54,7 +53,8 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | What | PR |
 |---|---|
-| Fast hooks on every commit from the dev shell, in any worktree; `nix flake check` replaced by `treefmt` and hooks; clippy in its own CI job | `stack/fp-57-fast-hooks` |
+| The hand-rolled WebSocket and XRPC subscription transport are gone; in-process streams stay | `stack/fp-58-remove-websocket` |
+| Fast hooks on every commit from the dev shell, in any worktree; `nix flake check` replaced by `treefmt` and hooks; clippy in its own CI job | #698 |
 | Records recovered, named by date, and required to be tracked | #691, #692 |
 | Each library's public API reads as Rust in `public.md`, on by default | #695, #697 |
 | Every guardrail policy field is enforced; new legacy debt is refused | #696 |

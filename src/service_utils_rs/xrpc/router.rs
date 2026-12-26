@@ -11,11 +11,9 @@ use super::XrpcRequest;
 use crate::context::HttpMetadata;
 use crate::context::RequestContext;
 use crate::host::Host;
-use crate::lifecycle::Spawner;
 use crate::middleware::Handler;
 use crate::operation::Envelope;
 use async_lock::Semaphore;
-use async_lock::SemaphoreGuardArc;
 use axum::Router;
 use axum::extract::Path;
 use axum::extract::RawQuery;
@@ -29,22 +27,16 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::any;
 use futures::StreamExt as _;
-use hyper::upgrade::OnUpgrade;
 use method_core::ByteBody;
 use method_core::HttpInput;
 use method_core::HttpMethod;
 use method_core::MethodKind;
-use method_core::Subscription;
 use method_core::Unary;
 use method_core::XrpcMethod;
 use mime::Mime;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use service_client_native_rs::xrpc::ws::WsIo;
-use service_client_native_rs::xrpc::ws::WsMessage;
-use service_client_native_rs::xrpc::ws::accept_key;
-use service_core_rs::EventFrame;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
 use std::collections::BTreeMap;
@@ -52,7 +44,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use thiserror::Error;
-use tracing::Instrument;
 
 /// A registered operation handler. [`XrpcRouter::mount`] builds one from a
 /// hosted [`Handler`]; [`XrpcMethodHandler::typed`] is the escape hatch for
@@ -191,153 +182,11 @@ impl XrpcFallbackHandler {
     }
 }
 
-/// A mounted subscription, carried over a WebSocket upgrade of the same `/xrpc/{nsid}` route
-/// rather than the unary HTTP exchange. Opening it runs the hosted handler; what it returns is the
-/// pump that [`dispatch_subscription`] starts once the upgrade response is on its way.
-#[derive(Clone)]
-struct XrpcSubscriptionHandler {
-    operation: XrpcMethod,
-    handler: Arc<dyn Fn(XrpcRequest) -> SubscriptionFuture + Send + Sync>,
-}
-
-impl std::fmt::Debug for XrpcSubscriptionHandler {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("XrpcSubscriptionHandler")
-            .field("operation", &self.operation)
-            .finish_non_exhaustive()
-    }
-}
-
-type SubscriptionFuture =
-    Pin<Box<dyn Future<Output = Result<SocketPump, XrpcHandlerError>> + Send>>;
-
-/// Starts an opened subscription's pump on the upgraded socket, holding the admission permit for
-/// as long as it runs.
-type SocketPump = Box<dyn FnOnce(OnUpgrade, SemaphoreGuardArc) + Send>;
-
-/// The text frames of a subscription socket. `End` has no frame: the server closes the socket.
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum SocketFrame<'a, E, R> {
-    Open {
-        metadata: &'a crate::ResponseMetadata,
-    },
-    Event(&'a E),
-    Error(&'a R),
-}
-
-/// An upgraded HTTP connection as tokio I/O, for [`WsIo`]. It is `hyper_util::rt::TokioIo`
-/// without that crate's `tokio` feature, which enables tokio's `net` and so has no browser build.
-struct UpgradedIo(hyper::upgrade::Upgraded);
-
-impl tokio::io::AsyncRead for UpgradedIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let mut read = hyper::rt::ReadBuf::new(buf.initialize_unfilled());
-        match hyper::rt::Read::poll_read(Pin::new(&mut self.0), cx, read.unfilled()) {
-            std::task::Poll::Ready(Ok(())) => {
-                let filled = read.filled().len();
-                buf.advance(filled);
-                std::task::Poll::Ready(Ok(()))
-            }
-            other => other,
-        }
-    }
-}
-
-impl tokio::io::AsyncWrite for UpgradedIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        hyper::rt::Write::poll_write(Pin::new(&mut self.0), cx, buf)
-    }
-
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        hyper::rt::Write::poll_flush(Pin::new(&mut self.0), cx)
-    }
-
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        hyper::rt::Write::poll_shutdown(Pin::new(&mut self.0), cx)
-    }
-}
-
-/// Writes the frames the host's pump delivers to `frames` onto the WebSocket that `on_upgrade`
-/// yields, until they end, the client closes the socket, or `owner` stops. Returning drops
-/// `frames`, which the pump observes as a closed receiver and ends the stream on.
-async fn write_socket<P: Subscription>(
-    on_upgrade: OnUpgrade,
-    mut frames: irpc::channel::mpsc::Receiver<Result<EventFrame<P::Event>, P::Error>>,
-    owner: &Spawner,
-) {
-    let upgraded = tokio::select! {
-        upgraded = on_upgrade => match upgraded {
-            Ok(upgraded) => upgraded,
-            // The connection ended before the upgrade completed: no one to deliver to.
-            Err(_) => return,
-        },
-        _ = owner.cancelled() => return,
-    };
-    let (read, write) = tokio::io::split(UpgradedIo(upgraded));
-    let mut socket = WsIo::new(write, false);
-    // The socket is server-to-client: the client sends nothing but its close, so the read half
-    // is only watched for that, or for the connection ending. A ping's pong would have to share
-    // the write half with the events; this protocol's clients do not ping, so pongs are dropped.
-    let closed = async {
-        let mut reader = WsIo::new(tokio::io::join(read, tokio::io::sink()), false);
-        while let Ok(Some(WsMessage::Text(_))) = reader.read_message().await {}
-    };
-    let delivery = async {
-        while let Ok(Some(frame)) = frames.recv().await {
-            let (text, terminal) = match &frame {
-                Ok(EventFrame::Open(metadata)) => {
-                    (to_frame::<P>(SocketFrame::Open { metadata }), false)
-                }
-                Ok(EventFrame::Event(event)) => (to_frame::<P>(SocketFrame::Event(event)), false),
-                Ok(EventFrame::End) => break,
-                Err(error) => (to_frame::<P>(SocketFrame::Error(error)), true),
-            };
-            if socket.write_text(&text).await.is_err() {
-                return;
-            }
-            if terminal {
-                break;
-            }
-        }
-        // The client may already be gone; the socket is dropped either way.
-        drop(socket.write_close().await);
-    };
-    // Delivery is polled first so that the pump's terminal error, queued as the owner stops, is
-    // still written when the socket takes it without waiting.
-    tokio::select! {
-        biased;
-        () = delivery => {}
-        () = closed => {}
-        _ = owner.cancelled() => {}
-    }
-}
-
-fn to_frame<P: Subscription>(frame: SocketFrame<'_, P::Event, P::Error>) -> String {
-    serde_json::to_string(&frame).expect("subscription frames must serialize")
-}
-
 /// A bounded HTTP router for registered unary XRPC operations.
 #[derive(Clone, Debug)]
 pub struct XrpcRouter {
     operations: Arc<BTreeMap<String, XrpcMethodHandler>>,
     fallback: Option<XrpcFallbackHandler>,
-    subscriptions: Arc<BTreeMap<String, XrpcSubscriptionHandler>>,
     max_body_bytes: usize,
     admission: Arc<Semaphore>,
     long_poll_admission: Arc<Semaphore>,
@@ -394,7 +243,6 @@ impl XrpcRouter {
         Self {
             operations: Arc::new(BTreeMap::new()),
             fallback: None,
-            subscriptions: Arc::new(BTreeMap::new()),
             max_body_bytes,
             admission: Arc::new(Semaphore::new(max_concurrent_handlers)),
             long_poll_admission: Arc::new(Semaphore::new(max_concurrent_long_polls)),
@@ -459,66 +307,6 @@ impl XrpcRouter {
                 })
             }),
         })
-    }
-
-    /// Mounts a hosted subscription operation. It is served as a WebSocket upgrade of the same
-    /// route. The hosted handler's event stream runs through the host's pump, as on every other
-    /// transport, so it has the same cancellation and deadline and is tracked by the host's
-    /// [`StopToken`](crate::StopToken); its frames are written to the socket as JSON text, so
-    /// direct, IRPC and XRPC consumers see one event vocabulary.
-    pub fn mount_subscription<P, H>(
-        &mut self,
-        host: Arc<Host<H>>,
-    ) -> Result<(), XrpcRegistrationError>
-    where
-        P: Subscription,
-        H: Handler<P>,
-    {
-        let operation = P::XRPC;
-        let handler = XrpcSubscriptionHandler {
-            operation,
-            handler: Arc::new(move |request| {
-                let host = Arc::clone(&host);
-                Box::pin(async move {
-                    let params = decode_params::<P>(P::XRPC.input, &request)?;
-                    let mut envelope =
-                        Envelope::with_metadata(request.context, request.metadata, params);
-                    envelope.set_transport(request.transport);
-                    let context = envelope.context.clone();
-                    let span = Host::<H>::request_span(&envelope);
-                    let response = host
-                        .invoke(envelope)
-                        .await
-                        .map_err(|error| domain_error(&error))?;
-                    let pump: SocketPump = Box::new(move |on_upgrade, permit| {
-                        let owner = host.spawner().clone();
-                        let (tx, rx) = irpc::channel::mpsc::channel(1);
-                        // A host that is stopping refuses the task; dropping it drops the stream,
-                        // the permit and the upgrade, and the client sees the socket close.
-                        let _task = host.spawner().spawn(
-                            async move {
-                                let _permit = permit;
-                                futures::join!(
-                                    crate::host::pump::<P>(response, tx, context, owner.clone()),
-                                    write_socket::<P>(on_upgrade, rx, &owner),
-                                );
-                            }
-                            .instrument(span),
-                        );
-                    });
-                    Ok(pump)
-                })
-            }),
-        };
-        if self.subscriptions.contains_key(operation.nsid)
-            || self.operations.contains_key(operation.nsid)
-        {
-            return Err(XrpcRegistrationError::DuplicateOperation(
-                operation.nsid.to_owned(),
-            ));
-        }
-        Arc::make_mut(&mut self.subscriptions).insert(operation.nsid.to_owned(), handler);
-        Ok(())
     }
 
     pub fn register(&mut self, handler: XrpcMethodHandler) -> Result<(), XrpcRegistrationError> {
@@ -603,17 +391,6 @@ async fn dispatch(
             notifier: router.body_drop_notifier.clone(),
         });
     let request_id = request_id_from_headers(&parts.headers);
-    if let Some(subscription) = router.subscriptions.get(&nsid) {
-        return dispatch_subscription(
-            subscription.clone(),
-            router.admission_pool(subscription.operation.long_poll),
-            nsid,
-            raw_query,
-            parts,
-            request_id,
-        )
-        .await;
-    }
     let Some(handler) = router.operations.get(&nsid) else {
         let Some(fallback) = router.fallback.clone() else {
             return error_response(
@@ -903,107 +680,6 @@ fn bytes_response(
     response
 }
 
-async fn dispatch_subscription(
-    subscription: XrpcSubscriptionHandler,
-    admission: Arc<Semaphore>,
-    nsid: String,
-    raw_query: Option<String>,
-    parts: axum::http::request::Parts,
-    request_id: Option<uuid::Uuid>,
-) -> Response {
-    let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
-    let is_upgrade = header("upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-        && header("connection").is_some_and(|value| value.to_ascii_lowercase().contains("upgrade"));
-    if !is_upgrade || parts.method != Method::GET {
-        return error_response(
-            StatusCode::UPGRADE_REQUIRED,
-            request_id,
-            "InvalidRequest",
-            "subscription operations require a WebSocket upgrade",
-        );
-    }
-    let Some(key) = header("sec-websocket-key").map(str::to_owned) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            request_id,
-            "InvalidRequest",
-            "missing Sec-WebSocket-Key",
-        );
-    };
-    let (context, metadata) = match request_context(&parts.headers) {
-        Ok(value) => value,
-        Err(message) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                request_id,
-                "InvalidRequest",
-                &message,
-            );
-        }
-    };
-    let request_id = Some(context.request_id);
-    let Some(permit) = admission.try_acquire_arc() else {
-        return error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            request_id,
-            "Unavailable",
-            "XRPC handler admission is currently full",
-        );
-    };
-    let Some(on_upgrade) = parts.extensions.get::<OnUpgrade>().cloned() else {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            request_id,
-            "InternalError",
-            "websocket upgrade is not available on this listener",
-        );
-    };
-    let transport = parts
-        .extensions
-        .get::<crate::TransportContext>()
-        .cloned()
-        .unwrap_or(crate::TransportContext::Http);
-    let pump = match (subscription.handler)(XrpcRequest {
-        nsid,
-        verb: HttpMethod::Get,
-        context,
-        metadata,
-        body: Vec::new(),
-        raw_query,
-        transport,
-    })
-    .await
-    {
-        Ok(pump) => pump,
-        Err(error) => return handler_error_response(error, request_id),
-    };
-    let accept = accept_key(&key);
-    pump(on_upgrade, permit);
-    let mut response = Response::new(axum::body::Body::empty());
-    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-    response
-        .headers_mut()
-        .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    response
-        .headers_mut()
-        .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-    response.headers_mut().insert(
-        "sec-websocket-accept",
-        HeaderValue::from_str(&accept).expect("accept key is header-safe"),
-    );
-    if let Some(request_id) = request_id
-        && let Ok(value) = HeaderValue::from_str(&request_id.to_string())
-    {
-        response.headers_mut().insert(REQUEST_ID_HEADER, value);
-    }
-    response
-}
-
 fn validate_method(method: &Method, operation: XrpcMethod) -> Result<(), StatusCode> {
     let expected_method = match operation.method {
         HttpMethod::Get => Method::GET,
@@ -1011,9 +687,6 @@ fn validate_method(method: &Method, operation: XrpcMethod) -> Result<(), StatusC
     };
     if method != expected_method {
         return Err(StatusCode::METHOD_NOT_ALLOWED);
-    }
-    if operation.kind == MethodKind::Subscription {
-        return Err(StatusCode::NOT_IMPLEMENTED);
     }
     Ok(())
 }

@@ -247,8 +247,8 @@ where
 /// The transport as a [`service_client_core_rs::transport::Transport::Remote`], so a `Client<Proto>`
 /// runs over the port: `Transport::remote(port)`. The transport holds only channel ends, which are
 /// `Send`; the JS handles live in the driver future ([`client`], [`web`]), which the page polls
-/// itself, so nothing here needs a `SendWrapper`. The wire has no streamed text frames, so a
-/// subscription is refused (the trait default).
+/// itself, so nothing here needs a `SendWrapper`. It carries unary calls only, as every
+/// [`RemoteXrpc`] does.
 impl RemoteXrpc for MessagePortTransport {
     fn send(
         &self,

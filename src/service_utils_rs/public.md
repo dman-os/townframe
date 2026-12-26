@@ -43,7 +43,6 @@ pub use operation::ResponseEnvelope;
 pub use operation::ResponseMetadata;
 pub use operation::TransportContext;
 pub use service_client_core_rs as __client_core;
-pub use service_client_native_rs as __client_native;
 pub use service_core_rs::Protocol;
 pub use service_core_rs::ProtocolMethods;
 pub use service_core_rs::UnaryVisitor;
@@ -570,13 +569,6 @@ impl XrpcRouter {
     ) -> Result<(), XrpcRegistrationError>
     where
         P: Unary,
-        H: Handler<P>;
-    pub fn mount_subscription<P, H>(
-        &mut self,
-        host: Arc<Host<H>>,
-    ) -> Result<(), XrpcRegistrationError>
-    where
-        P: Subscription,
         H: Handler<P>;
     pub fn register(
         &mut self,

@@ -27,16 +27,15 @@ iroh-http = [
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
-service_client_native_rs.workspace = true
 service_client_iroh_rs = { workspace = true, optional = true }
 
 #
 # async
 futures.workspace = true
-# Channels, watch, `select!` and the I/O traits; spawning and timers are n0-future's. `rt` is
-# only what `task_local!` and tokio-util's `TaskTracker` are gated on: nothing here starts a
-# tokio runtime or task.
-tokio = { workspace = true, features = ["sync", "macros", "rt", "io-util"] }
+# Channels, watch and `select!`; spawning and timers are n0-future's. `rt` is only what
+# `task_local!` and tokio-util's `TaskTracker` are gated on: nothing here starts a tokio runtime
+# or task.
+tokio = { workspace = true, features = ["sync", "macros", "rt"] }
 tokio-util = { workspace = true, features = ["rt"] }
 n0-future.workspace = true
 async-lock.workspace = true

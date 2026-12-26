@@ -3,11 +3,7 @@ dependency_reason = "Native XRPC transports (hyper/reqwest over TCP and Unix soc
 allowed_dependencies = ["method_core", "service_client_core_rs", "service_core_rs"]
 
 [api]
-external_crates = ["reqwest", "serde", "serde_json", "tokio"]
+external_crates = ["reqwest", "serde", "serde_json",]
 
 [builds.native]
 features = ["xrpc"]
-
-# Without `xrpc` the crate is the websocket framing. XRPC over TCP or a Unix socket (`xrpc`) is
-# the native extra.
-[builds.wasm32-unknown-unknown]

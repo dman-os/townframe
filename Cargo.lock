@@ -4319,6 +4319,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "service_client_core_rs",
+ "service_client_native_rs",
  "service_utils_rs",
  "shadow-rs",
  "tempfile",
@@ -13556,22 +13557,17 @@ dependencies = [
 name = "service_client_native_rs"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "futures",
  "http",
  "method_core",
- "rand 0.9.5",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "service_client_core_rs",
  "service_core_rs",
- "sha1 0.10.7",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]

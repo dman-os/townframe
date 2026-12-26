@@ -48,13 +48,7 @@ impl<H: Send + Sync + 'static> Host<H> {
         (Arc::new(Self { handler, spawner }), stop)
     }
 
-    /// The XRPC router spawns its WebSocket subscription pumps here, so stopping the host ends
-    /// and joins them.
-    pub(crate) fn spawner(&self) -> &Spawner {
-        &self.spawner
-    }
-
-    pub(crate) fn request_span<P: Method>(request: &Envelope<P>) -> tracing::Span {
+    fn request_span<P: Method>(request: &Envelope<P>) -> tracing::Span {
         let span = tracing::info_span!("service.call", nsid = P::XRPC.nsid, request_id = %request.context.request_id, worker = P::XRPC.nsid); // INSTR worker=nsid so the census keys service calls by operation
         if let Some(parent) = request.context.trace.parent() {
             match span.set_parent(parent) {
@@ -340,7 +334,7 @@ fn check_in_process_transport(dispatch: &Dispatch, transport: &TransportContext)
 /// Delivers a subscription's frames to `tx` until the stream ends, the receiver closes, the
 /// owner stops, or the request is cancelled or runs out of budget; the last two end it with a
 /// terminal error frame. Every transport's stream is pumped here.
-pub(crate) async fn pump<P: Subscription>(
+async fn pump<P: Subscription>(
     response: crate::ResponseEnvelope<P::Output>,
     tx: EventReply<P>,
     context: RequestContext,
@@ -387,6 +381,13 @@ pub trait Route<H>: Service {
         dispatch: Dispatch,
         message: Self::Message,
     ) -> BoxFuture<'static, ()>;
+    /// Registers the protocol's unary methods on `router`, and leaves its `stream` methods out.
+    ///
+    /// An XRPC exchange is one HTTP request and one response, so nothing here carries an event
+    /// stream: a stream method is reached in process or over IRPC only ([`Route::route`]). It is
+    /// left out rather than refused so that a protocol with one still serves its unary methods.
+    /// The router never hears of it, so a call to one is answered as for any NSID the router does
+    /// not serve: `UnknownMethod`, or whatever its fallback says.
     fn mount(router: &mut XrpcRouter, host: Arc<Host<H>>) -> Result<(), XrpcRegistrationError>;
 }
 
@@ -413,7 +414,6 @@ macro_rules! service_protocol {
             }
             fn mount(router: &mut $crate::XrpcRouter, host: std::sync::Arc<$crate::Host<H>>) -> Result<(), $crate::xrpc::XrpcRegistrationError> {
                 $( router.mount::<$params, H>(std::sync::Arc::clone(&host))?; )*
-                $( router.mount_subscription::<$stream_params, H>(std::sync::Arc::clone(&host))?; )*
                 Ok(())
             }
         }
@@ -428,6 +428,8 @@ pub trait ServerBinding<Proto: Service>: InlineRoute<Proto> + 'static {
         dispatch: Dispatch,
         message: Proto::Message,
     ) -> BoxFuture<'static, ()>;
+    /// Registers the protocol's unary methods on `router` and leaves its `stream` methods out, as
+    /// [`Route::mount`] does and for the same reason: XRPC carries no event stream.
     fn mount(router: &mut XrpcRouter, binding: Arc<Self>) -> Result<(), XrpcRegistrationError>;
 }
 
@@ -488,7 +490,6 @@ macro_rules! bind_service_protocol {
             fn mount(router: &mut $crate::XrpcRouter, binding: std::sync::Arc<Self>) -> Result<(), $crate::xrpc::XrpcRegistrationError> {
                 let host = &binding.0;
                 $( router.mount::<$params, H>(std::sync::Arc::clone(host))?; )*
-                $( router.mount_subscription::<$stream_params, H>(std::sync::Arc::clone(host))?; )*
                 Ok(())
             }
         }
