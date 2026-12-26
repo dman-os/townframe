@@ -69,7 +69,9 @@ async function show(page: Page, destination: string) {
   throw new Error(`the shell offers no way to ${destination}`);
 }
 
-/// Opens intxt the way a reader does: the Intxts destination in the shell sidebar.
+/// Opens intxt the way a reader does, from the Intxts destination in the shell sidebar, and gives
+/// its content. The `Intxts` region is the shell's and only holds a slot: the panel is slotted into it
+/// from outside, so a lookup scoped to the region would never find what the reader sees there.
 async function openIntxt(
   page: Page,
   bootTimeoutMs = 180_000,
@@ -79,7 +81,10 @@ async function openIntxt(
     { timeout: bootTimeoutMs },
   );
   await show(page, "Show Intxts");
-  const intxt = page.getByRole("region", { name: "Intxts", exact: true });
+  await expect(
+    page.getByRole("region", { name: "Intxts", exact: true }),
+  ).toBeVisible({ timeout: 60_000 });
+  const intxt = page.locator(".ct-intxt");
   await expect(intxt).toBeVisible({ timeout: 60_000 });
   return intxt;
 }
