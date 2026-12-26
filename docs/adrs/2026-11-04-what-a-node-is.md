@@ -95,6 +95,10 @@ Two parts of the code are not routed:
 | Unix socket | XRPC over UDS | The kernel's peer credentials. A connection from the node owner's uid acts as the operator; any other uid is refused. A client may present a node-issued token to narrow itself to that token's capability. |
 | Network | XRPC over HTTP/WebSocket on Iroh (a TCP listener also exists, see the revision) | A capability presented per call, as dispatch admits today |
 
+**Amended 2026-12-26:** the network path is XRPC over HTTP only, and carries unary methods only. The
+WebSocket that carried subscriptions is removed: no remote client used it. Stream methods stay on the
+in-process path.
+
 The Unix socket follows the standard local-daemon pattern (PostgreSQL `peer` auth, D-Bus `EXTERNAL`, systemd, ssh-agent, Docker):
 - **Location.** The socket lives in a directory only the owner can enter (mode `0700`, under `$XDG_RUNTIME_DIR`).
 - **Identity.** On accept, the node reads the caller's uid from the kernel: `SO_PEERCRED` on Linux, `getpeereid`/`LOCAL_PEERCRED` on macOS and the BSDs. It admits only the uid that owns the node. The kernel vouches for the uid, so the local user needs no secret.
@@ -192,7 +196,7 @@ The caller's credential is no longer a body field. It is `Authorization: Bearer 
 ### Listeners
 
 - **UDS.** The acceptor reports `PeerCredentials` (tokio `peer_cred`). `big_node`'s `OwnerOnly` wrapper refuses any other uid before a request is read, and a token-less request over UDS is the operator. The socket directory is mode `0700`; a `0755` parent is refused, a stale socket is replaced, a live one is refused, and stop removes the socket. Peer credentials are behind `cfg(unix)`.
-- **TCP.** The listener exists, and a token-less request over it gets 401. Remote clients do not use it by default: they reach the node with HTTP and WebSocket over Iroh (D31). A future TCP need is narrow and terminates TLS at a reverse proxy, so there is no TLS work on this listener.
+- **TCP.** The listener exists, and a token-less request over it gets 401. Remote clients do not use it by default: they reach the node with HTTP and WebSocket over Iroh (D31; amended 2026-12-26: HTTP only, see §5). A future TCP need is narrow and terminates TLS at a reverse proxy, so there is no TLS work on this listener.
 - `/xrpc/<nsid>` is a fallback in front of dispatch on the existing XRPC server. Dispatch refusals map to 401, 403, 404 and 503. `XrpcClient::unix` is the client.
 
 ### Peers

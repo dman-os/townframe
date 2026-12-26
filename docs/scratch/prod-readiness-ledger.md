@@ -1040,8 +1040,8 @@ claytxt #344), on nodules' ping. Design and audit: `docs/scratch/service-macro-r
   - report a 429 as `outcome_unknown: false` and surface `Retry-After`;
   - flag `PollDatums`, `WatchCartridges` and `PageSession` `long_poll`, with `WatchCartridges`
     comparing `seq` before querying;
-  - drop the extra `RequestContext` clones, the one-byte WebSocket handshake reads and the double
-    event parse;
+  - drop the extra `RequestContext` clones (the one-byte WebSocket handshake reads and the double
+    event parse went with the WebSocket, 2026-12-26);
   - fix `decode_response`: decode the success body straight into `O` and an error body only into
     `XrpcErrorEnvelope`, with no `Value` and no clone. This dates from #84 (`04763f60`), not the
     nodules tips.
