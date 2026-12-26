@@ -695,6 +695,39 @@ async fn identical_remote_bytes_do_not_cross_unlock_inventory_pairs() -> Res<()>
 }
 
 #[tokio::test]
+async fn oversized_get_stops_before_importing_bytes() -> Res<()> {
+    let harness = Harness::new().await?;
+    let inventory = harness.inventory().await?;
+    let bytes = vec![9; 8192];
+    let digest = BlobId::new(*Hash::new(&bytes).as_bytes());
+    let (router, _, finish) = source(&bytes, false).await?;
+    finish.notify_one();
+    harness
+        .backend
+        .register_peer_addr(PeerKey::new(&[103; 32]), router.endpoint().addr());
+    harness
+        .mirrors
+        .select_inventory(inventory.clone(), "root".into())
+        .await?;
+    harness.pin(&inventory, digest, 1).await?;
+    let mut completions = harness.mirrors.completions.subscribe();
+    harness.observe(&inventory, digest, 10, true).await?;
+    completions.changed().await?;
+    assert!(
+        harness
+            .mirrors
+            .projection
+            .service
+            .stat(&digest)
+            .await?
+            .is_none(),
+        "a limit checked only after download has already stored the bytes"
+    );
+    router.shutdown().await?;
+    harness.shutdown().await
+}
+
+#[tokio::test]
 async fn corrupt_download_parks_without_advertising_or_acknowledging_bytes() -> Res<()> {
     let harness = Harness::new().await?;
     let inventory = harness.inventory().await?;

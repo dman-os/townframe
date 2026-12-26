@@ -7,14 +7,19 @@ use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::part::ObjPayload;
 use big_blobs_core::BlobId;
+use keyhive_crypto::identifier::Identifier;
 use std::collections::BTreeMap;
 use tokio::sync::watch;
+mod hosting;
+pub use hosting::PinReservation;
 
 #[derive(Clone)]
 pub(crate) struct DownloadPeers {
     pub endpoint: iroh::Endpoint,
     pub lookup: iroh::address_lookup::MemoryLookup,
     pub addresses: BTreeMap<PeerKey, iroh::EndpointAddr>,
+    sessions: BTreeMap<PeerKey, (Identifier, big_hive::Connection)>,
+    controlled: BTreeMap<Identifier, Option<Arc<hosting::Grant>>>,
 }
 
 impl DownloadPeers {
@@ -23,6 +28,8 @@ impl DownloadPeers {
         store: iroh_blobs::api::Store,
         attempt: crate::admission::Attempt,
         length: u64,
+        changes: watch::Receiver<Option<Self>>,
+        hive: Arc<big_cabinet::hive::Hive>,
     ) -> futures::future::BoxFuture<
         'static,
         (
@@ -31,7 +38,21 @@ impl DownloadPeers {
         ),
     > {
         Box::pin(async move {
-            let result = async {
+            let transfer = async {
+                let _slot = match self.grant(&attempt.peer) {
+                    Some(g) => Some(g.acquire().await),
+                    None => None,
+                };
+                eyre::ensure!(
+                    self.permits(
+                        &hive,
+                        &attempt.peer,
+                        &attempt.inventory,
+                        Some((attempt.digest, length))
+                    )
+                    .await,
+                    "inventory standing lost"
+                );
                 let address = self
                     .addresses
                     .get(&attempt.peer)
@@ -41,11 +62,43 @@ impl DownloadPeers {
                     .tags()
                     .temp_tag(iroh_blobs::HashAndFormat::raw(hash))
                     .await?;
-                store
-                    .downloader(&self.endpoint)
-                    .download(hash, vec![address.id])
-                    .await
-                    .map_err(|error| eyre::eyre!("inventory byte transfer failed: {error:?}"))?;
+                // The convenience downloader accepts the provider's size. Check
+                // the raw GET header *before* opening a bounded Bao import.
+                use iroh_blobs::get::fsm::BlobContentNext;
+                use iroh_blobs::get::fsm::ConnectedNext;
+                use iroh_blobs::get::fsm::{self};
+                let connection = self
+                    .endpoint
+                    .connect(address.clone(), iroh_blobs::ALPN)
+                    .await?;
+                let request = iroh_blobs::protocol::GetRequest::blob(hash);
+                let connected = fsm::start(connection, request, Default::default())
+                    .next()
+                    .await?;
+                let ConnectedNext::StartRoot(root) = connected.next().await? else {
+                    eyre::bail!("missing raw blob");
+                };
+                let (mut content, size) = root.next().next().await?;
+                eyre::ensure!(size == length, "GET size disagrees with pin");
+                if let Some(size) = std::num::NonZeroU64::new(size) {
+                    let import = store.blobs().import_bao(hash, size, 4).await?;
+                    let write = async move {
+                        let tx = import.tx;
+                        while let BlobContentNext::More((next, item)) = content.next().await {
+                            tx.send(item?).await?;
+                            content = next;
+                        }
+                        eyre::Ok(())
+                    };
+                    let finish = async move {
+                        import.rx.await??;
+                        eyre::Ok(())
+                    };
+                    tokio::try_join!(write, finish)?;
+                } else {
+                    eyre::ensure!(hash == iroh_blobs::Hash::EMPTY, "invalid empty blob");
+                    content.drain().await?;
+                }
                 let reader =
                     store.blobs().sync_reader(hash).await?.ok_or_else(|| {
                         eyre::eyre!("download did not produce complete stored bytes")
@@ -54,9 +107,23 @@ impl DownloadPeers {
                     reader.len() == length,
                     "download length disagrees with inventory pin"
                 );
+                eyre::ensure!(
+                    self.permits(
+                        &hive,
+                        &attempt.peer,
+                        &attempt.inventory,
+                        Some((attempt.digest, length))
+                    )
+                    .await,
+                    "inventory standing lost"
+                );
                 Ok(vec![guard])
-            }
-            .await;
+            };
+            let result = tokio::select! {
+                biased;
+                ()=self.retired(&attempt.peer,changes)=>Err(eyre::eyre!("transfer route retired")),
+                result=transfer=>result,
+            };
             (attempt, result)
         })
     }
@@ -79,8 +146,25 @@ impl BlobSyncBackend {
             endpoint,
             lookup: address_lookup,
             addresses: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            controlled: BTreeMap::new(),
         }));
         Self { mirrors, peers }
+    }
+
+    pub fn register_pair(
+        &self,
+        key: PeerKey,
+        ours: Identifier,
+        session: big_hive::Connection,
+        addr: iroh::EndpointAddr,
+    ) {
+        self.peers.send_modify(|peers| {
+            let peers = peers.as_mut().unwrap();
+            peers.sessions.insert(key.clone(), (ours, session));
+            peers.lookup.add_endpoint_info(addr.clone());
+            peers.addresses.insert(key, addr);
+        });
     }
 
     pub fn register_peer_addr(&self, peer_id: PeerKey, addr: iroh::EndpointAddr) {
@@ -93,11 +177,9 @@ impl BlobSyncBackend {
 
     pub fn unregister_peer_addr(&self, peer_id: PeerKey) {
         self.peers.send_modify(|peers| {
-            peers
-                .as_mut()
-                .expect("blob transport is configured")
-                .addresses
-                .remove(&peer_id);
+            let peers = peers.as_mut().expect("blob transport is configured");
+            peers.addresses.remove(&peer_id);
+            peers.sessions.remove(&peer_id);
         });
     }
 

@@ -1,6 +1,29 @@
 use super::*;
 
 #[tokio::test]
+async fn recovery_requires_fresh_authority_for_hosted_selections_only() -> Res<()> {
+    let runtime = sqlite_rs::SqliteRuntime::new(Default::default());
+    let sql = runtime.ephemeral(&[])?;
+    let (admission, stop) = Admission::boot(sql).await?;
+    let hosted = DocId::new([1; 32]);
+    let shared = DocId::new([2; 32]);
+    for inventory in [&hosted, &shared] {
+        admission.select(inventory, "anchor:device", true).await?;
+    }
+    admission.select(&shared, "explicit", true).await?;
+    assert_eq!(admission.selected_inventories().await?.len(), 2);
+    admission.recover().await?;
+    assert_eq!(
+        admission.selected_inventories().await?,
+        std::slice::from_ref(&shared)
+    );
+    admission.select(&shared, "explicit", false).await?;
+    assert!(admission.selected_inventories().await?.is_empty());
+    stop.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn reopened_database_preserves_latest_source_state() -> Res<()> {
     let directory = tempfile::tempdir()?;
     let inventory = DocId::new([83; 32]);

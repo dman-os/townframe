@@ -215,6 +215,20 @@ pub struct AuthorityGrant {
     pub extra: Extra,
 }
 
+/// UNSTABLE `org.example.daybook.cartridges.grant.unstableDrawerSteward/main`: the cartridge may
+/// lower a used `#unstableDrawerSteward` permbind to whole-drawer wildcards. Presence is the grant.
+#[macros::datum(authority = GRANT_AUTHORITY, name = "unstableDrawerSteward")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnstableDrawerStewardGrant {
+    /// A member with nothing to say states `true` (the empty-member convention).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// The value of one grant on the wire: the access a drawer or cartridge grant states. The other
 /// kinds of grant state nothing, so a grant of one is just present.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -273,6 +287,8 @@ pub enum GrantKey {
     Method(String),
     /// `authority:<prefix>`: every method under an NSID authority prefix, or `*`.
     Authority(String),
+    /// `unstableDrawerSteward:main`: UNSTABLE whole-cartridge drawer stewardship.
+    UnstableDrawerSteward,
 }
 
 impl GrantKey {
@@ -281,6 +297,7 @@ impl GrantKey {
     const NET: &'static str = NetGrant::ID;
     const METHOD: &'static str = MethodGrant::ID;
     const AUTHORITY: &'static str = AuthorityGrant::ID;
+    const UNSTABLE_DRAWER_STEWARD: &'static str = UnstableDrawerStewardGrant::ID;
 
     /// The datum tag of this kind of grant.
     pub const fn tag(&self) -> &'static str {
@@ -290,6 +307,7 @@ impl GrantKey {
             Self::Net(_) => Self::NET,
             Self::Method(_) => Self::METHOD,
             Self::Authority(_) => Self::AUTHORITY,
+            Self::UnstableDrawerSteward => Self::UNSTABLE_DRAWER_STEWARD,
         }
     }
 
@@ -300,6 +318,7 @@ impl GrantKey {
             Self::Cartridge(cartridge) => cartridge.to_string(),
             Self::Net(target) => target.to_string(),
             Self::Method(slot) | Self::Authority(slot) => slot.clone(),
+            Self::UnstableDrawerSteward => "main".to_owned(),
         };
         DatumKey::from_text(self.tag(), slot).expect("a grant key is a valid datum key slot")
     }
@@ -316,6 +335,7 @@ impl GrantKey {
             Self::AUTHORITY if slot == ALL_AUTHORITIES || is_nsid_authority(slot) => {
                 Self::Authority(slot.to_owned())
             }
+            Self::UNSTABLE_DRAWER_STEWARD if slot == "main" => Self::UnstableDrawerSteward,
             _ => return None,
         })
     }
@@ -325,7 +345,9 @@ impl GrantKey {
     pub fn accepts(&self, body: &GrantBody) -> bool {
         match self {
             Self::Drawer(_) | Self::Cartridge(_) => body.access.is_some() && !body.privileged,
-            Self::Net(_) | Self::Authority(_) => body.access.is_none() && !body.privileged,
+            Self::Net(_) | Self::Authority(_) | Self::UnstableDrawerSteward => {
+                body.access.is_none() && !body.privileged
+            }
             Self::Method(_) => body.access.is_none(),
         }
     }
@@ -471,7 +493,7 @@ impl FromStr for NetTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "`{0}` is not a grant key: expected `drawer:<drawerId>`, `cartridge:<cartridgeId>`, `net:<host[:port]>`, `method:<nsid>` or `authority:<prefix>`"
+    "`{0}` is not a grant key: expected `drawer:<drawerId>`, `cartridge:<cartridgeId>`, `net:<host[:port]>`, `method:<nsid>`, `authority:<prefix>` or `unstableDrawerSteward:main`"
 )]
 pub struct InvalidGrantKey(pub String);
 
@@ -483,6 +505,7 @@ impl fmt::Display for GrantKey {
             Self::Net(net) => write!(formatter, "net:{net}"),
             Self::Method(nsid) => write!(formatter, "method:{nsid}"),
             Self::Authority(prefix) => write!(formatter, "authority:{prefix}"),
+            Self::UnstableDrawerSteward => formatter.write_str("unstableDrawerSteward:main"),
         }
     }
 }
@@ -501,6 +524,7 @@ impl FromStr for GrantKey {
             "authority" if target == ALL_AUTHORITIES || is_nsid_authority(target) => {
                 Ok(Self::Authority(target.to_owned()))
             }
+            "unstableDrawerSteward" if target == "main" => Ok(Self::UnstableDrawerSteward),
             _ => Err(invalid()),
         }
     }
@@ -550,5 +574,7 @@ pub fn config_declarations() -> Vec<big_cabinet_core::datum::Declaration> {
         Declaration::of::<NetGrant>().expect("NetGrant declaration is valid"),
         Declaration::of::<MethodGrant>().expect("MethodGrant declaration is valid"),
         Declaration::of::<AuthorityGrant>().expect("AuthorityGrant declaration is valid"),
+        Declaration::of::<UnstableDrawerStewardGrant>()
+            .expect("UnstableDrawerStewardGrant declaration is valid"),
     ]
 }

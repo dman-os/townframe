@@ -133,6 +133,7 @@ pub fn registry_universe() -> big_cabinet_core::datum::Universe {
     use crate::PermbindDrawers;
     use crate::PermbindMethod;
     use crate::PermbindNet;
+    use crate::PermbindUnstableDrawerSteward;
     use crate::WasmComponent;
 
     use big_cabinet_core::datum::Declaration;
@@ -142,6 +143,8 @@ pub fn registry_universe() -> big_cabinet_core::datum::Universe {
         Declaration::of::<PermbindMethod>().expect("PermbindMethod declaration is valid"),
         Declaration::of::<PermbindNet>().expect("PermbindNet declaration is valid"),
         Declaration::of::<PermbindDrawers>().expect("PermbindDrawers declaration is valid"),
+        Declaration::of::<PermbindUnstableDrawerSteward>()
+            .expect("PermbindUnstableDrawerSteward declaration is valid"),
         Declaration::of::<ComponentExport>().expect("ComponentExport declaration is valid"),
         Declaration::of::<WasmComponent>().expect("WasmComponent declaration is valid"),
         Declaration::of::<Nodule>().expect("Nodule declaration is valid"),

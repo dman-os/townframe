@@ -114,6 +114,10 @@ impl State {
         let inventories = sqlite::queries::recover_inventories(&tx)
             .await?
             .rows_affected;
+        // A hosting commitment may have expired offline, or hosting may be
+        // disabled this boot. Only the hosting actor may reassert these claims
+        // after checking standing and capacity. Leave independent claims intact.
+        sqlite::queries::forget_hosted_claims(&tx).await?;
         let pairs = sqlite::queries::recover_pairs(&tx).await?.rows_affected;
         tx.commit().await?;
         if inventories > 0 || pairs > 0 {

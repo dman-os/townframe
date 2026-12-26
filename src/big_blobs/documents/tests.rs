@@ -233,7 +233,14 @@ impl Harness {
         let provider = Arc::new(CipherBlobProvider::new());
         provider.register(&virtuals)?;
         let runtime = SqliteRuntime::new(Default::default());
-        let roots = PairRoots::boot(mirrored(runtime.ephemeral(&[])?).await?).await?;
+        let sql = mirrored(runtime.ephemeral(&[])?).await?;
+        let roots = PairRoots::boot(sql.clone()).await?;
+        // Pair recovery reads persisted ownership before the ownership worker restarts.
+        sql.apply_migrations(
+            "big_blobs_byte_ownership_migrations",
+            crate::ownership::sqlite::queries::MIGRATIONS,
+        )
+        .await?;
         Ok(Self {
             docs: DocsStub::new([(blob_key(), accepted(blob_value(plain)))].into()),
             store,
@@ -351,6 +358,49 @@ async fn existing(
     harness.replace(cipher_key.clone(), accepted(cipher));
     harness.replace(blob_key(), accepted(blob_value(plain)));
     Ok((harness, ciphertext, cipher_key, key))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_partial_inventory_download_defers_local_registration_until_completion() -> Res<()> {
+    use iroh_blobs::store::fs::FsStore;
+    use iroh_blobs::store::fs::options::Options;
+
+    let plain = vec![0x49; 90_000];
+    let (mut harness, ciphertext, _, _) = existing(&plain, EncodingParams::DEFAULT).await?;
+    let dir = tempfile::tempdir()?;
+    let (fs, virtuals) =
+        FsStore::load_with_virtuals(dir.path().join("blobs.db"), Options::new(dir.path())).await?;
+    harness.store.shutdown().await?;
+    harness.store = Store::from(fs);
+    harness.provider.register(&virtuals)?;
+    let _plain = harness.put(&plain).await?;
+    // The document can reconstruct this ciphertext, but the inventory already
+    // wrote a verified prefix, so FsStore will not install a virtual entry.
+    let hash = crate::encrypt::import_prefix(&harness.store, &ciphertext).await?;
+    let pending = harness.reconcile().await?;
+    assert!(pending.retained.is_empty());
+    assert_eq!(pending.deferred.len(), 1);
+    assert_eq!(
+        pending.deferred[0].reason,
+        DeferralReason::BytesUnavailable {
+            plaintext: BlobId::new(*Hash::new(&plain).as_bytes()),
+            ciphertext: Some(BlobId::new(*hash.as_bytes())),
+        }
+    );
+    assert!(!has_pair_tags(&harness.store, hash).await?);
+    harness
+        .provider
+        .restore(&harness.store, &harness.roots)
+        .await?;
+    assert!(!has_pair_tags(&harness.store, hash).await?);
+    let _completed = harness.put(&ciphertext).await?;
+    let ready = harness.reconcile().await?;
+    assert!(ready.deferred.is_empty());
+    assert_eq!(ready.retained.len(), 1);
+    assert_eq!(ready.retained[0].ciphertext.to_bytes32(), *hash.as_bytes());
+    assert!(has_pair_tags(&harness.store, hash).await?);
+    harness.store.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

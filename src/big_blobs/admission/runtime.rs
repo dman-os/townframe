@@ -18,7 +18,7 @@ mod subscriptions;
 
 pub use subscriptions::RouteSink;
 
-type Transfer = BoxFuture<'static, (Attempt, Res<Vec<TempTag>>)>;
+type Transfer = BoxFuture<'static, Option<(Attempt, Res<Vec<TempTag>>)>>;
 
 #[derive(Clone)]
 pub struct InventoryMirrors {
@@ -154,6 +154,7 @@ impl InventoryMirrors {
         digest: BlobId,
         transport: Option<DownloadPeers>,
         transfers: &mut FuturesUnordered<Transfer>,
+        tasks: &Spawner,
     ) -> Res<bool> {
         self.refresh_authorization(inventory).await?;
         let state = self
@@ -170,20 +171,45 @@ impl InventoryMirrors {
         if !available
             && transfers.len() < 8
             && let Some(transport) = transport
+            && let Some(length) = self.admission.length(inventory, digest).await?
         {
-            let peers = transport.addresses.keys().cloned().collect();
+            let mut peers = std::collections::BTreeSet::new();
+            for key in transport.addresses.keys() {
+                if transport
+                    .permits(
+                        &self.projection.hive,
+                        key,
+                        inventory,
+                        Some((digest, length)),
+                    )
+                    .await
+                {
+                    peers.insert(key.clone());
+                }
+            }
             if let Some(attempt) = self.admission.begin_from(inventory, digest, peers).await? {
-                let length = self
-                    .admission
-                    .length(inventory, digest)
-                    .await?
-                    .expect("a fetch attempt has a pin length");
                 tracing::info!(target: "instr", ?attempt, length, "INSTR inventory byte transfer begins"); // INSTR
-                transfers.push(transport.fetch(
+                // The GET checks standing while holding the shared import slot. A
+                // parked inline future can hold a database lease across the next
+                // projection, which itself needs that lease. Drive it independently
+                // and keep both cancellation and the join under the mirror owner.
+                let fetch = transport.fetch(
                     self.projection.service.store().clone(),
                     attempt,
                     length,
-                ));
+                    self.downloads.subscribe(),
+                    Arc::clone(&self.projection.hive),
+                );
+                let cancel = tasks.clone();
+                if let Some(task) = tasks.spawn(async move {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        result = fetch => Some(result),
+                    }
+                }) {
+                    transfers.push(Box::pin(async move { task.await.unwrap() }));
+                }
             }
         }
         let deferred =
@@ -203,6 +229,8 @@ impl InventoryMirrors {
             Ok(guards) => {
                 self.refresh_authorization(&attempt.inventory).await?;
                 let authorized = self.projection.readable(&attempt.inventory).await?;
+                // Reproject physical bytes even for a retired generation: retention
+                // follows current claims, not the old attempt's eligibility.
                 self.admission.complete(&attempt, authorized).await?;
                 self.admission
                     .available(&attempt.inventory, attempt.digest, true)
@@ -260,7 +288,7 @@ impl InventoryMirrors {
             for (inventory, digest) in std::mem::take(&mut deferred) {
                 let transport = peers.borrow().clone();
                 if self
-                    .project_pair(&inventory, digest, transport, &mut transfers)
+                    .project_pair(&inventory, digest, transport, &mut transfers, &cancellation)
                     .await?
                 {
                     deferred.insert((inventory, digest));
@@ -274,7 +302,11 @@ impl InventoryMirrors {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Ok(()),
-                Some((attempt, result)) = transfers.next(), if !transfers.is_empty() => {
+                Some(result) = transfers.next(), if !transfers.is_empty() => {
+                    let Some((attempt, result)) = result else {
+                        assert!(cancellation.is_cancelled());
+                        return Ok(());
+                    };
                     self.finish_transfer(attempt, result).await?;
                 }
                 _ = changed => (),

@@ -45,8 +45,6 @@ use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
 use std::sync::Arc;
-use tokio::io::AsyncReadExt;
-use tokio::io::AsyncSeekExt;
 use tokio::sync::Notify;
 use utils_rs::prelude::Res;
 
@@ -550,31 +548,43 @@ impl BlobService {
                 .map_err(storage_error)?)
     }
 
+    /// Direct random-access view of a complete local blob: its stored bytes when the store holds
+    /// them (`sync_reader`), or its computed ciphertext when a virtual pair serves it. Reading
+    /// through this bypasses `iroh_blobs::api::blobs::BlobReader`, whose `export_ranges` stream
+    /// pulls 1 KiB chunks over a 32-slot channel (restarting its range export every 32 KiB) and
+    /// fails outright on virtual blobs that hold no raw bytes in the store.
+    async fn local_source(
+        &self,
+        hash: Hash,
+    ) -> Res<Option<iroh_blobs::store::virtual_blob::DynVirtualSource>> {
+        use iroh_blobs::store::virtual_blob::Provider as _;
+        if let Some(reader) = self.store.blobs().sync_reader(hash).await? {
+            return Ok(Some(Arc::new(reader)));
+        }
+        Ok(self.provider.reader_for(&hash))
+    }
+
+    async fn local_blob(
+        &self,
+        blob_id: &BlobId,
+    ) -> Res<Option<(BlobInfo, iroh_blobs::store::virtual_blob::DynVirtualSource)>> {
+        let hash = Hash::from(blob_id.to_bytes32());
+        Ok(match self.store.blobs().status(hash).await? {
+            BlobStatus::Complete { size } => self.local_source(hash).await?.map(|source| {
+                (
+                    BlobInfo {
+                        blob_id: *blob_id,
+                        length_octets: size,
+                    },
+                    source,
+                )
+            }),
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => None,
+        })
+    }
+
     pub async fn stat(&self, blob_id: &BlobId) -> Res<Option<BlobInfo>> {
-        Ok(
-            match self
-                .store
-                .blobs()
-                .status(Hash::from(blob_id.to_bytes32()))
-                .await?
-            {
-                BlobStatus::Complete { size } => {
-                    let hash = Hash::from(blob_id.to_bytes32());
-                    use iroh_blobs::store::virtual_blob::Provider as _;
-                    if self.store.blobs().sync_reader(hash).await?.is_some()
-                        || self.provider.reader_for(&hash).is_some()
-                    {
-                        Some(BlobInfo {
-                            blob_id: *blob_id,
-                            length_octets: size,
-                        })
-                    } else {
-                        None
-                    }
-                }
-                BlobStatus::NotFound | BlobStatus::Partial { .. } => None,
-            },
-        )
+        Ok(self.local_blob(blob_id).await?.map(|(info, _)| info))
     }
 
     /// The whole of a complete local blob, or `None` while it is not (or not readable) here.
@@ -582,7 +592,7 @@ impl BlobService {
     /// streams them. A blob longer than `max_octets` is an error rather than a truncation, so a
     /// caller never holds a partial blob and the allocation is bounded by the caller's cap.
     pub async fn read_all(&self, blob_id: &BlobId, max_octets: u64) -> Res<Option<Vec<u8>>> {
-        let Some(info) = self.stat(blob_id).await? else {
+        let Some((info, source)) = self.local_blob(blob_id).await? else {
             return Ok(None);
         };
         utils_rs::prelude::eyre::ensure!(
@@ -590,18 +600,24 @@ impl BlobService {
             "blob {blob_id} is {} octets, over the {max_octets} octet cap",
             info.length_octets
         );
-        let reader = self.store.blobs().reader(Hash::from(blob_id.to_bytes32()));
-        let read = async move {
-            let mut reader = reader;
-            let mut bytes = Vec::with_capacity(info.length_octets as usize);
-            reader.read_to_end(&mut bytes).await?;
-            utils_rs::prelude::eyre::Ok(bytes)
-        };
-        // The store's reader holds a stream that is not `Send` in a browser, where the one thread
-        // makes that safe (`SendWrapper` panics on a use from any other).
-        #[cfg(target_arch = "wasm32")]
-        let read = send_wrapper::SendWrapper::new(read);
-        Ok(Some(read.await?))
+        let total = info.length_octets as usize;
+        let mut bytes = Vec::with_capacity(total);
+        while bytes.len() < total {
+            let offset = bytes.len() as u64;
+            let size = (total - bytes.len()).min(READ_CHUNK_OCTETS);
+            #[cfg(not(target_arch = "wasm32"))]
+            let chunk = {
+                let window = Arc::clone(&source);
+                tokio::task::spawn_blocking(move || window.read_bytes_at(offset, size)).await??
+            };
+            #[cfg(target_arch = "wasm32")]
+            let chunk = source.read_bytes_at(offset, size)?;
+            if chunk.is_empty() {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(bytes))
     }
 
     pub async fn announce(&self, blob_id: BlobId) -> Res<()> {
@@ -869,7 +885,7 @@ impl Handler<ImportFile> for BlobService {
 }
 
 /// How many octets a read pulls from the store at a time, which is the chunk a reader sees.
-const READ_CHUNK_OCTETS: usize = 64 * 1024;
+const READ_CHUNK_OCTETS: usize = 1024 * 1024;
 
 impl Handler<ReadBlob> for BlobService {
     async fn call(
@@ -886,14 +902,18 @@ impl Handler<ReadBlob> for BlobService {
             )
             .await?;
         self.authorize_read(&scope, &params.blob_id).await?;
-        let Some(info) = self.stat(&params.blob_id).await.map_err(storage_error)? else {
+        let Some((info, source)) = self
+            .local_blob(&params.blob_id)
+            .await
+            .map_err(storage_error)?
+        else {
             return Err(if self.lost_and_held(&params.blob_id).await? {
                 BlobsError::Lost
             } else {
                 BlobsError::NotFound
             });
         };
-        // Any byte range of a local blob, which the store's reader seeks to (ADR 042 §2). A
+        // Any byte range of a local blob, read directly at its offset (ADR 042 §2). A
         // range reaching past the end is cut at it, and one that selects nothing is refused.
         let (start, length, span) = match request.metadata.range {
             None => (0, info.length_octets, None),
@@ -914,81 +934,38 @@ impl Handler<ReadBlob> for BlobService {
                 )
             }
         };
-        let hash = Hash::from(params.blob_id.to_bytes32());
-        use iroh_blobs::store::virtual_blob::Provider as _;
-        // A virtual blob (the ciphertext of a document's blob, computed from its plaintext on demand)
-        // has no bytes in the store: the store's async reader fails on it with an I/O error, so it is
-        // read through its provider's source, the same random-access view the store exports it from.
-        if self
-            .store
-            .blobs()
-            .sync_reader(hash)
-            .await
-            .map_err(storage_error)?
-            .is_none()
-            && let Some(source) = self.provider.reader_for(&hash)
-        {
-            let chunks = futures::stream::try_unfold(
-                (source, start, length),
-                |(source, offset, remaining)| async move {
-                    if remaining == 0 {
-                        return Ok::<_, std::io::Error>(None);
-                    }
-                    let size = remaining.min(READ_CHUNK_OCTETS as u64) as usize;
-                    // The source reads synchronously (a pread on the filesystem store, or the virtual
-                    // blob's computation), so native hands it to the blocking pool; a browser has none
-                    // and its sources read without blocking (the same split as `documents.rs`).
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let chunk = {
-                        let window = Arc::clone(&source);
-                        tokio::task::spawn_blocking(move || window.read_bytes_at(offset, size))
-                            .await
-                            .map_err(std::io::Error::other)??
-                    };
-                    #[cfg(target_arch = "wasm32")]
-                    let chunk = source.read_bytes_at(offset, size)?;
-                    let read = chunk.len() as u64;
-                    if read == 0 {
-                        return Err(std::io::ErrorKind::UnexpectedEof.into());
-                    }
-                    Ok(Some((chunk, (source, offset + read, remaining - read))))
-                },
-            );
-            // the browser's one thread makes the unsend source safe, as for the store's reader below
-            #[cfg(target_arch = "wasm32")]
-            let chunks = send_wrapper::SendWrapper::new(chunks);
-            let body = ByteBody::new(chunks).with_length(length);
-            return Ok(match span {
-                Some(span) => body.with_span(span),
-                None => body,
-            }
-            .into());
-        }
-        let reader = self.store.blobs().reader(hash);
-        // The store's reader holds a stream that is not `Send` in a browser, where the one thread
-        // makes that safe: `SendWrapper` panics on a use from any other instead. The reader, the
-        // seek and the chunk stream below are wrapped, so the handler's future stays `Send`.
-        #[cfg(target_arch = "wasm32")]
-        let mut reader = send_wrapper::SendWrapper::new(reader);
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut reader = reader;
-        let seek = reader.seek(std::io::SeekFrom::Start(start));
-        #[cfg(target_arch = "wasm32")]
-        let seek = send_wrapper::SendWrapper::new(seek);
-        seek.await.map_err(storage_error)?;
         // Pulled chunk by chunk as the consumer reads, never the blob in one buffer. A blob
         // that ends before the length `stat` promised is an error mid-stream, which a transport
         // reports as a broken response, not a short success.
-        let chunks =
-            futures::stream::try_unfold((reader, length), |(mut reader, remaining)| async move {
+        let chunks = futures::stream::try_unfold(
+            (source, start, length),
+            |(source, offset, remaining)| async move {
                 if remaining == 0 {
                     return Ok::<_, std::io::Error>(None);
                 }
-                let mut chunk = vec![0; remaining.min(READ_CHUNK_OCTETS as u64) as usize];
-                reader.read_exact(&mut chunk).await?;
+                let size = remaining.min(READ_CHUNK_OCTETS as u64) as usize;
+                // The source reads synchronously (a pread on the filesystem store, an OPFS/mem
+                // slice in the browser, or the virtual blob's computation), so native hands it
+                // to the blocking pool; a browser has none and its sources read without
+                // blocking (the same split as `documents.rs`).
+                #[cfg(not(target_arch = "wasm32"))]
+                let chunk = {
+                    let window = Arc::clone(&source);
+                    tokio::task::spawn_blocking(move || window.read_bytes_at(offset, size))
+                        .await
+                        .map_err(std::io::Error::other)??
+                };
+                #[cfg(target_arch = "wasm32")]
+                let chunk = source.read_bytes_at(offset, size)?;
                 let read = chunk.len() as u64;
-                Ok(Some((Bytes::from(chunk), (reader, remaining - read))))
-            });
+                if read == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(Some((chunk, (source, offset + read, remaining - read))))
+            },
+        );
+        // The browser's one thread makes the `!Send` source safe; `SendWrapper` panics on a use
+        // from any other thread so the handler's future stays `Send`.
         #[cfg(target_arch = "wasm32")]
         let chunks = send_wrapper::SendWrapper::new(chunks);
         let body = ByteBody::new(chunks).with_length(length);

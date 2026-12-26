@@ -22,6 +22,7 @@ pub enum Permbind {
     Datum(PermbindDatum),
     Method(PermbindMethod),
     Drawers(PermbindDrawers),
+    UnstableDrawerSteward(PermbindUnstableDrawerSteward),
     Net(PermbindNet),
     #[datum(other)]
     Unknown(big_cabinet_core::datum::UnknownMember),
@@ -61,8 +62,8 @@ pub struct PermbindMethod {
     pub extra: Extra,
 }
 
-/// `#net { host, port?, methods? }`: a host a routine may use the network to reach (ADR 049 §2).
-/// It gates the routine's outgoing `wasi:http` requests to URLs that are not the node's own
+/// `#net { host, port?, methods?, browser? }`: a host a routine may use the network to reach (ADR
+/// 049 §2). It gates the routine's outgoing `wasi:http` requests to URLs that are not the node's own
 /// `dispatch.local`, and is the permbind raw `wasi:sockets` will use. A routine that takes it
 /// reaches the host only once the cartridge also holds the matching `grant/net` datum.
 ///
@@ -81,12 +82,35 @@ pub struct PermbindNet {
     /// The HTTP verbs the routine may use; every verb when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub methods: Option<Vec<String>>,
+    /// Whether a browser's `fetch` can perform what this permbind declares (see
+    /// [`PermbindNet::BROWSER_FORBIDDEN_METHODS`] and [`Cartridge::validate`] for what it cannot).
+    /// A node whose only network client is the page's `fetch` (the webnode) refuses a routine
+    /// that requires a permbind stating `false`, rather than failing its calls one by one on
+    /// errors the guest cannot tell apart; every node enforces the browser's rules on the ones
+    /// that state `true`, so what a browser-workable permbind permits is the same on both.
+    ///
+    /// Stated `true` when absent, and left out of the wire form when true, so a cartridge
+    /// revision written before this member keeps its bytes.
+    #[serde(
+        default = "PermbindNet::browser_by_default",
+        skip_serializing_if = "browser_is_default"
+    )]
+    pub browser: bool,
     pub description: String,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
+/// Whether `browser` states the default, which the wire form leaves out.
+fn browser_is_default(browser: &bool) -> bool {
+    *browser
+}
+
 impl PermbindNet {
+    /// The verbs a browser's `fetch` refuses to send whatever the page asks for (WHATWG fetch,
+    /// "forbidden method"). A permbind that claims to be browser-workable cannot list one.
+    pub const BROWSER_FORBIDDEN_METHODS: [&'static str; 3] = ["CONNECT", "TRACE", "TRACK"];
+
     /// The host and port this permbind names, as [`Cartridge::validate`] checked them.
     pub fn target(&self) -> Result<NetTarget, InvalidNetTarget> {
         NetTarget::new(&self.host, self.port)
@@ -98,6 +122,30 @@ impl PermbindNet {
             .as_ref()
             .is_none_or(|methods| methods.iter().any(|allowed| allowed == method))
     }
+
+    /// Whether a browser's `fetch` can send `method`, whatever the permbind allows.
+    pub fn browser_allows_method(method: &str) -> bool {
+        !Self::BROWSER_FORBIDDEN_METHODS
+            .iter()
+            .any(|forbidden| forbidden.eq_ignore_ascii_case(method))
+    }
+
+    fn browser_by_default() -> bool {
+        true
+    }
+}
+
+/// UNSTABLE: whole-cartridge stewardship of every current and future drawer. The cartridge must
+/// also hold `grant.unstableDrawerSteward/main`; using this permbind without that grant confers
+/// nothing. Its role split and invite-bid semantics are deferred until the Drawer MVP settles.
+#[macros::datum(authority = PERMBIND_AUTHORITY, name = "unstableDrawerSteward")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermbindUnstableDrawerSteward {
+    pub description: String,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 #[macros::datum(authority = PERMBIND_AUTHORITY, name = "drawers")]

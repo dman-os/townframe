@@ -65,6 +65,7 @@ pub impl big_blobs::service::Storage::fn with_lost (mut self , lost : Vec < iroh
 pub impl big_blobs::sync::BlobSyncBackend::fn active_peer_ids (& self) -> Vec < PeerKey >
 pub impl big_blobs::sync::BlobSyncBackend::fn for_peer (& self , peer : PeerKey) -> PeerBlobs
 pub impl big_blobs::sync::BlobSyncBackend::fn new (mirrors : InventoryMirrors , endpoint : iroh :: Endpoint , address_lookup : iroh :: address_lookup :: MemoryLookup ,) -> Self
+pub impl big_blobs::sync::BlobSyncBackend::fn register_pair (& self , key : PeerKey , ours : Identifier , session : big_hive :: Connection , addr : iroh :: EndpointAddr ,)
 pub impl big_blobs::sync::BlobSyncBackend::fn register_peer_addr (& self , peer_id : PeerKey , addr : iroh :: EndpointAddr)
 pub impl big_blobs::sync::BlobSyncBackend::fn unregister_peer_addr (& self , peer_id : PeerKey)
 pub mod big_blobs::documents
@@ -139,3 +140,4 @@ pub use big_blobs::service :: Blobs
 pub use big_blobs::service :: Config
 pub use big_blobs::service :: Storage
 pub use big_blobs::service :: boot
+pub use big_blobs::sync::hosting :: PinReservation
