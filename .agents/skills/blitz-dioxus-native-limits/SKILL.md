@@ -1,6 +1,6 @@
 ---
 name: blitz-dioxus-native-limits
-description: Check and work around the upstream limits of Blitz / dioxus-native that constrain what dayframe_dx can build. Use when an app idea depends on pointer capture, DOM measurement, keyboard focus, CSS transforms, custom widgets, scrolling, or accessibility bounds, or when a Blitz/dioxus-native API panics or silently does nothing.
+description: Check and work around the upstream limits of Blitz / dioxus-native that constrain what daytxt can build. Use when an app idea depends on pointer capture, DOM measurement, keyboard focus, CSS transforms, custom widgets, scrolling, or accessibility bounds, or when a Blitz/dioxus-native API panics or silently does nothing.
 ---
 
 # Blitz / dioxus-native limits
@@ -54,16 +54,15 @@ Consequences and the pattern to use instead:
   `inner_size()` → `surface_size()`.)
 - Verified 0.8.0-alpha / `blitz-dom` 0.3.0-beta.2.
 
-### Linux accessibility: enable the backend; semantic actions are not wired; post-mount DOM edits do not update AT-SPI
+### Linux accessibility: enable the backend; semantic actions are not wired; `has_changes` fixed
 
-`blitz-shell 0.3.0-beta.4` disables defaults on `accesskit_xplat`. Accessibility alone does not enable its Unix backend; desktop explicitly enables `accesskit_xplat = "0.2.1"` defaults on Linux. Once enabled, initial AT-SPI registration works (`InitialTreeRequested` builds the first tree), but two upstream defects remain in `blitz-dom 0.3.0-beta.4` / `blitz-shell 0.3.0-beta.4`:
+`blitz-shell` still disables defaults on `accesskit_xplat`. Accessibility alone does not enable its Unix backend; desktop explicitly enables `accesskit_xplat = "0.2.1"` defaults on Linux. Once enabled, initial AT-SPI registration works (`InitialTreeRequested` builds the first tree). In `blitz-shell 0.3.0-beta.8`, `has_changes` is a real bool cleared by `clear_changes()` after `update_tree(&inner)` (`window.rs:448-452`), so post-mount DOM mutations reach AT-SPI. `build_accessibility_tree` on an unresolved document also no longer panics (the beta.4 `ElementStyles::primary()` unwrap is gone); `blitz_limits.rs` pins that both unresolved and resolved documents build. One upstream defect remains:
 
-1. `BaseDocument::has_changes(&self)` (`blitz-dom-0.3.0-beta.4/src/document.rs:1028`) returns `self.changed_nodes.is_empty()` (inverted) and `changed_nodes` is never cleared after initial node creation, so `window.poll()` in `blitz-shell-0.3.0-beta.4/src/window.rs:379` (`if inner.has_changes() { self.accessibility.update_tree(&inner); }`) never pushes DOM mutations that land after `InitialTreeRequested` (such as async `use_future` micro activation or state updates) to AT-SPI.
-2. `BlitzShellEvent::Accessibility → ActionRequested` (`blitz-shell-0.3.0-beta.4/src/application.rs:87`) is still an empty `// TODO`. An accessibility CLI click can therefore report dispatch success without changing the UI. Do not use that receipt as evidence of an interaction; verify the resulting state.
+1. `BlitzShellEvent::Accessibility → ActionRequested` (`blitz-shell-0.3.0-beta.8/src/application.rs:136-138`) is still an empty `// TODO`. An accessibility CLI click can therefore report dispatch success without changing the UI. Do not use that receipt as evidence of an interaction; verify the resulting state.
 
 ### `tabindex` and keyboard focus (corrected K7: no longer panics; see the dayframe-shell ledger "K7 Blitz focus")
 
-The old panic (`set_focus` taking `doc_mut()` while the document was borrowed during render) is fixed in the dioxus fork `a3e1e68` (regression test `task_polled_during_render_can_access_document`). Pinned Blitz `ffaf2bd` has: `MountedData::set_focus` (focus and blur, `dioxus-native-dom/src/events.rs:299`), Tab/Shift+Tab traversal in pure document order (`blitz-dom events/keyboard.rs:21`, `traversal.rs:195`), `:focus` styling, and focus/blur/focusin/focusout events for Tab and pointer focus. Still missing: events for programmatic focus (TODO at `events.rs:302`), `inert`, positive-`tabindex` ordering, `:focus-visible` and `:focus-within` (hard-coded false, `stylo.rs:477-478`), and `get_focussed_node_id` falls back to the root, so Tab with nothing focused lands on the first stop in the document. Tab can be contained by a `keydown` handler that `prevent_default`s and calls `set_focus`. Evidence and tests: ledger "K7 Blitz focus", `src/dayframe_desktop/e2e/blitz_limits.rs` `mod focus`. CSS animations and transitions run (`stylo.rs:83-120`) but no `transitionend`/`animationend` event exists.
+The old panic (`set_focus` taking `doc_mut()` while the document was borrowed during render) is fixed in the dioxus fork `a3e1e68` (regression test `task_polled_during_render_can_access_document`). Pinned Blitz `0.3.0-beta.8` (`dman-os/blitz` `1f0624c`) has: `MountedData::set_focus` (focus and blur, `dioxus-native-dom/src/events.rs:299`), Tab/Shift+Tab traversal in pure document order (`blitz-dom events/keyboard.rs:21`, `traversal.rs:195`), `:focus` and `:focus-within` styling, and focus/blur/focusin/focusout events for Tab and pointer focus. Still missing: events for programmatic focus (TODO at `events.rs:302`), `inert`, positive-`tabindex` ordering, and `:focus-visible` (hard-coded `false` in `blitz-dom/src/stylo/dom.rs:294`), and `get_focussed_node_id` falls back to the root, so Tab with nothing focused lands on the first stop in the document. Tab can be contained by a `keydown` handler that `prevent_default`s and calls `set_focus`. Evidence and tests: ledger "K7 Blitz focus", `src/daytxt_desktop/e2e/blitz_limits.rs` `mod focus`. CSS animations and transitions run (`stylo.rs:83-120`); beta.8 also emits `transition*`/`animation*` events (`stylo/animations.rs`), but `dioxus-native-dom` still drops them (`dioxus_document.rs` returns `None`; `convert_transition_data`/`convert_animation_data` are `unimplemented!`), so host code still cannot observe `transitionend`.
 
 ### No pointer capture — a drag that leaves its box stops receiving events
 
@@ -101,16 +100,18 @@ units. Use `page_coordinates()` for anything that spans a gesture.
   text, same roles. As a bonus, layout cost falls as you zoom out, which is the opposite of the naive
   argument against a layout-space camera.
 - Because there is **no pointer capture and no pointer injection**, anything drag-shaped must be
-  verified by the operator. See `.agents/skills/dayframe-native-dev-loop` for the protocol.
+  verified by the operator. See `.agents/skills/daytxt-native-dev-loop` for the protocol.
 - A patch to `blitz`/`dioxus-native` is viable (local `[patch]` precedents exist), but the bar should
   be "this blocks two features", not "this is annoying".
 
 ## Related
 
-- `.agents/skills/dayframe-native-dev-loop` — how to build, screenshot and inspect the app.
+- `docs/wiki/blitz-gap-log.md`: the log of gaps that blocked or bent our work, kept for a focused
+  upstream push. When a gap here costs a feature, add it there too.
+- `.agents/skills/daytxt-native-dev-loop` — how to build, screenshot and inspect the app.
 - `docs/adrs/016-dayframe-dx-architecture.md` — renderer duality (Blitz ambition, wry prod) and the
   rule for when forking upstream is justified.
 
 ## Verified against
 
-- `dioxus 0.8.0-alpha.3` (`dioxus-native` local fork `c47a76bd8097`), `blitz-dom 0.3.0-beta.4` and `blitz-shell 0.3.0-beta.4` from crates.io. Recorded 2026-10.
+- `dioxus 0.8.0-alpha.3` (dioxus fork `b3af70ee`, `clay/blitz-beta8`), `blitz-dom 0.3.0-beta.8` and `blitz-shell 0.3.0-beta.8` (`dman-os/blitz` `1f0624c`, `beta8-form-fix`). Recorded 2026-12-21 (beta.4 entries in the gap log date from 2026-10).
