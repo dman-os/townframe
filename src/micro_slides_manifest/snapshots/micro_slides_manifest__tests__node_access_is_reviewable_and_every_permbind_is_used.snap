@@ -1,0 +1,53 @@
+---
+source: src/micro_slides_manifest/lib.rs
+expression: "serde_json::json!({ \"permbinds\": access.permbinds, \"uses\": access.uses, })"
+---
+permbinds:
+  decks:
+    $type: org.example.daybook.cartridge.datum
+    create: optional
+    description: "Decks, kept as note documents"
+    nsid: org.example.note
+    read: optional
+    write: optional
+  drawers:
+    $type: org.example.daybook.cartridge.drawers
+    description: Drawers holding a deck
+    read: optional
+    write: optional
+  listDrawers:
+    $type: org.example.daybook.cartridge.method
+    description: List the drawers holding a deck
+    necessity: optional
+    nsid: org.example.daybook.drawers.listDrawers
+  putDoc:
+    $type: org.example.daybook.cartridge.method
+    description: Found a document for a new deck
+    necessity: optional
+    nsid: org.example.daybook.drawers.putDoc
+  readDatums:
+    $type: org.example.daybook.cartridge.method
+    description: Read a deck
+    necessity: optional
+    nsid: org.example.daybook.docs.readDatums
+  steward:
+    $type: org.example.daybook.cartridge.unstableDrawerSteward
+    description: "Every drawer this node holds, and the ones it joins later"
+  writeDatums:
+    $type: org.example.daybook.cartridge.method
+    description: Save a deck
+    necessity: optional
+    nsid: org.example.daybook.docs.writeDatums
+uses:
+  decks:
+    create: true
+    read: true
+    write: true
+  drawers:
+    read: true
+    write: true
+  listDrawers: {}
+  putDoc: {}
+  readDatums: {}
+  steward: {}
+  writeDatums: {}
