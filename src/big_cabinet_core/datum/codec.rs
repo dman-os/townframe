@@ -53,7 +53,7 @@ mod validation;
 mod walk;
 
 #[cfg(test)]
-mod e2e;
+mod tests;
 
 pub use references::DeclaredReference;
 pub use references::declared_references;

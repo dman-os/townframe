@@ -102,7 +102,7 @@ pub(crate) fn instr<T>(slot: usize, body: impl FnOnce() -> T) -> T {
     ); // INSTR
     out // INSTR
 } // INSTR
-#[cfg(test)] // INSTR: only the e2e cost harness reads the counters
+#[cfg(test)] // INSTR: only the cost tests read the counters
 #[expect(
     dead_code,
     reason = "INSTR: retained for the cost harness even when no in-tree caller samples it"

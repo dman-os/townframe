@@ -32,7 +32,7 @@ pub use input::compile_position;
 mod universe;
 
 #[cfg(all(test, feature = "schemars"))]
-mod e2e;
+mod tests;
 
 pub use datum_core::DatumMember;
 pub use datum_core::DatumShape;

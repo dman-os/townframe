@@ -1,0 +1,13 @@
+---
+source: src/big_cabinet/doc/tests/wire.rs
+expression: error
+---
+{
+  "BaseNotAccepted": {
+    "datum_key": "org.example.note/main",
+    "verdict": {
+      "status": "rejected",
+      "reason": "unsigned value"
+    }
+  }
+}

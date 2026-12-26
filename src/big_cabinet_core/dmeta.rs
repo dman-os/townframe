@@ -26,9 +26,6 @@ mod native;
 mod storage;
 mod verification;
 
-#[cfg(test)]
-mod e2e;
-
 pub use attribution::Attribution;
 pub use attribution::AttributionError;
 #[cfg(feature = "schemars")]
