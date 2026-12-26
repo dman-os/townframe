@@ -1,0 +1,53 @@
+[package]
+name = "micro_intxt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+#
+# internal
+big_cabinet_core.workspace = true
+clay_dioxus_kit = { workspace = true }
+micro_intxt_manifest = { workspace = true }
+pierre_diffs_dioxus = { workspace = true }
+
+#
+# misc
+dioxus = { git = "https://github.com/dman-os/dioxus", rev = "b3af70eea119d6e6182f222bcffd34103a5f6b16", default-features = false, features = ["macro", "signals", "hooks", "html"] }
+jiff.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+# One authored micro, two backends (isomorphic MDK): a wasm32-wasip3 build is the guest, every
+# other target links the in-process backend.
+[target.'cfg(target_os = "wasi")'.dependencies]
+#
+# internal
+clay_mdk = { workspace = true, features = ["guest"] }
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+#
+# internal
+clay_mdk = { workspace = true, features = ["in_process", "view"] }
+clay_surface.workspace = true
+
+[dev-dependencies]
+#
+# internal
+dioxus_storm.workspace = true
+dioxus-ssr.workspace = true
+
+#
+# misc
+dioxus-core = { workspace = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

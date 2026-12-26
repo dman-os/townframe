@@ -1,0 +1,19 @@
+version = 1
+role = "plugin"
+dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top; intxt is one root application calling the forge service's typed reads"
+allowed_dependencies = [
+    "big_cabinet_core", # The drawers and docs wire types the guest sends as itself, not a node client.
+    "clay_dioxus_kit",
+    "clay_mdk",
+    "clay_surface", # Only linked presentations install the direct diff binding.
+    "dioxus_storm", # Tests only.
+    "micro_intxt_manifest",
+    "pierre_diffs_dioxus",
+]
+allow_external_api_types = false
+
+# One authored micro, two targets (isomorphic MDK): linked natively through its `ACTIVATE`
+# entry, or built as the wasm32-wasip3 component guest (ADR 018 Phase 1).
+[builds.native]
+
+[builds.wasm32-wasip3]
