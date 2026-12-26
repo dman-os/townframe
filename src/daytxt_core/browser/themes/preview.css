@@ -1,0 +1,40 @@
+/* The layout of a theme's preview, and nothing about how it looks. */
+.miniature {
+  height: 26rem;
+  overflow: hidden;
+  zoom: 0.5;
+}
+
+.miniature [part~="shell-sidebar"] {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-top: 3.5rem;
+}
+
+.miniature [part~="shell-sidebar"] > .ct-button {
+  justify-content: flex-start;
+  margin: 0 var(--ct-dimension-spacing-2);
+}
+
+.miniature .ct-list-row {
+  display: block;
+  width: 100%;
+}
+
+.miniature-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-dimension-spacing-4);
+  padding: 0 var(--ct-dimension-spacing-4);
+}
+
+.miniature-page p {
+  margin: 0;
+}
+
+.miniature-actions {
+  display: flex;
+  gap: var(--ct-dimension-spacing-2);
+}

@@ -1,0 +1,1065 @@
+/*
+ * Curta: the pocket calculator of 1948 that people call the math grenade.
+ *
+ * The app is one machined casting, painted matte: black in the dark, the grey of the Type II in the
+ * light. Words are engraved into it and filled with white, so there is white lettering on both.
+ *
+ * - Where you are is a red knob in a slot. Every list has a slot down its side, tabs have one under
+ *   them, and nothing else on the machine is red but a key that destroys something.
+ * - What you do is a raised key, and it goes down when you press it.
+ * - What you write in, and what the machine tells you, is a black window cut into the casting.
+ * - Home is the top of the machine. Its windows hold the date, day, month and year, and the hand
+ *   stands at the day among 31 marks. The three windows below count the turns of the crank since New
+ *   Year, one for each day, and the line under the weekday says the same in words. There is no crank,
+ *   because nothing here could turn it.
+ * - A drawer is the base plate, with its plant engraved in the metal.
+ *
+ * The light hangs at the upper left and doesn't move. Turned metal shows it as two bright wedges,
+ * towards the lamp and away from it, so every round part has the same `--lamp` angle.
+ *
+ * Shapes are drawn without pictures. A round part is one box with a radius of 50%: its border, its
+ * padding and its content are three rings, and a background can be clipped to each.
+ *
+ * `!important` is only where the app's own layout has to give way: a micro's rules are in no layer,
+ * so they win against a plain declaration here.
+ */
+
+:host {
+  --cut: light-dark(#ffffff, #f3f3f2);
+  --muted: light-dark(#ececed, #b9b9ba);
+  --body: light-dark(#5c5d60, #181818);
+  --body-lit: light-dark(#6a6b6e, #252525);
+  --recess: light-dark(#101011, #050505);
+  --disc: light-dark(#4e4f52, #111112);
+  --raised: light-dark(#5f6063, #2a2a2c);
+  --key-face: light-dark(#6d6e71, #3b3b3d);
+  --key-lit: light-dark(#747578, #4b4b4d);
+  --index: light-dark(#c4282e, #d2343a);
+  --index-lit: #ec7072;
+  /* The bright edge of a cut, the shade in it, and the sheen on turned metal. */
+  --lit: light-dark(rgb(255 255 255 / 36%), rgb(255 255 255 / 20%));
+  /* The bright edge again where pieces of it lie over each other, so it can't be see-through. */
+  --lip: light-dark(#97989a, #464647);
+  --dark: light-dark(rgb(0 0 0 / 45%), rgb(0 0 0 / 65%));
+  --sheen: light-dark(rgb(255 255 255 / 27%), rgb(255 255 255 / 21%));
+  --lamp: -58deg;
+
+  /* A fall of light over the whole casting, the same in every pane because it is fixed to the
+   * window. There is no grain in it: a gradient can only make one that shows as a pattern. */
+  --casting: radial-gradient(
+      circle 80vmax at 36vw 14vh,
+      var(--body-lit),
+      color-mix(in oklab, var(--body-lit), var(--body) 55%) 45%,
+      var(--body)
+    )
+    fixed var(--body);
+  --key: linear-gradient(var(--key-face), var(--raised));
+  --key-edge:
+    0 0 0 0.5px rgb(0 0 0 / 80%), inset 0 0.5px 0 var(--lit),
+    0 1.5px 2px var(--dark);
+  --key-down: 0 0 0 0.5px #000, inset 0 1.5px 3px var(--dark);
+  --window-edge:
+    inset 0 2px 4px #000, 0 0 0 0.5px rgb(0 0 0 / 70%), 0 1px 0 0.5px var(--lit);
+  /* Two lines and a dark one between: a knob you could put a nail under. */
+  --notch:
+    transparent 45%, rgb(0 0 0 / 45%) 45% 54%, rgb(255 255 255 / 28%) 54% 60%,
+    transparent 60%;
+  --knob: linear-gradient(
+    var(--index-lit),
+    var(--index) 35%,
+    color-mix(in srgb, var(--index) 72%, #000)
+  );
+  --knob-edge:
+    0 0 0 0.5px #000, 0 2px 4px rgb(0 0 0 / 70%),
+    inset 0 0.5px 0 rgb(255 255 255 / 45%);
+  /* Milling on a straight edge, the same teeth in the same three rows as round the dial. */
+  --cut-along:
+    transparent 31%, rgb(0 0 0 / 80%) 33% 38%, transparent 40% 62%,
+    rgb(0 0 0 / 80%) 64% 69%, transparent 71%;
+  --cut-across:
+    rgb(0 0 0 / 82%) 0 4px, rgb(255 255 255 / 30%) 5px 6px,
+    transparent 7px 11px, rgb(0 0 0 / 82%) 12px;
+
+  --ct-color-canvas: var(--body);
+  --ct-color-surface: var(--body);
+  --ct-color-surface-sunken: var(--disc);
+  --ct-color-surface-raised: var(--raised);
+  --ct-color-text: var(--cut);
+  --ct-color-text-muted: var(--muted);
+  --ct-color-text-subtle: var(--muted);
+  --ct-color-border: light-dark(#8b8c8f, #48484a);
+  --ct-color-border-strong: light-dark(#b9babc, #7d7d7f);
+  --ct-color-focus: var(--cut);
+  --ct-color-primary: var(--cut);
+  --ct-color-on-primary: #161617;
+  --ct-color-primary-container: var(--raised);
+  --ct-color-on-primary-container: var(--cut);
+  --ct-color-accent: var(--cut);
+  --ct-color-on-accent: #161617;
+  --ct-color-accent-container: var(--disc);
+  --ct-color-on-accent-container: var(--cut);
+  --ct-color-danger: light-dark(#ffeaea, #ff9ea0);
+  --ct-color-on-danger: #2a0507;
+  --ct-color-danger-container: #4a1114;
+  --ct-color-on-danger-container: #ffe3e3;
+  --ct-color-success: light-dark(#dcf8e1, #9fd6ab);
+  --ct-color-on-success: #06210d;
+  --ct-color-success-container: #12351c;
+  --ct-color-on-success-container: #dcf5e1;
+  --ct-color-warning: light-dark(#ffedbb, #e8c667);
+  --ct-color-on-warning: #251b00;
+  --ct-color-warning-container: #40330c;
+  --ct-color-on-warning-container: #fbedc4;
+  --ct-color-info: light-dark(#e2f0f8, #abc6d3);
+  --ct-color-on-info: #0b1c24;
+  --ct-color-info-container: #1f3038;
+  --ct-color-on-info-container: #e2eff5;
+  --ct-color-scrim: rgb(0 0 0 / 50%);
+
+  /* Both, because the second was worked out from the first further up, at the page's root. */
+  --ct-font-family-sans: "Routed Gothic", "DIN Alternate", sans-serif;
+  --ct-font-family: var(--ct-font-family-sans);
+  --wide: "Routed Gothic Wide", "Routed Gothic", sans-serif;
+  --reading: "Libre Franklin", "Franklin Gothic Book", sans-serif;
+  --ct-dimension-font-size-sm: 0.9375rem;
+  --ct-dimension-font-size-md: 1.0625rem;
+  --ct-dimension-font-size-lg: 1.25rem;
+
+  --ct-button-radius: 5px;
+  --ct-chip-radius: 3px;
+  --ct-chip-status-radius: 3px;
+  --ct-card-radius: 6px;
+  --ct-alert-radius: 5px;
+  --ct-list-row-radius: 3px;
+  --ct-input-radius: 5px;
+  --ct-input-border: 0;
+  --ct-input-fill: var(--recess);
+  --ct-card-fill: transparent;
+  --ct-sheet-shadow: 0 0 3rem rgb(0 0 0 / 70%);
+  --ct-drawer-shadow: 0 0 3rem rgb(0 0 0 / 70%);
+
+  accent-color: var(--index);
+  scrollbar-color: var(--ct-color-border-strong) transparent;
+}
+
+/* ---- The casting ---- */
+
+.ct-shell,
+.ct-sections,
+.ct-drawer > [part~="drawer-panel"],
+.ct-sheet > [part~="sheet-panel"] {
+  background: var(--casting);
+}
+
+/* Everything in it is the same piece of metal. */
+.ct-shell .ct-sections,
+.ct-list-details,
+.ct-list-details .ct-sections,
+.ct-sections [part~="sections-pane"],
+.ct-list-details [part~="list-details-list"],
+.ct-list-details [part~="list-details-details"],
+.ct-app-bar {
+  background: transparent;
+}
+
+/* A line turned into it where one part ends. */
+.ct-sections [part~="sections-grip"] {
+  width: 2px;
+  background: linear-gradient(to right, var(--dark) 50%, var(--lit) 50%);
+}
+
+.ct-sections
+  [part~="sections-handle"]:is(:hover, :focus-visible)
+  [part~="sections-grip"],
+.ct-sections
+  [part~="sections-handle"][data-state="dragging"]
+  [part~="sections-grip"] {
+  width: 2px;
+  background: var(--cut);
+}
+
+/* The same line where two panes meet without a handle between them. */
+.ct-sections [part~="sections-pane"] + [part~="sections-pane"] {
+  box-shadow:
+    -1px 0 0 var(--dark),
+    inset 1px 0 0 var(--lit);
+}
+
+.ct-app-bar [part~="app-bar-title"] {
+  font-family: var(--wide);
+  font-size: 1.3125rem;
+  letter-spacing: 0;
+}
+
+/* ---- Keys ---- */
+
+.ct-button,
+summary {
+  border-radius: 5px;
+  background: var(--key);
+  box-shadow: var(--key-edge);
+  color: var(--cut);
+  transition:
+    translate 80ms,
+    box-shadow 80ms;
+}
+
+.ct-button {
+  padding-inline: 0.625rem;
+}
+
+summary {
+  padding: 0.25rem 0.625rem;
+}
+
+/* The identity draws a line under a word here; a key is brighter instead. */
+.ct-button:hover:not(:disabled, [data-state="on"], [data-current]),
+summary:hover {
+  background: linear-gradient(var(--key-lit), var(--key-face));
+}
+
+.ct-button:active:not(:disabled),
+summary:active {
+  translate: 0 1px;
+  background: var(--raised);
+  box-shadow: var(--key-down);
+}
+
+/* A key that stays down: the choice that is made. */
+.ct-button[data-state="on"],
+.ct-button[data-current] {
+  background: var(--disc);
+  box-shadow:
+    var(--key-down),
+    0 1px 0 0.5px var(--lit);
+}
+
+.ct-button[data-variant="destructive"] {
+  background: linear-gradient(#c8343a, #9c2025);
+}
+
+.ct-button[data-variant="destructive"]:hover:not(:disabled) {
+  background: linear-gradient(#d23b41, #ab262b);
+}
+
+/* Not to be pressed now, so it is level with the casting. */
+.ct-button[data-disabled] {
+  background: transparent;
+  box-shadow: 0 0 0 0.5px var(--dark);
+  color: var(--muted);
+  opacity: 1;
+}
+
+/* Keys stand on the line of the text around them, and clear of each other. */
+.ct-drawers [part~="drawers-actions"],
+.ct-themes [part~="theme-actions"] {
+  gap: var(--ct-dimension-spacing-2) !important;
+  margin-inline: 0 !important;
+}
+
+.ct-theme-lab [part~="theme-lab-toolbars"] {
+  row-gap: 0.375rem;
+}
+
+.ct-theme-lab [part~="theme-lab-toolbar"],
+.ct-layout [part~="layout-toggles"] {
+  gap: 0.375rem;
+}
+
+.ct-themes [part~="theme-source"] {
+  margin-block-start: var(--ct-dimension-spacing-2);
+}
+
+/* The two keys lie over the end of the row of tabs, which keys are too wide for in a narrow pane. */
+.ct-drawers {
+  container-type: inline-size;
+}
+
+@container (max-width: 26rem) {
+  .ct-drawers [part~="drawers-layout"] {
+    position: static !important;
+    justify-content: flex-end;
+  }
+}
+
+.ct-shell [part~="shell-sidebar"] > [part~="shell-slot"] {
+  margin-block-start: var(--ct-dimension-spacing-4) !important;
+}
+
+.ct-nav-button {
+  border-radius: 6px;
+  color: var(--cut);
+}
+
+.ct-nav-button:not([data-mark], [data-disabled]) {
+  background: var(--key) content-box;
+  filter: drop-shadow(0 1px 1px var(--dark));
+}
+
+.ct-nav-button:hover:not(:disabled) {
+  color: var(--cut);
+}
+
+/* ---- Slots ---- */
+
+/* A row draws its own piece of the slot, a little longer than itself where another row follows, so
+ * the pieces join up whatever the gap. */
+.ct-list-row,
+[part~="shell-sidebar"] > .ct-button,
+[part~="theme-lab-navigator"] > .ct-button {
+  position: relative;
+  padding-inline-start: 2.25rem;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  filter: none;
+  transition: color 150ms;
+}
+
+.ct-list-row:is(:hover, :active, [data-state="current"]),
+[part~="shell-sidebar"]
+  > .ct-button:is(:hover, :active, [data-current]):not(:disabled),
+[part~="theme-lab-navigator"]
+  > .ct-button:is(:hover, :active, [data-current]):not(:disabled) {
+  translate: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--cut);
+  filter: none;
+}
+
+.ct-drawers
+  :is([part~="drawers-rows"], [part~="drawers-tiles"])
+  > .ct-list-row {
+  padding-inline-start: 2.25rem !important;
+}
+
+[part~="shell-sidebar"] > .ct-button,
+[part~="theme-lab-navigator"] > .ct-button {
+  align-self: stretch;
+}
+
+.ct-list-row::before,
+[part~="shell-sidebar"] > .ct-button::before,
+[part~="theme-lab-navigator"] > .ct-button::before {
+  content: "";
+  position: absolute;
+  inset-block: 0 -4px;
+  inset-inline-start: 0.8125rem;
+  width: 7px;
+  background: linear-gradient(to right, #000, var(--recess) 45%);
+  box-shadow: 0.5px 0 0 var(--lip);
+  pointer-events: none;
+}
+
+.ct-list-row:not(.ct-list-row + .ct-list-row)::before,
+[part~="shell-sidebar"] > .ct-button:not(.ct-button + .ct-button)::before,
+[part~="theme-lab-navigator"]
+  > .ct-button:not(.ct-button + .ct-button)::before {
+  inset-block-start: 0.4375rem;
+  border-start-start-radius: 4px;
+  border-start-end-radius: 4px;
+}
+
+.ct-list-row:not(:has(+ .ct-list-row))::before,
+[part~="shell-sidebar"] > .ct-button:not(:has(+ .ct-button))::before,
+[part~="theme-lab-navigator"] > .ct-button:not(:has(+ .ct-button))::before {
+  inset-block-end: 0.4375rem;
+  border-end-start-radius: 4px;
+  border-end-end-radius: 4px;
+  box-shadow: 0.5px 1px 0 var(--lip);
+}
+
+.ct-list-row[data-state="current"]::after,
+[part~="shell-sidebar"] > .ct-button[data-current]::after,
+[part~="theme-lab-navigator"] > .ct-button[data-current]::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(50% - 0.4375rem);
+  inset-inline-start: calc(0.8125rem + 3.5px - 0.59375rem);
+  width: 1.1875rem;
+  height: 0.875rem;
+  border-radius: 3px;
+  background: linear-gradient(var(--notch)), var(--knob);
+  box-shadow: var(--knob-edge);
+  pointer-events: none;
+}
+
+/* Tiles are not one under the other, so each has a short slot of its own. */
+.ct-drawers [part~="drawers-tiles"] > .ct-list-row::before {
+  inset-block: 0.5rem;
+  border-radius: 4px;
+}
+
+/* On a phone the lab's list is one line that runs sideways, and so does its slot. */
+@media (max-width: 47.99rem) {
+  .ct-theme-lab [part~="theme-lab-navigator"][part] > .ct-button {
+    padding: 0.25rem 0.75rem 1.375rem;
+  }
+
+  .ct-theme-lab [part~="theme-lab-navigator"][part] > .ct-button::before {
+    inset: auto 0 0.375rem;
+    width: auto;
+    height: 7px;
+    border-radius: 0;
+    background: linear-gradient(#000, var(--recess) 45%);
+    box-shadow: 0 1px 0 var(--lip);
+  }
+
+  .ct-theme-lab
+    [part~="theme-lab-navigator"][part]
+    > .ct-button:not(.ct-button + .ct-button)::before {
+    border-radius: 4px 0 0 4px;
+  }
+
+  .ct-theme-lab
+    [part~="theme-lab-navigator"][part]
+    > .ct-button:not(:has(+ .ct-button))::before {
+    border-radius: 0 4px 4px 0;
+  }
+
+  .ct-theme-lab
+    [part~="theme-lab-navigator"][part]
+    > .ct-button[data-current]::after {
+    inset-block: auto calc(0.375rem + 3.5px - 0.4375rem);
+    inset-inline-start: calc(50% - 0.59375rem);
+  }
+}
+
+/* Tabs have theirs lying down. The piece under a tab reaches across the gap to the next. */
+.ct-tabs [part~="tabs-list"] {
+  gap: 1.5rem;
+  border-radius: 0;
+}
+
+.ct-tabs [part~="tabs-tab"] {
+  position: relative;
+  align-items: flex-start;
+  min-height: 3rem;
+  padding: 0.25rem 0 1.375rem;
+  background: transparent;
+  color: var(--muted);
+}
+
+.ct-tabs [part~="tabs-tab"]:is(:hover:not(:disabled), [data-state="active"]),
+.ct-tabs
+  [part~="tabs-tab"][data-state="inactive"]:is(:hover, :active):not(:disabled) {
+  background: transparent;
+  color: var(--cut);
+}
+
+.ct-tabs [part~="tabs-tab"]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0 -1.5rem;
+  inset-block-end: 0.375rem;
+  height: 7px;
+  background: linear-gradient(#000, var(--recess) 45%);
+  box-shadow: 0 1px 0 var(--lip);
+}
+
+.ct-tabs [part~="tabs-tab"]:first-child::before {
+  border-start-start-radius: 4px;
+  border-end-start-radius: 4px;
+}
+
+.ct-tabs [part~="tabs-tab"]:last-child::before {
+  inset-inline-end: 0;
+  border-start-end-radius: 4px;
+  border-end-end-radius: 4px;
+}
+
+.ct-tabs [part~="tabs-tab"][data-state="active"]::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-block-end: calc(0.375rem + 3.5px - 0.5625rem);
+  inset-inline-start: calc(50% - 0.46875rem);
+  width: 0.9375rem;
+  height: 1.125rem;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--notch)), var(--knob);
+  box-shadow: var(--knob-edge);
+}
+
+/* ---- Windows ---- */
+
+[part~="drawers-field"],
+[part~="people-input"],
+[part~="theme-lab-name"],
+[part~="theme-lab-field"] {
+  padding: 0.625rem 0.875rem !important;
+  background: var(--recess) !important;
+  border-color: transparent !important;
+  box-shadow: var(--window-edge);
+  color: #f3f3f2 !important;
+  caret-color: var(--index-lit);
+}
+
+[part~="drawers-field"]:focus-visible,
+[part~="people-input"]:focus-visible {
+  outline: 2px solid var(--ct-color-focus) !important;
+  outline-offset: 2px;
+  box-shadow: var(--window-edge);
+}
+
+.ct-alert {
+  padding: var(--ct-dimension-spacing-3) var(--ct-dimension-spacing-4);
+  background: var(--recess);
+  box-shadow: var(--window-edge);
+  color: #f3f3f2;
+}
+
+/* ---- What is let into the casting ---- */
+
+.ct-card:not([data-variant="plain"]) {
+  background: color-mix(in srgb, var(--disc) 55%, transparent);
+  box-shadow:
+    inset 0 1px 2px var(--dark),
+    0 1px 0 var(--lit);
+}
+
+.ct-card:not([data-variant="plain"])
+  :is([part~="card-header"], [part~="card-content"], [part~="card-footer"]) {
+  padding-inline: 1rem;
+}
+
+.ct-card:not([data-variant="plain"]) > [part~="card-content"]:first-child {
+  padding-block-start: 1rem;
+}
+
+.ct-separator[data-orientation="horizontal"] {
+  height: 2px;
+  background: linear-gradient(var(--dark) 50%, var(--lit) 50%);
+}
+
+.ct-separator[data-orientation="vertical"] {
+  width: 2px;
+  background: linear-gradient(to right, var(--dark) 50%, var(--lit) 50%);
+}
+
+/* What comes out of the side is milled where you would take hold of it. */
+.ct-sheet > [part~="sheet-panel"],
+.ct-drawer > [part~="drawer-panel"] {
+  box-sizing: border-box;
+}
+
+.ct-sheet > [part~="sheet-panel"]::before,
+.ct-drawer > [part~="drawer-panel"]::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  background:
+    linear-gradient(to right, transparent 60%, rgb(0 0 0 / 60%)),
+    linear-gradient(to right, var(--cut-along)),
+    repeating-linear-gradient(var(--cut-across)),
+    linear-gradient(
+      light-dark(#a5a5a8, #6b6b6d),
+      light-dark(#6a6a6d, #2c2c2e) 60%
+    );
+}
+
+.ct-sheet[data-placement="side"] > [part~="sheet-panel"] {
+  padding-inline-start: 1rem;
+}
+
+.ct-sheet[data-placement="side"] > [part~="sheet-panel"]::before {
+  inset: 0 auto 0 0;
+  width: 1rem;
+}
+
+.ct-drawer > [part~="drawer-panel"] {
+  padding-inline-end: 1rem;
+}
+
+.ct-drawer > [part~="drawer-panel"]::before {
+  inset: 0 0 0 auto;
+  width: 1rem;
+}
+
+.ct-sheet[data-placement="bottom"] > [part~="sheet-panel"] {
+  padding-block-start: 1rem;
+}
+
+.ct-sheet[data-placement="bottom"] > [part~="sheet-panel"]::before {
+  inset: 0 0 auto;
+  height: 1rem;
+  background:
+    linear-gradient(transparent 60%, rgb(0 0 0 / 60%)),
+    linear-gradient(var(--cut-along)),
+    repeating-linear-gradient(to right, var(--cut-across)),
+    linear-gradient(
+      to right,
+      light-dark(#a5a5a8, #6b6b6d),
+      light-dark(#6a6a6d, #2c2c2e) 60%
+    );
+}
+
+/* ---- Notes ---- */
+
+/* Read at length, so set as the manual was and not lettered like the machine. The app's own sheet
+ * takes the face and the size from these two tokens. */
+[part~="drawers-source"][data-kind="note"],
+[part~="drawers-field"] {
+  --ct-font-family: var(--reading);
+  --ct-dimension-font-size-md: 1.125rem;
+  max-width: 36em;
+}
+
+[part~="drawers-source"][data-kind="note"]::first-line {
+  font-family: var(--wide);
+  font-size: 1.875rem;
+  letter-spacing: 0;
+}
+
+/* ---- Round parts ---- */
+
+/* `--u` is one 434th of the width, the unit the machine is drawn in. The border is the milled ring,
+ * the padding the deck, and the content the hub. */
+.ct-home :is([part~="plate"], [part~="plate-image"]),
+.ct-drawers [part~="plate"]::before {
+  --turned: conic-gradient(
+    from calc(var(--lamp) - var(--turn, 0deg)),
+    var(--sheen),
+    color-mix(in srgb, var(--sheen) 30%, transparent) 17deg,
+    transparent 44deg 128deg,
+    color-mix(in srgb, var(--sheen) 25%, transparent) 158deg,
+    color-mix(in srgb, var(--sheen) 70%, transparent) 180deg,
+    color-mix(in srgb, var(--sheen) 25%, transparent) 204deg,
+    transparent 232deg 318deg,
+    color-mix(in srgb, var(--sheen) 30%, transparent) 344deg,
+    var(--sheen)
+  );
+  /* 104 teeth: the cut between two, and the lit wall beside it. */
+  --teeth: repeating-conic-gradient(
+    rgb(0 0 0 / 82%) 0 1.2deg,
+    rgb(255 255 255 / 30%) 1.5deg 1.8deg,
+    transparent 2.1deg 3.2deg,
+    rgb(0 0 0 / 82%) 3.4615deg
+  );
+  /* Two cuts round the ring, which make three rows of the teeth. */
+  --rows: radial-gradient(
+    circle,
+    transparent calc(194 * var(--u)),
+    rgb(0 0 0 / 80%) calc(194.4 * var(--u)) calc(196.8 * var(--u)),
+    transparent calc(197.2 * var(--u)) calc(204.8 * var(--u)),
+    rgb(0 0 0 / 80%) calc(205.2 * var(--u)) calc(207.6 * var(--u)),
+    transparent calc(208 * var(--u))
+  );
+  --grip: conic-gradient(
+    from var(--lamp),
+    light-dark(#e2e2e4, #b9b9bb),
+    light-dark(#a7a7aa, #6b6b6d) 21deg,
+    light-dark(#6a6a6d, #2c2c2e) 55deg,
+    light-dark(#7f7f82, #3b3b3d) 87deg,
+    light-dark(#4c4c4f, #1a1a1b) 127deg,
+    light-dark(#77777a, #39393b) 157deg,
+    light-dark(#a5a5a8, #6f6f71) 180deg,
+    light-dark(#717174, #343436) 206deg,
+    light-dark(#48484b, #18181a) 246deg,
+    light-dark(#7b7b7e, #3a3a3c) 284deg,
+    light-dark(#69696c, #29292b) 318deg,
+    light-dark(#e2e2e4, #b9b9bb)
+  );
+}
+
+.ct-home [part~="plate"],
+.ct-drawers [part~="plate"]::before {
+  box-sizing: border-box;
+  border: calc(32 * var(--u)) solid transparent;
+  border-radius: 50%;
+  box-shadow:
+    0 0.3rem 0.6rem rgb(0 0 0 / 55%),
+    0 1rem 2rem -0.3rem rgb(0 0 0 / 60%);
+}
+
+/* ---- Home: the top of the machine ---- */
+
+.ct-home [part~="home-page"] {
+  --d: max(15rem, min(26rem, 88cqw, 47cqh));
+  --u: calc(var(--d) / 434);
+  --gap: 1rem;
+  --weekday: clamp(2rem, 4cqw, 2.75rem);
+  /* From the top of the date to the middle of the dial above it, and the height of the date: the
+   * windows that hang from what is below the dial are placed by them. */
+  --up: calc(-1 * var(--gap) - var(--d) / 2);
+  --date: calc(var(--weekday) * 1.15 + 1.75rem);
+  gap: var(--gap) !important;
+  height: auto !important;
+  min-height: max(34rem, 100cqh - 3.5rem) !important;
+}
+
+.ct-home [part~="plate"] {
+  position: relative;
+  flex: none !important;
+  align-items: center;
+  width: var(--d) !important;
+  height: var(--d);
+  padding: calc(68.5 * var(--u));
+  background:
+    /* The points between day, month and year, in the groove they slide in. */
+    radial-gradient(
+      circle at calc(104.2 * var(--u)) calc(87.2 * var(--u)),
+      var(--cut) calc(3.7 * var(--u)),
+      transparent calc(4.3 * var(--u))
+    )
+    border-box,
+    radial-gradient(
+      circle at calc(226 * var(--u)) calc(45.2 * var(--u)),
+      var(--cut) calc(3.7 * var(--u)),
+      transparent calc(4.3 * var(--u))
+    )
+    border-box,
+    /* The hub, then its shadow on the deck, the groove and the edge of the deck. */
+    var(--turned) content-box,
+    linear-gradient(var(--disc), var(--disc)) content-box,
+    radial-gradient(
+      circle,
+      transparent calc(115 * var(--u)),
+      var(--lit) calc(116 * var(--u)) calc(117 * var(--u)),
+      rgb(0 0 0 / 70%) calc(118 * var(--u)),
+      rgb(0 0 0 / 30%) calc(123 * var(--u)),
+      transparent calc(132 * var(--u)) calc(169.6 * var(--u)),
+      var(--recess) calc(170 * var(--u)) calc(174 * var(--u)),
+      var(--lit) calc(174.4 * var(--u)) calc(174.8 * var(--u)),
+      transparent calc(175.4 * var(--u)) calc(181 * var(--u)),
+      var(--dark) calc(182 * var(--u)) calc(184 * var(--u)),
+      var(--lit) calc(184.6 * var(--u))
+    )
+    padding-box,
+    var(--turned) padding-box,
+    linear-gradient(var(--disc), var(--disc)) padding-box,
+    var(--rows) border-box,
+    var(--teeth) border-box,
+    var(--grip) border-box;
+}
+
+/* The hand. It is the box of the day's picture, with the picture moved out of it. The whole box turns
+ * by whole marks, so the 31 marks on its rim stay where they are, and the light on it is turned back
+ * by as much. The 31st is at the top: the hand goes round once a month. */
+.ct-home [part~="plate-image"] {
+  --turn: calc(var(--home-day) * 360deg / 31);
+  box-sizing: border-box;
+  flex: none;
+  width: calc(220 * var(--u)) !important;
+  max-width: none !important;
+  height: calc(220 * var(--u)) !important;
+  border: calc(7 * var(--u)) solid transparent;
+  border-radius: 50%;
+  object-fit: none !important;
+  object-position: -999rem 0;
+  rotate: var(--turn);
+  background:
+    /* The screw in the middle, and the slot in its head. */
+    linear-gradient(35deg, transparent 42%, #000 44% 56%, transparent 58%) 50%
+    50% / calc(12 * var(--u)) calc(12 * var(--u)) no-repeat padding-box,
+    radial-gradient(
+      circle,
+      light-dark(#d9d9da, #9d9d9f) calc(6 * var(--u)),
+      #000 calc(7 * var(--u)) calc(8 * var(--u)),
+      var(--key-face) calc(9 * var(--u)) calc(15 * var(--u)),
+      var(--lit) calc(16 * var(--u)),
+      rgb(0 0 0 / 55%) calc(17 * var(--u)),
+      transparent calc(23 * var(--u))
+    )
+    padding-box,
+    linear-gradient(var(--index), var(--index)) 50% calc(5 * var(--u)) /
+    calc(5 * var(--u)) calc(22 * var(--u)) no-repeat padding-box,
+    linear-gradient(
+      to right,
+      light-dark(#b9babc, #7b7b7d),
+      light-dark(#ededee, #b4b4b6) 50%,
+      light-dark(#a2a3a5, #6a6a6c)
+    )
+    50% calc(27 * var(--u)) / calc(5 * var(--u)) calc(68 * var(--u)) no-repeat
+    padding-box,
+    linear-gradient(to right, transparent, rgb(0 0 0 / 60%), transparent) 50%
+    calc(5 * var(--u)) / calc(16 * var(--u)) calc(90 * var(--u)) no-repeat
+    padding-box,
+    /* The hub again, over all of the marks but their outer ends. */
+    var(--turned) padding-box,
+    linear-gradient(var(--disc), var(--disc)) padding-box,
+    repeating-conic-gradient(
+      from -0.55deg,
+      transparent 0,
+      var(--cut) 0.25deg 0.85deg,
+      transparent 1.1deg calc(360deg / 31)
+    )
+    border-box;
+}
+
+/* The register. One window is one digit, and each is a pseudo-element of whatever is near: they are
+ * all brought to the middle of the dial and swung out to their place. The empty alternative text
+ * keeps loose digits out of what is read aloud; the date is there in words. */
+.ct-home
+:is(
+  [part~="home-page"],
+  [part~="plate"],
+  [part~="home-date"],
+  [part~="home-weekday"],
+  [part~="home-entries"]
+)::before,
+.ct-home
+  :is(
+    [part~="home-page"],
+    [part~="plate"],
+    [part~="home-date"],
+    [part~="home-weekday"],
+    [part~="home-entries"]
+  )::after,
+.ct-home [part~="home-day"]::before {
+  counter-reset: digit var(--digit);
+  content: counter(digit) / "";
+  position: absolute;
+  z-index: 1;
+  top: var(--middle);
+  left: 50%;
+  box-sizing: border-box;
+  width: calc(22 * var(--u));
+  height: calc(30 * var(--u));
+  margin: calc(-15 * var(--u)) 0 0 calc(-11 * var(--u));
+  border-radius: calc(2.5 * var(--u));
+  background: linear-gradient(#000, #1a1a1b 45%, #000);
+  box-shadow:
+    inset 0 calc(1.5 * var(--u)) calc(3 * var(--u)) #000,
+    0 0 0 max(0.5px, calc(0.8 * var(--u))) var(--lit);
+  color: #f3f3f2;
+  font: calc(23 * var(--u)) / calc(31 * var(--u)) var(--ct-font-family-sans);
+  letter-spacing: 0;
+  text-align: center;
+  transform: rotate(var(--at)) translateY(calc(-144 * var(--u)))
+    rotate(var(--upright, 0deg));
+}
+
+/* The day of the month. */
+.ct-home [part~="plate"]::before {
+  --middle: 50%;
+  --at: -72deg;
+  --digit: calc(round(down, var(--home-day) / 10, 1));
+}
+
+.ct-home [part~="plate"]::after {
+  --middle: 50%;
+  --at: -54deg;
+  --digit: calc(mod(var(--home-day), 10));
+}
+
+/* The month. The page's own two stand in its column, before the dial, and take no room in it: the
+ * margin takes back their height and the gap. */
+.ct-home [part~="home-page"]:is(::before, ::after) {
+  position: relative;
+}
+
+.ct-home [part~="home-page"]::before,
+.ct-home [part~="home-page"]::after {
+  position: relative;
+  top: calc(202 * var(--u));
+  left: 0;
+  flex: none;
+  order: -1;
+  margin: 0 0 calc(-30 * var(--u) - var(--gap));
+}
+
+.ct-home [part~="home-page"]::before {
+  --at: -28deg;
+  --digit: calc(round(down, var(--home-month) / 10, 1));
+}
+
+.ct-home [part~="home-page"]::after {
+  --at: -10deg;
+  --digit: calc(mod(var(--home-month), 10));
+}
+
+/* The year. */
+.ct-home [part~="home-date"]:is(*, ::before, ::after) {
+  --middle: var(--up);
+}
+
+.ct-home [part~="home-date"]::before {
+  --at: 16deg;
+  --digit: calc(round(down, var(--home-year) / 1000, 1));
+}
+
+.ct-home [part~="home-date"]::after {
+  --at: 34deg;
+  --digit: calc(mod(round(down, var(--home-year) / 100, 1), 10));
+}
+
+.ct-home [part~="home-weekday"]::before {
+  --at: 52deg;
+  --digit: calc(mod(round(down, var(--home-year) / 10, 1), 10));
+}
+
+.ct-home [part~="home-weekday"]::after {
+  --at: 70deg;
+  --digit: calc(mod(var(--home-year), 10));
+}
+
+/* The days since New Year, counting today: the usual sum of the lengths of the months gone by, less
+ * one or two for February. It takes every fourth year for a leap year, which is right until 2100. */
+.ct-home [part~="home-page"] {
+  --past: calc(round(down, 275 * var(--home-month) / 9, 1));
+  --after-february: calc(round(down, (var(--home-month) + 9) / 12, 1));
+  --short: calc(1 + round(down, (mod(var(--home-year), 4) + 2) / 3, 1));
+  --count: calc(
+    var(--past) -
+    var(--after-february) *
+    var(--short) +
+    var(--home-day) -
+    30
+  );
+}
+
+.ct-home [part~="home-entries"]::before,
+.ct-home [part~="home-entries"]::after,
+.ct-home [part~="home-day"]::before {
+  --upright: 180deg;
+}
+
+.ct-home [part~="home-day"]::before {
+  --at: 180deg;
+  --digit: calc(mod(round(down, (var(--count)) / 10, 1), 10));
+}
+
+.ct-home [part~="home-entries"]::before,
+.ct-home [part~="home-entries"]::after {
+  --middle: calc(var(--up) - var(--gap) - var(--date));
+}
+
+.ct-home [part~="home-entries"]::before {
+  --at: 198deg;
+  --digit: calc(round(down, (var(--count)) / 100, 1));
+}
+
+.ct-home [part~="home-entries"]::after {
+  --at: 162deg;
+  --digit: calc(mod(var(--count), 10));
+}
+
+/* The date in words. */
+.ct-home [part~="home-date"] {
+  position: relative;
+  flex: none;
+  height: var(--date);
+  gap: 0 !important;
+}
+
+.ct-home [part~="home-weekday"] {
+  font-family: var(--wide);
+  font-size: var(--weekday);
+  line-height: 1.15;
+  letter-spacing: 0;
+  color: var(--cut);
+}
+
+.ct-home [part~="home-day"] {
+  font-size: 1.0625rem;
+  line-height: 1.75rem;
+  color: var(--muted);
+}
+
+.ct-home [part~="home-day"]::after {
+  counter-reset: turns calc(var(--count));
+  content: ", day " counter(turns);
+}
+
+/* Places to go to are engraved, not keys, with the line under the one that is pointed at. */
+.ct-home [part~="home-entries"] {
+  position: relative;
+}
+
+.ct-home [part~="home-entries"] > .ct-button {
+  background:
+    linear-gradient(currentColor, currentColor) no-repeat 0.625rem
+    calc(50% + 0.7em) / 0 1px;
+  box-shadow: none;
+  color: var(--cut);
+  font-size: 1.25rem;
+  filter: none;
+  transition: background-size 200ms ease-out;
+}
+
+.ct-home [part~="home-entries"] > .ct-button:hover:not(:disabled) {
+  background-size: calc(100% - 1.25rem) 1px;
+}
+
+/* ---- A drawer: the base plate ---- */
+
+.ct-drawers [part~="plate"] {
+  --d: min(100cqw, 52vh, 26rem);
+  --u: calc(var(--d) / 434);
+  container-type: inline-size;
+  display: grid !important;
+  width: 100%;
+  justify-items: center;
+  isolation: isolate;
+}
+
+.ct-drawers [part~="plate"]::before {
+  --d: min(100cqw, 52vh, 26rem);
+  --u: calc(var(--d) / 434);
+  content: "";
+  grid-area: 1 / 1;
+  width: var(--d);
+  height: var(--d);
+  background:
+    radial-gradient(
+      circle,
+      transparent calc(177 * var(--u)),
+      var(--dark) calc(178 * var(--u)) calc(182 * var(--u)),
+      var(--lit) calc(184 * var(--u))
+    )
+    padding-box,
+    var(--turned) padding-box,
+    linear-gradient(var(--disc), var(--disc)) padding-box,
+    var(--rows) border-box,
+    var(--teeth) border-box,
+    var(--grip) border-box;
+}
+
+/* The plant, as a graver would leave it: only its light and dark, in white. */
+.ct-drawers [part~="plate-image"] {
+  grid-area: 1 / 1;
+  align-self: center;
+  width: 54cqw !important;
+  max-width: 14rem;
+  height: 60% !important;
+  object-position: center !important;
+  filter: grayscale(1) invert(1) contrast(1.3) brightness(1.15);
+  mix-blend-mode: screen;
+}
+
+.ct-drawers [part~="plate-caption"] {
+  grid-row: 2;
+}
+
+.ct-drawers [part~="drawers-cabinet"] > .ct-list-row {
+  padding: var(--ct-dimension-spacing-2) !important;
+}
+
+.ct-drawers [part~="drawers-cabinet"] > .ct-list-row::before {
+  content: none;
+}
+
+/* Hung from the top, so that a name of two lines doesn't lift its plate above the next. */
+.ct-drawers [part~="drawers-cabinet"] [part~="plate"] {
+  margin: 0 !important;
+}
+
+.ct-drawers [part~="drawers-cabinet"] > .ct-list-row:hover [part~="plate"] {
+  filter: brightness(1.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-button,
+  summary,
+  .ct-list-row,
+  .ct-home [part~="home-entries"] > .ct-button {
+    transition: none;
+  }
+
+  .ct-button:active:not(:disabled) {
+    translate: none;
+  }
+}
