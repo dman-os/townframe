@@ -175,6 +175,9 @@ Homes used below:
 | The scheme: which file is for what, line budgets | docs/README | The operator's decision |
 | One import per line, three groups, `use` before `mod`, at most one `super` | CONTRIBUTING | Decided (T9, T10). `rustfmt.toml` has only `imports_granularity = "Item"` today |
 | `wit/deps` is checked in as one store and symlinks | x/README | Decided (T3), being built. File names to confirm |
+| What each refusal of a pull means | hive/AGENTS | Read from `Refusal` in `src/big_hive/sync/backend.rs` and `src/big_hive/facade/net.rs` |
+| What a new crate needs; what a new guardrail runs into | src/AGENTS, xtask/AGENTS | `ERROR_POLICY_MISSING`, `ERROR_TARGET_CONTRACT`, `guardrails/debt.rs` |
+| `compose-down.ts` deletes the volumes | x/README | It runs `compose down -v` |
 | How to run it, where to start reading | README | There was none |
 | Which `x/` scripts call crates that are gone | x/README | `x/dev.ts`, `test-rust.ts`, `dev-gran.ts`, `build-btress-http.ts`, `deploy-btress.ts`, `db-mig*.ts`, `db-seed*.ts` name directories that don't exist |
 | `src/README.daytxt.md` | Folded into src/README and deleted | It names five packages (`ui`, `showcase`, `desktop`, `mobile`, `web`) that don't exist under those names, and nothing links to it |

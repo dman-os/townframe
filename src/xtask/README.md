@@ -1,0 +1,73 @@
+# `cargo x`
+
+The repo's own tasks, in Rust. `cargo x --help` and `cargo x <group> --help` list every flag.
+
+| Group | What it does |
+|---|---|
+| `cargo x sql check\|gen\|migrate` | Checks SQL files against a migrated database and generates typed queries from them. See [sqlite_rs](../sqlite_rs/README.md) |
+| `cargo x guardrails …` | Checks the structure of the code, the crates' boundaries and the docs |
+| `cargo x cli docs` | Checks or rewrites the `day` reference, [docs/cli/day.md](../../docs/cli/day.md) |
+
+Start reading at `main.rs`. The guardrails are in `guardrails/`: `analysis.rs` for Rust code, `manifests.rs` for
+`Cargo.toml`, `matrix.rs` for targets, `public_api.rs` for `public.md`, `docs.rs` and `records.rs` for docs.
+
+## Guardrails
+
+```sh
+cargo x guardrails lint                     # everything below; or --package <crate>, or files
+cargo x guardrails api --all --check        # each public.md still matches its crate
+cargo x guardrails doctor                   # environment, rustflags, browser versions
+cargo x guardrails check-matrix --package <crate> --dry-run   # the builds a crate promises; drop --dry-run to run them
+cargo x guardrails plan <files...>          # which crates a change affects, and what to run
+cargo x guardrails overlap                  # symbols, migrations and APIs that sibling worktrees also change
+cargo x guardrails records --stranded       # decision records only other branches have
+```
+
+Each crate has a `guardrails.toml` with its policy: the internal crates it may depend on, the
+[targets and features it supports](../README.md#contracts), the hashes of its migrations, and its exemptions.
+
+### What lint rejects
+
+What you're likely to meet, and what to do about it. Clippy covers the rest.
+
+| Finding | Do this |
+|---|---|
+| `ERROR_ALLOW_ATTRIBUTE`, `ERROR_LINT_REASON` | Suppress a lint with `#[expect(…, reason = "…")]`. Unlike `#[allow]`, it warns once the lint no longer fires |
+| `ERROR_PATH_ATTRIBUTE` | No `#[path]`. A file that seems to need it wants to be a module of its parent directory |
+| `ERROR_SHARED_ASYNC_STATE` | No `DHashMap` or async lock shared between tasks. They deadlock easily. Give the state one owner and send it messages |
+| `ERROR_SEND_DISCARDED` | Don't drop a send error with `.ok()`. The [rule and its exceptions](../../AGENTS.md#error-handling) are wider than the lint |
+| `ERROR_IGNORED_TEST` | Don't `#[ignore]` a test. The lint accepts a reason, the operator doesn't unless they asked |
+| `ERROR_INLINE_SQL` | Put the statement in `sqlite/queries/` |
+| `ERROR_FIXED_TEST_PORT`, `ERROR_FIXED_TEMP_PATH` | Bind port zero and keep the listener. Use a temporary directory per run |
+| `ERROR_MODULE_ITEMS`, `ERROR_TYPE_ITEMS`, `ERROR_FN_LENGTH`, `ERROR_MATCH_ARM_LENGTH`, `ERROR_INLINE_TEST_MOD` | Split it by responsibility. The limits: 40 definitions in a module, 40 methods on a type, 160 lines in a function, 90 in a match arm, 300 in an inline test module; test code gets more |
+| `ERROR_DEPENDENCY_GROUP`, `ERROR_DEPENDENCY_BOUNDARY`, `ERROR_PATH_DEPENDENCY` | Internal crates go first in the manifest, under `# internal`, from the workspace, and are listed in the crate's policy |
+| `ERROR_FEATURE_CONTRACT`, `ERROR_PLATFORM_FEATURE`, `ERROR_TARGET_BOUNDARY`, `ERROR_TARGET_CONTRACT` | [Contracts](../README.md#contracts) |
+| `ERROR_DOC_*`, `ERROR_RECORD_*`, `ERROR_SKILL_DOC` | [What lint checks in the docs](../../docs/README.md#what-lint-checks) |
+
+### Debt
+
+Existing violations are exempted in the policies, one by one, each with a ceiling. A clean run means no violation
+beyond those.
+
+- After fixing one, run `cargo x guardrails bless --package <crate>` (`@docs` for the docs) to lower or remove its
+  exemption, then lint again.
+- Don't raise a ceiling or add a blanket exemption to pass. `cargo x guardrails debt` fails a branch whose `LEGACY_DEBT`
+  ceilings add up to more, for any rule, than where it left `main`.
+- An exemption that is right, and will stay, says why. Follow-ups are in
+  [the guardrail tracker](../../docs/scratch/agent-guardrails-open-items.md).
+
+## Generated files
+
+When a merge conflicts, resolve the sources and manifests first, then regenerate. Never merge these by hand.
+
+| File | Regenerate | Check |
+|---|---|---|
+| `sqlite/gen.rs` | `cargo x sql gen --all` | `cargo x sql gen --check --all` |
+| `public.md` | `cargo x guardrails api --all --bless` | `cargo x guardrails api --all --check` |
+| `Cargo.lock`, three of them | Cargo, from the manifests, in each workspace | review each resolution |
+| `docs/cli/day.md` | `cargo x cli docs --bless` | `cargo x cli docs` |
+| The wire surface snapshot (published Lexicons) | `cargo x guardrails wire --bless` | `cargo x guardrails wire` |
+
+`public.md` is for reviewers: its diff is what a change does to a crate's contract, so read it before you bless it. Every
+crate that another can link has one. A crate nobody builds against, such as a test fixture, opts out with a reason:
+`opt_out = "…"` under `[api]` in its `guardrails.toml`.

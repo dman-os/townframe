@@ -1,312 +1,90 @@
 # CONTRIBUTING
 
-Feel free to throw yourself or tokens at the code though I'd personally
-appreciate help the most in design and research.
+Feel free to throw yourself or tokens at the code though I'd personally appreciate help the most in design and research.
 
-## Useful command snippets
+If you're an agent, or working beside one, [AGENTS.md](AGENTS.md) has the rules for the work itself: errors, breaking
+changes, debugging, version control. The crates are mapped in [src/README.md](src/README.md).
+
+## Getting started
 
 ```sh
-# enter nix devShell (large, provisions android studio)
-nix develop .
-# show alternative dev shells
-nix flake show
-# run the day cli
+# enter the dev shell (large; `nix develop .#android` adds the Android and Kotlin tools)
+nix develop
+# run the day CLI
 cargo r -p day_cli -- --help
-# run the xtask CLI
+# run daytxt on the desktop
+deno run --allow-all x/daytxt.ts desktop
+# the repo's own tasks: SQL generation, guardrails
 cargo x --help
 
 # format everything, or only the files you name (treefmt.toml)
 treefmt
-
-# test rust code
-# CRITICAL: nextest is preferred test runner
-RUST_LOG_TEST=info cargo nextest run
-# lint rust code
-cargo clippy --all-targets --all-features
-# run AST, architecture, API snapshot, and doc guardrails
+# test and lint one crate, or leave out -p for all of them
+RUST_LOG_TEST=info cargo nextest run -p <crate>
+cargo clippy --all-targets --all-features -p <crate>
+# check the structure, the public APIs and the build setup
 cargo x guardrails lint
 cargo x guardrails api --all --check
 cargo x guardrails doctor
-cargo x guardrails check-matrix --dry-run
-cargo x guardrails check-matrix --target wasm32-wasip3
-cargo x guardrails check-matrix --target wasm32-unknown-unknown
 # the fast hooks run on each commit made in the dev shell; to run them over every file
 prek -a
 # and the slow ones CI also runs
 prek -a --stage pre-push
 ```
 
-## Dual targets: host vs guest
+More on each: [the dev shell and mbx](src/nix/README.md), [scripts and supporting services](x/README.md),
+[`cargo x` and the guardrails](src/xtask/README.md), [docs and decision records](docs/README.md).
 
-Two targets describe one product, not two products:
+`resolver.feature-unification`, which many scripts pass to Cargo, is explained in
+[src/README.md](src/README.md#feature-unification).
 
-- **Host** (`wasm32-unknown-unknown`): the browser-side modules —
-  `daytxt_web`, `clay_rt_wcmp_web`. They run the polyfill engine (`wcmp`) on the
-  page's own `WebAssembly`. No WASI.
-- **Guest** (`wasm32-wasip3`): micro components (`micro_counter`, `clay_mdk`
-  examples) that both engines instantiate. rustc emits a component directly (no
-  adapter). The guest import surface is the WASI 0.3 set listed in ADR 018
-  §Migration result — wasip3 — plus the `townframe:dayframe` WIT imports.
+When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), resolve the sources first, then
+[regenerate it](src/xtask/README.md#generated-files).
 
-Native is the third lane: the same guest crates' host-side tests
-(`clay_rt_wasmtime`, `clay_rt_wcmp_wasmi`) drive the prepared components under
-nextest. Feature unification must stay isolated per target: guest builds and
-matrix checks pass `--config resolver.feature-unification="selected"`.
-`x/check-daytxt.ts --prepare-only` rebuilds and exports `DAYTXT_*_COMPONENT`
-paths for tests and the web shell.
+## Files and modules
 
-## Rust target contracts
-
-The root workspace owns native applications and portable libraries.
-`src/wasm_utils_rs/Cargo.toml` owns Wasm applications and components without
-moving them out of `src/`. All three lockfiles are committed (root,
-`src/wasm_utils_rs`, `src/btress_sysadmin`); update and review each affected
-resolution. Native `--workspace --all-features` never includes Wasm entrypoints.
-
-Portable libraries declare supported targets and feature combinations in their
-crate-local `guardrails.toml` under `[builds.<target>]`.
-`cargo x guardrails check-matrix` runs one isolated Cargo invocation per
-configuration: no defaults, each declared feature alone, all declared features,
-and the crate defaults merged in — deduplicated, so a crate with no features
-costs one run per target. `powerset = true` opts a contract into every subset
-instead. `required_features` describes target-specific applications such as
-Leptos SSR versus hydration. New features must be added to a contract or
-`cargo x guardrails lint` reports `ERROR_FEATURE_CONTRACT`. Features named after
-platforms are rejected (`ERROR_PLATFORM_FEATURE`): a platform is a target or a
-separate crate, never an additive feature. A Wasm build may only depend on
-crates whose contract covers that target (`ERROR_TARGET_BOUNDARY`); native
-dev-dependencies such as a crate's native test harness are exempt because they
-are never built for the guest.
-
-Use `cargo x guardrails check-matrix --package utils_rs --dry-run` to inspect
-commands and omit `--dry-run` to execute them. CI checks native, WASI, and
-browser contracts in separate jobs. Format with `treefmt`. Build guest
-artifacts with
-`cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --target wasm32-wasip3 --release`;
-browser builds require the browser target and their declared features. Guest
-workspace dev/release and shared-library `wasm-release` profiles use
-optimization level 3. `src/btress_sysadmin` is a separate single-crate
-workspace: cargo-leptos assumes each package lives under its workspace root and
-failed with "Could not remove base" when the crate was a member of
-`src/wasm_utils_rs`, whose root is a sibling directory.
-
-## Build directories and feature resolution
-
-Cargo runs through [mbx](https://mr-boxington.jdx.dev/) (mr-boxington), pinned
-as a flake input. The dev shell puts mbx's Cargo shim ahead of the toolchain's
-`cargo` and unsets stdenv's `CC`/`CXX`, so host C compilations reach mbx's
-compiler shims. mbx keys each compilation by its inputs, with checkout paths
-normalized, and restores matching outputs from one store on the machine. A
-second worktree therefore builds warm, which sccache could not do: it got 0%
-Rust hits across worktree paths because its `SCCACHE_BASEDIRS` only applies to
-C/C++. Identical compilations running at the same time wait for one result, and
-a machine-wide scheduler admits work against the CPU count and a memory budget
-learned per compilation, holding new compilations while the kernel reports
-memory pressure. On a 2026-11-09 trial, `xtask` took 62s cold and 15s from a
-second path (290 hits, 2 misses), and the `test_wflows` guest comparably.
-
-Each workspace root (the root, `src/wasm_utils_rs`, and `src/btress_sysadmin`)
-gets a managed target: `target` is a symlink into the mbx cache, which mbx
-prunes when the checkout is gone, unused, or over budget. Setting
-`CARGO_TARGET_DIR` opts a checkout out of this, so leave it unset;
-`cargo x guardrails doctor` reports it. Code that locates build output reads
-`CARGO_TARGET_DIR` and falls back to the workspace's `target`, which is that
-symlink.
-
-Two settings would defeat the cache, and are absent on purpose.
-`split-debuginfo = "unpacked"` makes every native link (build scripts, proc
-macros, test binaries) unshareable across checkouts, and the doctor reports it.
-An existing `RUSTC_WRAPPER` makes mbx step aside and cache nothing.
-`mbx explain --last` names the cause of every miss and bypass in the last build.
-
-The cache directory is machine configuration, in mbx's global config
-(`mbx settings set cache_dir <dir>`). Keep it on the filesystem that holds the
-checkouts: restores reflink or hard link the cached object, and fall back to
-copying across filesystems. mbx's Cargo shim and cache agent require the exact
-same mbx version, so every worktree on a machine must pin the same tag.
-
-`.cargo/config.toml` sets `[resolver] feature-unification = "workspace"` (with
-the `[unstable] feature-unification = true` gate it needs on nightly; stable
-Cargo warns and ignores it) so alternating `-p` selections do not rebuild shared
-dependencies under different feature sets. That is only safe because Wasm
-entrypoints live in their own workspace: unification would otherwise pull
-native-only features into `wasm32` builds. Unification still applies to every
-member of the workspace you invoke, so a portable crate checked _from the root
-workspace_ inherits the native closure —
-`-p utils_rs --target wasm32-unknown-unknown` fails in `mio`, because a native
-member of the root workspace enables those features. Two consequences: check
-guest contracts through `cargo x guardrails check-matrix`, which passes
-`--config resolver.feature-unification="selected"` so each configuration is
-resolved in isolation, and build guests through `src/wasm_utils_rs/Cargo.toml`,
-whose members are all Wasm so unification cannot leak native features.
-
-## Documentation guardrails
-
-`cargo x guardrails lint` checks Markdown under `docs/`, except
-`docs/DEVDOC/log.md`, as the `@docs` policy target:
-
-- Relative Markdown link and image targets must exist (`ERROR_DOC_LINK`).
-  External URLs, fragment anchors, root docs, and Rust doc comments are not
-  covered by this check.
-- Decision records (`docs/adrs`, `docs/fdrs`) are named `YYYY-MM-DD-topic.md`, where the
-  topic is two or more words and unique (`ERROR_RECORD_NAME`), and open with front matter
-  whose status, date and relations are checked (`ERROR_RECORD_METADATA`). A record git does
-  not track fails (`ERROR_RECORD_UNTRACKED`), and so does a citation, in any tracked file, of
-  a record that is not here (`ERROR_RECORD_CITATION`). How to write and cite one is in
-  [docs/README.md](docs/README.md). `cargo x guardrails records` lists them by status, and
-  with `--stranded` lists the ones only other branches have.
-- Scratch notes need `Status:`, `Owner:`, `Updated:`, and `Scope:` in the first
-  25 lines (`ERROR_DOC_METADATA`). These are plain Markdown fields; date
-  validity and staleness are not checked.
-- Each directory under `.agents/skills/` needs `SKILL.md` and its name
-  referenced in `AGENTS.md` (`ERROR_SKILL_DOC`).
-
-Existing debt is itemized in `docs/guardrails.toml`; a clean lint run means no
-unexempted violations, not that every historical doc has been repaired. After
-fixing an exempted finding, run `cargo x guardrails bless --package @docs` to
-lower/remove its exemption, then rerun `cargo x guardrails lint`. Do not raise
-ceilings or add blanket exemptions to pass the check: `cargo x guardrails debt` fails a branch
-whose `LEGACY_DEBT` ceilings add up to more, for any rule, than where it left `main`. Follow-ups and deferred
-decisions are tracked in
-[the guardrail tracker](docs/scratch/agent-guardrails-open-items.md).
-
-## Generated files and merge conflicts
-
-Resolve source and manifest conflicts first, then regenerate derived files
-instead of hand-merging them. Regenerate SQLite query/migration bindings with
-`cargo x sql gen --all` and verify with `cargo x sql gen --check --all`. For
-intentional public-interface changes, regenerate snapshots with
-`cargo x guardrails api --all --bless`, review the contract diff, then run
-`cargo x guardrails api --all --check`. Every crate that
-another can link has a `public.md`; a crate nobody builds against, such as a test
-fixture, opts out with a reason: `opt_out = "..."` under `[api]` in its `guardrails.toml`.
-
-Both root and guest `Cargo.lock` files are tracked. Resolve dependency intent in
-the manifests, use Cargo to regenerate each affected workspace's lockfile, and
-review both resolutions. Do not silently renumber applied migrations to resolve
-collisions, or change the topic of a decision record that others cite.
-Shared-dependency lockfile-divergence checking remains a tracked follow-up.
-
-## Repo guide
-
-- `./src/utils_rs/`: Portable shared utilities (native, WASI, browser).
-- `./src/native_utils_rs/`: Native filesystem and HTTP utilities.
-- `./src/wasm_utils_rs/`: Wasm workspace and home for guest-specific utilities.
-  Its workspace owns guest crates at sibling paths, with a separate lockfile and
-  `opt-level = 3` in dev and release profiles.
-  - `./src/am_utils_rs/`: Automerge utilities.
-  - `./src/sqlite_rs/`: Shared SQLite runtime, typed queries, and embedded
-    migrations.
-- `./src/wflow/`: Top level crate for wflow, a durable workflows impl.
-  - `./src/wflow_core/`: Core types and logic.
-  - `./src/wflow_tokio/`: Tokio implementation for the wflow engine.
-  - `./src/wflow_sdk/`: Sdk for writing wflows.
-  - `./src/test_wflows/`: Wflows used for tests in `wflow`.
-- `./src/mltools/`: ML abstractions.
-- `./src/pauperfuse/`: Worktrees and FUSE.
-- `./src/big_sync/`: Set reconcilliation algorithms.
-  - `./src/big_sync_core/`: Sans-io core for the big_sync impls.
-  - `./src/big_sync/worker.rs`: Tokio based driver.
-  - `./src/big_sync/rpc.rs`: [Irpc](https://lib.rs/irpc) based rpc.
-  - `./src/big_sync/part_store/sqlite.rs`: Sqlite based partition store.
-- `./src/big_repo/`: Automerge-repo alternative that supports keyhive and
-  big_sync.
-- `./src/infra/`: Terraform IaC for deployment.
-- `./src/xtask/`: Scripts in rust.
-- `./x/`: Scripts in deno typescript.
-  - The nix flake will put them in your PATH for ease of invoking.
-- `./flake.nix`: Nix flake with development environments.
-  - Default devshell loads `./.env` file into your env if found.
-- `./tools/compose.yml`: docker compose file for supporting services.
-  - `profiles` are used to group services together and operate on the groups.
-  - Scripts `./x/compose-up.ts` and `./x/compose-logs.ts` operate on this file.
-
-## Style guide
-
-- Avoid crates with a `src/` directory.
-  - The source files and `Cargo.toml` should reside in the same root.
-  - Avoid gratuitous directory depth: a `src/` directory, or single-file chains
-    like `a/b/c/d.rs`.
-  - Module directories are the expected way to split a module: `foo.rs` plus
-    `foo/child.rs`, and `foo.rs` declaring `#[cfg(test)] mod tests;` with the
-    body in `foo/tests.rs` (shared fixtures, declaring its topic submodules) and
-    `foo/tests/<topic>.rs`. Name submodules by topic, not `tests_x` or `x_tests_y`.
-  - `#[path = "..."]` is banned and `cargo x guardrails lint` rejects it
-    (`ERROR_PATH_ATTRIBUTE`). If a file seems to need `#[path]`, it wants to be a
-    module of its parent directory. Files shared by several targets of one
-    package (examples) can sit beside their roots and be declared with a plain
-    `mod name;`.
-  - A crate whose root is the package root (`lib.rs` beside `Cargo.toml`) and has a
-    `tests` module needs `autotests = false`, or Cargo builds `tests/*.rs` as
-    integration tests.
-- Are you importing that type in too many files? Consider putting it in the
-  `interlude` module of the crate.
-  - `utils_rs` provides a prelude that exports a lot of common things expected
-    to go into other crate `interlude`s.
-    - `Res`, an alias for `eyre::Result` for generic errors.
-    - `ferr!`, an alias of `eyre::eyre!` for quick error messages.
-    - Instead of `unwrap` or generic, usless messages for `expect` or `ferr!`
-      like "xxx channel was closed", prefer the common expect_tags consts seen
-      in the `mod expect_tags` contained in `./src/utils_rs/lib.rs` like
-      `ERROR_CHANNEL`, `ERROR_JSON`, `ERROR_IMPOSSIBLE` (for unreachable cases).
-- Don't use single char variable names, they make harder to use `sed` for
-  replacement.
-- DHashMaps shouldn't not be used for sync across tasks/threads.
-  - They easily deadlock if modified across multiple tasks.
-  - They're only a good fit for single modifier situation where a normal HashMap
-    won't work due to do async problems.
-- Do not use the cargo integration tests features.
-  - I.e. avoid making tests in crate_root::tests.
-- A service operation that exposes a cursor is consumed by long polling, not by a
-  server-push subscription: the caller names a cursor, a page limit and a hold, and
-  the server holds the request when it has nothing to send. A `stream` operation
-  needs a stated reason in its own ADR.
-  - See [ADR cursor-consumption-is-long-poll](docs/adrs/2026-10-31-cursor-consumption-is-long-poll.md), which
-    generalises big_sync's `replay_page` (ADR 012 §9) to every surface.
-- Git submodules? I'm using `jj` which doesn't support submodules :'/
-- Prefer `futures_buffered::BufferedStreamExt::buffered_unordered` over
-  `futures::StreamExt::buffer_unordered` for unordered buffered async stream
-  work.
+- A crate's sources sit beside its `Cargo.toml`. Avoid crates with a `src/` directory.
+- Avoid gratuitous directory depth, such as single-file chains like `a/b/c/d.rs`.
+- Module directories are the expected way to split a module: `foo.rs` plus `foo/child.rs`. Name submodules by topic, not `tests_x` or `x_tests_y`.
+- Files shared by several targets of one package (examples) can sit beside their roots and be declared with a plain `mod name;`.
 - Avoid adding dependencies if possible.
-- Always use #[expect(...)] instead of #[allow(...)] for suppressing lints.
-  - The expect attribute will warn if the lint is no longer triggered, helping
-    to keep the codebase clean.
-- Unless the test is guaranteeing wall clock times as part of the contract,
-  avoid introducing in test timeouts.
-  - Nextest, the test runner, has a real bound on most tests that should prevent
-    forever runs.
-  - Putting timeouts in tests makes them flaky since it's been proven hard to
-    get good timeout values that are reliable under different CI conditions.
 
-- If a function always clones a parameter or does an allocation, replacing an
-  argument by value instead of reference.
-  - For example, a &str that's immediately turned into a String.
-  - This embues the function signature with more information about the cost.
-  - If the clone/allocation is on an optional branch, a ref arg is fine.
-  - This obviously doesn't apply to cases where the value is transformed in the
-    function changing semantics.
-    - For example, a serde_json::Value that's turned into a string.
-- Always collapse if statements per
-  https://rust-lang.github.io/rust-clippy/master/index.html#collapsible_if
-- Always inline format! args when possible per
-  https://rust-lang.github.io/rust-clippy/master/index.html#uninlined_format_args
-- Use method references over closures when possible per
-  https://rust-lang.github.io/rust-clippy/master/index.html#redundant_closure_for_method_calls
-- Avoid bool or ambiguous Option parameters that force callers to write
-  hard-to-read code such as foo(false) or bar(None). Prefer enums, named
-  methods, newtypes, or other idiomatic Rust API shapes when they keep the
-  callsite self-documenting.
-- When you cannot make that API change and still need a small positional-literal
-  callsite in Rust, follow the argument_comment_lint convention:
-  - Use an exact /_param_name_/ comment before opaque literal arguments such as
-    None, booleans, and numeric literals when passing them by position.
-  - Do not add these comments for string or char literals unless the comment
-    adds real clarity; those literals are intentionally exempt from the lint.
-  - The parameter name in the comment must exactly match the callee signature.
-- When possible, make match statements exhaustive and avoid wildcard arms.
-- Newly added traits should include doc comments that explain their role and how
-  implementations are expected to use them.
-- When writing tests, prefer comparing the equality of entire objects over
-  fields one by one.
-- Adding a key to a hash map that shouldn't have seen that key before, add an
-  `assert!(old.is_none(), "fishy")`
+## Imports
+
+- One import per line. No nested braces.
+- Three groups with a blank line between: std, then external crates, then `crate` and `super`.
+- `use` comes before `mod`.
+- One `super` is fine, `super::super` isn't: write the path from `crate`.
+- Import names from where they live. Don't add to an `interlude` module, they're on their way out.
+
+## Naming and errors
+
+- Don't use single char variable names, they make it harder to use `sed` for replacement.
+- `Res` is `eyre::Result`, for generic errors. `ferr!` is `eyre::format_err!`, for quick messages. Both come from `utils_rs::prelude`.
+- Instead of `unwrap`, or useless messages like "xxx channel was closed" in `expect` and `ferr!`, use the constants in `utils_rs::expect_tags`: `ERROR_CHANNEL`, `ERROR_ACTOR` (the mailbox of a task running an event loop), `ERROR_JSON`, `ERROR_IMPOSSIBLE` (unreachable cases).
+
+## Function signatures
+
+- If a function always clones a parameter or allocates from it, take it by value. A `&str` that's immediately turned into a `String` is the usual case. The signature then says what the call costs.
+  - A reference is fine if the clone is on an optional branch, or if the value is turned into something else, such as a `serde_json::Value` into a string.
+- Avoid bool or ambiguous `Option` parameters that force callers to write hard-to-read code such as `foo(false)` or `bar(None)`. Prefer enums, named methods or newtypes.
+- When you can't change the API, name an opaque positional literal (`None`, a boolean, a number) with the parameter's exact name: `foo(/*dry_run*/ false)`. Strings and chars don't need it.
+- Newly added traits have doc comments that explain their role and how implementations are expected to use them.
+
+## Style
+
+- When possible, make `match` exhaustive and avoid wildcard arms.
+- Inline `format!` arguments: `format!("{name}")`.
+- Use method references over closures when possible.
+- Adding a key to a hash map that shouldn't have seen that key before? Add an `assert!(old.is_none(), "fishy")`.
+- Prefer `futures_buffered::BufferedStreamExt::buffered_unordered` over `futures::StreamExt::buffer_unordered`.
+
+`cargo x guardrails lint` and Clippy check the rest. [What the lint rejects, and why](src/xtask/README.md#what-lint-rejects).
+
+## Tests
+
+- No Cargo integration tests (`crate/tests/*.rs`) unless asked for.
+- Unit tests go inline in their module while they're short. Past that, `foo.rs` declares `#[cfg(test)] mod tests;` with the body in `foo/tests.rs`: shared fixtures and the declarations of `foo/tests/<topic>.rs`.
+- End-to-end tests across modules go in a crate-local `e2e` module: `src/my_crate/e2e.rs`, with submodules in `src/my_crate/e2e/`.
+- Compare entire objects over fields one by one.
+- Don't put timeouts in tests unless the wall clock is part of the contract. It's been proven hard to get values that hold under different CI conditions, and nextest already kills a test that hangs (`.config/nextest.toml`).
