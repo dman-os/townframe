@@ -62,7 +62,11 @@
 //! request, and answers the page's messages.
 //!
 //! The VFS does not support shared-memory WAL (the journal is the default rollback one) or two
-//! connections on one file.
+//! connections on one file. A database here therefore keeps its file lock from its first
+//! transaction until it closes (`locking_mode = EXCLUSIVE`): nobody else can write the file, so
+//! SQLite need not check it for another writer's changes at the start of every transaction, nor
+//! give the journal's file up at the end of every commit and claim one again at the next. Each of
+//! those is several calls into OPFS, which cost far more than the statement they surround.
 //!
 //! The host hooks (clock, entropy, local time) come from `sqlite-wasm-rs`'s `wasm-bindgen`
 //! feature; its sleep is a no-op on the main thread.
@@ -101,8 +105,8 @@ const OPFS_VFS: &CStr = c"townframe-opfs";
 
 /// Install the OPFS pool every [`WebDb::open_opfs`] database lives in: `directory` is its folder
 /// under the OPFS root and `capacity` the number of files it can hold, counting each database
-/// and each rollback journal (a database needs two while it writes), so size it for N databases
-/// as `2 * N` at least. An existing pool is reused and never shrunk.
+/// and each rollback journal (a database keeps two once it has written), so size it for N
+/// databases as `2 * N` at least. An existing pool is reused and never shrunk.
 ///
 /// Needs a secure context and a dedicated worker (synchronous access handles exist nowhere
 /// else), and the pool is exclusive to one worker at a time: while another holds the directory's
@@ -476,24 +480,27 @@ impl WebDb {
     /// Open the in-memory database called `name`. Opening a name again, from this or any other
     /// handle, finds the same data while the page lives; different names are independent databases.
     pub fn open_memory(name: &str) -> SqlResult<Self> {
-        Self::open(name, None)
+        Ok(Self::over(Connection::open(name, None)?))
     }
 
     /// Open the database file `name` in the OPFS pool [`install_opfs_pool`] installed: the data
     /// survives a reload of the page. Each name is its own database in the one pool; open a name
     /// once at a time (the pool does not coordinate two connections on a file).
     pub fn open_opfs(name: &str) -> SqlResult<Self> {
-        Self::open(name, Some(OPFS_VFS))
+        let connection = Connection::open(name, Some(OPFS_VFS))?;
+        // This connection is the file's only one, so it never has to look for another's writes.
+        connection.control("PRAGMA locking_mode = EXCLUSIVE")?;
+        Ok(Self::over(connection))
     }
 
-    fn open(name: &str, vfs: Option<&CStr>) -> SqlResult<Self> {
-        Ok(Self {
+    fn over(connection: Connection) -> Self {
+        Self {
             inner: Arc::new(Inner {
-                connection: SendWrapper::new(Connection::open(name, vfs)?),
+                connection: SendWrapper::new(connection),
                 gate: Arc::new(Semaphore::new(WRITER_PERMITS as usize)),
                 readers: Mutex::new(0),
             }),
-        })
+        }
     }
 
     /// Open a write transaction: take every permit, then `BEGIN IMMEDIATE`. The same name and
