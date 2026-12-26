@@ -2,9 +2,12 @@
 // (`x/daytxt-web.ts`) and a packed release (`x/daytxt-release.ts`). `relaySources` is what follows
 // `'self'` in `connect-src`: the transport relay's origins, each with a space before it, or nothing.
 //
+// A host may end in a dot, as Iroh spells its own relays. Firefox drops such a source, so the policy
+// names the host without it, which is also how a node dials it (`big_node_core::peers`).
 export function relaySources(relay?: string): string {
   if (!relay) return "";
-  const { protocol, host } = new URL(relay);
+  const { protocol, host: spelled } = new URL(relay);
+  const host = spelled.replace(/\.(?=:|$)/, "");
   if (protocol === "https:") return ` https://${host} wss://${host}`;
   if (protocol === "http:") return ` http://${host} ws://${host}`;
   throw new Error("Expected an HTTP or HTTPS Iroh relay");

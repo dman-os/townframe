@@ -324,8 +324,8 @@ jobs:
           paths: |
             **/nextest/ci/results.xml
 
-  e2e-daytxt-web-chromium:
-    name: E2E (daytxt web / chromium)
+  e2e-daytxt-web:
+    name: E2E (daytxt web)
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
     runs-on: ubuntu-latest

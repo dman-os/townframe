@@ -268,7 +268,54 @@ pub fn parse_ticket(ticket: &str) -> Res<NodeTicket> {
 /// Parses a relay URL for [`PeersConfig::relays`].
 pub fn parse_relay_url(url: &str) -> Res<iroh::RelayUrl> {
     url.parse()
+        .map(canonical_relay)
         .wrap_err_with(|| format!("`{url}` is not a relay URL"))
+}
+
+/// `url` without the dot that may end its host. `relay.example.` and `relay.example` are the same
+/// server, and Iroh spells its own relays with the dot, but a page can't use that spelling
+/// everywhere: Firefox drops a Content-Security-Policy source whose host ends in a dot, and with it
+/// every connection to the relay.
+///
+/// Native nodes drop the dot too. Iroh tells relays apart by their URL, so an endpoint that knew one
+/// relay under both spellings would connect to it twice, and the relay stops delivering to the older
+/// of two connections from one endpoint.
+fn canonical_relay(url: iroh::RelayUrl) -> iroh::RelayUrl {
+    let Some(host) = url.host_str().and_then(|host| host.strip_suffix('.')) else {
+        return url;
+    };
+    let mut canonical = (*url).clone();
+    canonical
+        .set_host(Some(host))
+        .expect("a host is still one without its final dot");
+    canonical.into()
+}
+
+/// `addr` with every relay spelled as this node spells them ([`canonical_relay`]): a ticket or an
+/// invite carries the spelling of the node that made it.
+fn canonical_addr(addr: iroh::EndpointAddr) -> iroh::EndpointAddr {
+    let addrs = addr.addrs.into_iter().map(|transport| match transport {
+        iroh::TransportAddr::Relay(url) => iroh::TransportAddr::Relay(canonical_relay(url)),
+        other => other,
+    });
+    iroh::EndpointAddr::from_parts(addr.id, addrs)
+}
+
+/// The relays an endpoint connects through: the `configured` ones, or Iroh's own when there are none.
+fn relay_map(configured: &[iroh::RelayUrl]) -> iroh::RelayMap {
+    if !configured.is_empty() {
+        return configured.iter().cloned().map(canonical_relay).collect();
+    }
+    iroh::RelayMode::Default
+        .relay_map()
+        .relays::<Vec<_>>()
+        .into_iter()
+        .map(|relay| {
+            let mut relay = Arc::unwrap_or_clone(relay);
+            relay.url = canonical_relay(relay.url);
+            relay
+        })
+        .collect()
 }
 
 /// Live authenticated pairs, keyed by (local individual, remote individual). A connection
@@ -559,8 +606,7 @@ pub async fn endpoint_key(secrets: &secret_utils_rs::SecretStore, node_id: &str)
 /// The node's Iroh endpoint, keyed by `seed`: on loopback only with relays off for
 /// [`PeersConfig::loopback_only`], on every interface at a fixed port for
 /// [`PeersConfig::listen_port`], and otherwise on the preset's transports at a free port, using
-/// [`PeersConfig::relays`] when named or [`iroh::RelayMode::Default`] when empty (unless
-/// [`PeersConfig::loopback_only`] is set). `lookup` is the address book the blob downloader dials
+/// [`relay_map`] of [`PeersConfig::relays`] (unless [`PeersConfig::loopback_only`] is set). `lookup` is the address book the blob downloader dials
 /// peers through.
 async fn bind_endpoint(
     config: &PeersConfig,
@@ -577,12 +623,7 @@ async fn bind_endpoint(
         "a browser node binds no sockets: loopback_only and listen_port are native settings"
     );
     if !config.loopback_only {
-        let mode = if config.relays.is_empty() {
-            iroh::RelayMode::Default
-        } else {
-            iroh::RelayMode::custom(config.relays.clone())
-        };
-        builder = builder.relay_mode(mode);
+        builder = builder.relay_mode(iroh::RelayMode::Custom(relay_map(&config.relays)));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1021,6 +1062,7 @@ impl Actor {
         local: IndividualId,
         resp: Option<oneshot::Sender<Res<Identifier>>>,
     ) {
+        let addr = canonical_addr(addr);
         let ours = Identifier::from(local);
         let peer = Identifier::from(card.id());
         if peer == ours {
@@ -1224,6 +1266,45 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DOTTED: &str = "https://relay.example./";
+    const PLAIN: &str = "https://relay.example/";
+
+    #[test]
+    fn a_relay_has_one_spelling() {
+        for (given, expected) in [
+            (DOTTED, PLAIN),
+            (PLAIN, PLAIN),
+            ("http://relay.example.:7411/", "http://relay.example:7411/"),
+            ("http://127.0.0.1:7411/", "http://127.0.0.1:7411/"),
+        ] {
+            assert_eq!(parse_relay_url(given).unwrap().as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn irohs_own_relays_lose_the_dot_and_keep_their_settings() {
+        let own = iroh::RelayMode::Default.relay_map();
+        let ours = relay_map(&[]);
+        assert_eq!(ours.len(), own.len());
+        for relay in own.relays::<Vec<_>>() {
+            let url = canonical_relay(relay.url.clone());
+            assert!(!url.host_str().unwrap().ends_with('.'));
+            assert_eq!(ours.get(&url).unwrap().quic, relay.quic);
+        }
+    }
+
+    #[test]
+    fn a_ticket_from_a_node_with_the_dotted_spelling_is_dialed_without_it() {
+        let id = iroh::SecretKey::from_bytes(&[3; 32]).public();
+        let socket = "127.0.0.1:0".parse().unwrap();
+        let addr = |relay: &str| {
+            iroh::EndpointAddr::new(id)
+                .with_relay_url(relay.parse().unwrap())
+                .with_ip_addr(socket)
+        };
+        assert_eq!(canonical_addr(addr(DOTTED)), addr(PLAIN));
+    }
 
     #[test]
     fn failed_one_shot_dial_does_not_create_redial_state() {

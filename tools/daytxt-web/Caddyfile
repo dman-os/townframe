@@ -3,7 +3,8 @@
 #
 # DAYTXT_ROOT        the packed site, `/site` in the image
 # DAYTXT_LISTEN      address to listen on, `:8080` in the image
-# DAYTXT_RELAY_HOST  host (and port) of an Iroh transport relay. Empty: nodes stay on their own.
+# DAYTXT_RELAY_HOST  host (and port) of an Iroh transport relay, without a final dot (Firefox would
+#                    block it). Empty: nodes stay on their own.
 {
 	admin off
 	auto_https off

@@ -24,8 +24,9 @@ variable "relay_host" {
   default     = ""
 
   validation {
-    condition     = can(regex("^([a-z0-9.-]+(:[0-9]+)?)?$", var.relay_host))
-    error_message = "relay_host is a host, with a port if it is not 443, and no scheme or path."
+    # Firefox drops a policy source whose host ends in a dot, and then blocks the relay.
+    condition     = can(regex("^([a-z0-9.-]*[a-z0-9](:[0-9]+)?)?$", var.relay_host))
+    error_message = "relay_host is a host, with a port if it is not 443, no scheme or path, and no final dot."
   }
 }
 

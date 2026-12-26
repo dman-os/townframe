@@ -18,10 +18,19 @@ export default defineConfig({
   timeout: 120_000,
   use: {
     baseURL: deployed ?? `http://127.0.0.1:${port}`,
-    browserName: "chromium",
-    ...devices["Desktop Chrome"],
     trace: "retain-on-failure",
   },
+  projects: [
+    { name: "chromium", use: devices["Desktop Chrome"] },
+    // What differs between browsers is storage, the policy, workers and the network, so Firefox
+    // runs the specs that go through those: starting, a guest that survives a reload, and two
+    // origins that sync through a relay.
+    {
+      name: "firefox",
+      use: devices["Desktop Firefox"],
+      testMatch: ["counter.spec.ts", "opening.spec.ts", "people.spec.ts"],
+    },
+  ],
   webServer: deployed
     ? undefined
     : {
