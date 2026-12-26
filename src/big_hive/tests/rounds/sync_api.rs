@@ -17,8 +17,8 @@ use super::Pair;
 use crate::SyncDocError;
 use crate::SyncDocReceipt;
 use crate::SyncKeyhiveError;
-use crate::e2e::nodes::Acting;
-use crate::e2e::nodes::Client;
+use crate::tests::nodes::Acting;
+use crate::tests::nodes::Client;
 
 /// What `b` reads of `doc`'s `key` **now**, without waiting for anything.
 async fn read_now(

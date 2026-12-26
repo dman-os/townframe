@@ -578,7 +578,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
     let rev = async |hive: &std::sync::Arc<BigHive<Db>>| {
         hive.doc_head_state(&doc).await.expect("held").tree_rev
     };
-    let first = crate::e2e::author_chain(&["a", "b", "c", "d", "e"]);
+    let first = crate::tests::author_chain(&["a", "b", "c", "d", "e"]);
     let before = rev(&hive).await;
     let ingested = held.ingest(first.clone()).await.unwrap();
     // the receipt carries the heads the burst left; with no other writer they are the document's
@@ -600,7 +600,7 @@ async fn a_burst_ingested_through_a_handle_is_one_transaction_and_survives_a_res
 
     // a second burst is another transaction; one change is the smallest burst
     let before = rev(&hive).await;
-    held.ingest(crate::e2e::author_chain(&["f", "g"]))
+    held.ingest(crate::tests::author_chain(&["f", "g"]))
         .await
         .unwrap();
     assert_eq!(rev(&hive).await, before + 1);

@@ -706,7 +706,7 @@ struct Preparation {
 }
 
 /// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
-/// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
+/// release, for a census to read (see `tests::test2::plan_census`). // INSTR
 #[cfg(test)]
 static LOCK_TAKEN: Mutex<Option<web_time::Instant>> = Mutex::new(None); // INSTR
 #[cfg(test)]

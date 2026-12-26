@@ -1,7 +1,7 @@
 //! test2's `conn_lifecycle.rs`, as behaviours (see the coverage ledger for the mapping): a pair of
 //! nodes that connect, part and connect again keeps learning each cycle, and a call that names a
 //! peer that is not connected says so at once. The replace-on-reconnect behaviour (CN1) is in
-//! `e2e/rounds/sync_api.rs`.
+//! `tests/rounds/sync_api.rs`.
 
 use keyline::power::Power;
 

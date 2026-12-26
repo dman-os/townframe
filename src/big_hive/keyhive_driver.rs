@@ -495,7 +495,7 @@ pub struct Config {
     /// The default is 30 s. Closing frees little (an open instance holds about 60 KB, and closing
     /// frees only about 7 KB of it; the rest is shared state), and a reopen costs the next call
     /// about 7 ms and a dozen statements, whatever the closure's size (the census in
-    /// `e2e/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
+    /// `tests/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
     /// a burst of work, which 30 s comfortably covers.
     pub idle: Duration,
     /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).

@@ -111,9 +111,9 @@
 // default limit of 128 (rustc `recursion_depth_exceeding_limit`, future-incompatible).
 #![cfg_attr(test, recursion_limit = "256")]
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod e2e;
 mod route;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 pub use route::AS_HEADER;
 pub use route::RouteLimits;

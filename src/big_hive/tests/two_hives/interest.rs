@@ -15,8 +15,8 @@ use crate::BigHive;
 use crate::Interest;
 use crate::OpenOptions;
 use crate::Subject;
-use crate::e2e::nodes::until;
 use crate::hub::Availability;
+use crate::tests::nodes::until;
 
 /// Wait for `interest` to be ready, for as long as a loaded runner may take.
 async fn ready(interest: &mut Interest<Db>) {
@@ -242,7 +242,7 @@ fn object_of(
 /// does not arrive. Dropping the interest takes the route away once the grace has passed.
 #[tokio::test]
 async fn a_document_in_no_declared_part_arrives_by_its_interest_and_the_route_goes_with_it() {
-    let mut config = crate::e2e::nodes::Node::config();
+    let mut config = crate::tests::nodes::Node::config();
     config.hub.hub.interest_grace = Duration::from_millis(5);
     let a = Site::open(&[1]).await;
     let b = Site::open_with(&[2], config).await;
@@ -511,7 +511,7 @@ async fn a_grant_over_an_unknown_document_wakes_the_readers_of_the_certificates(
 /// documents we no longer stand over instead of clearing their eligible set.
 #[tokio::test]
 async fn interest_taken_after_a_document_is_already_held_installs_and_revokes_its_object_route() {
-    let mut config = crate::e2e::nodes::Node::config();
+    let mut config = crate::tests::nodes::Node::config();
     config.hub.hub.interest_grace = Duration::from_millis(5);
     let a = Site::open(&[1]).await;
     let b = Site::open_with(&[2], config).await;

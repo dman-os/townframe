@@ -8,9 +8,9 @@ use crate::document::Draft;
 use crate::document::Origin;
 use crate::document::Outcome;
 use crate::document::Rejected;
-use crate::e2e::author_chain;
 use crate::executor::frontier_part;
 use crate::hub::Notice;
+use crate::tests::author_chain;
 use crate::translate;
 use crate::translate::Planned;
 

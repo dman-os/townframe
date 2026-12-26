@@ -44,13 +44,13 @@ use crate::cipher::Plain;
 use crate::cipher::Prepared;
 use crate::cipher::Refused;
 use crate::cipher::Sealed;
-use crate::e2e::FakeCipher;
 use crate::executor::Verdict;
 use crate::executor::suite::Doc;
 use crate::executor::suite::Rig;
 use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
+use crate::tests::FakeCipher;
 
 /// What a script can do to a [`Subject`].
 #[derive(Debug, Clone)]

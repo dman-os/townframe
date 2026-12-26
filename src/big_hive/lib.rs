@@ -40,13 +40,13 @@ pub mod translate;
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
-mod e2e;
+mod tests;
 
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "the suites and e2e probe the tables through queries that nothing else calls"
+        reason = "the tests probe the tables through queries that nothing else calls"
     )
 )]
 mod sqlite {

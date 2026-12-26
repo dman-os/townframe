@@ -78,8 +78,6 @@ use big_automata_rpc::serve::boot;
 use big_automata_sqlite::SqliteAccessRows;
 use big_automata_sqlite::SqlitePartStore;
 
-// The crate's end-to-end tests are `e2e`, not `tests`: a `tests/` directory beside `lib.rs` is
-// Cargo's integration tests.
 mod service_load;
 
 /// The one principal every test client acts as, so the grants and revokes below are its own.

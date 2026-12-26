@@ -18,7 +18,7 @@ use keyline::certificate::VerifiedCertificate;
 use keyline::revocation::Revocation;
 
 use super::*;
-use crate::e2e::costs::Probe;
+use crate::tests::costs::Probe;
 
 fn sizes(variable: &str, default: &[usize]) -> Vec<usize> {
     std::env::var(variable).map_or_else(

@@ -125,7 +125,7 @@ async fn stranger_cannot_park_pending_events_on_a_peer() {
 /// What the closure filter of `docs/scratch/keyhive-closure-filter.md` would add to an ingest, set
 /// against what the ingest costs today. A victim of `locals` individuals, each founding `owned`
 /// documents (its reach), is handed a stranger's batch of `founded` documents (3 events each, or
-/// so). Reported, not asserted, as `census_*` of `e2e::costs` are: run with
+/// so). Reported, not asserted, as `census_*` of `tests::costs` are: run with
 ///
 /// ```text
 /// cargo nextest run --release -p big_hive --no-capture -E 'test(/census_closure_filter/)'
@@ -139,8 +139,8 @@ async fn census_closure_filter_cost() {
     use keyhive_crypto::identifier::Identifier;
     use keyline::delegation::Delegation;
 
-    use crate::e2e::costs::COUNTING;
-    use crate::e2e::costs::measure;
+    use crate::tests::costs::COUNTING;
+    use crate::tests::costs::measure;
 
     let owned = 50;
     for locals in [1_u8, 10] {

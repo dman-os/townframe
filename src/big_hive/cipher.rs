@@ -28,11 +28,11 @@
 //!
 //! What the real implementation ([`Handle`](crate::keyhive_driver::Handle), over keyhive) enforces
 //! or relies on its callers for, so that a stand-in can be held to the same. The strict fake the
-//! machines' tests use (`e2e::FakeCipher`) implements every line, and the conformance suite
+//! machines' tests use (`tests::FakeCipher`) implements every line, and the conformance suite
 //! (`keyhive_driver::tests::conformance`: the node's own writes, and `conformance::foreign`: a
 //! peer's content, grants and revocations) runs both against the same scripts, so a line that is
 //! missing from the fake shows up as a disagreement. Tests that need no injected fault run on the
-//! real one (`e2e::real`); the fake stays for the faults keyhive cannot produce on demand. Where a rule is refused it is [`Refused`];
+//! real one (`tests::real`); the fake stays for the faults keyhive cannot produce on demand. Where a rule is refused it is [`Refused`];
 //! where the real implementation does not detect a violation (it relies on the caller), the fake
 //! panics.
 //!
@@ -186,7 +186,7 @@
 //!     epoch and what it covers) or none. It changes nothing; the caller encrypts it as a write
 //!     (which a reader cannot do: [`Refused`]) and commits it. Once an update follows both the
 //!     member's add and the head's epoch, nothing is due. The fake answers by plant
-//!     ([`FakeCipher::due`](crate::e2e::FakeCipher)), having no operation graph.
+//!     ([`FakeCipher::due`](crate::tests::FakeCipher)), having no operation graph.
 //!
 //! **Failure.** A keyhive refusal is [`Refused`] (a predecessor without a key, a writer without
 //! access, ciphertext keyhive rejects). A storage failure is not an answer: the boundary traps and

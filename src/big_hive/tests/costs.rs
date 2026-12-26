@@ -6,7 +6,7 @@
 //! which is how nextest runs. Run with output shown to read the `COST` lines:
 //!
 //! ```text
-//! cargo nextest run --release -p big_hive --no-capture -E 'test(/e2e::costs::/)'
+//! cargo nextest run --release -p big_hive --no-capture -E 'test(/^tests::costs::/)'
 //! ```
 //!
 //! Heap is the Rust heap only; SQLite's page cache goes to libc directly, which the database's

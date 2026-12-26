@@ -63,7 +63,7 @@
 //! the session's earlier connection ending arriving between a new connection and its registration.
 //! The handler registers a connected session on any frame, and removes one only if, under the lock
 //! of Subduction's connection map, it has no connection. Pinned by
-//! `e2e::nodes::sim::tests::a_round_before_the_acceptors_registration_is_answered_on_the_simulated_network`
+//! `tests::nodes::sim::tests::a_round_before_the_acceptors_registration_is_answered_on_the_simulated_network`
 //! (a gate holds the registration while the peer's first round arrives).
 //!
 //! # The rounds
@@ -1573,7 +1573,7 @@ impl<D: SqliteDb> Lifecycle<D> {
             self.admissions.insert(id, admission);
         }
         #[cfg(test)]
-        if let Some(gate) = crate::e2e::registration_gate(&ours) {
+        if let Some(gate) = crate::tests::registration_gate(&ours) {
             gate.notified().await;
         }
         // The connection is Subduction's, and read, from `add_connection`: a frame of the peer can

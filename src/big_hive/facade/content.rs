@@ -269,7 +269,7 @@ impl Reconcile for HubReconcile {
 /// panics on a document it was not told the identity of. The Hub's catalog names a document
 /// before it reads its readability, but a fetch registers a peer's document as soon as its tree is
 /// notified, which is before any Document of it starts. (Missed before: the outbox's pacing
-/// made that window longer than the one test that asks, `e2e::ephemeral`'s document-topic case.)
+/// made that window longer than the one test that asks, `tests::ephemeral`'s document-topic case.)
 pub(super) struct Naming<D: SqliteDb> {
     docs: NodeDocs<D>,
     keyhive: Handle,

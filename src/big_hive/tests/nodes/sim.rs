@@ -100,7 +100,7 @@ thread_local! {
 /// Run `body` with every statement of the simulations it starts on this thread taking `delay` of
 /// real time. Nothing in a simulation may depend on it: its virtual time and its trace are
 /// functions of the seed.
-pub(in crate::e2e) fn with_statement_delay<T>(delay: Duration, body: impl FnOnce() -> T) -> T {
+pub(in crate::tests) fn with_statement_delay<T>(delay: Duration, body: impl FnOnce() -> T) -> T {
     let before = STATEMENT_DELAY.with(|cell| cell.replace(delay));
     let out = body();
     STATEMENT_DELAY.with(|cell| cell.set(before));
@@ -160,7 +160,7 @@ pub(super) async fn embedder(world: &World, name: &str) -> Arc<TestEmbedder> {
 
 /// A [`Pipe`] as the byte transport of a connection.
 #[derive(Clone, PartialEq)]
-pub(in crate::e2e) struct SimTransport(Pipe);
+pub(in crate::tests) struct SimTransport(Pipe);
 
 impl Transport<Sendable> for SimTransport {
     type SendError = Cut;
@@ -185,7 +185,7 @@ impl Transport<Sendable> for SimTransport {
 /// The content RPC of one direction of a connection, carried over the same link as its
 /// transport: a cut link fails a call the way a dead connection does, a down direction stalls it
 /// and a duplicating link hands the far side a request twice.
-pub(in crate::e2e) struct SimRpc {
+pub(in crate::tests) struct SimRpc {
     inner: Client,
     route: Route,
     /// The caller's database: once its process has died it makes no call.
@@ -261,13 +261,13 @@ impl PeerRpc for SimRpc {
 
 /// Text no ciphertext contains by chance: what a document says that an observer of the wire
 /// must never see ([`Sim::observe`]).
-pub(in crate::e2e) const PLAINTEXT_MARKER: &str = "sim-plaintext-marker";
+pub(in crate::tests) const PLAINTEXT_MARKER: &str = "sim-plaintext-marker";
 
 /// The world a simulated scenario builds its hives in: the seeded network (one link per pair of
 /// nodes, shared by the byte stream and the content RPC between them), the fault plan that
 /// perturbs it, and the observers on the wire.
-pub(in crate::e2e) struct Sim {
-    pub(in crate::e2e) world: World,
+pub(in crate::tests) struct Sim {
+    pub(in crate::tests) world: World,
     net: SimNet,
     hostility: Hostility,
     plan: Option<RunningPlan>,
@@ -286,14 +286,14 @@ impl Sim {
     }
 
     /// A network as rough as the seed says ([`Hostility::of`]).
-    pub(in crate::e2e) fn new(world: World) -> Self {
+    pub(in crate::tests) fn new(world: World) -> Self {
         let hostility = Hostility::of(&world.streams);
         Self::with(world, hostility)
     }
 
     /// A network of a chosen hostility (a scenario that is not about faults picks
     /// [`Hostility::Calm`]).
-    pub(in crate::e2e) fn with(world: World, hostility: Hostility) -> Self {
+    pub(in crate::tests) fn with(world: World, hostility: Hostility) -> Self {
         let net = SimNet::new(
             world.streams.fork("net"),
             world.trace.clone(),
@@ -309,17 +309,17 @@ impl Sim {
         }
     }
 
-    pub(in crate::e2e) fn hostility(&self) -> Hostility {
+    pub(in crate::tests) fn hostility(&self) -> Hostility {
         self.hostility
     }
 
-    pub(in crate::e2e) fn net(&self) -> &SimNet {
+    pub(in crate::tests) fn net(&self) -> &SimNet {
         &self.net
     }
 
     /// The faults of the run: drawn from the seed for every pair of `nodes`, over `horizon` of
     /// virtual time, and applied from now on.
-    pub(in crate::e2e) fn start_faults(&mut self, nodes: &[Arc<str>], horizon: Duration) {
+    pub(in crate::tests) fn start_faults(&mut self, nodes: &[Arc<str>], horizon: Duration) {
         let plan = FaultPlan::draw(
             &self.world.streams,
             nodes,
@@ -333,7 +333,7 @@ impl Sim {
     /// Hive `index` of this world (named `n{index}`) with the individuals of `seeds`. Its keyhive
     /// instances close after a short idle, so that an individual that is not acted as is closed
     /// and opened again many times in a run.
-    pub(in crate::e2e) async fn host(&self, index: usize, seeds: &[u8]) -> Host {
+    pub(in crate::tests) async fn host(&self, index: usize, seeds: &[u8]) -> Host {
         let config = Config {
             keyhive: crate::keyhive_driver::Config {
                 idle: Duration::from_millis(250),
@@ -349,24 +349,24 @@ impl Sim {
         .await
     }
 
-    pub(in crate::e2e) fn name(index: usize) -> Arc<str> {
+    pub(in crate::tests) fn name(index: usize) -> Arc<str> {
         format!("n{index}").into()
     }
 
     /// Watch every link of `node` for [`PLAINTEXT_MARKER`]: a relay is the party that must see
     /// ciphertext only, so a marker on a frame it carries or receives is a leak ([`leaks`](Self::leaks)).
-    pub(in crate::e2e) fn observe(&mut self, node: Arc<str>) {
+    pub(in crate::tests) fn observe(&mut self, node: Arc<str>) {
         self.observers.insert(node);
     }
 
     /// What the observers saw that they must not have.
-    pub(in crate::e2e) fn leaks(&self) -> Vec<String> {
+    pub(in crate::tests) fn leaks(&self) -> Vec<String> {
         self.leaks.lock().expect("the leaks lock").clone()
     }
 
     /// `dialer` (called `from`) dials `acceptor` (called `to`) over their link: a byte stream and
     /// both directions of the content RPC. Fails when the network fails the handshake.
-    pub(in crate::e2e) async fn connect(
+    pub(in crate::tests) async fn connect(
         &self,
         (from, dialer): (&str, &impl Peer),
         (to, acceptor): (&str, &impl Peer),

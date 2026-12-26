@@ -2,6 +2,8 @@
 name = "big_hive"
 version.workspace = true
 edition.workspace = true
+# `tests/` holds the topics of the crate's own `tests` module, not Cargo integration tests.
+autotests = false
 
 [lints]
 workspace = true
@@ -97,7 +99,7 @@ lexicon_contract.workspace = true
 method_lexicon.workspace = true
 big_hive = { workspace = true, features = ["schemars"] }
 big_automata = { workspace = true, features = ["test-support"] }
-# The deterministic simulation (`e2e::sim`): seeded streams, a paused single-thread runtime, a
+# The deterministic simulation (`tests::nodes::sim`): seeded streams, a paused single-thread runtime, a
 # simulated link and the trace recorder. rand_chacha 0.3 is `rand_core` 0.6's, which keyhive's
 # `rand` 0.8 entropy bound names.
 sim_rs.workspace = true
@@ -111,7 +113,7 @@ tracing-subscriber.workspace = true
 async-trait.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-# The heap census (`e2e::costs`) attributes live bytes to the stack that allocated them.
+# The heap census (`tests::costs`) attributes live bytes to the stack that allocated them.
 backtrace = "0.3.77"
 # The upstream `MinimizedTreeStore` conformance checks, and the fork's signer for sealing fixtures.
 subduction_core = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f", features = ["conformance", "test_utils"] }

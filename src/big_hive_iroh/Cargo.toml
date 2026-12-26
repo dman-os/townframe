@@ -2,6 +2,8 @@
 name = "big_hive_iroh"
 version.workspace = true
 edition.workspace = true
+# `tests/` holds the topics of the crate's own `tests` module, not Cargo integration tests.
+autotests = false
 
 [lints]
 workspace = true
@@ -48,7 +50,7 @@ subduction_iroh = { git = "https://github.com/dman-os/subduction", rev = "14bc9a
 [dev-dependencies]
 #
 # internal
-# The part-store e2e (`e2e::part_store`) and the `web_fixture` example drive `big_automata_rpc`
+# The part-store e2e (`tests::part_store`) and the `web_fixture` example drive `big_automata_rpc`
 # over iroh with no hive behind it, through the two service clients below.
 big_hive = { workspace = true, features = ["test-support"] }
 big_automata = { workspace = true, features = ["test-support"] }

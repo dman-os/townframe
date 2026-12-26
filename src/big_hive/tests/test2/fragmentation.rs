@@ -1,7 +1,7 @@
 //! test2's `fragmentation.rs`, as behaviours (see the coverage ledger for the mapping): a history
 //! long enough to cross boundaries of the tree's metric is stored as fragments, and the fragments
 //! are what two real hives exchange, store, reload and agree on. The one-hive tests of
-//! fragments (`e2e/fragments.rs`, `e2e/hub_keyhive.rs`) stage trees by hand or write on one hive;
+//! fragments (`tests/fragments.rs`, `tests/hub_keyhive.rs`) stage trees by hand or write on one hive;
 //! this is the same on two, over the real keyhive and the real handshake.
 
 use keyline::power::Power;

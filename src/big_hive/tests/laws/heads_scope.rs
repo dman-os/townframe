@@ -12,11 +12,11 @@ use keyhive_core::principal::document::id::DocumentId;
 use crate::Config;
 use crate::GroupScope;
 use crate::HiveNamespaces as _;
-use crate::e2e::hub_keyhive::TestEmbedder;
-use crate::e2e::nodes::Acting;
-use crate::e2e::nodes::Node;
-use crate::e2e::nodes::until;
 use crate::executor::Frontier;
+use crate::tests::hub_keyhive::TestEmbedder;
+use crate::tests::nodes::Acting;
+use crate::tests::nodes::Node;
+use crate::tests::nodes::until;
 
 /// The heads the hive has published for `doc`, if any.
 async fn published(hive: &Acting, doc: DocumentId) -> Option<Frontier> {
