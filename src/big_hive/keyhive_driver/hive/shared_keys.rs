@@ -66,14 +66,14 @@ where
     if !power.is_some_and(|power| power >= Power::Read) {
         return Ok(found);
     }
-    // A browser's single-connection database cannot open a snapshot inside a membership plan.
-    let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
+    // A membership plan already holds the writer and supplies the KEKs it resolved before
+    // opening it. Outside a plan the embedder may resolve a KEK through this same database, so
+    // never keep a reader across that lookup: a browser has one connection, and on native two
+    // concurrent misses can occupy both readers and keep the epoch that opens them from landing.
     let siblings = if let Some(keks) = keks {
         keks.keys().copied().collect()
     } else {
-        inst.store
-            .session(&reader)
-            .registered_individuals()
+        keyhive_sqlite::SqliteKeyhiveStore::<Ref, D>::registered_individuals(&hive.db)
             .await
             .map_err(fault)?
     };
@@ -88,13 +88,14 @@ where
                 Err(_) => continue,
             },
         };
+        // Read all missing refs together, then release before asking for another KEK.
+        let reader = hive.shared.reader(&hive.db).await.map_err(fault)?;
         let store = inst.store.for_individual(sibling, kek);
-        let missing: Vec<&Ref> = refs
-            .iter()
-            .filter(|content_ref| !found.contains_key(*content_ref))
-            .collect();
-        for content_ref in missing {
-            let session = store.session(&reader);
+        let session = store.session(&reader);
+        for content_ref in refs {
+            if found.contains_key(content_ref) {
+                continue;
+            }
             let kept = if learned {
                 session.get_learned_content_key(doc, content_ref).await
             } else {
@@ -105,8 +106,8 @@ where
                 found.insert(*content_ref, key);
             }
         }
+        reader.end().await.map_err(fault)?;
     }
-    reader.end().await.map_err(fault)?;
     Ok(found)
 }
 

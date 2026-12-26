@@ -76,6 +76,7 @@ pub struct KeylinePolicy<K, N> {
     docs: N,
     /// The individual of ours this policy serves as.
     local: Identifier,
+    pub(crate) selection: super::selection::Selection,
 }
 
 impl<K, N> KeylinePolicy<K, N> {
@@ -86,6 +87,7 @@ impl<K, N> KeylinePolicy<K, N> {
             keyline,
             docs,
             local,
+            selection: Default::default(),
         }
     }
 }
@@ -127,7 +129,16 @@ where
         peer: Identifier,
         tree: SedimentreeId,
     ) -> Result<(), Denied<AccessError<Sendable, K>>> {
-        let power = self.power(peer, tree).await.map_err(Denied::Storage)?;
+        let power = if self.selection.restricted()
+            && !self
+                .docs
+                .document_of(tree)
+                .is_some_and(|doc| self.selection.serves(peer, doc.into()))
+        {
+            None
+        } else {
+            self.power(peer, tree).await.map_err(Denied::Storage)?
+        };
         InsufficientPowerError::require(floor, power).map_err(Denied::Power)?;
         debug_assert!(serves(power), "the error and `serves` ask the same floor");
         let held = self
@@ -198,6 +209,11 @@ where
         tree: SedimentreeId,
     ) -> BoxFuture<'_, Result<(), Self::PutDisallowed>> {
         async move {
+            if !self.selection.accepts_put(requestor, tree) {
+                return Err(InsufficientPowerError::require(PUT_POWER, None)
+                    .unwrap_err()
+                    .into());
+            }
             let requestor =
                 peer_identifier(requestor).map_err(PutDisallowedError::InvalidRequestorId)?;
             match self.require(PUT_POWER, requestor, tree).await {

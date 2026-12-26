@@ -395,13 +395,16 @@ async fn a_relay_serves_what_it_was_delegated_and_no_more() {
         "R2 holds no standing over D1, so it serves none of it, to a peer that has standing"
     );
     // D2 was delegated to both
-    // (each prober holds nothing of D2 yet, or it would find nothing to send)
+    // (each prober holds nothing of D2 yet, or it would find nothing to send). The relay's
+    // answer follows its own policy and the prober's session, so a loaded machine asks again
+    // until the delegation is served rather than reading one early `None` as a refusal.
     for (prober, relay) in [(&scene.prober, &scene.r1), (&scene.prober2, &scene.r2)] {
-        let served = prober.fetch(relay, d2).await;
-        assert!(
-            served.is_some_and(|sent| sent > 0),
-            "D2 is served: {served:?}"
-        );
+        let mut served = 0;
+        until("the delegated document is served", async || {
+            served = prober.fetch(relay, d2).await.unwrap_or(0);
+            served > 0
+        })
+        .await;
     }
     scene.close().await;
 }
@@ -894,7 +897,7 @@ async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibli
 /// stands over ([`ReadError::Unreadable`](crate::ReadError::Unreadable)); Y, which A granted
 /// before the revocation and which the embedder has not yet registered with the hive, is then
 /// registered, and the document is readable. Fails closed until then: the readers are a function
-/// of the registry, which is why registering re-reads every document.
+/// of the registry, which is why registering re-reads the documents the key stands over.
 #[tokio::test]
 async fn an_individual_registered_after_its_grant_makes_the_document_readable() {
     use super::hub_keyhive::TestEmbedder;
@@ -1237,4 +1240,38 @@ async fn a_namespace_added_to_the_hive_is_served_under_its_own_policy_by_every_i
     assert_eq!(again.namespace_id(), handle.namespace_id());
     drop((again, handle));
     hive.shutdown().await;
+}
+
+/// A key nobody has granted anything stands over no document, so registering it asks nothing of
+/// the documents the hive holds. A node that hosts drawers registers two for each, and when that
+/// had every document read again a new drawer cost a node more the more drawers it already had.
+#[tokio::test]
+async fn registering_a_new_key_leaves_the_documents_alone() {
+    use super::hub_keyhive::TestEmbedder;
+    use super::nodes::Host;
+    let embedder = TestEmbedder::new().await;
+    let host = Host::open_on(std::sync::Arc::clone(&embedder), &[1], Node::config()).await;
+    let a = host.seat(0);
+    let doc = a.create_doc().await.expect("A founds a document");
+    write_as(&a, doc, "k").await;
+    let mut moves = host.hive().moves();
+    // what the write itself moves is told first
+    while tokio::time::timeout(std::time::Duration::from_millis(500), moves.changed())
+        .await
+        .is_ok()
+    {}
+
+    host.hive()
+        .register_individual(embedder.individual(2))
+        .await
+        .expect("the embedder holds the seed");
+    // the Hub takes its inputs in order, so its answer is behind whatever the registration asked
+    host.hive()
+        .availability(embedder.individual(1), &crate::Subject::Document(doc))
+        .await;
+    assert!(
+        !moves.has_changed().expect("the hive outlives its watchers"),
+        "the documents were read again"
+    );
+    host.shutdown().await;
 }

@@ -116,6 +116,33 @@ async fn a_rotation_plan_commits_the_role_the_grants_the_roster_and_the_edit_tog
     hive.shutdown().await;
 }
 
+/// Unlike a membership plan, an ordinary edit has no prefetched key material.
+/// Looking up a sibling through the embedder must not nest a read snapshot.
+#[tokio::test]
+async fn an_ordinary_edit_adopts_sibling_keys_on_a_single_connection() {
+    use super::super::hub_keyhive::TestEmbedder;
+    use super::super::nodes::Node;
+
+    let embedder = TestEmbedder::strict_with_db_keks().await;
+    let [owner, writer] = [1, 2].map(|seed| embedder.individual(seed));
+    let hive = BigHive::open(embedder, Node::config()).await;
+    for who in [owner, writer] {
+        hive.register_individual(who).await.unwrap();
+    }
+    introduce(&hive, owner, writer).await;
+    let doc = hive.create_doc(owner, NewDoc::default()).await.unwrap();
+    hive.grant_doc_access(owner, doc, writer.into(), Power::Edit)
+        .await
+        .unwrap();
+    let handle = open(&hive, doc).await;
+    handle.edit(writer, put("first", "sibling")).await.unwrap();
+    handle.edit(owner, put("next", "owner")).await.unwrap();
+    assert_eq!(read(&hive, doc, "first").await.as_deref(), Some("sibling"));
+    assert_eq!(read(&hive, doc, "next").await.as_deref(), Some("owner"));
+    drop(handle);
+    hive.shutdown().await;
+}
+
 /// A sibling's write is the plan's predecessor. The embedder resolves sibling KEKs through a
 /// database snapshot, which must not be opened while the membership plan owns the writer.
 #[tokio::test]
@@ -154,6 +181,185 @@ async fn a_membership_plan_adopts_sibling_keys_on_a_single_connection() {
     );
     drop(handle);
     hive.shutdown().await;
+}
+
+/// A stale decision must not run. A current decision sees even uncommitted grants, and can
+/// refuse them. Neither refusal leaves the grant or the plan's edit behind.
+#[tokio::test]
+async fn membership_annotations_guard_and_roll_back_the_plan() {
+    use super::super::nodes::Node;
+    use super::super::nodes::introduce;
+
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    introduce(&a, &b).await;
+    let stale = a.certificate_version().await;
+    let doc = a.create_doc().await.unwrap();
+    let held = open(&a, doc).await;
+    held.edit(a.me, put("k", "before")).await.unwrap();
+    let current = a.certificate_version().await;
+    let who = b.local_peer_id();
+    let subject = Identifier::from(doc);
+    let root = a.delegations_about(&[subject]).await[&subject][0];
+    let decided = Arc::new(std::sync::OnceLock::new());
+    for version in [stale, current] {
+        let decided = Arc::clone(&decided);
+        let mut batch = MembershipBatch::new();
+        batch.add(b.me, doc, Power::Read);
+        batch.annotate_at(version, move |after| {
+            let decided = Arc::clone(&decided);
+            Box::pin(async move {
+                assert_eq!(version, current, "a stale decision must not run");
+                assert_eq!(after.standing(subject, &[who]).await, [Some(Power::Read)]);
+                assert_eq!(after.conveys(root.id).await, Some(Power::Admin));
+                decided.set(version).unwrap();
+                None
+            })
+        });
+        let mut plan = Plan::new(&a);
+        plan.edit(&held, a.me, put("k", "never"));
+        plan.memberships(a.me, batch);
+        assert_eq!(
+            a.write_docs(plan).await.err(),
+            Some(PlanError::Membership { at: 1 })
+        );
+        assert_eq!(a.standing(doc.into(), &[who]).await, [None]);
+        assert_eq!(read(&a, doc, "k").await.as_deref(), Some("before"));
+        assert_eq!(a.certificate_version().await, current);
+    }
+    assert_eq!(decided.get(), Some(&current));
+    drop(held);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A relay is visible to another curator through ordinary keyhive sync. That curator, without
+/// Read or Admin on the document, can reverse the exact judgment; reissuing it is fresh.
+#[tokio::test]
+async fn membership_annotations_sync_cross_curator_reversals_without_plaintext() {
+    use super::super::nodes::Node;
+    use super::super::nodes::link;
+    use crate::certificates::Annotation;
+    use std::collections::BTreeSet;
+    use std::convert::Infallible;
+
+    async fn annotate(
+        node: &Node,
+        annotation: Annotation,
+    ) -> Result<(), PlanError<Infallible, Infallible>> {
+        let version = node.certificate_version().await;
+        let mut batch = MembershipBatch::new();
+        batch.annotate_at(version, move |_| {
+            Box::pin(std::future::ready(Some(vec![annotation])))
+        });
+        let mut plan = Plan::<Db>::new(node);
+        plan.memberships(node.me, batch);
+        node.write_docs(plan).await.map(drop)
+    }
+
+    let (a, b) = (Node::open(1).await, Node::open(2).await);
+    link(&a, &b).await;
+    let other = a.create_group_with_parents(vec![]).await.unwrap();
+    let doc = a
+        .create_doc_from(NewDoc {
+            roots: Some(vec![
+                (a.me.into(), Power::Admin),
+                (other.into(), Power::Relay),
+            ]),
+            ..NewDoc::default()
+        })
+        .await
+        .unwrap();
+    super::write(&a, doc, "k", "private").await;
+    let group = a.create_group_with_parents(vec![]).await.unwrap();
+    a.add_member_to_group(b.local_peer_id(), group, Power::Edit)
+        .await
+        .unwrap();
+    let subject = Identifier::from(doc);
+    let audience = Identifier::from(group);
+    let root = a
+        .supplies_into(other.into())
+        .await
+        .into_iter()
+        .find(|d| d.subject == subject)
+        .unwrap();
+    let edit = a
+        .supplies_into(b.local_peer_id())
+        .await
+        .into_iter()
+        .find(|d| d.subject == audience)
+        .unwrap();
+    for target in [root.id, edit.id] {
+        assert_eq!(
+            annotate(&a, Annotation::Reverse { target }).await,
+            Err(PlanError::Membership { at: 0 })
+        );
+    }
+    let relay = Annotation::Relay { subject, audience };
+    annotate(&a, relay).await.unwrap();
+    b.node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .unwrap();
+    let supplies = b.supplies_into(audience).await;
+    let first = supplies.iter().find(|d| d.subject == subject).unwrap();
+    assert_eq!(
+        (first.issuer, first.power),
+        (a.local_peer_id(), Power::Relay)
+    );
+    assert_eq!(
+        b.standing(subject, &[b.local_peer_id()]).await,
+        [Some(Power::Relay)]
+    );
+    until("the other curator holds ciphertext", async || {
+        b.doc_head_state(&doc)
+            .await
+            .is_some_and(|state| state.tree_rev > 0)
+    })
+    .await;
+    assert!(matches!(
+        b.get_doc(&doc).await.unwrap().read(|_| ()).await,
+        Err(crate::document::Rejected::Unreadable)
+    ));
+    assert_eq!(super::peek(&a, doc, "k").await.as_deref(), Some("private"));
+    annotate(&b, Annotation::Reverse { target: first.id })
+        .await
+        .unwrap();
+    a.node()
+        .sync_keyhive_with_peer(b.local_peer_id())
+        .await
+        .unwrap();
+    assert_eq!(
+        a.revocation_signers(subject, audience).await[&first.id],
+        BTreeSet::from([b.local_peer_id()])
+    );
+    annotate(&a, relay).await.unwrap();
+    let issued = a.certificate_version().await;
+    annotate(&a, relay).await.unwrap();
+    assert_eq!(
+        a.certificate_version().await,
+        issued,
+        "repeating the live issuance is idempotent"
+    );
+    b.node()
+        .sync_keyhive_with_peer(a.local_peer_id())
+        .await
+        .unwrap();
+    assert!(matches!(
+        b.get_doc(&doc).await.unwrap().read(|_| ()).await,
+        Err(crate::document::Rejected::Unreadable)
+    ));
+    assert!(
+        b.supplies_into(audience)
+            .await
+            .iter()
+            .any(|d| d.subject == subject && d.id != first.id && d.power == Power::Relay)
+    );
+    assert_eq!(
+        b.standing(subject, &[b.local_peer_id()]).await,
+        [Some(Power::Relay)]
+    );
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 /// A step keyhive refuses in the middle of the batch undoes the whole plan: no group, no grants,

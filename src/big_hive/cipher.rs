@@ -394,6 +394,7 @@ pub enum PlanEntries {
 pub struct Batched {
     pub by: IndividualId,
     pub(crate) steps: Vec<BatchStep>,
+    pub(crate) annotations: Option<crate::certificates::Annotations>,
     pub(crate) reserved: Vec<(usize, Arc<ReservedKey>)>,
     pub documents: Vec<Foundation>,
     pub groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,

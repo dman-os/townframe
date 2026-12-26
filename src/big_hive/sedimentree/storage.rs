@@ -34,11 +34,38 @@ pub struct Authored {
     pub head: CommitId,
     /// The key that signed the item (the node that committed it).
     pub author: [u8; 32],
+    /// The CGKA update named by the signed item's ciphertext, including on synced rows
+    /// where the local PCS index is null. No evidence for a non-Keyhive blob.
+    pub origin: Option<[u8; 32]>,
     /// A loose commit's parents, or a fragment's boundary.
     pub parents: BTreeSet<CommitId>,
     /// The commits a fragment absorbed (empty for a loose commit), each as the prefix a
     /// fragment keeps of its id.
     pub checkpoints: BTreeSet<sedimentree_core::fragment::checkpoint::Checkpoint>,
+}
+
+impl Authored {
+    /// Read the same public fields as Keyhive's `EncryptedContent<_, [u8; 32]>` decoder
+    /// without materializing its chunks. `tree_items` projects just this prefix and the
+    /// length, enough to check the last chunk's framing. Decryption authenticates the body.
+    pub(crate) fn origin_from_header(header: &[u8], blob_len: usize) -> Option<[u8; 32]> {
+        use keyhive_content::encrypted::CHUNK_LEN;
+        use keyhive_content::encrypted::CHUNK_OVERHEAD;
+        use keyhive_content::encrypted::CONTENT_TAG;
+        use keyhive_content::encrypted::CONTENT_VERSION;
+
+        // KHE v1: tag, version, content ref, predecessor digest, secret digest, origin.
+        let fields = header
+            .strip_prefix(&CONTENT_TAG)?
+            .strip_prefix(&[CONTENT_VERSION])?;
+        let chunks = blob_len.checked_sub(4 + 4 * 32)?;
+        let full = CHUNK_LEN + CHUNK_OVERHEAD;
+        let last = chunks.checked_sub(1)? % full + 1;
+        if last < CHUNK_OVERHEAD || (chunks > full && last == CHUNK_OVERHEAD) {
+            return None;
+        }
+        fields.get(3 * 32..4 * 32)?.try_into().ok()
+    }
 }
 
 /// What [`SedimentreeStore::authored`] read: every loose commit and fragment of one tree.
@@ -168,19 +195,24 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     }
 
     /// The causal skeleton of tree `id` with the author of each item, in one snapshot: one scan of
-    /// the item rows, which carry the signed metadata and not the blobs. It is O(the tree), so a
-    /// caller asks only when it must judge a revoked author's items.
+    /// the item rows, reading signed metadata and only the fixed-size header of each blob. It is
+    /// O(the tree), so a caller asks only when it must judge a revoked author's items.
     pub async fn authored(&self, id: SedimentreeId) -> Result<Skeleton, Error> {
         self.snapshot(async |tx| {
             let mut skeleton = Skeleton::default();
-            for row in queries::tree_items(tx, id.as_bytes().to_vec()).await? {
+            for row in queries::tree_items(tx, 1, id.as_bytes().to_vec()).await? {
                 let head = commit_id_of(&row.head);
+                let origin = Authored::origin_from_header(
+                    &row.header,
+                    usize::try_from(row.blob_len).expect("a stored blob length fits usize"),
+                );
                 if row.kind == 0 {
                     let signed = Signed::<LooseCommit>::try_decode(&row.signed)?;
                     let payload = signed.try_decode_trusted_payload()?;
                     skeleton.commits.push(Authored {
                         head,
                         author: signed.issuer().to_bytes(),
+                        origin,
                         parents: payload.parents().clone(),
                         checkpoints: BTreeSet::new(),
                     });
@@ -190,6 +222,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
                     skeleton.fragments.push(Authored {
                         head,
                         author: signed.issuer().to_bytes(),
+                        origin,
                         parents: payload.boundary().clone(),
                         checkpoints: payload.checkpoints().clone(),
                     });

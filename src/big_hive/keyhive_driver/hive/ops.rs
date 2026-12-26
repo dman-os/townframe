@@ -130,7 +130,14 @@ where
 pub(super) async fn ingest<D, S, R>(
     keyhive: &Kh<D, S, R>,
     events: Vec<StaticEvent<Ref>>,
-) -> Result<(Vec<Event<Ref>>, HashSet<Digest<Event<Ref>>>), Fail>
+) -> Result<
+    (
+        Vec<Event<Ref>>,
+        HashSet<Digest<Event<Ref>>>,
+        BTreeSet<DocumentId>,
+    ),
+    Fail,
+>
 where
     D: SqliteDb,
     S: AsyncSigner<Sendable> + Clone + Send + Sync + 'static,
@@ -182,7 +189,7 @@ where
         .hydrate_individuals(&individuals.into_iter().collect::<Vec<_>>())
         .await
         .map_err(hydrate_fault)?;
-    for doc in docs {
+    for &doc in &docs {
         keyhive.hydrate(doc).await.map_err(hydrate_fault)?;
     }
     let instr_hydrated = instr_start.elapsed(); // INSTR
@@ -215,7 +222,7 @@ where
             StaticEvent::Delegated(_) | StaticEvent::Revoked(_) => {}
         }
     }
-    Ok((applied, digests))
+    Ok((applied, digests, docs))
 }
 
 /// The events the individual of `keyhive` itself may see: what a connection as it may send. A
@@ -373,6 +380,43 @@ pub(super) fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTr
         .collect()
 }
 
+/// The driver's document names plus any documents founded inside this locked run (before commit).
+/// Avoids cloning the full hive name table on every run or founding.
+pub(super) struct RunNames<'a> {
+    base: &'a super::super::Names,
+    by_doc: BTreeMap<DocId, DocumentId>,
+    by_kh: BTreeMap<DocumentId, DocId>,
+}
+
+impl<'a> RunNames<'a> {
+    pub(super) fn new(base: &'a super::super::Names) -> Self {
+        Self {
+            base,
+            by_doc: BTreeMap::new(),
+            by_kh: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn insert(&mut self, doc: DocId, keyhive: DocumentId) {
+        self.by_doc.insert(doc, keyhive);
+        self.by_kh.insert(keyhive, doc);
+    }
+
+    pub(super) fn get(&self, doc: DocId) -> Option<DocumentId> {
+        self.by_doc
+            .get(&doc)
+            .copied()
+            .or_else(|| self.base.get(doc))
+    }
+
+    pub(super) fn doc_of(&self, keyhive: DocumentId) -> Option<DocId> {
+        self.by_kh
+            .get(&keyhive)
+            .copied()
+            .or_else(|| self.base.doc_of(keyhive))
+    }
+}
+
 /// The named documents a run moved: the ones whose epoch differs after the operations were
 /// inserted, and the ones whose readers or the powers of their readers changed (that moves what
 /// this node may read of a document whether or not an operation came with it, and a reader
@@ -380,18 +424,25 @@ pub(super) fn cgka_docs<'a>(events: impl Iterator<Item = &'a Event<Ref>>) -> BTr
 /// group-part rows are written from). A document keyhive learns of before it is named has no hub
 /// identity yet, is not listed, and the hub reads where it stands when it starts it.
 pub(super) fn moved_docs(
-    named: &BTreeMap<DocId, DocumentId>,
+    named: &RunNames<'_>,
     [epochs_before, epochs_after]: [&BTreeMap<DocumentId, u64>; 2],
     [standing_before, standing_after]: [&BTreeMap<DocumentId, BTreeMap<Identifier, Power>>; 2],
 ) -> Vec<DocId> {
-    named
-        .iter()
-        .filter(|(_, doc)| {
-            epochs_before.get(*doc) != epochs_after.get(*doc)
-                || standing_before.get(*doc) != standing_after.get(*doc)
+    let mut candidates = BTreeSet::new();
+    candidates.extend(epochs_before.keys().copied());
+    candidates.extend(epochs_after.keys().copied());
+    candidates.extend(standing_before.keys().copied());
+    candidates.extend(standing_after.keys().copied());
+    let mut moved: Vec<DocId> = candidates
+        .into_iter()
+        .filter(|doc| {
+            epochs_before.get(doc) != epochs_after.get(doc)
+                || standing_before.get(doc) != standing_after.get(doc)
         })
-        .map(|(doc, _)| *doc)
-        .collect()
+        .filter_map(|doc| named.doc_of(doc))
+        .collect();
+    moved.sort_unstable();
+    moved
 }
 
 /// A locked operation, decoded from the bytes the machine carried it in: both ends are this
@@ -471,6 +522,8 @@ pub(super) struct Applied {
     /// The events of an ingest that applied (to persist), and the digests of all it was handed.
     pub handed: Vec<Event<Ref>>,
     pub handed_digests: HashSet<Digest<Event<Ref>>>,
+    /// The documents the operation explicitly hydrated (e.g. pending/CGKA docs during ingest).
+    pub hydrated: BTreeSet<DocumentId>,
     /// What a founding made: the document or group of a founding, the documents of a batch in
     /// the order they were founded.
     pub founded: Vec<Founded>,
@@ -489,18 +542,34 @@ where
         source: None,
         handed: Vec::new(),
         handed_digests: HashSet::new(),
+        hydrated: BTreeSet::new(),
         founded: Vec::new(),
         groups: BTreeMap::new(),
     };
     match op {
         Operation::None => {}
-        Operation::Membership(change) => membership(keyhive, change).await?,
+        Operation::Membership(change) => {
+            if let Membership::Add {
+                resource: MemberedId::DocumentId(doc),
+                ..
+            }
+            | Membership::Revoke {
+                resource: MemberedId::DocumentId(doc),
+                ..
+            } = change
+            {
+                applied.hydrated.insert(doc);
+            }
+            membership(keyhive, change).await?;
+        }
         Operation::Ingest { from, events, .. } => {
-            (applied.handed, applied.handed_digests) = ingest(keyhive, events).await?;
+            (applied.handed, applied.handed_digests, applied.hydrated) =
+                ingest(keyhive, events).await?;
             applied.source = Some(from);
         }
         Operation::Retry => {
-            (applied.handed, applied.handed_digests) = ingest(keyhive, Vec::new()).await?;
+            (applied.handed, applied.handed_digests, applied.hydrated) =
+                ingest(keyhive, Vec::new()).await?;
         }
         Operation::Card { from, card } => {
             receive_card(keyhive, &card).await?;

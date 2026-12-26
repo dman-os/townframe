@@ -101,6 +101,7 @@ fn every_statement_is_served_by_an_index() {
             .unwrap();
         cold.delegations_about(&[id(DOC)]).await.unwrap();
         cold.delegations_into(id(BOB)).await.unwrap();
+        cold.revocation_signers(id(DOC), id(BOB)).await.unwrap();
         cold.is_subject(id(DOC)).await.unwrap();
 
         let statements = log.lock().unwrap().clone();
@@ -199,6 +200,12 @@ fn every_statement_is_served_by_an_index() {
         assert!(
             revocations.contains("keyline_revocations_by_target (revoke=?"),
             "{revocations}"
+        );
+        let signers = plan_of(queries::REVOCATION_SIGNERS_SQL);
+        assert!(
+            signers.contains("keyline_delegations_by_audience_subject (audience=? AND subject=?")
+                && signers.contains("keyline_revocations_by_target (revoke=?"),
+            "{signers}"
         );
         // The access paths the evaluation's statements are for: a round reads only its delta, by
         // epoch; a delegation's row is a primary-key lookup; a subset is by primary key.

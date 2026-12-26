@@ -274,6 +274,21 @@ impl PrekeyBundle {
 }
 
 impl<D: SqliteDb> BigHive<D> {
+    /// Sign an application message without exporting the individual's prekey
+    /// bundle. The caller supplies the protocol's domain-separated bytes;
+    /// only the signature leaves the hive. A locked keyring gives [`KeyUnavailable`].
+    pub async fn sign_as(
+        &self,
+        by: IndividualId,
+        message: &[u8],
+    ) -> Result<[u8; 64], KeyUnavailable> {
+        use subduction_crypto::signer::Signer;
+
+        let signer = self.keyring.signer(self.acting(by)).await?;
+        let signature = Signer::<future_form::Sendable>::sign(&signer, message).await;
+        Ok(signature.to_bytes())
+    }
+
     /// Import `bundle`'s prekey pair(s) and signed prekey operations for its individual in one
     /// transaction, without generating fresh prekeys. The embedder must already hold the bundle's
     /// seed and key-encryption keys ([`Embedder::seed`](super::Embedder::seed),
@@ -298,8 +313,9 @@ impl<D: SqliteDb> BigHive<D> {
             .lock()
             .expect("never held across a panic")
             .insert(who);
-        if newly && !self.directory.documents().is_empty() {
-            self.hub.readers_moved();
+        if newly {
+            let docs = self.directory.standing_of(&self.keyline, who).await;
+            self.hub.readers_moved(docs);
         }
         Ok(who)
     }

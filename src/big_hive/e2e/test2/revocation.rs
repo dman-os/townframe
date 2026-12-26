@@ -171,6 +171,177 @@ async fn a_revocation_records_the_heads_its_signer_holds_of_the_document() {
     b.shutdown().await;
 }
 
+/// Reading a peer's edit makes it seen by the revoker even if this replica does not
+/// publish frontiers. No local edit, restart or crash intervenes between read and revoke.
+#[tokio::test]
+async fn a_revocation_retains_a_remote_edit_its_signer_read_outside_the_heads_scope() {
+    let owner = Node::open_with(
+        1,
+        crate::Config {
+            automerge_heads_scope: crate::GroupScope::nothing(),
+            ..Node::config()
+        },
+    )
+    .await;
+    let editor = Node::open(2).await;
+    let doc = shared(&owner, &editor, Power::Edit).await;
+    let before = super::heads(&owner, doc).await;
+    write(&editor, doc, "incoming", "seen before revoke").await;
+    assert_eq!(
+        read(&owner, &doc, "incoming").await.as_deref(),
+        Some("seen before revoke")
+    );
+    let seen = super::heads(&owner, doc).await;
+    assert_ne!(seen, before);
+    owner
+        .revoke_doc_access(doc, editor.local_peer_id())
+        .await
+        .expect("the owner revokes the editor");
+    let signed = retained_heads(&owner, doc).await;
+    owner.shutdown().await;
+    editor.shutdown().await;
+    assert_eq!(
+        signed,
+        [Some(seen.iter().map(|head| head.0).collect())],
+        "the signed revocation must cover the remote edit the owner read, not just its own last write ({before:?})"
+    );
+}
+
+/// The heavy run's d15 history: an old group removal is silent about a document that
+/// did not yet exist. A later, independent direct grant and its cut govern the edit.
+#[tokio::test]
+async fn compare_an_older_group_removal_with_the_same_document_history_without_it() {
+    compare_removals(Share::AtFounding).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_edits_on_a_late_bound_document() {
+    compare_removals(Share::BeforeGrant).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_edits_from_before_the_document_was_shared() {
+    compare_removals(Share::AfterEdit).await;
+}
+
+#[tokio::test]
+async fn an_older_removal_does_not_cut_a_readers_later_upgrade_to_edit() {
+    compare_removals(Share::BeforeUpgrade).await;
+}
+
+/// A change in Edit authority is not necessarily visible in encryption history.
+/// Stay disconnected so there are no concurrent operations from the new reader.
+#[tokio::test]
+async fn upgrading_a_reader_to_edit_does_not_require_a_new_key_operation() {
+    let (owner, reader) = (Node::open(1).await, Node::open(2).await);
+    super::super::nodes::introduce(&owner, &reader).await;
+    let doc = owner.create_doc().await.unwrap();
+    let who = reader.local_peer_id();
+    let founding = super::cgka_digests(owner.db(), doc).await;
+    owner.grant_doc_access(doc, who, Power::Read).await.unwrap();
+    let reading = super::cgka_digests(owner.db(), doc).await;
+    assert!(reading.is_superset(&founding) && reading.len() > founding.len());
+    assert_eq!(
+        owner.agent_access_on(who, doc.into()).await,
+        Some(Power::Read)
+    );
+    owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
+    assert_eq!(
+        owner.agent_access_on(who, doc.into()).await,
+        Some(Power::Edit)
+    );
+    assert_eq!(super::cgka_digests(owner.db(), doc).await, reading);
+    owner.shutdown().await;
+    reader.shutdown().await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Share {
+    AtFounding,
+    BeforeGrant,
+    AfterEdit,
+    BeforeUpgrade,
+}
+
+async fn compare_removals(share: Share) {
+    let mut views = Vec::new();
+    for old_removal in [false, true] {
+        let (mut owner, editor) = (Node::open(1).await, Node::open(2).await);
+        link(&owner, &editor).await;
+        let who = editor.local_peer_id();
+        let group = owner.create_group_with_parents(vec![]).await.unwrap();
+        if old_removal {
+            owner
+                .add_member_to_group(who, group, Power::Edit)
+                .await
+                .unwrap();
+            owner.remove_member_from_group(who, group).await.unwrap();
+        }
+        let doc = match share {
+            Share::AtFounding => owner
+                .create_doc_with_parents(vec![group.into()])
+                .await
+                .unwrap(),
+            Share::BeforeGrant | Share::BeforeUpgrade | Share::AfterEdit => {
+                owner.create_doc().await.unwrap()
+            }
+        };
+        write(&owner, doc, "title", "base").await;
+        if matches!(share, Share::BeforeGrant | Share::BeforeUpgrade) {
+            owner
+                .grant_doc_access(doc, group.into(), Power::Edit)
+                .await
+                .unwrap();
+        }
+        if matches!(share, Share::BeforeUpgrade) {
+            owner.grant_doc_access(doc, who, Power::Read).await.unwrap();
+            super::until_power(&editor, who, doc, Some(Power::Read)).await;
+        }
+        owner.grant_doc_access(doc, who, Power::Edit).await.unwrap();
+        assert_eq!(read(&editor, &doc, "title").await.as_deref(), Some("base"));
+        super::until_power(&editor, who, doc, Some(Power::Edit)).await;
+        write(&editor, doc, "edit", "seen").await;
+        assert_eq!(read(&owner, &doc, "edit").await.as_deref(), Some("seen"));
+        if matches!(share, Share::AfterEdit) {
+            owner
+                .grant_doc_access(doc, group.into(), Power::Edit)
+                .await
+                .unwrap();
+        }
+        write(&owner, doc, "reply", "acknowledged").await;
+        let last = super::heads(&owner, doc)
+            .await
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        owner.revoke_doc_access(doc, who).await.unwrap();
+        let cuts = retained_heads(&owner, doc).await;
+        assert!(
+            cuts.contains(&Some(last)),
+            "the new revocation retains the reply"
+        );
+        assert_eq!(
+            cuts.contains(&None),
+            old_removal,
+            "only the older removal is silent"
+        );
+        // A fresh local hydration sees the signed certificate set; no peer or sleep is needed.
+        owner.restart().await;
+        assert_eq!(peek(&owner, doc, "title").await.as_deref(), Some("base"));
+        views.push((
+            peek(&owner, doc, "edit").await,
+            peek(&owner, doc, "reply").await,
+        ));
+        owner.shutdown().await;
+        editor.shutdown().await;
+    }
+    assert_eq!(views[0], (Some("seen".into()), Some("acknowledged".into())));
+    assert_eq!(
+        views[1], views[0],
+        "only the group removal predating the document differed"
+    );
+}
+
 /// The owner writes after revoking a reader, and what it writes never reaches the reader's tree,
 /// while the hive keeps delivering what the reader may read (a second document, granted after the
 /// revocation, is the control that nothing was merely stalled).

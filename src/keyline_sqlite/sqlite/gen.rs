@@ -461,6 +461,24 @@ pub async fn reach_subjects(db: &impl crate::sqlite_rs_alias::QueryExecutor, n: 
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RevocationSignersRow {
+    pub target: Vec<u8>,
+    pub issuer: Vec<u8>,
+}
+impl crate::sqlite_rs_alias::FromRow for RevocationSignersRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(RevocationSignersRow { target: row.get::<Vec<u8>>("target")?, issuer: row.get::<Vec<u8>>("issuer")? })
+    }
+}
+
+pub const REVOCATION_SIGNERS_SQL: &str = include_str!("queries/revocation_signers.sql");
+pub async fn revocation_signers(db: &impl crate::sqlite_rs_alias::QueryExecutor, subject: Vec<u8>, audience: Vec<u8>) -> SqlResult<Vec<RevocationSignersRow>> {
+    let set = db.query(REVOCATION_SIGNERS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(subject), crate::sqlite_rs_alias::IntoValue::into_value(audience)]).await?;
+    set.all()
+}
+
 pub const REVOCATIONS_OF_SQL: &str = include_str!("queries/revocations_of.sql");
 pub async fn revocations_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, delegation: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(REVOCATIONS_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(delegation)]).await?;

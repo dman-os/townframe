@@ -22,8 +22,7 @@ Who may *write* a document is a Keyline fact (Edit power or more). But a write i
   commits** are accepted. Nothing checks an author's write power on ingest or at materialization. The only author check is ADR 065 §11, which stops a non-writer's *fragment* from deleting history.
 - The old `big_repo` only gated *our own* writes; remote commits had no author check either. The TypeScript `automerge-repo-keyhive` checks the **author's current Edit** in `authorizePut`
   (and throws), ignoring the requestor.
-- Automerge 0.12 has **author masking** (#1581, #1595): it "doesn't delete anything or move the document's heads; it only changes what *your* replica shows", i.e. filtering at read time. It is not
-  in 0.12; the operator expects 0.13 to carry it. Attestation (#1742, unreleased) signs the change hash externally.
+- Upstream Automerge [write frontiers](https://github.com/automerge/automerge/pull/1581) and [partial frontiers](https://github.com/automerge/automerge/pull/1595) hide changes without removing them from the change graph. Our pinned 0.12.0 lacks this API. [Attestation](https://github.com/automerge/automerge/pull/1742) addresses a separate question: how to verify the writers of changes inside a fragment.
 
 The **race** is what makes this hard: whatever rule is used at one point, an event can arrive in the other order (a write before the grant that authorizes it, a write concurrent with the revocation
 that voids it, a revocation after the write was already accepted elsewhere).
@@ -58,8 +57,7 @@ that voids it, a revocation after the write was already accepted elsewhere).
   waiting needs no extra held table: the bytes are already stored.
 - **The author's *current* Edit (the TypeScript rule).** Replicas diverge: a node that saw the write before the revocation keeps it, one that sees it after rejects it forever, and later changes that
   depend on it can then never apply there.
-- **Epoch markers** (stop decrypting past an epoch we have not seen). A check against the keyhive fork found that CGKA citations name only what the issuer chose to cite and carry no authority, and that a
-  Read to Edit upgrade changes no member set and so no epoch. What stands is that an unseen epoch cannot be decrypted and stays parked; it is not an authority check.
+- **Epoch markers** (stop decrypting past an epoch we have not seen). Keyhive checks CGKA operations against their cited certificate sets. That authorizes a key operation, not a content edit: Read to Edit need not change the reader set, and a key update carries no new citations. An unavailable key parks decryption. It does not decide whether the writer had Edit.
 
 ### 4. Backdating and revoked writers: Keyline's `retain` watermark, adopted in principle
 
@@ -67,14 +65,22 @@ that voids it, a revocation after the write was already accepted elsewhere).
   the revoked key is valid only if it is an **ancestor of the watermark heads**; a fabricated commit with old dependencies is not an ancestor of the revoker's real heads, so backdating is rejected too.
   Evaluation never reads it; the layer that materializes content does, and the application keeps the heads current with `set_content_heads`. The combined rule is: apply a change only if its author ever held Edit
   **and**, if a revocation of that author carries a watermark for this document, the change is an ancestor of the heads.
-- **The operator accepts the whiteout trade:** the revoker is powerful (naming early heads erases a revoked writer's legitimate history, including writes made just before the revocation that the revoker had not
-  seen), because the revoker is an admin and already decides who is in. Keyline picked being conservative over leaving room for backdating, and the price is that the admin decides.
+- **Visibility is a content-layer choice.** We withhold a revoked writer's changes outside the signed history. Naming early heads can therefore hide legitimate offline work. This does not delete the stored ciphertext.
 - **Rotation does not replace this.** The Ex-Admin sharp edge (rotate the role node after removing an admin) solves dueling admins, not backdating: "it solves dueling admins, it doesn't solve backdating". The earlier
   statement that rotation defends against backdating was wrong.
 
 ### 5. The watermark is enforced when materializing
 
-`big_hive::backend` judges each author of a document from the Keyline it holds, and the verdict is a function of the certificate set and the stored tree alone, so replicas that hold the same sets agree whatever order they arrived in.
+`big_hive::backend` judges each author of a document from the Keyline it holds. The inputs are the verified certificates, the stored tree, and, for the mixed case below, the signed encryption history. Replicas with the same inputs should agree regardless of arrival order.
+
+**Implementation note (2026-12-12).** Two parts of the original rule below need qualification:
+
+- A cascade has a cutting revocation even if it targets an administrator rather than the writer. Follow both the group and the issuer behind each positive Edit route. Count a resignation or a revocation covering such a route, not an unrelated signature. A citation separates episodes only on a positive Edit re-grant for the same subject and audience citing a covering revocation. It never grants authority.
+- A silent group removal and an explicit direct document watermark can concern different episodes. For a loose commit, evaluate the **commit signer** against the Keyline certificates witnessed in the encryption update's ancestry. The update signer need not be the writer. The [implementation notes](../scratch/big-hive-known-problems.md#p2-the-retain-watermark-enforced-with-residual-holes) spell out the pre-sharing and Read-to-Edit cases and their limits. The history cannot prove exact grant timing. No exception for missing origins or fragments, and no exception overrides a named watermark, including an empty one.
+
+Neither qualification supplies a missing watermark for an applicable cut. The alternative in §6 and late stamping by a member removing a reader from the encryption group are proposals, not implemented rules.
+
+**Original decision:**
 
 - **Revoked** means positive power of at least `Edit` and effective power below it. An author that holds `Edit` now (a re-grant, a re-issued delegation, another route) is an editor again and everything it wrote applies: a re-grant re-admits.
 - **A revoked author's change applies only if it is an ancestor of, or equal to, the heads** of each revocation that reaches it: the revocations of delegations that conveyed `Edit` or more to the author or to a node it is a
@@ -84,28 +90,28 @@ that voids it, a revocation after the write was already accepted elsewhere).
   and an author cut off with no revocation of its own (a cascade: its issuer was revoked) all withhold **every** change that author made on the document, those from before the revocation included. The reasoning is the stale-write case
   applied across documents: whoever may revoke an admin stands at or above them, so a revocation that names no heads for a document gives us nothing that says the author's changes there precede it, exactly as for an unseen write on a document
   it does name. The cost is whiteout of a revoked author's history on every document the revoker did not name.
-- **The whiteout is Keyline's semantics, not a big_hive choice.** A write the revoker had not seen is outside the watermark whether it was made offline before the downgrade, after it, or backdated, and keyhive cannot tell them apart (`threat_model.md`
+- **The cutoff comes from the revoker; the visibility policy is ours.** Keyline [leaves whiteout open](../scratch/big-hive-known-problems.md#p3-keyhive-fork-gaps). A write the revoker had not seen is outside the watermark whether it was made offline before the downgrade, after it, or backdated, and keyhive cannot tell them apart (`threat_model.md`
   T5). So `an_offline_write_made_under_edit_is_withheld_by_a_downgrade_that_arrives_after_it` asserts that the owner (and, after its keyhive learns of the downgrade, the editor's own replica) does not apply the offline write. This reverses the
   earlier pin that admitted it, which held only while the watermark was unenforced.
 - **A revocation that arrives after changes were applied** rebuilds the Document: on every keyhive move the Document's driver asks `Backend::retracted` whether anything the Document applied is now outside a watermark; if so the machine
   throws the live document away and hydrates from storage, which leaves those changes out. The cost is one closure read of the document's Keyline per live document per keyhive move, and, only when someone is revoked, one scan of the tree's item
-  rows (metadata, no blobs) and a full re-hydration. Revocations are rare; grants are not, and pay the closure read.
+  rows (signed metadata and a bounded loose-commit ciphertext header), followed by re-hydration if anything was retracted. Revocations are rare; grants are not, and pay the closure read.
 - **Old `big_repo` had none of this.** It checked only our own writes (`has_doc_write_access`, `runtime2/doc_worker.rs`), and nothing on remote commits; the old `tier6_downgrade_edit_to_read` passed because the editor's local write was refused. The local
   refusal is built (`57666586`, `PlanError::Denied`, ADR 065 decision 3); this enforces the other half, what a peer may make us apply.
 
 What stays open (`big-hive-known-problems.md` P2):
 
-- **A role revocation names every document it can affect**, and the revoker must hold current heads for each (1,000 documents, 1,000 entries).
+- **A role revocation only names affected documents with known heads.** The certificate can be large (1,000 such documents, 1,000 entries) and still miss documents.
 - **Backdating versus a late honest operation** cannot be told apart by keyhive; the watermark rejects both.
 - **A watermark head a fragment has absorbed** resolves to the fragment's boundary, and a revoked author's *fragment* applies only if its head precedes the watermark, so the verdict depends on how a replica fragmented the tree in those cases.
-- **A re-granted author that is revoked again** is judged by the intersection of the revocations that reach it, except those of a delegation that a delegation to the same audience cites: Keyline README, "The `citation` Field", rule 3, "When several revocations name the same delegation, any of them serves", so a heal (`Keyhive::unrevoked`, the identical delegation re-issued past a revocation) answers every revocation of that delegation, including the re-revocations an Admin `revoke_member` makes of every delegation to the member (`implementation.md:581`, `:253`/`:570`). Heals by our grant path are therefore ordered by the hash links. For that, the grant path cites a revocation of the newest delegation in the chain of heals (`Keyhive::unrevoked` follows a revocation whose re-issue it already holds), so the choice among a delegation's several revocations does not depend on digest order. A re-grant that is not a heal (another granter or another power) and an Admin cut through several delegations stay fail-closed: the later episode is withheld, not lost, and a later heal at each power that cut the member re-admits it. Both go to the keyhive authors with the watermark question.
+- **A re-granted author that is revoked again** is judged by the intersection of the revocations that reach it, except cuts healed by a positive Edit re-grant for the same subject and audience citing a covering revocation. See Keyline README, "The `citation` Field", rule 3, "When several revocations name the same delegation, any of them serves", so a heal (`Keyhive::unrevoked`, the identical delegation re-issued past a revocation) answers every revocation of that delegation, including the re-revocations an Admin `revoke_member` makes of every delegation to the member (`implementation.md:581`, `:253`/`:570`). Heals by our grant path are therefore ordered by the hash links. For that, the grant path cites a revocation of the newest delegation in the chain of heals (`Keyhive::unrevoked` follows a revocation whose re-issue it already holds), so the choice among a delegation's several revocations does not depend on digest order. A re-grant that is not a heal (another granter or another power) and an Admin cut through several delegations stay fail-closed: the later episode is withheld, not lost, and a later heal at each power that cut the member re-admits it. Both go to the keyhive authors with the watermark question.
 - Questions for the maintainers: who owns filtering by author (automerge masking or us); whether a revoked member re-seating its own key in the CGKA (a fork gap in keyhive's threat model) is being fixed.
 
 ### 6. Open, not decided: fail-closed on an unnamed document (added 2026-11-28)
 
 **Nothing in this decision changes the code.** Decision 5 stays as built until the operator decides.
 
-- **The operator's objection.** Failing closed where the watermark is silent (decision 5) is "the worst" case in his words: a revocation that names no heads for a document withholds *every* change the revoked author made there, including everything from before the revocation. It is being taken to the keyhive authors, because the rule is Keyline's to change.
+- **The operator's objection.** Failing closed where the watermark is silent (decision 5) is "the worst" case in his words: a revocation that names no heads for a document withholds *every* change the revoked author made there, including everything from before the revocation. The visibility rule is ours. We are taking the missing evidence and possible protocol support to the Keyhive authors.
 - **The proposed revision.** Where a revocation is silent on a document, members attest the document's history instead of the revoker naming heads. An attestation is a member's signed statement of the heads it has seen; the records are **grow-only** and can **only re-admit** (an attestation can bring back a change that decision 5 would withhold; it can never withhold one). The set is **final** when every member of the document has signed or a document admin closes it. **Until it is final, keep what was already applied and refuse new changes** by the revoked author, instead of whiting out what they wrote before.
 - **What it would trade (this lane's reading, not the operator's).** It replaces whiteout with a window: until the set is final, a revoked author's already-applied changes stay, and the cost moves to the members' attestation round and to documents whose members never all sign (an admin must close them). It keeps the property that replicas holding the same records agree, because the records only grow and only re-admit.
 - **Open:** whether the attestation records live in Keyline or beside it, how they bind to the revocation they answer, and whether "refuse new changes" means refuse on receipt (rejected by ADR 070 decision 3 for good reason) or withhold at materialization like the rest. Not answered here.

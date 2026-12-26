@@ -241,6 +241,19 @@ impl<D: SqliteDb> Rig<D> {
         epoch
     }
 
+    /// The content heads the application last recorded for `doc`: keyhive's revocation watermark.
+    pub(crate) async fn content_heads(&self, doc: DocumentId) -> Option<Vec<Ref>> {
+        let tx = self.db.begin_read().await.unwrap();
+        let heads = self
+            .keyhive
+            .session(&tx)
+            .load_content_heads(doc)
+            .await
+            .unwrap();
+        D::end_read(tx).await.unwrap();
+        heads
+    }
+
     /// The published frontier of a document and the parts its object is in.
     pub(crate) async fn frontier(&self, doc: u8) -> Option<(Frontier, BTreeSet<PartKey>)> {
         let state = self

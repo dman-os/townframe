@@ -103,6 +103,99 @@ fn a_write_lands_as_a_signed_commit_with_its_frontier_and_a_reader_sees_it() {
     });
 }
 
+/// A document out of the heads scope applies a write and publishes no frontier. The heads it
+/// applied are still recorded, because keyhive's revocation watermark is "the heads it has
+/// seen", not "the heads it has published": a revocation signed after this write must retain it.
+/// Before the watermark was decoupled from publication, such a write left no heads row at all,
+/// and a later downgrade of its author withheld the write from every replica, its own included.
+#[test]
+fn a_write_out_of_the_heads_scope_records_the_heads_it_applied() {
+    local(async {
+        let mut world = World::real(&[0]).await;
+        // the document is out of the heads scope: it serves callers and publishes nothing
+        let doc = world.start_with(0, false).await;
+        let handle = doc.open().await;
+        doc.write(handle, fixture_individual(), put("k", "v"))
+            .await
+            .expect("the write commits");
+
+        assert!(
+            world.frontier(0).await.is_none(),
+            "a document out of the heads scope publishes no frontier"
+        );
+
+        let commits = world.commits(0).await;
+        let applied: Vec<crate::keyhive_driver::Ref> = commits
+            .iter()
+            .map(|commit| *commit.payload().head().as_bytes())
+            .collect();
+        assert_eq!(
+            world.rig.content_heads(world.keyhive_doc(0)).await,
+            Some(applied),
+            "the write records the heads it applied, not the frontier it did not publish"
+        );
+        assert_eq!(
+            value(doc.read(handle, get("k")).await).as_deref(),
+            Some("v"),
+            "the caller is still served"
+        );
+
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+/// A local commit records the heads at drafting time. A decryption that finishes after
+/// drafting has to wait for the commit, then record both branches before the caller hears.
+#[test]
+fn a_revocation_watermark_includes_remote_content_applied_during_a_write() {
+    local(async {
+        let mut world = World::real(&[0]).await;
+        let doc = world.start_with(0, false).await;
+        let handle = doc.open().await;
+        let base = doc
+            .write(handle, fixture_individual(), put("base", "1"))
+            .await
+            .unwrap();
+        let remote = made_change("remote", "2");
+        let rev = remote_commit(&world, 0, &remote).await;
+        let (held, ready) = futures::channel::oneshot::channel();
+        let (release, gate) = futures::channel::oneshot::channel();
+        world.cipher.after_encrypting(0, async move {
+            held.send(()).unwrap();
+            gate.await.unwrap();
+        });
+        let mut heard = doc.subscribe();
+        let write = doc.write(handle, fixture_individual(), put("local", "3"));
+        let apply = async {
+            ready.await.unwrap();
+            doc.send(Input::Notice(Notice {
+                tree: Some(rev),
+                ..Notice::default()
+            }));
+            world.caught_up(0, 1).await;
+            assert_eq!(
+                world.rig.content_heads(world.keyhive_doc(0)).await,
+                Some(vec![base.heads[0].0]),
+                "the live document still contains an uncommitted change"
+            );
+            release.send(()).unwrap();
+        };
+        let (written, ()) = tokio::join!(write, apply);
+        let mut expected = vec![written.unwrap().heads[0].0, remote.hash().0];
+        expected.sort();
+        assert_eq!(
+            world.rig.content_heads(world.keyhive_doc(0)).await,
+            Some(expected)
+        );
+        assert_eq!(heard.recv().await.unwrap().heads.len(), 2);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
 #[test]
 fn a_second_write_names_the_first_as_its_parent() {
     local(async {
@@ -535,6 +628,7 @@ fn a_frontier_joins_the_parts_its_document_is_in_when_the_commit_runs() {
                     epoch: encrypted.epoch,
                 }),
                 if_epoch: Some(encrypted.epoch),
+                applied: Some(vec![change.hash()]),
             }])
             .await;
 

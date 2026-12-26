@@ -50,6 +50,22 @@ impl Siblings {
         self.reach = reach;
     }
 
+    /// Add newly reached `(individual, resource)` pairs to both directions of the index. Positive
+    /// reach is monotone (facts are never deleted from `keyline_reach`), so a run that moves
+    /// Keyline only ever adds entries.
+    pub(super) fn extend(&mut self, pairs: Vec<(IndividualId, Identifier)>) {
+        for (who, resource) in pairs {
+            if self.reach.entry(who).or_default().insert(resource) {
+                self.standing.entry(resource).or_default().insert(who);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn entry_count(&self) -> usize {
+        self.reach.values().map(BTreeSet::len).sum()
+    }
+
     /// The individuals that stand over any of `touched`.
     pub(super) fn standing_over<'a>(
         &'a self,

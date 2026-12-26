@@ -1489,6 +1489,37 @@ async fn a_member_pulling_a_tree_the_peer_holds_nothing_of_is_an_empty_success()
     assert!(b.heads(1).await.is_empty());
 }
 
+#[tokio::test]
+async fn controlled_realm_filters_by_live_scope_and_both_effective_powers() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Hive::open(dir.path().join("host.sqlite"), 1).await;
+    let policy = KeylinePolicy::new(host.keyline.clone(), Docs::open(), id(1));
+    policy.selection.restrict();
+    let peer = PeerId::new(*id(2).as_bytes());
+    for doc in [1, 2, 3] {
+        host.grant(doc, 2, Power::Relay).await;
+    }
+    let filter = async || {
+        StoragePolicy::<Sendable>::filter_authorized_fetch(
+            &policy,
+            peer,
+            vec![tree(1), tree(2), tree(3)],
+        )
+        .await
+    };
+    assert!(filter().await.is_empty());
+    let docs = BTreeSet::from([doc_key(1).to_bytes(), doc_key(2).to_bytes()]);
+    assert!(
+        policy.selection.route(peer, Some(docs)).is_none(),
+        "no budget for pulls"
+    );
+    assert_eq!(filter().await, vec![tree(1), tree(2)]);
+    host.revoke(1, 2, Power::Relay).await;
+    assert_eq!(filter().await, vec![tree(2)]);
+    host.revoke(2, 1, POWER).await;
+    assert!(filter().await.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_policy_filters_trees_to_those_the_peer_may_read() {
     let dir = tempfile::tempdir().unwrap();

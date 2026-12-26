@@ -176,9 +176,18 @@ async fn a_batch_reconciles_once_where_single_operations_reconcile_each() {
         eprintln!("  single operations: {singly:?} (wall {:?})", singly.wall);
         assert_eq!(batched.reconciles, 1, "one reconciliation for the batch");
         assert_eq!(singly.reconciles, changes, "one reconciliation per change");
+        // Reconciliation is scoped to affected documents, so adding members to the unattached
+        // role reads 0 documents and each single grant/revoke reads only its own document
+        // (2 reads per doc x 2 ops = 4 * docs), while the batch reads each affected document
+        // once for both grant and revoke combined (2 * docs).
+        assert_eq!(
+            batched.readers_reads,
+            2 * docs as u64,
+            "the batch reads each affected document's readers once (before and after)"
+        );
         assert!(
-            batched.readers_reads * 5 <= singly.readers_reads,
-            "the batch reads the readers of the held documents once, not once per change"
+            batched.readers_reads * 2 <= singly.readers_reads,
+            "the batch reads each affected document once across grant and revoke, not once per op"
         );
         assert!(
             batched.write_leases < singly.write_leases,

@@ -303,7 +303,8 @@ async fn run_call<B: Backend, C: Cipher>(
                          by,
                          changes,
                          frontier,
-                     }| Unsealed::of(doc, by, changes, frontier),
+                         heads,
+                     }| Unsealed::of(doc, by, changes, frontier, heads),
                 )
                 .collect::<Option<Vec<_>>>()
             else {
@@ -512,6 +513,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                                  doc,
                                  batch,
                                  frontier,
+                                 heads,
                                  if_epoch,
                              }| {
                                 let extras = self
@@ -524,6 +526,7 @@ impl<B: Backend, C: Cipher, R: Documents<O>, O> Driver<B, C, R, O> {
                                     changes: Some((batch, extras)),
                                     frontier,
                                     if_epoch,
+                                    applied: Some(heads),
                                 }
                             },
                         )

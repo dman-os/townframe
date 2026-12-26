@@ -481,10 +481,169 @@ fn an_empty_watermark_retains_nothing() {
     });
 }
 
-/// An author cut off with no revocation of its own (its issuer was revoked: a cascade) fails
-/// closed the same way.
+/// Hydrate with the given certificates. Only the cut at `b` should count.
+async fn assert_cut_with(
+    certificates: impl FnOnce(
+        automerge::ChangeHash,
+    ) -> Vec<keyline::certificate::VerifiedCertificate<Watermarks>>,
+) {
+    let mut world = World::new().await;
+    let chain = arrive_cut_history(&world).await;
+    Keyline::<future_form::Sendable>::insert(&keyline(&world), certificates(chain[1].hash()))
+        .await
+        .expect("the certificates are ingested");
+    let doc = world.start(0).await;
+    let handle = doc.open().await;
+    assert_eq!(shown(&doc, handle).await, CUT);
+    doc.close(handle);
+    drop(doc);
+    world.finish().await;
+}
+
 #[test]
-fn an_author_cut_off_by_a_cascade_has_all_its_changes_withheld() {
+fn a_revoker_must_cover_an_edit_route_to_the_issuer() {
+    local(assert_cut_with(|b| {
+        let role = id(50);
+        let issuer = id(51);
+        let edit = delegation(issuer, id(AUTHOR), document(), Power::Edit);
+        vec![
+            signed(delegation(document(), issuer, document(), Power::Edit)),
+            signed(delegation(document(), role, document(), Power::Edit)),
+            signed(delegation(role, issuer, role, Power::Read)),
+            signed(edit),
+            // The role can reach the issuer only at Read. Its unnamed revocation is inert
+            // for edits even though the role itself holds Edit over the document.
+            signed(revocation(role, edit.digest())),
+            signed(
+                revocation(id(AUTHOR), edit.digest())
+                    .retaining([(document(), [b.0].into_iter().collect())].into()),
+            ),
+        ]
+    }));
+}
+
+#[test]
+fn neither_read_membership_nor_a_readers_edit_grant_conveys_edit() {
+    local(assert_cut_with(|b| {
+        let role = id(50);
+        let reader = id(51);
+        let supply = delegation(document(), role, document(), Power::Edit);
+        let attenuated = delegation(reader, id(AUTHOR), document(), Power::Edit);
+        vec![
+            signed(granted(Power::Edit)),
+            signed(revoking(Power::Edit, [(document(), vec![b])])),
+            signed(supply),
+            signed(delegation(role, id(AUTHOR), role, Power::Read)),
+            signed(revocation(document(), supply.digest())),
+            signed(delegation(document(), reader, document(), Power::Read)),
+            signed(attenuated),
+            signed(revocation(reader, attenuated.digest())),
+        ]
+    }));
+}
+
+#[test]
+fn citing_a_strangers_revocation_cannot_heal_the_real_cut() {
+    local(async {
+        let mut world = World::new().await;
+        let chain = arrive_cut_history(&world).await;
+        let first = granted(Power::Edit);
+        let inert = revocation::<Watermarks>(id(51), first.digest());
+        let next = first.reissue(inert.digest());
+        let last = revocation::<Watermarks>(document(), next.digest())
+            .retaining([(document(), [chain[3].hash().0].into_iter().collect())].into());
+        Keyline::<future_form::Sendable>::insert(
+            &keyline(&world),
+            vec![
+                signed(first),
+                signed(inert),
+                signed(next),
+                signed(last),
+                signed(revoking(Power::Edit, [(document(), vec![chain[1].hash()])])),
+            ],
+        )
+        .await
+        .unwrap();
+        let doc = world.start(0).await;
+        let handle = doc.open().await;
+        assert_eq!(shown(&doc, handle).await, CUT);
+        doc.close(handle);
+        drop(doc);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_citation_needs_a_positive_edit_grant_over_the_same_subject() {
+    let other = id(50);
+    for bogus in [
+        granted(Power::Read),
+        delegation(id(51), id(AUTHOR), document(), Power::Edit),
+        delegation(other, id(AUTHOR), other, Power::Edit),
+    ] {
+        local(assert_cut_with(|b| {
+            let cut = revoking(Power::Edit, [(document(), vec![b])]);
+            vec![
+                signed(granted(Power::Edit)),
+                signed(delegation(document(), other, document(), Power::Read)),
+                signed(bogus.reissue(cut.digest())),
+                signed(cut),
+            ]
+        }));
+    }
+}
+
+#[test]
+fn a_cascade_through_an_admins_grant_keeps_the_revokers_retained_history() {
+    local(assert_cut_with(|b| {
+        let role = id(50);
+        let admin = id(51);
+        let issuer = id(52);
+        let revoker = id(53);
+        let grant = delegation(admin, issuer, document(), Power::Edit);
+        vec![
+            signed(delegation(document(), role, document(), Power::Edit)),
+            signed(delegation(role, admin, role, Power::Admin)),
+            signed(delegation(role, revoker, role, Power::Admin)),
+            signed(grant),
+            signed(delegation(issuer, id(AUTHOR), document(), Power::Edit)),
+            // The revoker never held Admin over the document or the grant's issuer, but
+            // covers the role on which the issuer's standing depends.
+            signed(
+                revocation(revoker, grant.digest())
+                    .retaining([(document(), [b.0].into_iter().collect())].into()),
+            ),
+        ]
+    }));
+}
+
+/// The signer has lost Admin over the role. Its positive authority still counts, and
+/// revoking the role membership cuts the subsequent delegation the member signed on Doc.
+#[test]
+fn a_former_role_admin_still_cuts_a_members_downstream_grant() {
+    local(assert_cut_with(|b| {
+        let role = id(50);
+        let issuer = id(51);
+        let admin = id(52);
+        let management = delegation(role, admin, role, Power::Admin);
+        let membership = delegation(role, issuer, role, Power::Edit);
+        vec![
+            signed(delegation(document(), role, document(), Power::Edit)),
+            signed(management),
+            signed(revocation(role, management.digest())),
+            signed(membership),
+            signed(delegation(issuer, id(AUTHOR), document(), Power::Edit)),
+            signed(
+                revocation(admin, membership.digest())
+                    .retaining([(document(), [b.0].into_iter().collect())].into()),
+            ),
+        ]
+    }));
+}
+
+/// A cascade without a watermark for the document still fails closed.
+#[test]
+fn an_author_cut_off_by_an_unnamed_cascade_has_all_its_changes_withheld() {
     local(async {
         let mut world = World::new().await;
         arrive_cut_history(&world).await;

@@ -605,6 +605,7 @@ impl<O> Document<O> {
                 batch: enc.clone(),
                 frontier: built.frontier.clone(),
                 if_epoch: Some(enc.epoch),
+                heads: built.heads.clone(),
             },
         });
         self.writes = Writes::Committing {

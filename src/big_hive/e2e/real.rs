@@ -136,6 +136,17 @@ impl World<Watched<Mine>> {
         )
     }
 
+    /// The keyhive document a test document stands for, as the hive's directory names it.
+    pub(crate) fn keyhive_doc(&self, doc: u8) -> DocumentId {
+        self.keyhive
+            .as_ref()
+            .expect("a hive on the real keyhive")
+            .documents
+            .get(&doc)
+            .copied()
+            .expect("the test document was founded")
+    }
+
     /// [`World::finish`] for a hive on the real keyhive: the same checks, and then the keyhive's
     /// own loop is wound down last (shutdown runs the other way round from construction).
     pub(crate) async fn finish(mut self) {
@@ -319,6 +330,8 @@ pub(crate) async fn commit_remote<C: Cipher>(
                 changes: Some((encrypted.clone(), extras)),
                 frontier: None,
                 if_epoch: Some(encrypted.epoch),
+                // a stored change is not an applied one: this fixture moves the tree only
+                applied: None,
             }],
             None,
         )

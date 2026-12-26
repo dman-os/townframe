@@ -330,3 +330,29 @@ async fn listed(db: &Database, store: &Store) -> Vec<IndividualId> {
     Database::end_read(read).await.unwrap();
     registered
 }
+
+/// Forgetting an individual ends only the listing: the rows it left stay, so a store attached to
+/// it again still reads its secrets, while a host listing the database no longer counts it.
+#[test]
+fn a_forgotten_individual_is_no_longer_listed_but_keeps_its_rows() {
+    block_on(async {
+        let (db, a, b) = two();
+        for store in [&a, &b] {
+            let tx = db.begin_write().await.unwrap();
+            store.session(&tx).register_individual().await.unwrap();
+            Database::commit(tx).await.unwrap();
+        }
+        kv!(put_key_pairs(&a, &pairs(0))).await.unwrap();
+
+        Store::forget_individual(&db, individual(0)).await.unwrap();
+
+        assert_eq!(listed(&db, &b).await, vec![individual(1)]);
+        // The rows are the individual's, not its registration's: attaching to it again reads
+        // them, and a listing with no handle counts the same one it did before.
+        assert_eq!(kv!(load_key_pairs(&a)).await.unwrap().len(), pairs(0).len());
+        assert_eq!(
+            Store::registered_individuals(&db).await.unwrap(),
+            vec![individual(1)]
+        );
+    });
+}

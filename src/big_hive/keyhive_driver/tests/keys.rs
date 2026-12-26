@@ -619,8 +619,8 @@ async fn a_decryption_after_a_restart_hydrates_the_document_first() {
     );
 }
 
-/// A revocation hands keyhive the content heads each document last published, and a document
-/// published before a restart is not in the new instance's memory until it is hydrated: setting
+/// A revocation hands keyhive the content heads each document last applied, and a document
+/// applied before a restart is not in the new instance's memory until it is hydrated: setting
 /// its heads before that has nowhere to put them.
 #[tokio::test]
 async fn a_revocation_after_a_restart_sets_the_heads_of_a_document_not_yet_hydrated() {

@@ -73,6 +73,7 @@ use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::SqliteDb;
+use subduction_core::peer::id::PeerId;
 use tokio::sync::watch;
 
 use super::BigHive;
@@ -283,8 +284,10 @@ impl<D: SqliteDb> BigHive<D> {
         let counted = self.interests.acquire(by, subject, hub_subject);
         let moves = self.hub.moves();
         let lease = self.hub.lease(hub_subject).await?;
-        // the Hub is told who may serve it only now that it holds the lease
-        self.slot.tell(super::net::Event::Subjects);
+        // the Hub is told who may serve it only now that it holds the lease, by the one node that
+        // answers for `by`'s subjects
+        let principal = PeerId::new(Identifier::from(by).to_bytes());
+        self.slot.tell_node(principal, super::net::Event::Subjects);
         Ok(Interest {
             subject,
             by,

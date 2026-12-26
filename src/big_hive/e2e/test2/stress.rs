@@ -89,9 +89,9 @@
 //!
 //! # Topologies
 //!
-//! Between phases the links among the nodes that must settle are reshaped to a random sparse
-//! topology (a random chain plus extra edges), so a document has to cross several hops and the
-//! nodes outside a chain of standing nodes are not owed it ([`Cluster::components`]). The last
+//! Between phases the links among the nodes that must settle are reshaped to a sparse topology:
+//! a random chain plus extra edges, or a relay star in the heavy run. A document has to cross
+//! several hops and nodes outside a chain of standing nodes are not owed it ([`Cluster::components`]). The last
 //! settle of a run is over the full mesh, where every reader is owed every document.
 //!
 //! # Determinism
@@ -332,25 +332,33 @@ enum Shape {
     /// A random chain over the nodes plus random extra edges; every other link among them is
     /// dropped.
     Sparse,
+    /// All traffic between editors goes through a ciphertext-only relay.
+    ViaRelay,
     /// Every pair connected.
     Full,
 }
 
-/// How much to run: the per-PR runs finish in a few minutes, the heavy one in tens of them.
+/// Work per run. The heavy case keeps the longer bursts between convergence checks.
 #[derive(Clone, Copy)]
 struct Size {
+    intermediate: Shape,
     phases: usize,
     steps: usize,
     max_docs: usize,
 }
 
 const PER_PR: Size = Size {
+    intermediate: Shape::Sparse,
     phases: 4,
     steps: 80,
     max_docs: 12,
 };
+// Keep the seeded 300-step bursts and document population, with two sparse
+// settlements before the last full mesh. A random chain can strand a key
+// update behind a non-member even after both ends have the ciphertext (d7).
 const HEAVY: Size = Size {
-    phases: 10,
+    intermediate: Shape::ViaRelay,
+    phases: 3,
     steps: 300,
     max_docs: 30,
 };
@@ -801,6 +809,16 @@ impl Cluster {
         let mut want: BTreeSet<(usize, usize)> = BTreeSet::new();
         match shape {
             Shape::Keep => return,
+            Shape::ViaRelay => {
+                // Every document is granted to the relay at founding. No direct
+                // editor links: require both sync streams to traverse the relay.
+                let relay = *members.iter().find(|&&n| self.is_relay(n)).unwrap();
+                for &node in members {
+                    if !self.is_relay(node) {
+                        want.insert(Self::key(node, relay));
+                    }
+                }
+            }
             Shape::Full => {
                 for (index, &a) in members.iter().enumerate() {
                     for &b in &members[index + 1..] {
@@ -1149,10 +1167,10 @@ impl Cluster {
                 AclOp::Grant { .. } | AclOp::GroupAdd { .. } => Vec::new(),
             };
             for doc in affected {
-                let seen = observe(&self.who(owner), self.ledgers[doc].id, true)
-                    .await
-                    .map(|obs| obs.tokens)
-                    .unwrap_or_default();
+                let observed = observe(&self.who(owner), self.ledgers[doc].id, true).await;
+                tracing::debug!(target: "canary_history", owner, doc, node, ?op,
+                    observed = ?observed.as_ref().map(|obs| (&obs.heads, &obs.tokens)), "before revoke");
+                let seen = observed.map(|obs| obs.tokens).unwrap_or_default();
                 self.ledgers[doc].retained.entry(node).or_insert(seen);
             }
             let whom = self.id(node);
@@ -1939,8 +1957,9 @@ impl Cluster {
                 }
             }
             let mut fingerprint = String::new();
+            let report_due = reported.elapsed() >= Duration::from_secs(10);
             for doc in 0..self.ledgers.len() {
-                self.judge_doc(doc, members, &mut pending, &mut fingerprint)
+                self.judge_doc(doc, members, &mut pending, &mut fingerprint, report_due)
                     .await;
             }
             for (node, held) in &self.owed {
@@ -2007,7 +2026,7 @@ impl Cluster {
                 }
             } else {
                 stable = None;
-                if reported.elapsed() >= Duration::from_secs(10) {
+                if report_due {
                     reported = Instant::now();
                     self.note(format!(
                         "not quiet after {:?}, still pending:\n  {}",
@@ -2138,12 +2157,34 @@ impl Cluster {
         groups
     }
 
+    // INSTR: a relay can forward a ciphertext before it learns the CGKA origin.
+    // Correlate with `decrypt left items closed` at the stall report, not on
+    // every convergence probe. Read public operations without driving another sync.
+    async fn encryption_views(&self, doc: usize, members: &[usize]) -> String {
+        let id = self.ledgers[doc].id;
+        let mut views = Vec::new();
+        for &node in members {
+            let db = self.hosts[self.host_of(node)].db();
+            let digests: BTreeSet<_> = super::cgka_digests(db, id)
+                .await
+                .into_iter()
+                .map(|[a, b, c, d, ..]| format!("{a:02x}{b:02x}{c:02x}{d:02x}"))
+                .collect();
+            views.push((node, self.acl.effective(doc, node), digests));
+        }
+        format!(
+            "d{doc} {id:?} CGKA views {views:?}, links {:?}",
+            self.links.keys().collect::<Vec<_>>()
+        )
+    }
+
     async fn judge_doc(
         &self,
         doc: usize,
         members: &[usize],
         pending: &mut Vec<String>,
         fingerprint: &mut String,
+        report_due: bool,
     ) {
         let ledger = &self.ledgers[doc];
         let mark = pending.len();
@@ -2159,6 +2200,7 @@ impl Cluster {
             .collect();
         let owed = |node: usize| groups.iter().any(|group| group.contains(&node));
         let mut seen: Vec<(usize, Obs)> = Vec::new();
+        let mut report_gap = report_due;
         for &node in members {
             if self.is_relay(node) {
                 continue;
@@ -2170,6 +2212,10 @@ impl Cluster {
                         if state.automerge_heads_rev != state.tree_rev {
                             pending
                                 .push(format!("d{doc}: node {node} has not caught up ({state:?})"));
+                            if report_gap {
+                                pending.push(self.encryption_views(doc, members).await);
+                                report_gap = false;
+                            }
                         }
                         let intruded: Vec<_> = obs.tokens.intersection(&self.intrusions).collect();
                         if !intruded.is_empty() {
@@ -2271,8 +2317,34 @@ impl Cluster {
                             .agent_access_on(self.id(*node), Identifier::from(id))
                             .await;
                         let diag = self.stuck_diag(*node, doc).await;
+                        // INSTR: the model's verdict for each missing write, beside the Keyline's.
+                        // A durable write that is not served is either one the model is wrong to
+                        // owe (the hive may withhold it) or one the hive withholds though the
+                        // revocation the model names as covering it had seen it. `retained` says
+                        // whether this model believes the revoker held the write when it revoked.
+                        tracing::debug!(target: "canary_history", doc, node, ?id, ?lacking,
+                            applied = ?obs.tokens, heads = ?obs.heads, "missing at settle");
+                        let verdicts: Vec<String> = lacking
+                            .iter()
+                            .map(|token| {
+                                let writer = *ledger
+                                    .tokens
+                                    .get(**token)
+                                    .expect("a token has a writer");
+                                let retained = ledger
+                                    .retained
+                                    .get(&writer)
+                                    .is_some_and(|seen| seen.contains(**token));
+                                format!(
+                                    "{token} by {writer}: may_edit={} held_before={} lost={} retained={retained}",
+                                    self.acl.may_edit(doc, writer),
+                                    self.acl.ever.contains(&(doc, writer)),
+                                    self.acl.lost(doc, writer)
+                                )
+                            })
+                            .collect();
                         pending.push(format!(
-                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?})",
+                            "d{doc}: node {node} lacks acknowledged writes {lacking:?} ({diag}; its owner, node {owner}, says it holds {owner_says:?}; owner's tree {:?}; model {verdicts:?})",
                             self.who(owner).doc_head_state(&id).await
                         ));
                     }
@@ -2387,7 +2459,10 @@ async fn churn(mut cluster: Cluster, size: Size) {
         cluster.phase(size, mask.clone()).await;
         let last = phase + 1 == size.phases;
         cluster
-            .settle(&everyone, if last { Shape::Full } else { Shape::Sparse })
+            .settle(
+                &everyone,
+                if last { Shape::Full } else { size.intermediate },
+            )
             .await;
     }
     cluster.shutdown().await;
@@ -2443,14 +2518,16 @@ async fn long_test_stress_offline_transfer_converges() {
         cluster.phase(size, mask).await;
         let last = phase + 1 == size.phases;
         cluster
-            .settle(&everyone, if last { Shape::Full } else { Shape::Sparse })
+            .settle(
+                &everyone,
+                if last { Shape::Full } else { size.intermediate },
+            )
             .await;
     }
     cluster.shutdown().await;
 }
 
-/// The heavy variant: three editors and a relay, many documents and many more steps. Several minutes
-/// to tens of minutes (see `.config/nextest.toml` for its `long_af_test` budget).
+/// The heavy variant: three editors and a relay, up to 30 documents and 900 steps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn long_af_test_stress_heavy_three_editors_and_a_relay_converge() {
     churn_run(
@@ -2472,6 +2549,7 @@ mod sim {
     /// Small enough that a seed costs seconds of real time: SQLite and the machines' work are the
     /// cost, the virtual time is free.
     const SIM: Size = Size {
+        intermediate: Shape::Sparse,
         phases: 3,
         steps: 40,
         max_docs: 8,

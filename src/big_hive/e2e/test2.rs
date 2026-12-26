@@ -48,6 +48,23 @@ use super::nodes::until;
 use super::rounds::Cuttable;
 use crate::coordinator::PlanError;
 
+/// Public key operations held locally, without requesting a sync or opening the document.
+async fn cgka_digests(
+    db: sqlite_rs::Database,
+    doc: DocumentId,
+) -> std::collections::BTreeSet<[u8; 32]> {
+    use keyhive_sqlite::SqliteKeyhiveStore;
+    use sqlite_rs::Database;
+    use sqlite_rs::SqliteDb;
+
+    let tx = db.begin_read().await.unwrap();
+    let ops = SqliteKeyhiveStore::<crate::cipher::Ref, Database>::cgka_ops_in(&tx, doc)
+        .await
+        .unwrap();
+    Database::end_read(tx).await.unwrap();
+    ops.iter().map(|op| *op.digest().raw.as_bytes()).collect()
+}
+
 /// Try to write `value` at `key` of `doc`, which `node` holds.
 async fn try_write(
     node: &Node,

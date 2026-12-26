@@ -110,6 +110,10 @@ const CACHE_TREES: usize = 256;
 /// A failure of the database, or a stored row that is not what a writer put there.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "the serving principal no longer has a live pull permit or its history quota is exhausted"
+    )]
+    Admission,
     #[error("sqlite: {0}")]
     Sql(#[from] SqlError),
 
@@ -139,6 +143,7 @@ type KeyhiveOf = Arc<dyn Fn(SedimentreeId) -> Option<Identifier> + Send + Sync>;
 pub struct SedimentreeStore<D: SqliteDb, M> {
     db: D,
     shared: Arc<Shared<D, M>>,
+    pub(crate) selection: crate::sync::selection::Selection,
 }
 
 /// A handle: what is printed names the type, never the rows (subduction's error types need
@@ -154,6 +159,7 @@ impl<D: SqliteDb, M> Clone for SedimentreeStore<D, M> {
         Self {
             db: self.db.clone(),
             shared: Arc::clone(&self.shared),
+            selection: self.selection.clone(),
         }
     }
 }
@@ -191,6 +197,7 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
     ) -> Self {
         let keyhive_of: KeyhiveOf = Arc::new(keyhive_of);
         Self {
+            selection: Default::default(),
             shared: Arc::new(Shared {
                 depth,
                 keyline: SqliteKeyline::new(db.clone()),

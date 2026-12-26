@@ -111,6 +111,9 @@ use super::CreateError;
 use super::DocEdit;
 use super::NewDoc;
 use super::Output;
+use crate::certificates::AfterMembership;
+use crate::certificates::Annotation;
+use crate::certificates::Annotations;
 use crate::cipher::Batched;
 use crate::cipher::Foundation;
 use crate::cipher::PlanOp;
@@ -333,11 +336,16 @@ impl<D: SqliteDb, E: Send + 'static> Plan<D, E> {
             self.writers.iter().all(|writer| *writer == by),
             "the entries of a plan whose run encrypts them are by the individual that runs it"
         );
-        let MembershipBatch { steps, reserved } = batch;
+        let MembershipBatch {
+            steps,
+            reserved,
+            annotations,
+        } = batch;
         self.memberships = Some(Memberships {
             by,
             steps,
             reserved,
+            annotations,
             groups: Arc::new(OnceLock::new()),
         });
     }
@@ -472,6 +480,7 @@ struct Carried {
 struct Memberships {
     by: IndividualId,
     steps: Vec<BatchStep>,
+    annotations: Option<Annotations>,
     reserved: Vec<(usize, Arc<ReservedKey>)>,
     groups: Arc<OnceLock<BTreeMap<usize, GroupId>>>,
 }
@@ -486,6 +495,7 @@ struct Memberships {
 #[derive(Debug, Clone, Default)]
 pub struct MembershipBatch {
     steps: Vec<BatchStep>,
+    annotations: Option<Annotations>,
     /// The reservation each group founding step founds under, by the step's position.
     reserved: Vec<(usize, Arc<ReservedKey>)>,
 }
@@ -530,6 +540,27 @@ impl MembershipBatch {
         }
         self.steps.push(BatchStep::FoundGroup(roots));
         GroupRef(self.steps.len() - 1)
+    }
+
+    /// Decide which annotations to sign after all steps, provided the Keyline was still at
+    /// `version` when the run began. A stale version, `None`, or an invalid reversal refuses
+    /// the entire plan at the step just past the ordinary steps. `Some(vec![])` accepts it.
+    ///
+    /// Only await reads through the supplied view: the callback holds the exclusive keyhive
+    /// lock and the database writer. It may run again on retry. A second call replaces it.
+    pub fn annotate_at(
+        &mut self,
+        version: keyline::contract::Version,
+        decide: impl for<'a> Fn(&'a dyn AfterMembership) -> BoxFuture<'a, Option<Vec<Annotation>>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> &mut Self {
+        self.annotations = Some(Annotations {
+            version,
+            decide: Arc::new(decide),
+        });
+        self
     }
 
     /// Give `who` the power `can` over `resource`.
@@ -663,18 +694,21 @@ impl<D: SqliteDb> BigHive<D> {
                     by,
                     steps,
                     reserved,
+                    annotations,
                     groups,
                 }),
             ) => Some(PlanOp::Batch(Box::new(Batched {
                 by,
                 steps,
                 reserved,
+                annotations,
                 documents: foundations,
                 groups,
             }))),
             (_, None) => Some(PlanOp::Batch(Box::new(Batched {
                 by: foundations[0].by,
                 steps: Vec::new(),
+                annotations: None,
                 reserved: Vec::new(),
                 documents: foundations,
                 groups: Arc::new(OnceLock::new()),

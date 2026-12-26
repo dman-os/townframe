@@ -288,6 +288,8 @@ pub(crate) async fn remote_write(doc: DocId, scene: &Scene, change: &automerge::
         )),
         frontier: None,
         if_epoch: None,
+        // the change is stored on the tree for a document this hive does not apply it to
+        applied: None,
     }
 }
 

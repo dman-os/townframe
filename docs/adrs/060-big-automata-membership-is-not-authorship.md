@@ -208,8 +208,8 @@ hook (`a06638b5`, `e229d2c0`; `HeldTable` and `durable_outbox/held.rs` are gone)
   middle band).
 - A byte bound beside the entry cap on leaf pages.
 - Pruning part-log tombstones with a creator-anchored poll over the Keyline access set, so removals need not be kept forever for remote peers. The protocol and its open questions are in `docs/scratch/big-hive-known-problems.md` ("Pruning big_automata part-log tombstones"); its motivating consumer is ADR 011.
-- Whether the driver defaults (window 64, fetch cap 4, backoff 1-60 s, Live hold 15 s, Bulk batch 16
-  with 50 ms linger) survive benchmarking the assembled stack.
+- Whether the driver defaults (window 64, fetch cap 4, backoff 1-60 s, Live hold 15 s
+  abandoned after 100 ms for a route that joined, Bulk batch 16 with 50 ms linger) survive benchmarking the assembled stack.
 
 ## Review notes
 

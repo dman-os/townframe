@@ -368,7 +368,7 @@ impl Stored {
         tree_id: &[u8],
     ) -> Result<Self, Error> {
         let mut stored = Self::default();
-        for row in queries::tree_items(tx, tree_id.to_vec()).await? {
+        for row in queries::tree_items(tx, 0, tree_id.to_vec()).await? {
             let digest = digest_of(row.digest);
             if row.kind == 0 {
                 stored.commits.push(Held {
@@ -1010,7 +1010,24 @@ impl<D: SqliteDb, M: DepthMetric> SedimentreeStore<D, M> {
         if let Some(parts) = &self.shared.parts {
             // An error drops `tx`, which rolls it back.
             let mut tx = parts.begin().await.map_err(Error::Parts)?;
+            let received = match &mutation {
+                Mutation::Save { commits, fragments } if self.selection.restricted() => {
+                    let commits = commits.iter().map(|item| {
+                        item.verified.signed().as_bytes().len()
+                            + item.verified.blob().contents().len()
+                    });
+                    let fragments = fragments.iter().map(|item| {
+                        item.verified.signed().as_bytes().len()
+                            + item.verified.blob().contents().len()
+                    });
+                    Some(commits.chain(fragments).map(|n| n as u64).sum())
+                }
+                _ => None,
+            };
             let applied = self.apply_in(tx.executor(), batch, id, mutation).await?;
+            if let Some(bytes) = received {
+                self.selection.admit(tx.executor(), id, bytes).await?;
+            }
             let payloads = self.head_payloads(tx.executor(), batch).await?;
             self.publish_arrivals(&mut tx, parts, batch).await?;
             if !payloads.is_empty() {

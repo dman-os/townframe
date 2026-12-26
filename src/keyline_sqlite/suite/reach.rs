@@ -26,7 +26,9 @@ use super::sign;
 use crate::SqliteKeyline;
 
 fn reach(keyline: &SqliteKeyline<(), Database>, of: u8) -> BTreeSet<Identifier> {
-    block_on(keyline.positive_reach_of(id(of))).expect("the reach reads")
+    block_on(Keyline::<Local>::positive_reach_of(keyline, id(of)))
+        .expect("the reach reads")
+        .value
 }
 
 fn ids(of: &[u8]) -> BTreeSet<Identifier> {
@@ -69,8 +71,9 @@ fn a_chain_of_groups_reaches_every_subject_above_it() {
         .value;
     for member in members.keys() {
         assert!(
-            block_on(keyline.positive_reach_of(*member))
+            block_on(Keyline::<Local>::positive_reach_of(&keyline, *member))
                 .unwrap()
+                .value
                 .contains(&id(DOC))
         );
     }

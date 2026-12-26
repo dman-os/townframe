@@ -29,8 +29,14 @@
 //! without depending on `keyline_sqlite`.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
+use future_form::Sendable;
+use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
+use keyline::contract::Keyline;
+use keyline::contract::Version;
+use keyline::delegation::Delegation;
 use keyline::power::Power;
 pub use keyline_sqlite::Delegated;
 pub use keyline_sqlite::Entry;
@@ -83,6 +89,26 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("Keyline answers the delegations into an audience")
     }
 
+    /// Read before preparing a guarded membership batch. A different version
+    /// in the writer means that its input snapshot is no longer current.
+    pub async fn certificate_version(&self) -> Version {
+        Keyline::<Sendable>::version(&self.keyline)
+            .await
+            .expect("Keyline answers its version")
+    }
+
+    /// Signers of empty-retain revocations for the exact pair, including authority-inert ones.
+    pub async fn revocation_signers(
+        &self,
+        subject: Identifier,
+        audience: Identifier,
+    ) -> BTreeMap<Digest<Delegation>, BTreeSet<Identifier>> {
+        self.keyline
+            .revocation_signers(subject, audience)
+            .await
+            .expect("Keyline answers revocation signers")
+    }
+
     /// At most `limit` certificates with a `seq` past `after`, oldest first, and the head of the
     /// sequence in the same snapshot. A walker resumes from
     /// [`Page::through`], not from the last entry: a page shorter
@@ -94,3 +120,8 @@ impl<D: SqliteDb> BigHive<D> {
             .expect("Keyline pages its certificates")
     }
 }
+
+mod annotations;
+pub use annotations::AfterMembership;
+pub use annotations::Annotation;
+pub(crate) use annotations::Annotations;

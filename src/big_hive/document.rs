@@ -686,6 +686,10 @@ pub struct Plan {
     /// The commit is refused ([`Outcome::Stale`]) if the document's epoch is no longer this.
     /// Only the plan's own documents are checked.
     pub if_epoch: Option<Epoch>,
+    /// The live document's heads with the plan's changes in them. The executor records them as
+    /// the document's content heads (keyhive's revocation watermark), whether or not the plan
+    /// publishes a frontier.
+    pub heads: Vec<ChangeHash>,
 }
 
 /// What the Write coordinator gets back from [`Document::prepare`].

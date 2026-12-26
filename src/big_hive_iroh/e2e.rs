@@ -476,6 +476,75 @@ async fn a_simultaneous_dial_leaves_both_sites_the_same_connection() {
     b.shutdown().await;
 }
 
+/// A stale endpoint can still accept QUIC without answering the challenge.
+/// Its physical dial must end before the caller can try the next address.
+#[tokio::test]
+async fn silent_endpoint_releases_the_dial_for_the_next_address() {
+    let a = Site::open_routed(
+        1,
+        Default::default(),
+        RouteLimits {
+            handshake_deadline: Duration::from_secs(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let b = Site::open(2).await;
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let stale = endpoint(103).await;
+    stale.set_alpns(vec![subduction_iroh::ALPN.to_vec()]);
+    let silent = async {
+        let conn = stale.accept().await.unwrap().await.unwrap();
+        let _stream = conn.accept_bi().await.unwrap();
+        conn.closed().await
+    };
+    let (result, closed) = tokio::join!(a.iroh.dial(a.id(), stale.addr(), b.id()), silent);
+    assert!(matches!(result, Err(DialError::Timeout)));
+    assert!(matches!(closed, ConnectionError::ApplicationClosed(_)));
+    assert!(a.core.node.connections(b.id()).await.is_empty());
+    let fresh = a.dial(&b).await.unwrap();
+    assert!(!fresh.is_closed());
+    stale.close().await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Removal races a real handshake after Hive made the session but before the endpoint
+/// published it. It must reclaim the serving reference without stopping the entire router.
+#[tokio::test]
+async fn remove_drains_an_incoming_handshake_without_publishing_it() {
+    let (a, b) = (Site::open(1).await, Site::open(2).await);
+    a.introduce(&b).await;
+    b.introduce(&a).await;
+    let pause = Arc::new(tokio::sync::Barrier::new(2));
+    *b.iroh.shared.before_publish.lock().unwrap() = Some(Arc::clone(&pause));
+    let (dialed, _) = tokio::join!(a.dial(&b), pause.wait());
+    let dialed = dialed.expect("the handshake succeeded");
+
+    {
+        let mut removal = std::pin::pin!(b.iroh.remove(b.id()));
+        assert!(futures::poll!(&mut removal).is_pending());
+        assert!(b.iroh.shared.node(b.id()).is_none(), "no new routes");
+        pause.wait().await;
+        drop(removal.await);
+    }
+    assert_eq!(Arc::strong_count(&b.core.node), 1, "the handler drained");
+    assert!(b.accepted.lock().unwrap().is_empty());
+    assert!(b.core.node.connections(a.id()).await.is_empty());
+    dialed.ended().await;
+
+    b.iroh.add(Arc::clone(&b.core.node));
+    let fresh = a.dial(&b).await.expect("the replacement accepts normally");
+    until("only the new connection is published", async || {
+        b.accepted.lock().unwrap().len() == 1
+    })
+    .await;
+    assert!(!fresh.is_closed());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// The QUIC connection closing ends the connection, on the side that closed it and the side that
 /// was left, and `is_closed` follows.
 #[tokio::test]
