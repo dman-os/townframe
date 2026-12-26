@@ -270,11 +270,6 @@ _: {
               # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
               pkgs.valgrind
             ];
-          shellHook = ''
-            if [ -e .env ]; then
-              source "$PWD/x/load-dotenv-safe.sh" .env
-            fi
-          '';
         }
         // rustEnv { }
       );
@@ -353,60 +348,37 @@ _: {
             ++ (if android then androidBuildInputs ++ kotlinInputs ++ [ rustAndroid ] else [ rustRust ]);
         in
         pkgs.mkShell (
-          {
-            name = if android then "android" else "dev";
+          lib.mergeAttrsList [
+            {
+              name = if android then "android" else "dev";
+              buildInputs = devShellBuildInputs;
 
-            buildInputs = devShellBuildInputs;
+              # `nix develop` appends the caller's own directories.
+              XDG_DATA_DIRS = "${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share";
 
-            shellHook = ''
-                export XDG_DATA_DIRS=${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share:$XDG_DATA_DIRS
-                export PATH=$PATH:$PWD/x/
-                # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
-                # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
-                # and recompiles there, so the shim goes first rather than relying on `mbx build`.
-                # A machine with a system install (/opt/mbx/current) uses it in every worktree, so
-                # they all run one mbx whatever they pin (the shim and cache agent refuse to talk
-                # across versions); elsewhere the pinned release binary (./mbx.nix).
-                if [ -x /opt/mbx/current/libexec/mbx/cargo ]; then
-                  export PATH="/opt/mbx/current/bin:/opt/mbx/current/libexec/mbx:$PATH"
-                else
-                  export PATH="${mbx}/libexec/mbx:$PATH"
-                fi
-                # A machine with a bounded build volume (alpha: /home/dman-os/build, a fixed-size image) keeps
-              # build temporaries there too: `nix develop` points TMPDIR at /tmp/nix-shell.*, on the root
-              # filesystem, so a compile's temporary files (and anything else a build writes to TMPDIR)
-              # would otherwise grow root, which the host shares with its k3s node.
-              if [ -d "$HOME/build/tmp" ] && [ -w "$HOME/build/tmp" ]; then
-                export TMPDIR="$HOME/build/tmp"
-              fi
-              # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
+              shellHook = ''
+                # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
                 # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
                 # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
                 unset CC CXX
                 # Git resolves a relative hooks path in the worktree that commits, so one shared
-                # setting gives every worktree the hooks of its own checkout.
-                if [ "$(git config core.hooksPath)" != .githooks ]; then
-                  git config core.hooksPath .githooks
-                fi
-                if [ -e .env ]; then
-                  source "$PWD/x/load-dotenv-safe.sh" .env
-                fi
-                if [[ -t 0 && -z "$NIX_SHELL_NO_EXEC" ]]; then
-                  exec $(getent passwd $USER | cut -d: -f7)
-                fi
-            '';
-          }
-          // rustEnv { dlopenLibs = guiLibs; }
-          // ghjkDevEnv
-          // playwrightEnv
-          // lib.optionalAttrs android (
-            androidEnv
-            // {
-              # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries, so
-              # `x/gradle.ts` sets LD_LIBRARY_PATH to this for its process.
-              DAYBOOK_LIBRARY_PATH = lib.makeLibraryPath devShellBuildInputs;
+                # setting gives every worktree the hooks of its own checkout. That setting, PATH,
+                # TMPDIR, `.env` and the switch to the user's own shell are in this script.
+                source ${./dev-shell.sh} ${mbx}
+              '';
             }
-          )
+            (rustEnv { dlopenLibs = guiLibs; })
+            ghjkDevEnv
+            playwrightEnv
+            (lib.optionalAttrs android (
+              androidEnv
+              // {
+                # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries, so
+                # `x/gradle.ts` sets LD_LIBRARY_PATH to this for its process.
+                DAYBOOK_LIBRARY_PATH = lib.makeLibraryPath devShellBuildInputs;
+              }
+            ))
+          ]
         );
 
       devShell = mkDevShell { };
