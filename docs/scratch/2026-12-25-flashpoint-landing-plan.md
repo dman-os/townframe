@@ -125,13 +125,13 @@ origin/main (6a2266820)
 
 ## 3. Existing open PRs audit (273 open PRs on `dman-os/townframe`)
 
-Audit verified every open PR's review count before classifying: only `#47` and `#52` (both M2-ignored) have reviews; **all 236 superseded PRs have 0 reviews**.
+Audit verified every open PR's review count before classifying: only `#47` and `#52` (both M2-ignored) have reviews; the other 236 have none.
 
-- **236 unreviewed PRs to close once `stack/fp-01..fp-49` are opened** (commenting with replacement `stack/fp-*` PR numbers and deleting their superseded remote branches):
-  - `134` `stack/claytxt-*` (`#254..#604`) → replaced by `fp-13..fp-39`, `fp-48`
-  - `57` `stack/intxt-*` (`#123..#409`) → replaced by `fp-42..fp-48`
-  - `38` `stack/node-*` (`#545`, `#552–#554`, `#557`, `#576–#580`, `#613–#640`) → replaced by `fp-01..fp-12`, `fp-48`
-  - `7` `stack/automata-*` (`#564–#570`) → replaced by `fp-40`, `fp-41`
+- **236 unreviewed PRs were called replaced by the flashpoint. Checked by content on 2026-12-26, that holds for 148 of them:**
+  - Replaced: `38` `stack/node-*`, `7` `stack/automata-*` (`#564–#570`) and `103` `stack/claytxt-*`.
+  - Not yet known: `31` `stack/claytxt-*`. Read `#261`, `#280`, `#282`, `#286`, `#288`, `#298`, `#313`, `#315`, `#324`, `#419` and `#427` first.
+  - Not replaced: all `57` `stack/intxt-*` (`#123..#409`). The December intxt is a rewrite, and about 11,500 lines of November features exist only on these branches. Keep them.
+  - None are closed. Run `cargo x guardrails records --stranded` before closing any.
 - **37 open PRs to leave untouched:**
   - `13` M2-ignored legacy PRs (`#47`, `#50`, `#52`, `#54`, `#55`, `#57`, `#58–#62`, `#216`, `#310`)
   - `5` `stack/wflow-*` (`#546–#550`)
