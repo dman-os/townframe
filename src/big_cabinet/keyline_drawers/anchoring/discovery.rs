@@ -1,14 +1,5 @@
 //! Voluntary anchors (ADR 080). A Shared supply makes a document a candidate,
 //! not an endorsement. Neither the listing nor a manager can speak for a proxy.
-mod follow;
-mod publish;
-#[cfg(test)]
-mod tests;
-
-pub use follow::discover;
-pub use publish::announce;
-pub(in crate::keyline_drawers::anchoring) use publish::announce_hosted;
-
 use super::Error;
 use crate::doc::gate::Gate;
 use crate::doc::gate::Verdict;
@@ -43,6 +34,16 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+mod follow;
+pub use follow::discover;
+
+mod publish;
+pub use publish::announce;
+pub(in crate::keyline_drawers::anchoring) use publish::announce_hosted;
+
+#[cfg(test)]
+mod tests;
 
 const MAX_NODES: usize = 8;
 const MAX_ADDRESSES: usize = 8;

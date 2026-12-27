@@ -41,16 +41,18 @@
 //! [`sample`] is the reference implementation and the layout new services
 //! should copy.
 
-pub mod admission;
-pub mod context;
-pub mod host;
-pub mod irpc_adapter;
-pub mod lifecycle;
-pub mod middleware;
-pub mod operation;
-pub mod sample;
-pub mod xrpc;
+pub use irpc as __irpc;
 
+pub use service_client_core_rs as __client_core;
+pub use service_core_rs::Protocol;
+pub use service_core_rs::ProtocolMethods;
+pub use service_core_rs::UnaryVisitor;
+pub use service_core_rs::declare_service_protocol;
+#[cfg(unix)]
+pub use service_core_rs::descriptor;
+pub use service_core_rs::service_method;
+
+pub mod admission;
 pub use admission::Admission;
 pub use admission::CancellationKey;
 pub use admission::CancellationReceiver;
@@ -59,22 +61,33 @@ pub use admission::CancellationSignal;
 pub use admission::CancellationTransport;
 pub use admission::TaskActivity;
 pub use admission::cancellation_channel;
+
+pub mod context;
 pub use context::HttpMetadata;
 pub use context::RequestContext;
 pub use context::TraceContext;
+
+pub mod host;
 pub use host::Dispatch;
 pub use host::Host;
 pub use host::Route;
 pub use host::ServerBinding;
-pub use irpc as __irpc;
+
+pub mod irpc_adapter;
 pub use irpc_adapter::IrpcAdapter;
+
+pub mod lifecycle;
 pub use lifecycle::Spawner;
 pub use lifecycle::StopToken;
+
+pub mod middleware;
 pub use middleware::Handler;
 pub use middleware::Identity;
 pub use middleware::Layer;
 pub use middleware::ServiceBuilder;
 pub use middleware::Stack;
+
+pub mod operation;
 pub use operation::Body;
 pub use operation::CallOrigin;
 pub use operation::ClientError;
@@ -86,14 +99,10 @@ pub use operation::Reply;
 pub use operation::ResponseEnvelope;
 pub use operation::ResponseMetadata;
 pub use operation::TransportContext;
-pub use service_client_core_rs as __client_core;
-pub use service_core_rs::Protocol;
-pub use service_core_rs::ProtocolMethods;
-pub use service_core_rs::UnaryVisitor;
-pub use service_core_rs::declare_service_protocol;
-#[cfg(unix)]
-pub use service_core_rs::descriptor;
-pub use service_core_rs::service_method;
+
+pub mod sample;
+
+pub mod xrpc;
 pub use xrpc::XrpcRouter;
 
 #[cfg(test)]

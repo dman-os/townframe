@@ -6,14 +6,13 @@
 //! (ADR 015 §3, §6).
 
 mod collections;
-mod instance;
-mod supervisor;
-
 pub use collections::CollectionContract;
 pub use collections::CollectionRegistry;
 pub use collections::DeclareError;
 pub use collections::Grant;
 pub use collections::GrantError;
+
+mod instance;
 pub use instance::AccessError;
 pub use instance::Binding;
 pub use instance::CloseReason;
@@ -25,6 +24,8 @@ pub use instance::Lifecycle;
 pub use instance::Mount;
 pub use instance::RendererRegistry;
 pub use instance::RootMount;
+
+mod supervisor;
 pub use supervisor::Activator;
 pub use supervisor::CloseError;
 pub use supervisor::ConfiguredMicro;

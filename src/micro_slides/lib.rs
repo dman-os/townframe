@@ -8,9 +8,6 @@
 //!
 //! [`clay_mdk::export_micro!`] exports slides as the `micro-client` guest on wasm32-wasip3 and
 //! as the native `ACTIVATE` entry everywhere else.
-mod deck;
-mod markup;
-
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
@@ -18,11 +15,16 @@ use clay_dioxus_kit::PanelPage;
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::hooks::Stylesheet;
-use deck::Event;
-use deck::State;
+
 use dioxus::prelude::NamedKey;
 use dioxus::prelude::*;
 use micro_slides_manifest::SlidesView;
+
+mod deck;
+use deck::Event;
+use deck::State;
+
+mod markup;
 
 /// Publish slides' one presentation.
 async fn activate(context: Context) -> Result<(), Error> {

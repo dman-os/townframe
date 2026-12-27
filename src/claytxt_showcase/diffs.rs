@@ -11,8 +11,6 @@
 //! - PR #84 (per file): the same diff one virtualized `FileDiffView` at a time, the honest-port
 //!   reference.
 
-mod pr_diff;
-
 use crate::diff_fixtures;
 use dioxus::prelude::*;
 use pierre_diffs_dioxus::AnnotationSide;
@@ -27,6 +25,8 @@ use pierre_diffs_dioxus::SelectedLineRange;
 use pierre_diffs_dioxus::Virtualization;
 use review_mock::DiffOptions;
 use std::rc::Rc;
+
+mod pr_diff;
 
 /// A reviewer's note: the shape of content an embedding plug puts under a diff line.
 #[derive(Clone, PartialEq)]

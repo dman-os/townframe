@@ -28,11 +28,6 @@
 
 #![recursion_limit = "256"]
 
-mod executor;
-
-#[cfg(test)]
-mod smoke;
-
 use big_cabinet::SchemaRepo;
 use big_cabinet_core::authority::Authorization;
 use big_cartridges_core::CartridgeId;
@@ -54,11 +49,7 @@ use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::NoduleRecord;
 use big_nodule_core::protocol::NodulesProtocol;
 use big_nodule_exec::executor::NoduleExecutor;
-pub use executor::CartridgeHandles;
-use executor::CoreHost;
-use executor::Hosting;
-use executor::NativeExecutor;
-use executor::Registered;
+
 use method_core::Unary;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
@@ -79,6 +70,16 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use tower::ServiceExt;
+
+mod executor;
+pub use executor::CartridgeHandles;
+use executor::CoreHost;
+use executor::Hosting;
+use executor::NativeExecutor;
+use executor::Registered;
+
+#[cfg(test)]
+mod smoke;
 
 /// Starts a [`TestNodeBuilder`].
 pub fn node() -> TestNodeBuilder {

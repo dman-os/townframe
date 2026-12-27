@@ -12,17 +12,6 @@
 //! Handler bytes come from a [`HandlerStore`], not the blob service, so the executor does not
 //! depend on the blob service's shape.
 
-mod egress;
-mod materialize;
-mod mount;
-mod net;
-pub use egress::DispatchEgress;
-pub use egress::NoduleEgress;
-pub use materialize::WORKING_MOUNT;
-pub use mount::Materialized;
-pub use mount::Mount;
-pub use mount::Mounts;
-
 use async_trait::async_trait;
 use big_blobs_core::BlobId;
 use big_cartridges_core::CartridgeId;
@@ -59,6 +48,20 @@ use wasm_rt::Fault;
 use wasm_rt::HttpSpec;
 use wasm_rt::HttpWorkload;
 use wasm_rt::Runtime;
+
+mod egress;
+pub use egress::DispatchEgress;
+pub use egress::NoduleEgress;
+
+mod materialize;
+pub use materialize::WORKING_MOUNT;
+
+mod mount;
+pub use mount::Materialized;
+pub use mount::Mount;
+pub use mount::Mounts;
+
+mod net;
 
 /// The provider type tag dispatch records for nodules this executor hosts. Dispatch grants
 /// are written against it, so it is the same as the wasmtime executor's: a nodule does not

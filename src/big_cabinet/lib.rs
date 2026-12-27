@@ -9,29 +9,24 @@
 
 use sqlite_rs as sqlite_rs_alias;
 
-pub mod authority;
-pub mod capability;
-pub mod datum_store;
-pub mod doc;
-mod drawer;
-pub mod grants;
-pub mod hive;
-pub mod index;
-pub mod keyline_drawers;
-pub mod schema;
-#[cfg(test)]
-mod test_poll;
+pub use big_cabinet_core::doc::DatumPatch;
+pub use big_cabinet_core::doc::DatumStore;
+pub use big_cabinet_core::doc::StoreError;
+pub use big_cabinet_core::doc::StoreSnapshot;
 
+pub mod authority;
 pub use authority::Authority;
 pub use authority::AuthorityError;
 pub use authority::AuthorityHandler;
 pub use authority::AuthorityService;
 pub use authority::boot;
-pub use big_cabinet_core::doc::DatumPatch;
-pub use big_cabinet_core::doc::DatumStore;
-pub use big_cabinet_core::doc::StoreError;
-pub use big_cabinet_core::doc::StoreSnapshot;
+
+pub mod capability;
+
+pub mod datum_store;
 pub use datum_store::DatumStoreHandle;
+
+pub mod doc;
 pub use doc::DocAccess;
 pub use doc::DocsConfig;
 pub use doc::DocsHandler;
@@ -39,10 +34,23 @@ pub use doc::DocsRepo;
 pub use doc::DocsService;
 pub use doc::LedgerAccess;
 pub use doc::boot as boot_docs;
+
+mod drawer;
+pub mod grants;
+pub mod hive;
+
+pub mod index;
 pub use index::datum_ref::DatumRefStore;
 pub use index::datum_set::DatumSetStore;
+
+pub mod keyline_drawers;
+
+pub mod schema;
 pub use schema::SchemaHandle;
 pub use schema::SchemaRegistration;
 pub use schema::SchemaRegistrationGroup;
 pub use schema::SchemaRepo;
 pub use schema::SchemaRepoError;
+
+#[cfg(test)]
+mod test_poll;

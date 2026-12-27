@@ -1,6 +1,6 @@
-pub mod alloc_count;
-
 use crate::interlude::*;
+
+pub mod alloc_count;
 
 // Ensure that the `tracing` stack is only initialised once using `once_cell`
 // isn't required in cargo-nextest since each test runs in a new process

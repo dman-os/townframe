@@ -19,7 +19,6 @@
 //! binary for its own unit tests; it refuses a binary older than the CLI's sources.
 
 mod library {
-    mod invite;
     use crate::client::Mode;
     use crate::client::NodeClient;
     use crate::client::Reply;
@@ -34,6 +33,8 @@ mod library {
     use day_node::SocketState;
     use method_core::Method;
     use tokio::sync::oneshot;
+
+    mod invite;
 
     fn connect(dir: &NodeDir) -> impl Future<Output = Res<NodeClient>> {
         NodeClient::connect(dir, day_node::CONNECT_DEADLINE)

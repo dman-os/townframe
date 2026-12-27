@@ -1,10 +1,7 @@
 //! Authenticated administrative methods; only an opted-in host mounts them.
-mod auto;
-mod requester;
-mod runtime;
 use crate::peers::NodeTicket;
 use crate::peers::Peers;
-pub(crate) use auto::start_auto_anchor;
+
 use big_cabinet::keyline_drawers::anchoring::Error;
 use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::anchoring::AnchoringError;
@@ -20,7 +17,7 @@ use big_cabinet_core::anchoring::Reservation;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
-pub(crate) use requester::start_requester;
+
 use service_client_core_rs::Client;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -35,6 +32,14 @@ use tokio::sync::oneshot;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::Timestamp;
 use utils_rs::prelude::eyre;
+
+mod auto;
+pub(crate) use auto::start_auto_anchor;
+
+mod requester;
+pub(crate) use requester::start_requester;
+
+mod runtime;
 
 pub fn now_ms() -> i64 {
     Timestamp::now().as_millisecond()

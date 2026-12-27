@@ -16,6 +16,10 @@
 //! go to the process stdio under a component label; the write future
 //! resolves when the guest drops the stream.
 
+use wcmp::Error;
+use wcmp::InterfaceIdentifier;
+use wcmp::Linker;
+
 mod cli;
 mod clocks;
 mod dynamic;
@@ -23,10 +27,6 @@ mod filesystem;
 pub mod http;
 mod io;
 mod random;
-
-use wcmp::Error;
-use wcmp::InterfaceIdentifier;
-use wcmp::Linker;
 
 /// Define every `wasi:*` interface our wasip3 guests import on
 /// `linker`. Guest writes to stdout/stderr go to process stdio under

@@ -27,12 +27,14 @@ pub mod collections;
 pub mod egress;
 #[cfg(feature = "test-utils")]
 pub mod lifecycle_conformance;
+
 pub mod presentation;
-pub mod values;
 pub use presentation::Placement;
 pub use presentation::PresentationHost;
 pub use presentation::Surface;
 pub use presentation::ingress_budget;
+
+pub mod values;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

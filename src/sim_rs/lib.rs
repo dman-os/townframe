@@ -29,21 +29,25 @@
 //! A crate lists this under `[dev-dependencies]` only.
 
 pub mod clock;
-pub mod link;
-pub mod net;
-pub mod seed;
-pub mod trace;
-pub mod world;
-
 pub use clock::VirtualClock;
+
+pub mod link;
 pub use link::Link;
 pub use link::Pipe;
+
+pub mod net;
 pub use net::FaultPlan;
 pub use net::Hostility;
 pub use net::SimNet;
+
+pub mod seed;
 pub use seed::Streams;
+
+pub mod trace;
 pub use trace::Recorder;
 pub use trace::Trace;
+
+pub mod world;
 pub use world::World;
 pub use world::assert_replays;
 pub use world::run;

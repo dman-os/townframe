@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod config;
 pub mod protocol;
 pub mod registry;
+
 pub mod request;
 pub use request::Necessity;
 pub use request::Resolution;

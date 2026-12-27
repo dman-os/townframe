@@ -1,22 +1,5 @@
 //! Multi-hive protocol and security-invariant tests for keyhive-native drawer invites (ADR 077).
 
-mod mesh;
-
-fn bob_identity() -> big_cabinet_core::anchoring::Identity {
-    use big_cabinet_core::anchoring::Did;
-    use big_cabinet_core::anchoring::Identity;
-    use big_cabinet_core::anchoring::IdentityMethod;
-    Identity {
-        method: IdentityMethod::Did(Did {
-            did: "did:plc:bob".into(),
-            proof: None,
-            extra: Default::default(),
-        }),
-        also_known_as: vec![],
-        extra: Default::default(),
-    }
-}
-
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -39,9 +22,6 @@ use keyline::power::Power;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mesh::Mesh;
-use mesh::MeshEndpoint;
-
 use super::InviteHostError;
 use super::InviteNetwork;
 use super::doc_ops::read_datum;
@@ -54,6 +34,25 @@ use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::index;
 use crate::keyline_drawers::test_hive::node;
+
+mod mesh;
+use mesh::Mesh;
+use mesh::MeshEndpoint;
+
+fn bob_identity() -> big_cabinet_core::anchoring::Identity {
+    use big_cabinet_core::anchoring::Did;
+    use big_cabinet_core::anchoring::Identity;
+    use big_cabinet_core::anchoring::IdentityMethod;
+    Identity {
+        method: IdentityMethod::Did(Did {
+            did: "did:plc:bob".into(),
+            proof: None,
+            extra: Default::default(),
+        }),
+        also_known_as: vec![],
+        extra: Default::default(),
+    }
+}
 
 struct Site {
     test: TestNode,

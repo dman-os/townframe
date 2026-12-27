@@ -99,22 +99,24 @@ use utils_rs::prelude::default;
 use utils_rs::prelude::ferr;
 
 mod cartridge;
-mod egress;
-mod operator;
-#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
-pub mod test_support;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
-
 use cartridge::CartridgeCatalog;
 pub use cartridge::CartridgeMicro;
 use cartridge::CompositionAuthority;
 use cartridge::MicrosTransport;
 use cartridge::OperatorControl;
+
+mod egress;
 use egress::GuestTransport;
 pub use egress::MicroEgress;
+
+mod operator;
 pub use operator::CartridgeAccess;
 pub use operator::Operator;
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub mod test_support;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 /// What the composition holds for one installed micro.
 struct Installed {

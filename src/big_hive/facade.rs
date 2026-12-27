@@ -181,58 +181,68 @@ use crate::translate::Directory;
 use crate::translate::Genesis;
 use crate::translate::Translator;
 
+pub use crate::document::NotYet;
+pub use crate::document::driver::Notified;
+
 mod admission;
-pub mod certificates;
-mod connection;
-mod content;
-pub(crate) mod directory;
-mod interest;
-mod net;
-mod plan;
-mod prekey_bundle;
-mod spawn;
-mod sync;
-#[cfg(any(test, feature = "test-support"))]
-mod test_link;
-
-use directory::DocDirectory;
-use net::Connections;
-use net::SlotRounds;
-
 pub use admission::AcceptLimits;
 pub use admission::Admission;
+
+pub mod certificates;
+
+mod connection;
 pub use connection::Connection;
 pub use connection::Ended;
+
+mod content;
 pub use content::Backoff;
 pub use content::PeerRpc;
+
+pub(crate) mod directory;
+use directory::DocDirectory;
+
+mod interest;
 pub use interest::Interest;
 pub use interest::OpenOptions;
 pub use interest::Subject;
+
+mod net;
+use net::Connections;
+use net::SlotRounds;
+
 pub use net::NetError;
 pub use net::NodeEphemeral;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
+
+mod plan;
 pub use plan::MembershipBatch;
 pub use plan::Plan;
 pub use plan::PlanOutputs;
 pub use plan::Slot;
+
+mod prekey_bundle;
 pub use prekey_bundle::PrekeyBundle;
 pub use prekey_bundle::PrekeyBundleError;
+
+mod spawn;
 #[cfg(test)]
 pub(crate) use spawn::NodeSpawn;
+
+mod sync;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
 pub use sync::SyncKeyhiveError;
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_link;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_link::connect_in_memory;
-mod edit;
 
+mod edit;
 pub use edit::DocEdit;
 pub use edit::Edited;
-
-pub use crate::document::NotYet;
-pub use crate::document::driver::Notified;
 
 /// What a write or a read closure returns, erased: the hive's machines carry one output type, and
 /// the typed methods of [`BigDocHandle`] put their own in and take it back out.

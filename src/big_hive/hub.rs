@@ -242,24 +242,6 @@
 //! - Interest to the Document: the Document keeps an interest count of its own (it hydrates for
 //!   an interest); the Hub forwards the lease as a notice and counts it as demand.
 
-mod availability;
-pub mod catalog;
-pub mod driver;
-pub use availability::Availability;
-pub use availability::Settled;
-#[cfg(test)]
-mod driver_faults;
-mod peers;
-mod rounds;
-pub use rounds::Connection;
-pub use rounds::RoundEnd;
-pub use rounds::RoundFailure;
-pub use rounds::RoundResult;
-#[cfg(test)]
-mod sim;
-#[cfg(test)]
-mod tests;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
@@ -281,6 +263,27 @@ use crate::coordinator::DocId;
 use crate::document::CallId;
 use crate::document::ContentRef;
 use crate::document::Epoch;
+
+mod availability;
+pub use availability::Availability;
+pub use availability::Settled;
+
+pub mod catalog;
+pub mod driver;
+#[cfg(test)]
+mod driver_faults;
+mod peers;
+
+mod rounds;
+pub use rounds::Connection;
+pub use rounds::RoundEnd;
+pub use rounds::RoundFailure;
+pub use rounds::RoundResult;
+
+#[cfg(test)]
+mod sim;
+#[cfg(test)]
+mod tests;
 
 /// A caller waiting for a keyhive round, named by the caller.
 pub type Waiter = u64;

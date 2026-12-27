@@ -42,17 +42,41 @@
 //! implements it; a component guest implements it over its `townframe:sqlite` connection. There
 //! is no browser build: `sqlite_rs` has none.
 
+use sqlite_rs as sqlite_rs_alias;
+
 mod closure;
+
 mod engine;
+pub use engine::Extension;
+
 mod error;
+pub use error::Error;
+pub use error::StoredFault;
+
 mod memo;
 mod planted;
+
 mod read;
+pub use read::effective_power;
+pub use read::positive_reach_in;
+pub use read::standing_of;
+
 mod rows;
+
 mod sequence;
+pub use sequence::Entry;
+pub use sequence::Page;
+pub use sequence::Touched;
+
 mod store;
+pub use store::Delegated;
+pub use store::SqliteKeyline;
+
 mod stratum2;
+pub use stratum2::Refresh;
+
 mod write;
+pub use write::Staged;
 
 #[expect(
     dead_code,
@@ -63,24 +87,8 @@ mod sqlite {
         include!("sqlite/gen.rs");
     }
 }
-
-use sqlite_rs as sqlite_rs_alias;
-
-pub use engine::Extension;
-pub use error::Error;
-pub use error::StoredFault;
-pub use read::effective_power;
-pub use read::positive_reach_in;
-pub use read::standing_of;
-pub use sequence::Entry;
-pub use sequence::Page;
-pub use sequence::Touched;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
-pub use store::Delegated;
-pub use store::SqliteKeyline;
-pub use stratum2::Refresh;
-pub use write::Staged;
 
 #[cfg(test)]
 mod suite;

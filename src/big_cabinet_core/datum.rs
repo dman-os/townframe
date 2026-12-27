@@ -9,31 +9,6 @@
 //! The `datum` macro in the `macros` crate does the refusing, because refusing means reading the
 //! item's attributes and a derive cannot do that.
 
-mod grammar;
-pub mod operation;
-mod value;
-
-#[cfg(feature = "schemars")]
-mod codec;
-#[cfg(feature = "schemars")]
-mod input;
-#[cfg(feature = "schemars")]
-pub mod lexicon;
-#[cfg(feature = "schemars")]
-pub use input::LexiconAdmissionError;
-#[cfg(feature = "schemars")]
-pub use input::PositionValidator;
-#[cfg(feature = "schemars")]
-pub use input::admit_lexicon;
-#[cfg(feature = "schemars")]
-pub use input::compile_position;
-
-#[cfg(feature = "schemars")]
-mod universe;
-
-#[cfg(all(test, feature = "schemars"))]
-mod tests;
-
 pub use datum_core::DatumMember;
 pub use datum_core::DatumShape;
 pub use datum_core::Extra;
@@ -69,11 +44,19 @@ pub use datum_core::str_eq;
 pub use datum_core::string_schema;
 #[cfg(feature = "schemars")]
 pub use datum_core::union_schema;
+
+mod grammar;
 pub use grammar::GrammarError;
 pub use grammar::parse_ref;
+
+pub mod operation;
+
+mod value;
 pub use value::validate_object_schema;
 pub use value::validate_object_value;
 
+#[cfg(feature = "schemars")]
+mod codec;
 #[cfg(feature = "schemars")]
 pub use codec::Bytes;
 #[cfg(feature = "schemars")]
@@ -104,6 +87,23 @@ pub use codec::hydrate_value;
 pub use codec::reconcile_json_atomic;
 #[cfg(feature = "schemars")]
 pub use codec::reconcile_json_in;
+
+#[cfg(feature = "schemars")]
+mod input;
+#[cfg(feature = "schemars")]
+pub use input::LexiconAdmissionError;
+#[cfg(feature = "schemars")]
+pub use input::PositionValidator;
+#[cfg(feature = "schemars")]
+pub use input::admit_lexicon;
+#[cfg(feature = "schemars")]
+pub use input::compile_position;
+
+#[cfg(feature = "schemars")]
+pub mod lexicon;
+
+#[cfg(feature = "schemars")]
+mod universe;
 #[cfg(feature = "schemars")]
 pub use universe::Bundle;
 #[cfg(feature = "schemars")]
@@ -122,3 +122,6 @@ pub use universe::Universe;
 pub use universe::UniverseError;
 #[cfg(feature = "schemars")]
 pub use universe::rust_number_formats_to_bounds;
+
+#[cfg(all(test, feature = "schemars"))]
+mod tests;

@@ -7,6 +7,9 @@ mod interlude {
 }
 
 pub mod wit {
+    use crate::interlude::*;
+    use townframe::api_utils::utils::Datetime;
+
     wit_bindgen::generate!({
         additional_derives: [serde::Serialize, serde::Deserialize],
         with: {
@@ -31,9 +34,6 @@ pub mod wit {
         pub use crate::wit::townframe::api_utils::utils::Uuid;
         pub use crate::wit::townframe::api_utils::utils::noop;
     }
-
-    use crate::interlude::*;
-    use townframe::api_utils::utils::Datetime;
 
     impl From<Datetime> for Timestamp {
         fn from(value: Datetime) -> Timestamp {

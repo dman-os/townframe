@@ -13,11 +13,8 @@ pub mod drawer;
 pub mod invite;
 pub mod profile;
 pub mod query;
-pub mod reference;
-pub mod schema_compat;
-#[cfg(feature = "schemars")]
-mod universe;
 
+pub mod reference;
 pub use reference::ActorUrl;
 pub use reference::DatumKey;
 pub use reference::DatumPin;
@@ -29,6 +26,11 @@ pub use reference::REFERENCE_SCHEME;
 pub use reference::ReferenceDocId;
 pub use reference::ReferenceError;
 pub use reference::SELF_DOC;
+
+pub mod schema_compat;
+
+#[cfg(feature = "schemars")]
+mod universe;
 #[cfg(feature = "schemars")]
 pub use universe::UNIVERSE;
 

@@ -3,20 +3,9 @@
 //! per-invitee bid drawers with fresh unbound target proxies (`G''`), and reviewing/admitting bids
 //! in `ManagerMeta`.
 
-pub(super) mod doc_ops;
-mod document;
-mod hosting;
-pub(super) use hosting::Collection;
-mod manage;
-#[cfg(test)]
-mod tests;
-mod usher;
-
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::NodeAddress;
-use document::Routes;
-use hosting::HOST_WAIT;
-use hosting::failed;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -58,12 +47,6 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use rand08::RngCore;
 
-use self::doc_ops::edit_hydrated;
-use self::doc_ops::read_all_datums;
-use self::doc_ops::read_datum;
-use self::doc_ops::read_hydrated;
-use self::doc_ops::stage_datum;
-use self::doc_ops::write_datum;
 use super::descriptor_doc;
 use super::dialer::Contact;
 use super::dialer::Demand;
@@ -78,6 +61,27 @@ use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::Realm;
 use crate::hive::Founding;
+
+pub(super) mod doc_ops;
+use self::doc_ops::edit_hydrated;
+use self::doc_ops::read_all_datums;
+use self::doc_ops::read_datum;
+use self::doc_ops::read_hydrated;
+use self::doc_ops::stage_datum;
+use self::doc_ops::write_datum;
+
+mod document;
+use document::Routes;
+
+mod hosting;
+pub(super) use hosting::Collection;
+use hosting::HOST_WAIT;
+use hosting::failed;
+
+mod manage;
+#[cfg(test)]
+mod tests;
+mod usher;
 
 pub type InviteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

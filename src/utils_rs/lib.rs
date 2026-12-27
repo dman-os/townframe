@@ -1,3 +1,5 @@
+use crate::interlude::*;
+
 pub mod batching;
 pub mod census;
 pub mod lru;
@@ -76,8 +78,6 @@ mod interlude {
     pub use structstruck::strike;
 }
 
-use crate::interlude::*;
-
 // the hope is to ban unwrap and use these for the common
 // unwrap cases
 // For use them in `expect` or `wrap_err` or `warn!`
@@ -151,8 +151,6 @@ impl<T> ToAnyhow for Result<T, eyre::Report> {
 pub type DHashMap<K, V> = dashmap::DashMap<K, V>;
 pub type DHashMapRef<'a, K, V> = dashmap::mapref::one::Ref<'a, K, V>;
 pub type DHashMapMutRef<'a, K, V> = dashmap::mapref::one::RefMut<'a, K, V>;
-
-pub use cheapstr::CHeapStr;
 
 static APP_STARTUP_INSTANT: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
 
@@ -282,6 +280,7 @@ mod cheapstr {
         }
     }
 }
+pub use cheapstr::CHeapStr;
 
 pub mod hash {
     use super::*;

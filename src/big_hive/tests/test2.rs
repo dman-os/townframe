@@ -5,6 +5,20 @@
 //! a read returning the value) for the outcome. `docs/scratch/test2-coverage.md` says which
 //! test2 test each of these covers and which behaviours are still uncovered.
 
+use automerge::ROOT;
+use automerge::ReadDoc;
+use automerge::transaction::Transactable;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+
+use super::content::read;
+use super::nodes::Node;
+use super::nodes::link_over;
+use super::nodes::until;
+use super::rounds::Cuttable;
+use crate::coordinator::PlanError;
+
 mod access_matrix;
 mod capability;
 mod cgka;
@@ -33,20 +47,6 @@ mod revocation;
 mod roster_census;
 mod stress;
 mod topologies;
-
-use automerge::ROOT;
-use automerge::ReadDoc;
-use automerge::transaction::Transactable;
-use keyhive_core::principal::document::id::DocumentId;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
-
-use super::content::read;
-use super::nodes::Node;
-use super::nodes::link_over;
-use super::nodes::until;
-use super::rounds::Cuttable;
-use crate::coordinator::PlanError;
 
 /// Public key operations held locally, without requesting a sync or opening the document.
 async fn cgka_digests(

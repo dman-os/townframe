@@ -23,29 +23,6 @@
 //! The loops run on a single-threaded tokio runtime ([`local`]). A loop that panics fails the
 //! test it belongs to, because every call a test waits on is then dropped unanswered.
 
-mod authors;
-mod content;
-pub(crate) mod costs;
-mod ephemeral;
-mod fragments;
-pub(crate) mod hub_driver;
-mod hub_keyhive;
-mod laws;
-mod multi_individual;
-mod nodes;
-pub(crate) use nodes::registration_gate;
-mod plans;
-mod real;
-mod rounds;
-mod test2;
-mod two_hives;
-mod write_api;
-mod write_equiv;
-mod writes;
-
-pub(crate) use real::Watched;
-pub(crate) use real::commit_remote;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -125,6 +102,32 @@ use crate::translate::Directory;
 use crate::translate::DocNames;
 use crate::translate::Translator;
 use crate::translate::Write;
+
+mod authors;
+mod content;
+pub(crate) mod costs;
+mod ephemeral;
+mod fragments;
+pub(crate) mod hub_driver;
+mod hub_keyhive;
+mod laws;
+mod multi_individual;
+
+mod nodes;
+pub(crate) use nodes::registration_gate;
+
+mod plans;
+
+mod real;
+pub(crate) use real::Watched;
+pub(crate) use real::commit_remote;
+
+mod rounds;
+mod test2;
+mod two_hives;
+mod write_api;
+mod write_equiv;
+mod writes;
 
 /// What a write or a read closure returns: the value it put or found.
 pub(crate) type Out = Option<String>;

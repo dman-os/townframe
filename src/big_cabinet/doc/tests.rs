@@ -4,20 +4,6 @@
 //! Forgeries are planted with raw Automerge edits on documents the repository wrote correctly, so
 //! each test states exactly which invariant the sabotage breaks.
 
-mod authors;
-mod branches;
-mod capabilities;
-mod commands;
-mod gate;
-mod list_costs;
-mod model;
-mod observe;
-mod text_profile;
-mod wire;
-mod wire_types;
-mod write_costs;
-mod writes;
-
 use super::*;
 use crate::authority::Authority;
 use crate::hive::test_support::TestHive;
@@ -47,6 +33,20 @@ use sqlite_rs::Database;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+mod authors;
+mod branches;
+mod capabilities;
+mod commands;
+mod gate;
+mod list_costs;
+mod model;
+mod observe;
+mod text_profile;
+mod wire;
+mod wire_types;
+mod write_costs;
+mod writes;
 
 const NOTE: &str = "org.example.note";
 const TEXT_NOTE: &str = "org.example.textNote";

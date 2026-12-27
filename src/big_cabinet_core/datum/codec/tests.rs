@@ -12,10 +12,6 @@ use super::hydrate_value;
 use super::reconcile_json;
 use super::reconcile_json_atomic;
 
-mod atomic;
-mod authoring;
-mod native;
-mod wire;
 use crate::datum::Bundle;
 use crate::datum::Declaration;
 use crate::datum::Extra;
@@ -33,6 +29,11 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use std::borrow::Cow;
+
+mod atomic;
+mod authoring;
+mod native;
+mod wire;
 
 /// Every storage form in one object, reached through a reference so the walk has to resolve one.
 #[macros::datum(authority = "org.example", name = "stored", closed)]

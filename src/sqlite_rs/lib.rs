@@ -6,6 +6,9 @@
 //! values, row decoding, cardinality checks, and executor traits over the `townframe:sqlite`
 //! component interface, and `WitDb` is the `SqliteDb` a guest gets from its host connection.
 
+#[cfg(test)]
+pub use crate as sqlite_rs_alias;
+
 mod portable;
 pub use portable::ExecuteResult;
 pub use portable::FromValue;
@@ -28,6 +31,7 @@ pub use web::WebRead;
 pub use web::WebWrite;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::install_opfs_pool;
+
 /// The database handle, under one name on every target: [`WebDb`] in the browser, and the
 /// native `Database` elsewhere. A caller names `sqlite_rs::Database` and needs no `cfg`.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -70,6 +74,7 @@ pub use native::run_migrations;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::test_support;
+
 #[cfg(test)]
 pub mod gen_tests;
 
@@ -106,6 +111,3 @@ pub use query::QueryExecutor;
 pub use query::Sql;
 pub use query::SqliteBackend;
 pub use query::SqliteReadBackend;
-
-#[cfg(test)]
-pub use crate as sqlite_rs_alias;

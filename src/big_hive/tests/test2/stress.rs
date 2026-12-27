@@ -150,7 +150,6 @@ use futures::FutureExt;
 use sim_rs::Pipe;
 
 mod model;
-
 use model::Acl;
 use model::AclOp;
 use model::DocAcl;

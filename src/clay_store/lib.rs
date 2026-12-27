@@ -16,19 +16,22 @@
 
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+use sqlite_rs as sqlite_rs_alias;
+
 mod memory;
 pub use memory::MemoryStore;
+
 mod subspace;
 pub use subspace::Subspace;
 
-#[cfg(not(target_arch = "wasm32"))]
-use sqlite_rs as sqlite_rs_alias;
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite {
     pub(crate) mod queries {
         include!("sqlite/gen.rs");
     }
 }
+
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite_store;
 #[cfg(not(target_arch = "wasm32"))]

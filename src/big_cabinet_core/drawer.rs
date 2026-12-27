@@ -6,10 +6,6 @@
 //! id of the thing they list (`docEntry/<docId>`, `childEntry/<drawerId>`), the same pattern the
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
-pub mod node;
-pub mod service;
-pub mod views;
-
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;
@@ -17,6 +13,10 @@ use std::str::FromStr;
 
 use crate::datum::DatumMember;
 use crate::dmeta::DocId;
+
+pub mod node;
+pub mod service;
+pub mod views;
 
 /// A drawer's id as a document id: the key of the drawer's own doc.
 pub type DrawerId = DocId;

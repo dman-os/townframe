@@ -6,10 +6,6 @@
 //! [`Projection`] only when rows actually change. Calling `invalidate` wakes a sleeping loop
 //! immediately (or schedules an immediate follow-up poll when a fetch is already in flight).
 
-#[cfg(test)]
-#[path = "drawers_tests.rs"]
-mod tests;
-
 use crate::CabinetDrawers;
 use crate::FeedError;
 use crate::PollFailure;
@@ -37,6 +33,10 @@ use std::sync::Weak;
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+
+#[cfg(test)]
+#[path = "drawers_tests.rs"]
+mod tests;
 
 /// Who a drawer feed polls as: one actor's identity and its handle to the node's drawer methods.
 ///

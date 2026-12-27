@@ -25,6 +25,19 @@ use wasmtime_wasi::WasiCtx;
 use wasmtime_wasi::WasiCtxView;
 use wasmtime_wasi::WasiView;
 
+use blitz_dom::BaseDocument;
+use blitz_dom::DocumentConfig;
+use blitz_dom::LocalName;
+use blitz_dom::NodeId;
+use blitz_dom::QualName;
+use blitz_dom::ns;
+use clay_surface::AttributeValue;
+use clay_surface::Mutation;
+use dioxus_core::BorrowedAttributeValue;
+use dioxus_core::ElementId;
+use dioxus_core::WriteMutations;
+use dioxus_native_dom::DioxusState;
+
 /// An engine whose store admits component-model async, which WASI p3's `wait-for` import forces.
 fn engine() -> wasmtime::Result<Engine> {
     let mut config = wasmtime::Config::new();
@@ -58,19 +71,6 @@ mod host_bindings {
         },
     });
 }
-
-use blitz_dom::BaseDocument;
-use blitz_dom::DocumentConfig;
-use blitz_dom::LocalName;
-use blitz_dom::NodeId;
-use blitz_dom::QualName;
-use blitz_dom::ns;
-use clay_surface::AttributeValue;
-use clay_surface::Mutation;
-use dioxus_core::BorrowedAttributeValue;
-use dioxus_core::ElementId;
-use dioxus_core::WriteMutations;
-use dioxus_native_dom::DioxusState;
 use host_bindings::exports::townframe::dayframe::presentation_events::Event;
 use host_bindings::townframe::dayframe::capability_bank;
 use host_bindings::townframe::dayframe::collection_registration;

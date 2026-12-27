@@ -12,11 +12,11 @@ mod interlude {
 }
 
 mod ids;
-pub mod keyed_frontier;
-pub mod live_revision_watch;
-pub mod revisioned_store;
-
 pub use ids::ByteKey;
 pub use ids::ObjKey;
 pub use ids::PartKey;
 pub use ids::PeerKey;
+
+pub mod keyed_frontier;
+pub mod live_revision_watch;
+pub mod revisioned_store;

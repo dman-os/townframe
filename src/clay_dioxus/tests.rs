@@ -1,13 +1,15 @@
 use super::*;
 use clay_surface::ElementAction;
-type SurfaceTree = clay_surface::SurfaceTree<Target>;
-type Mutation = clay_surface::Mutation<Target>;
+
 use clay_surface::AttributeValue;
 use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
 use std::cell::Cell;
+
+type SurfaceTree = clay_surface::SurfaceTree<Target>;
+type Mutation = clay_surface::Mutation<Target>;
 
 #[tokio::test]
 async fn view_props_mount_identity_keeps_state_and_subscribes_before_render() {

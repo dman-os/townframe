@@ -1,5 +1,3 @@
-mod availability;
-
 use super::harness::Cluster;
 use super::harness::SharedDrawer;
 use super::*;
@@ -12,6 +10,8 @@ use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
 use std::time::Duration;
+
+mod availability;
 
 pub(super) async fn request(owner: &BigNode, drawer: &SharedDrawer, id: u8) -> RequestAnchoring {
     RequestAnchoring {

@@ -1,10 +1,6 @@
 //! The drawer service on Keyline as a hosted service ([`DrawersProtocol`]): the handlers over
 //! [`KeylineDrawers`], and the capability wiring that decides who may call them.
 
-#[cfg(test)]
-#[path = "host_service_tests.rs"]
-mod tests;
-
 use std::sync::Arc;
 
 use big_cabinet_core::DocId;
@@ -82,6 +78,10 @@ use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
+
+#[cfg(test)]
+#[path = "host_service_tests.rs"]
+mod tests;
 
 /// What the service is made of.
 pub struct DrawersConfig {

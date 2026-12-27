@@ -79,12 +79,13 @@ fn writer_index(by: IndividualId) -> u8 {
 }
 
 mod checks;
+
 mod ops;
+pub(super) use ops::Op;
+
 mod script;
 
 mod cases;
-
-pub(super) use ops::Op;
 
 type Out = Vec<String>;
 

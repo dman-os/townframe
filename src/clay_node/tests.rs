@@ -64,10 +64,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+mod egress;
+
+mod operator;
 use operator::Operator;
 
-mod egress;
-mod operator;
 mod scoped_drawers;
 
 const ECHO: &str = "org.example.clay.test.dispatch.echo";

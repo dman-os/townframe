@@ -8,12 +8,6 @@
 //! (2) the NSID resolves to a provider that is ready, (3) the provider is called under the
 //! caller's deadline. Nothing is persisted and the routing lookup touches no database or disk.
 
-mod xrpc;
-
-pub use xrpc::Anonymous;
-pub use xrpc::Edge;
-pub use xrpc::xrpc_router;
-
 use big_cabinet::authority::DomainAuthority;
 use big_cabinet::capability::DomainCapabilities;
 use big_cabinet::capability::Invocation;
@@ -59,6 +53,11 @@ use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use std::sync::Arc;
 use std::time::Duration;
+
+mod xrpc;
+pub use xrpc::Anonymous;
+pub use xrpc::Edge;
+pub use xrpc::xrpc_router;
 
 /// The prefix of every capability object this domain mints; the scope follows it as JSON.
 const SCOPE_PREFIX: &str = "DispatchService/scope/v1/";

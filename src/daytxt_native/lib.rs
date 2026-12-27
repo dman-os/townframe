@@ -30,6 +30,9 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// Where Wasmtime keeps compiled guests; see `clay_rt_wasmtime::set_component_cache_directory`.
+pub use clay_mdk::host::set_component_cache_directory;
+
 /// One package as the shell found it: the `<name>.manifest.json` sidecar text and the guest
 /// component bytes it describes.
 // STAND-IN until `big_plugs` delivers manifests.
@@ -168,9 +171,6 @@ impl<F> PackageEngine for F where
         + 'static
 {
 }
-
-/// Where Wasmtime keeps compiled guests; see `clay_rt_wasmtime::set_component_cache_directory`.
-pub use clay_mdk::host::set_component_cache_directory;
 
 /// The Wasmtime [`PackageEngine`], what both native shells run packages on, over the engine the
 /// composition root hands it: the node's one wasmtime engine, shared with nodules

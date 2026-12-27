@@ -16,23 +16,13 @@
 #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
 use sqlite_rs as sqlite_rs_alias;
 
-pub mod kek;
-#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
-mod kek_rows;
-#[cfg(not(target_arch = "wasm32"))]
-mod store;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-mod web_store;
-
-#[cfg(target_os = "linux")]
-mod systemd_credentials;
-
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::Key;
 use chacha20poly1305::KeyInit;
 use chacha20poly1305::Nonce;
 use chacha20poly1305::aead::Aead;
 
+pub mod kek;
 pub use kek::Algorithm;
 pub use kek::Envelope;
 pub use kek::KekError;
@@ -41,12 +31,24 @@ pub use kek::MemoryKek;
 pub use kek::SecretBytes;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use kek::WebCryptoKek;
+
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+mod kek_rows;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
 #[cfg(target_os = "linux")]
 pub use store::LinuxBackend;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::SecretStore;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod web_store;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web_store::SecretStore;
+
+#[cfg(target_os = "linux")]
+mod systemd_credentials;
 
 pub type Res<T> = utils_rs::prelude::eyre::Result<T>;
 

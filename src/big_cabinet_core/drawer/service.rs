@@ -4,28 +4,12 @@
 //! The service resolves the acting individual from the call's capability and origin. A [`HostScope`]
 //! limits which drawers a capability can reach; it cannot grant access the individual lacks.
 
-pub mod invites;
-
 use std::collections::BTreeMap;
 
 use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
 use service_core_rs::declare_service_protocol;
-
-pub use invites::DrawerInvites;
-pub use invites::InviteAction;
-pub use invites::InviteAdmissionView;
-pub use invites::InviteBidView;
-pub use invites::InviteView;
-pub use invites::IssueInvite;
-pub use invites::IssuedInvite;
-pub use invites::ListInvites;
-pub use invites::ManageInvite;
-pub use invites::OpenInvite;
-pub use invites::OpenedInvite;
-pub use invites::SubmitInviteBid;
-pub use invites::SubmittedInviteBid;
 
 use super::DrawerAccess;
 use super::GroupKey;
@@ -42,6 +26,21 @@ use crate::authority::Capability;
 use crate::authority::Rights;
 use crate::dmeta::DocId;
 use crate::dmeta::Uuid7;
+
+pub mod invites;
+pub use invites::DrawerInvites;
+pub use invites::InviteAction;
+pub use invites::InviteAdmissionView;
+pub use invites::InviteBidView;
+pub use invites::InviteView;
+pub use invites::IssueInvite;
+pub use invites::IssuedInvite;
+pub use invites::ListInvites;
+pub use invites::ManageInvite;
+pub use invites::OpenInvite;
+pub use invites::OpenedInvite;
+pub use invites::SubmitInviteBid;
+pub use invites::SubmittedInviteBid;
 
 /// A key of an individual or group a request names: 32 bytes, in the text form of a [`GroupKey`].
 pub type PrincipalKey = GroupKey;

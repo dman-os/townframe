@@ -1,18 +1,6 @@
 //! Native intxt authoring: the node's operator installs intxt's records, creates an intxt and finds
 //! the intxts the node holds, over the node's own XRPC surface.
 
-mod association;
-mod session;
-
-pub use association::Association;
-pub use association::Entry;
-pub use association::Selection;
-pub use session::CommitExcerpt;
-pub use session::MAX_EXCERPT_TEXT_OCTETS;
-pub use session::SessionAssociation;
-pub use session::SessionExcerpt;
-pub use session::TurnExcerpt;
-
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -84,6 +72,18 @@ use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
 use std::collections::BTreeMap;
+
+mod association;
+pub use association::Association;
+pub use association::Entry;
+pub use association::Selection;
+
+mod session;
+pub use session::CommitExcerpt;
+pub use session::MAX_EXCERPT_TEXT_OCTETS;
+pub use session::SessionAssociation;
+pub use session::SessionExcerpt;
+pub use session::TurnExcerpt;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

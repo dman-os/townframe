@@ -16,29 +16,26 @@
 //! whose per-writer-scope candidates are stamped, resolved to a winner per key, and
 //! retracted atomically when the scope dies. Writer handles do not own row lifetime.
 
-mod ledger;
-mod mirror;
-mod projection;
-mod registration;
-mod replica;
-mod source;
-mod types;
-
-#[cfg(test)]
-mod tests;
-
 pub use datum_core::InvalidNsid;
 pub use datum_core::LexRef;
 pub use datum_core::Nsid;
+
+mod ledger;
 pub use ledger::Ledger;
 pub use ledger::Overlay;
 pub use ledger::OverlayWait;
+
+mod mirror;
 pub use mirror::Mirror;
 pub use mirror::ReadTicket;
+
+mod projection;
 pub use projection::PendingNotifications;
 pub use projection::Projection;
 pub use projection::ProjectionLease;
 pub use projection::ProjectionRead;
+
+mod registration;
 pub use registration::DurableCodec;
 pub use registration::InstalledWriteError;
 pub use registration::InstalledWriter;
@@ -47,9 +44,15 @@ pub use registration::RegistrationDispatch;
 pub use registration::RegistrationScope;
 pub use registration::RegistrationWriter;
 pub use registration::Retention;
+
+mod replica;
 pub use replica::Entry;
 pub use replica::Replica;
+
+mod source;
 pub use source::Source;
+
+mod types;
 pub use types::AcquireError;
 pub use types::Change;
 pub use types::CollectionId;
@@ -70,3 +73,6 @@ pub use types::Version;
 pub use types::WriteBasis;
 pub use types::WriteOutcome;
 pub use types::WriterId;
+
+#[cfg(test)]
+mod tests;

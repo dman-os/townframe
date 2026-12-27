@@ -11,14 +11,14 @@
 //! check, so the peer is dialed again soon after it leaves without a flapping one being hammered.
 //! Removing and re-adding the same reason cannot defeat a backoff already in force.
 
-pub mod hosting;
-
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use jiff::Timestamp;
+
+pub mod hosting;
 
 /// A contact a demand may dial: candidate addresses and the expected serving identity's card.
 /// An address is not an identity and an introduction is not a grant; the caller validates and

@@ -4,6 +4,8 @@ use dioxus_storm::Storm;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::headless::list_row::ListRow;
+
 #[derive(Clone)]
 struct Probe {
     width: WidthClass,
@@ -179,8 +181,6 @@ fn opening_and_closing_the_details_never_remounts_the_list() {
         );
     }
 }
-
-use crate::headless::list_row::ListRow;
 
 /// The shell's role: it owns which row is open and answers `on_open` / `on_back`.
 fn owner(width: WidthClass) -> Element {

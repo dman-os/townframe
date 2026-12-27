@@ -53,11 +53,6 @@
 //! uncommitted batches. It wakes on a declaration, on a part-store commit (an arrival) and on a
 //! change of policy (certificates).
 
-mod work;
-
-#[cfg(test)]
-mod tests;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -96,11 +91,16 @@ use crate::executor::frontier_part;
 use crate::scope::ScopeWatch;
 use crate::scope::group_part;
 use crate::sqlite::queries;
+
+mod work;
 use work::Intent;
 use work::Settling;
 use work::Source;
 pub use work::Tuning;
 pub(crate) use work::arrivals_head;
+
+#[cfg(test)]
+mod tests;
 
 /// What the worker is tuned by: the chunking of its jobs and the shape of its walks.
 #[derive(Debug, Clone, Copy)]

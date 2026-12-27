@@ -10,8 +10,6 @@
 //! [`DispatchScope`]. Nothing here serves a provider; routing, readiness and the providers
 //! themselves are the host's.
 
-pub mod node;
-
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
@@ -26,6 +24,10 @@ use serde_json::Value;
 use service_core_rs::declare_service_protocol;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+
+pub use service_core_rs::Body;
+
+pub mod node;
 
 /// The operations a minted dispatch handle may invoke: individual NSIDs, and authority
 /// prefixes that cover every NSID at or under them (`org.example.photos` covers
@@ -251,8 +253,6 @@ pub enum HttpForm {
     /// The call's `body` is ignored: the query string, still percent-encoded, is the request.
     Get { query: String },
 }
-
-pub use service_core_rs::Body;
 
 /// Any JSON value, spelled in place as `serde_json::Value` is: the other cases have no schema, as
 /// they have no serialized form.

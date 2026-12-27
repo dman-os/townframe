@@ -150,8 +150,8 @@ use big_automata_rpc_core::part::PartSummary;
 use big_automata_rpc_core::part::PayloadDigest;
 
 pub mod memory;
-pub mod policy;
 
+pub mod policy;
 pub use policy::AccessPolicy;
 pub use policy::DynAccessPolicy;
 pub use policy::Judge;

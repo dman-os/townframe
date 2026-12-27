@@ -29,6 +29,24 @@ use super::nodes::Node;
 use crate::BigHive;
 use crate::HiveNamespaces as _;
 
+use std::collections::BTreeMap;
+
+use automerge::ROOT;
+use automerge::transaction::Transactable as _;
+use futures::future::join_all;
+use keyhive_core::principal::document::id::DocumentId;
+use keyline::power::Power;
+
+use super::hub_keyhive::SQLITE;
+use super::two_hives::Site;
+use super::two_hives::link;
+use crate::NewDoc;
+
+use std::sync::Arc;
+
+use crate::keyhive_driver::INSTANCES_CLOSED;
+use crate::keyhive_driver::INSTANCES_OPENED;
+
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator;
 
@@ -496,19 +514,6 @@ async fn opening_an_individual_cold_costs_the_same_however_many_are_registered()
 //   BIG_HIVE_COSTS_CHANGES=1000          changes of the one document synced
 //   BIG_HIVE_COSTS_PART_DOCS=500         documents of the part synced
 // ---------------------------------------------------------------------------------------------
-
-use std::collections::BTreeMap;
-
-use automerge::ROOT;
-use automerge::transaction::Transactable as _;
-use futures::future::join_all;
-use keyhive_core::principal::document::id::DocumentId;
-use keyline::power::Power;
-
-use super::hub_keyhive::SQLITE;
-use super::two_hives::Site;
-use super::two_hives::link;
-use crate::NewDoc;
 
 /// The phase timings are `tracing` lines: they print when `RUST_LOG_TEST` asks for them.
 fn tracing_if_asked() {
@@ -1073,11 +1078,6 @@ async fn census_heap_of_an_individual_by_owner() {
 //   BIG_HIVE_COSTS_NODE_CLOSURE=0,100      (b)
 //   BIG_HIVE_COSTS_FIRST_CLOSURE=10,100    (c)
 // ---------------------------------------------------------------------------------------------
-
-use std::sync::Arc;
-
-use crate::keyhive_driver::INSTANCES_CLOSED;
-use crate::keyhive_driver::INSTANCES_OPENED;
 
 /// How long an instance stays open in these tests, in place of the five minutes of the default.
 const LIFECYCLE_IDLE: Duration = Duration::from_millis(300);

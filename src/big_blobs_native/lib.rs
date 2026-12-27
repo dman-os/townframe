@@ -5,15 +5,6 @@
 //! `big_blobs` is the portable core and never names this crate: a composition builds its
 //! [`big_blobs::Storage`] and hands it to [`big_blobs::boot`].
 
-mod ledger;
-mod mounts;
-
-pub use ledger::FsDownloadLedger;
-
-pub use mounts::Materialized;
-pub use mounts::WorkingMount;
-pub use mounts::WorkingMounts;
-
 use big_blobs::Storage;
 use big_blobs_core::BlobsError;
 use big_blobs_core::MAX_PUT_OCTETS;
@@ -27,6 +18,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+mod ledger;
+pub use ledger::FsDownloadLedger;
+
+mod mounts;
+pub use mounts::Materialized;
+pub use mounts::WorkingMount;
+pub use mounts::WorkingMounts;
 
 /// A blob store with what native adds to it: the mounts workloads read its blobs through.
 pub struct NativeStorage {

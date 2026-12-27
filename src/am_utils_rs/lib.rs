@@ -1,3 +1,7 @@
+use crate::interlude::*;
+
+use automerge::ChangeHash;
+
 mod interlude {
     pub use utils_rs::prelude::*;
 }
@@ -9,11 +13,7 @@ pub mod prelude {
     pub use autosurgeon;
 }
 
-use crate::interlude::*;
-
 pub mod codecs;
-
-use automerge::ChangeHash;
 
 pub fn parse_commit_heads<S: AsRef<str>>(heads: &[S]) -> Res<Arc<[ChangeHash]>> {
     heads

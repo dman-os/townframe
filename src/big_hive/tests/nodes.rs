@@ -8,8 +8,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) mod sim;
-
 use future_form::Sendable;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -55,6 +53,8 @@ use keyhive_core::principal::group::id::GroupId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+
+pub(super) mod sim;
 
 /// A peer's part-store service, reached in process: what an embedder's iroh client is in
 /// production.

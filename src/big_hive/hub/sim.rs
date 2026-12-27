@@ -74,8 +74,8 @@ use crate::document::tests::writer;
 
 mod cases;
 mod checks;
-mod ops;
 
+mod ops;
 pub(super) use ops::Op;
 
 type Out = u64;

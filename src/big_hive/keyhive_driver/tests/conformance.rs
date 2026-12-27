@@ -16,8 +16,6 @@
 //! dependencies were never prepared, a preparation that is never committed, a membership change
 //! between a preparation and its commit.
 
-mod foreign;
-
 use automerge::transaction::Transactable;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
@@ -51,6 +49,8 @@ use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
 use crate::tests::FakeCipher;
+
+mod foreign;
 
 /// What a script can do to a [`Subject`].
 #[derive(Debug, Clone)]

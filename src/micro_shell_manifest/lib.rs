@@ -46,6 +46,7 @@ pub use declarations::ShellFrame;
 pub use declarations::ShellHome;
 pub use declarations::ShellNavigationRack;
 pub use declarations::ShellPanels;
+
 mod documents;
 pub use documents::OPENER_KEY_SCHEMA;
 pub use documents::OPENER_SELECTOR_SCHEMA;
@@ -55,6 +56,7 @@ pub use documents::OPENERS_BINDING;
 pub use documents::OpenedDocument;
 pub use documents::Opener;
 pub use documents::Openers;
+
 mod theme;
 pub use theme::GET_THEME;
 pub use theme::GET_THEME_CONTRACT;

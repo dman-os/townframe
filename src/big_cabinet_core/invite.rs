@@ -6,13 +6,6 @@
 //! notice tiers, or invite kinds stores and round-trips them untouched, while operating code
 //! switches on the closed `Known*` mirrors via `.known()`.
 
-pub mod link;
-
-pub use link::InviteLink;
-pub use link::InviteLinkError;
-pub use link::InviteLinkV1;
-pub use link::SecretBytes;
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
@@ -22,6 +15,12 @@ use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
 use crate::drawer::node::DrawerRef;
+
+pub mod link;
+pub use link::InviteLink;
+pub use link::InviteLinkError;
+pub use link::InviteLinkV1;
+pub use link::SecretBytes;
 
 /// Domain prefix hashed into a drawer invite commitment (`BLAKE3("drawer-invite" || drawer_id || nonce)`).
 pub const DRAWER_INVITE_DOMAIN: &[u8] = b"drawer-invite";

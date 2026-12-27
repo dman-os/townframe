@@ -5,19 +5,6 @@
 //! (title and body order), and the public session/commit/record datums the body references. It
 //! writes nothing, edits nothing and holds no capability; a missing grant is shown as missing
 //! authority and a record that has not arrived or cannot be decoded is shown as a gap.
-mod diff;
-mod markdown;
-mod records;
-mod views;
-
-use self::records::AgentSessionRecord;
-use self::records::BlobRecord;
-use self::records::BodyRecord;
-use self::records::GitCommitEntryRecord;
-use self::records::GitCommitRecord;
-use self::records::PromptTurnRecord;
-use self::records::SessionEntryRecord;
-use self::records::TitleRecord;
 use crate::protocol::ListDatums;
 use crate::protocol::ReadDatums;
 use crate::reader_state::CommitMeta;
@@ -57,6 +44,21 @@ use micro_intxt_manifest::RECORD_SESSION_ENTRY;
 use micro_intxt_manifest::RECORD_TITLE;
 use micro_intxt_manifest::RECORD_TURN;
 use std::collections::BTreeSet;
+
+mod diff;
+mod markdown;
+
+mod records;
+use self::records::AgentSessionRecord;
+use self::records::BlobRecord;
+use self::records::BodyRecord;
+use self::records::GitCommitEntryRecord;
+use self::records::GitCommitRecord;
+use self::records::PromptTurnRecord;
+use self::records::SessionEntryRecord;
+use self::records::TitleRecord;
+
+mod views;
 
 /// What a request is sent through. Only a guest has a transport to the node, its `wasi:http` to
 /// `dispatch.local`. The in-process MDK has none yet, so there is nothing to hold there and every

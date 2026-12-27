@@ -1,24 +1,3 @@
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
-
-#[cfg(any(test, feature = "test-harness"))]
-pub mod test;
-
-#[cfg(any(test, feature = "test-harness"))]
-pub use test::InitialWorkload;
-#[cfg(any(test, feature = "test-harness"))]
-pub use test::WflowTestContext;
-#[cfg(any(test, feature = "test-harness"))]
-pub use test::WflowTestContextBuilder;
-
-pub mod ingress;
-pub mod kvstore;
-
-pub use ingress::PartitionLogIngress;
-pub use ingress::WflowIngress;
-pub use kvstore::SqliteKvFactory;
-pub use kvstore::SqliteKvStore;
 pub use wash_plugin_wflow;
 pub use wflow_core;
 pub use wflow_tokio;
@@ -29,6 +8,27 @@ use sqlite_rs::Database;
 use wash_runtime::*;
 use wflow_core::r#gen::types::PartitionId;
 use wflow_core::kvstore::KvStore;
+
+mod interlude {
+    pub use utils_rs::prelude::*;
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+pub mod test;
+#[cfg(any(test, feature = "test-harness"))]
+pub use test::InitialWorkload;
+#[cfg(any(test, feature = "test-harness"))]
+pub use test::WflowTestContext;
+#[cfg(any(test, feature = "test-harness"))]
+pub use test::WflowTestContextBuilder;
+
+pub mod ingress;
+pub use ingress::PartitionLogIngress;
+pub use ingress::WflowIngress;
+
+pub mod kvstore;
+pub use kvstore::SqliteKvFactory;
+pub use kvstore::SqliteKvStore;
 
 // pub struct Config {}
 

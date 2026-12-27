@@ -1,5 +1,10 @@
 #![recursion_limit = "256"]
 
+use crate::interlude::*;
+
+use clap::builder::styling::AnsiColor;
+use clap::*;
+
 #[cfg(not(unix))]
 compile_error!(
     "day_cli needs Unix domain sockets and file locks; there is no Windows transport yet"
@@ -27,11 +32,6 @@ mod interlude {
 
     pub(crate) use crate::lazy;
 }
-
-use crate::interlude::*;
-
-use clap::builder::styling::AnsiColor;
-use clap::*;
 
 mod client;
 mod cmds;

@@ -20,14 +20,33 @@
 //! holds the resulting CID; the repository is what reads the value back out of the transaction and
 //! passes those bytes here.
 
-mod attribution;
-mod native;
-#[cfg(feature = "schemars")]
-mod storage;
-mod verification;
+use jiff::Timestamp;
 
+use serde::Deserialize;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use uuid::Uuid;
+
+use crate::reference::DatumKey;
+
+/// The document identity shared with BigRepo: arbitrary bytes with canonical multibase text.
+pub use big_sync_core::ObjKey as DocId;
+
+mod attribution;
 pub use attribution::Attribution;
 pub use attribution::AttributionError;
+
+mod native;
+pub use native::CanonicalF64;
+pub use native::NativeReadBudget;
+pub use native::NativeReadError;
+pub use native::NativeValue;
+pub use native::ResourceLimit;
+pub use native::encode_native;
+
+#[cfg(feature = "schemars")]
+mod storage;
 #[cfg(feature = "schemars")]
 pub use storage::DmetaRead;
 #[cfg(feature = "schemars")]
@@ -37,18 +56,7 @@ pub use storage::DmetaWrite;
 #[cfg(feature = "schemars")]
 pub use storage::StorageError;
 
-use jiff::Timestamp;
-pub use native::CanonicalF64;
-pub use native::NativeReadBudget;
-pub use native::NativeReadError;
-pub use native::NativeValue;
-pub use native::ResourceLimit;
-pub use native::encode_native;
-use serde::Deserialize;
-use serde::Serialize;
-use std::collections::BTreeMap;
-use std::str::FromStr;
-use uuid::Uuid;
+mod verification;
 pub use verification::DatumValue;
 pub use verification::Evidence;
 pub use verification::SignatureChecks;
@@ -58,15 +66,10 @@ pub use verification::datum_verification;
 pub use verification::fold_checks;
 pub use verification::signature_id;
 
-use crate::reference::DatumKey;
-
 const CLAIM_DOMAIN: &[u8] = b"daybook.datum-claim.v1\0";
 const CLAIM_ID_DOMAIN: &[u8] = b"daybook.datum-claim-id.v1\0";
 const CID_VERSION_RAW_BLAKE3: [u8; 4] = [0x01, 0x55, 0x1e, 0x20];
 const CID_LENGTH: usize = 36;
-
-/// The document identity shared with BigRepo: arbitrary bytes with canonical multibase text.
-pub use big_sync_core::ObjKey as DocId;
 
 /// Identity allocated before initial content is persisted and publication begins.
 ///

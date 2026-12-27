@@ -1,11 +1,11 @@
 use crate::interlude::*;
 
-mod theme;
-
 #[cfg(feature = "ssr")]
 use leptos_meta::MetaTags;
 use leptos_meta::Stylesheet;
 use leptos_meta::Title;
+
+mod theme;
 
 // Auth component base (hosted on its own port; the session cookie is
 // host-scoped so the sysadmin's localhost origin shares it).

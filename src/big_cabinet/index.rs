@@ -1,15 +1,3 @@
-pub mod datum_ref;
-pub mod datum_set;
-
-pub use datum_ref::DatumRefEdge;
-pub use datum_ref::DatumRefQuery;
-pub use datum_ref::DatumRefStore;
-pub use datum_set::DatumMembership;
-pub use datum_set::DatumRecord;
-pub use datum_set::DatumRoute;
-pub use datum_set::DatumSetQuery;
-pub use datum_set::DatumSetStore;
-
 use crate::hive::Hive;
 use crate::schema::SchemaRepo;
 use service_utils_rs::Spawner;
@@ -18,6 +6,18 @@ use sqlite_rs::Database;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
+
+pub mod datum_ref;
+pub use datum_ref::DatumRefEdge;
+pub use datum_ref::DatumRefQuery;
+pub use datum_ref::DatumRefStore;
+
+pub mod datum_set;
+pub use datum_set::DatumMembership;
+pub use datum_set::DatumRecord;
+pub use datum_set::DatumRoute;
+pub use datum_set::DatumSetQuery;
+pub use datum_set::DatumSetStore;
 
 /// The change-stream-fed indexes of one cabinet.
 ///

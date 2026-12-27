@@ -8,6 +8,10 @@
 //! second set of class strings over the same behaviour. The styled components at the crate root
 //! are the claytxt skin and the only callers in this crate.
 
+use dioxus::prelude::*;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 pub mod alert;
 pub mod app_bar;
 pub mod button;
@@ -24,10 +28,6 @@ pub mod sections;
 pub mod separator;
 pub mod sheet;
 pub mod tabs;
-
-use dioxus::prelude::*;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// Which way a run of things lies. A contract component carries it as `data-orientation`
 /// (`KIT-200`), and a widget with arrow-key navigation maps the matching arrow pair to it.

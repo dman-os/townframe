@@ -1,4 +1,3 @@
-mod sqlite;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_cabinet::index::DatumMembership;
@@ -41,6 +40,8 @@ use tokio::sync::watch;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::async_trait;
 use utils_rs::prelude::ferr;
+
+mod sqlite;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

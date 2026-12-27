@@ -47,24 +47,29 @@ use serde_json::json;
 use std::borrow::Cow;
 use std::num::FpCategory;
 
+pub(super) use super::value::bytes_value;
+pub(super) use super::value::decode_base64;
+
 mod references;
-mod target;
-mod validation;
-mod walk;
-
-#[cfg(test)]
-mod tests;
-
 pub use references::DeclaredReference;
 pub use references::declared_references;
+
+mod target;
 #[cfg(test)]
 pub(crate) use target::reconcile_json;
 pub use target::reconcile_json_atomic;
 pub use target::reconcile_json_in;
+
+mod validation;
 pub(super) use validation::CarriedSchemaRetriever;
 pub use validation::CompiledSchema;
+
+mod walk;
 pub use walk::Stored;
 pub use walk::hydrate_value;
+
+#[cfg(test)]
+mod tests;
 
 /// The keyword for the storage forms JSON Schema cannot describe.
 pub const KEYWORD: &str = "x-automerge";
@@ -415,9 +420,6 @@ fn kind(value: &Value) -> &'static str {
         Value::Object(_) => "an object",
     }
 }
-
-pub(super) use super::value::bytes_value;
-pub(super) use super::value::decode_base64;
 
 /// The milliseconds of an RFC 3339 instant.
 ///

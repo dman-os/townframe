@@ -1,7 +1,3 @@
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
-
 use crate::interlude::*;
 
 use sqlite_rs::Database;
@@ -22,6 +18,10 @@ use wasmtime::component::Accessor;
 use wasmtime::component::HasSelf;
 use wasmtime::component::Resource;
 
+mod interlude {
+    pub use utils_rs::prelude::*;
+}
+
 pub mod binds_host {
     wash_runtime::wasmtime::component::bindgen!({
         world: "host",
@@ -35,7 +35,6 @@ pub mod binds_host {
         }
     });
 }
-
 pub use binds_host::townframe::sqlite::sqlite_connection;
 use binds_host::townframe::sqlite::types as sql_types;
 

@@ -3,14 +3,6 @@
 //! a filesystem blob store, Unix-socket and TCP listeners, the wasmtime nodule executor and the
 //! guest component its build script embeds. The browser composition is `big_node_web`.
 
-mod listeners;
-
-#[cfg(unix)]
-pub use listeners::FdClients;
-use listeners::Listener;
-pub use listeners::Listeners;
-pub use listeners::UnixClients;
-
 use async_trait::async_trait;
 use big_cabinet::SchemaRepo;
 use big_cabinet_core::authority::Authorization;
@@ -29,6 +21,18 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
+
+#[cfg(test)]
+use big_cabinet_core::authority::Rights;
+#[cfg(test)]
+use service_utils_rs::RequestContext;
+
+mod listeners;
+#[cfg(unix)]
+pub use listeners::FdClients;
+use listeners::Listener;
+pub use listeners::Listeners;
+pub use listeners::UnixClients;
 
 /// The micros nodule's component, built from `micros_nodule_guest` for `wasm32-wasip3` by this
 /// crate's build script and embedded, so the core cartridge ships with the node and the GUI works
@@ -327,11 +331,6 @@ async fn attach_listeners(
     }
     Ok((bound, clients, fd_clients))
 }
-
-#[cfg(test)]
-use big_cabinet_core::authority::Rights;
-#[cfg(test)]
-use service_utils_rs::RequestContext;
 
 #[cfg(test)]
 mod tests;

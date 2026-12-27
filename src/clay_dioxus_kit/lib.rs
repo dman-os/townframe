@@ -6,41 +6,8 @@
 //! re-exported at the root, and their skin is a stylesheet (`styles/kit/<name>.css`) keyed on
 //! part names and states. The older components still have a styled part at the crate root (the
 //! claytxt skin as Tailwind classes) until the contract reaches them.
+
 pub mod headless;
-
-#[cfg(feature = "host")]
-mod foundation;
-mod unthemed;
-mod width;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ThemeMode {
-    Light,
-    Dark,
-}
-
-impl ThemeMode {
-    pub fn class_name(self) -> &'static str {
-        match self {
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-
-    pub fn toggle(self) -> Self {
-        match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Light,
-        }
-    }
-}
-
-#[cfg(feature = "host")]
-pub use foundation::FoundationStyles;
-#[cfg(feature = "host")]
-pub use foundation::ThemeRoot;
-#[cfg(feature = "host")]
-pub use foundation::ThemeStyles;
 pub use headless::Orientation;
 pub use headless::Status;
 pub use headless::alert::Alert;
@@ -78,8 +45,43 @@ pub use headless::sheet::Sheet;
 pub use headless::tabs::TabItem;
 pub use headless::tabs::TabPanel;
 pub use headless::tabs::Tabs;
+
+#[cfg(feature = "host")]
+mod foundation;
+#[cfg(feature = "host")]
+pub use foundation::FoundationStyles;
+#[cfg(feature = "host")]
+pub use foundation::ThemeRoot;
+#[cfg(feature = "host")]
+pub use foundation::ThemeStyles;
+
+mod unthemed;
 pub use unthemed::unthemed_css;
+
+mod width;
 pub use width::WidthClass;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn class_name(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+}
 
 #[cfg(test)]
 mod testing;

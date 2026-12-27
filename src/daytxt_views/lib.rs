@@ -21,10 +21,11 @@ use std::sync::LazyLock;
 
 pub mod location;
 pub mod navigation;
-pub mod presentation;
-pub mod query;
 
+pub mod presentation;
 pub use presentation::Presentation;
+
+pub mod query;
 pub use query::Query;
 
 /// A note's text, plain or HTML.

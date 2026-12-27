@@ -27,10 +27,6 @@
 // for `ensure` deeper than the default limit (rust-lang/rust#159228).
 #![recursion_limit = "256"]
 
-mod materialize;
-mod net;
-mod stdio;
-
 use async_trait::async_trait;
 use big_blobs::BlobService;
 use big_blobs_core::BlobId;
@@ -111,6 +107,10 @@ use wash_runtime::wit::WitInterface;
 use wasmtime_wasi_http::Error as WasiHttpError;
 use wasmtime_wasi_http::RequestOptions;
 use wasmtime_wasi_http::WasiBody;
+
+mod materialize;
+mod net;
+mod stdio;
 
 fn wasi_body(body: XrpcBody) -> (WasiBody, Option<String>, Option<u64>) {
     match body {

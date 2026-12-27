@@ -16,24 +16,22 @@ pub use service_core_rs::xrpc::XrpcDomainDetailsError;
 pub use service_core_rs::xrpc::XrpcErrorEnvelope;
 pub use service_core_rs::xrpc::domain_error_envelope;
 pub use service_core_rs::xrpc::error_name;
+
 #[cfg(feature = "iroh-http")]
 mod iroh;
-mod router;
-#[cfg(feature = "net")]
-mod serve;
-#[cfg(test)]
-mod tests;
-#[cfg(all(feature = "net", unix))]
-mod unix;
-
 #[cfg(feature = "iroh-http")]
 pub use iroh::IrohXrpcProtocolHandler;
 #[cfg(feature = "iroh-http")]
 pub use iroh::iroh_protocol_handler;
+
+mod router;
 pub use router::XrpcFallbackHandler;
 pub use router::XrpcMethodHandler;
 pub use router::XrpcRegistrationError;
 pub use router::XrpcRouter;
+
+#[cfg(feature = "net")]
+mod serve;
 #[cfg(feature = "net")]
 pub use serve::AcceptFuture;
 #[cfg(feature = "net")]
@@ -44,6 +42,12 @@ pub use serve::serve;
 pub use serve::serve_with_acceptor;
 #[cfg(feature = "net")]
 pub use serve::serve_with_connection_limit;
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(all(feature = "net", unix))]
+mod unix;
 #[cfg(all(feature = "net", unix))]
 pub use unix::UnixConnectionAcceptor;
 

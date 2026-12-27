@@ -1,3 +1,7 @@
+use serde::Serialize;
+
+use crate::interlude::*;
+
 pub mod analysis;
 pub mod contracts;
 pub mod debt;
@@ -13,10 +17,6 @@ pub mod repository;
 pub mod validation;
 pub mod wire;
 mod wire_text;
-
-use serde::Serialize;
-
-use crate::interlude::*;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum GuardrailsCmd {

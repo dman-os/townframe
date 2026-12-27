@@ -9,9 +9,6 @@
 //! the key's items), which is what the hint rule asks of a consumer, so the oracle is simply
 //! that function applied to the final source.
 
-mod conformance;
-mod fleet;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
@@ -28,6 +25,9 @@ use super::contract;
 use super::contract::Source;
 use super::contract::StrictFake;
 use super::*;
+
+mod conformance;
+mod fleet;
 
 pub(super) fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).expect("a nonzero count")

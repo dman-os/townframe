@@ -32,10 +32,10 @@ use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 
+pub use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
+
 /// The artifact key a micro's component is published under.
 pub const MICRO_COMPONENT_ARTIFACT: &str = "component";
-
-pub use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 
 const WASM_MEDIA_TYPE: &str = "application/wasm";
 

@@ -9,12 +9,6 @@
 //!
 //! [`clay_mdk::export_micro!`] exports intxt as the `micro-client` guest on wasm32-wasip3 and
 //! as the native `ACTIVATE` entry everywhere else.
-mod browse;
-mod protocol;
-mod reader;
-mod reader_state;
-mod state;
-
 use clay_dioxus_kit::use_pane_rack;
 use clay_mdk::Capability;
 use clay_mdk::Context;
@@ -26,6 +20,12 @@ use micro_intxt_manifest::IntxtDocument;
 use micro_intxt_manifest::IntxtView;
 use micro_intxt_manifest::OpenedDocument;
 use micro_intxt_manifest::SHELL_NAVIGATION_RACK;
+
+mod browse;
+mod protocol;
+mod reader;
+mod reader_state;
+mod state;
 
 /// intxt's own stylesheet: prose, tool rows, sunken wells and diff wrappers, built only from kit
 /// tokens.

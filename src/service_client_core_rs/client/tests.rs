@@ -1,5 +1,3 @@
-mod uploads;
-
 use super::*;
 use crate::xrpc::HttpTransport;
 use crate::xrpc::HttpTransportError;
@@ -15,6 +13,10 @@ use serde::Deserialize;
 use serde::Serialize;
 use service_core_rs::ResponseMetadata;
 use std::sync::Mutex;
+
+use futures::StreamExt;
+
+mod uploads;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct SampleEvent {
@@ -56,8 +58,6 @@ fn event(value: &str) -> Result<EventFrame<SampleEvent>, ClientError<ContextErro
         value: value.into(),
     }))
 }
-
-use futures::StreamExt;
 
 /// The smallest transport: it answers in memory, the way a guest transport answers from its host
 /// import. It is also what the wasm builds of this crate compile its tests against.

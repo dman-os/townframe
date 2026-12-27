@@ -274,8 +274,8 @@ use crate::document::Ticket;
 
 mod answers;
 mod policy;
-mod serve;
 
+mod serve;
 pub use serve::AgentEvents;
 pub use serve::AgentId;
 pub use serve::EventHash;

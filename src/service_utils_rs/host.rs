@@ -22,6 +22,8 @@ use std::sync::Arc;
 use tracing::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+use service_client_core_rs::transport::InlineRoute;
+
 tokio::task_local! {
     /// Set while a host's handler runs: a call made on such a task is a nested hop of a request
     /// already being served, not a fresh one.
@@ -419,8 +421,6 @@ macro_rules! service_protocol {
         }
     };
 }
-
-use service_client_core_rs::transport::InlineRoute;
 
 pub trait ServerBinding<Proto: Service>: InlineRoute<Proto> + 'static {
     fn route(

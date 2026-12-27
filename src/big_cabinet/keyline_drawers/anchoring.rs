@@ -1,22 +1,28 @@
 //! Private anchorship agreements, public announcements and restricted hosting (ADR 087).
 pub use super::dialer::hosting;
+
+use big_cabinet_core::anchoring::RequestAnchoring;
+
 mod discovery;
 pub use discovery::announce;
 pub(super) use discovery::discover;
+
 mod identity;
 pub use identity::Hosting;
 #[cfg(test)]
 pub(super) use identity::verify;
+
 mod observe;
 pub use observe::AgreementChange;
 pub use observe::observe_agreements;
+
 mod requester;
+
 mod store;
 pub use store::Store;
+
 #[cfg(test)]
 mod tests;
-
-use big_cabinet_core::anchoring::RequestAnchoring;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

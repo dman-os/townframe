@@ -13,11 +13,6 @@
 //! inside its Dioxus runtime, so a component that called a hook in [`crate::hooks`] re-renders
 //! and reads the current state. Reads never cross the boundary; only events and explicit
 //! resyncs do.
-pub use dom::GuestDom;
-pub(crate) use dom::MountInputs;
-pub(crate) use dom::Slots;
-#[cfg(test)]
-pub(crate) use dom::settle;
 
 use crate::Access;
 use crate::Capability;
@@ -84,6 +79,11 @@ use std::task::Waker;
 use std::time::Duration;
 
 mod dom;
+pub use dom::GuestDom;
+pub(crate) use dom::MountInputs;
+pub(crate) use dom::Slots;
+#[cfg(test)]
+pub(crate) use dom::settle;
 
 /// One row value as a guest's page carries it: its body and the references the host minted for
 /// its links, already recipient-local to this incarnation.

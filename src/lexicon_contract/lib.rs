@@ -8,11 +8,12 @@
 //! It depends on `serde_json` alone: `xtask` links it, and must stay quick to build.
 
 pub mod evolution;
-mod files;
-pub mod items;
-mod sidecar;
-pub mod stability;
 
+mod files;
 pub use files::Contract;
 pub use files::assert_current;
 pub use files::nsid_of;
+
+pub mod items;
+mod sidecar;
+pub mod stability;

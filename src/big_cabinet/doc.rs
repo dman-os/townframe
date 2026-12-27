@@ -26,59 +26,6 @@
 //! an unregistered branch never leaves this node, and branch recovery rolls forward instead of
 //! back. Add document deletion to BigRepo before exposing Delete or branch rollback.
 
-pub mod access;
-mod availability;
-mod branch;
-mod claim_history;
-pub(crate) mod commands;
-mod create;
-pub(crate) mod gate;
-mod inspect;
-mod list;
-mod merge;
-mod observe;
-pub(crate) mod pipeline;
-mod query;
-mod read;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "generated SQL includes test-only command fixtures"
-    )
-)]
-mod sqlite {
-    include!("doc/sqlite/gen.rs");
-}
-mod write;
-
-#[cfg(test)]
-mod tests;
-
-pub use self::access::AccessError;
-pub use self::access::AccessFuture;
-pub use self::access::AccessRequest;
-pub use self::access::DocAccess;
-pub use self::access::LedgerAccess;
-pub use self::claim_history::ClaimHistoryEntry;
-pub use self::claim_history::ClaimHistoryError;
-pub use self::claim_history::ClaimHistoryResult;
-pub use self::claim_history::HistoryBudget;
-pub use self::claim_history::ReconstructedClaim;
-pub use self::claim_history::SignatureIntroduction;
-pub use self::claim_history::predecessor_ids;
-pub use self::claim_history::reconstruct_claim;
-pub use self::claim_history::reconstruct_claim_for_marker;
-pub use self::claim_history::reconstruct_current_claims;
-
-use self::commands::Commands;
-use self::gate::DMETA_KEY;
-use self::gate::Gate;
-use self::gate::Verdict;
-use self::gate::datum_version;
-use self::gate::doc_actor;
-use self::gate::signature_heads;
-use self::pipeline::Codec;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
@@ -188,6 +135,66 @@ use sqlite_rs::Database;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+pub mod access;
+pub use self::access::AccessError;
+pub use self::access::AccessFuture;
+pub use self::access::AccessRequest;
+pub use self::access::DocAccess;
+pub use self::access::LedgerAccess;
+
+mod availability;
+mod branch;
+
+mod claim_history;
+pub use self::claim_history::ClaimHistoryEntry;
+pub use self::claim_history::ClaimHistoryError;
+pub use self::claim_history::ClaimHistoryResult;
+pub use self::claim_history::HistoryBudget;
+pub use self::claim_history::ReconstructedClaim;
+pub use self::claim_history::SignatureIntroduction;
+pub use self::claim_history::predecessor_ids;
+pub use self::claim_history::reconstruct_claim;
+pub use self::claim_history::reconstruct_claim_for_marker;
+pub use self::claim_history::reconstruct_current_claims;
+
+pub(crate) mod commands;
+use self::commands::Commands;
+
+mod create;
+
+pub(crate) mod gate;
+use self::gate::DMETA_KEY;
+use self::gate::Gate;
+use self::gate::Verdict;
+use self::gate::datum_version;
+use self::gate::doc_actor;
+use self::gate::signature_heads;
+
+mod inspect;
+mod list;
+mod merge;
+mod observe;
+
+pub(crate) mod pipeline;
+use self::pipeline::Codec;
+
+mod query;
+mod read;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "generated SQL includes test-only command fixtures"
+    )
+)]
+mod sqlite {
+    include!("doc/sqlite/gen.rs");
+}
+mod write;
+
+#[cfg(test)]
+mod tests;
 
 /// Everything DocsRepo is booted with.
 pub struct DocsConfig {

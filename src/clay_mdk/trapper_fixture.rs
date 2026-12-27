@@ -4,11 +4,11 @@
 //! faults only that micro, with the trap as the cause, on every engine: the browser's engine
 //! reports a trap through a promise, so a host that polls the export once must still see it.
 
-mod trapper_manifest;
-
 use clay_mdk::Context;
 use clay_mdk::Error;
 use dioxus::prelude::*;
+
+mod trapper_manifest;
 
 /// Traps with an explicit `()` return: a closure that diverges infers `!`, which a Dioxus event
 /// handler does not accept.

@@ -19,24 +19,6 @@
 //! slab's per-frame signal path are in `host/code_view.rs` and `render.rs`; it is view-only for
 //! now (see `code_view.rs`).
 
-mod code_view;
-mod events;
-mod geometry;
-mod host;
-mod render;
-mod scroll_root;
-mod slot;
-mod view;
-
-pub use code_view::CodeViewFile;
-pub use code_view::CodeViewView;
-pub use code_view::CodeViewViewProps;
-pub use code_view::FileAnnotation;
-pub use code_view::Runtime;
-pub use code_view::ScrollMode;
-pub use code_view::ScrollRequest;
-pub use host::Environment;
-pub use host::SleepFuture;
 pub use pierre_diffs::highlighter_types::DiffsHighlighter;
 pub use pierre_diffs::highlighter_types::PlainTextHighlighter;
 pub use pierre_diffs::js_collections::PtrEq;
@@ -50,10 +32,34 @@ pub use pierre_diffs::types::view::DiffLineAnnotation;
 pub use pierre_diffs::types::view::SelectedLineRange;
 pub use pierre_diffs::types::view::SelectionSide;
 pub use pierre_diffs::utils::dom::platform::PlatformInfo;
+
+mod code_view;
+pub use code_view::CodeViewFile;
+pub use code_view::CodeViewView;
+pub use code_view::CodeViewViewProps;
+pub use code_view::FileAnnotation;
+pub use code_view::Runtime;
+pub use code_view::ScrollMode;
+pub use code_view::ScrollRequest;
+
+mod events;
+mod geometry;
+
+mod host;
+pub use host::Environment;
+pub use host::SleepFuture;
+
+mod render;
 pub use render::DiffContainer;
+
+mod scroll_root;
 pub use scroll_root::ScrollRoot;
 pub use scroll_root::use_scroll_root;
+
+mod slot;
 pub use slot::SlotContent;
+
+mod view;
 pub use view::DiffInput;
 pub use view::FileDiffView;
 pub use view::FileDiffViewProps;

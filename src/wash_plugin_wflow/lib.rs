@@ -1,7 +1,3 @@
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
-
 use crate::interlude::*;
 
 use std::collections::HashSet;
@@ -23,6 +19,13 @@ use wflow_core::partition::effects;
 use wflow_core::partition::job_events;
 use wflow_core::partition::state;
 use wflow_tokio::partition::service;
+
+pub use crate::binds_metastore::townframe::wflow::metastore as service_metastore;
+pub use crate::binds_partition_host::townframe::wflow::partition_host as service_partition_host;
+
+mod interlude {
+    pub use utils_rs::prelude::*;
+}
 
 pub mod binds_partition_host {
     wash_runtime::wasmtime::component::bindgen!({
@@ -53,8 +56,6 @@ mod binds_service {
         exports: { default: async | trappable | tracing },
     });
 }
-pub use crate::binds_metastore::townframe::wflow::metastore as service_metastore;
-pub use crate::binds_partition_host::townframe::wflow::partition_host as service_partition_host;
 use binds_service::exports::townframe::wflow::bundle;
 use binds_service::townframe::wflow::host;
 pub use binds_service::townframe::wflow::host as service_host;

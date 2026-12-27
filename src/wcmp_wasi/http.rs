@@ -21,11 +21,6 @@
 //! function this module does not model answers an error when called, so a guest that starts
 //! calling one fails loudly.
 
-mod body;
-mod client;
-mod error_code;
-mod types;
-
 use core::future::Future;
 use core::pin::Pin;
 use std::collections::HashMap;
@@ -46,6 +41,11 @@ use wcmp::Val;
 
 use crate::dynamic;
 use crate::dynamic::Resources;
+
+mod body;
+mod client;
+mod error_code;
+mod types;
 
 pub(super) const TYPES: &str = "wasi:http/types@0.3.0";
 const CLIENT: &str = "wasi:http/client@0.3.0";

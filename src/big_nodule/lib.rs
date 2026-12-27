@@ -16,17 +16,6 @@
 use service_utils_rs::CallOrigin;
 use sqlite_rs as sqlite_rs_alias;
 
-mod sqlite {
-    include!("sqlite/gen.rs");
-}
-mod cartridge_docs;
-mod requests;
-mod state;
-mod store;
-
-#[cfg(test)]
-mod tests;
-
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
@@ -110,11 +99,25 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use state::Command;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
+
+mod sqlite {
+    include!("sqlite/gen.rs");
+}
+mod cartridge_docs;
+mod requests;
+
+mod state;
+use state::Command;
+
+mod store;
+
+#[cfg(test)]
+mod tests;
 
 /// The prefix of every capability object this domain mints; the scope follows it as JSON.
 const SCOPE_PREFIX: &str = "NoduleService/scope/v1/";

@@ -111,15 +111,6 @@
 // default limit of 128 (rustc `recursion_depth_exceeding_limit`, future-incompatible).
 #![cfg_attr(test, recursion_limit = "256")]
 
-mod route;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
-
-pub use route::AS_HEADER;
-pub use route::RouteLimits;
-pub use route::RouteRefused;
-pub use route::TO_HEADER;
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -163,7 +154,7 @@ use iroh::protocol::ProtocolHandler;
 use iroh::protocol::RouterBuilder;
 use keyhive_crypto::identifier::Identifier;
 use method_core::ContextError;
-use route::Routes;
+
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
 use service_client_iroh_rs::IrohHttp;
 use service_utils_rs::RequestContext;
@@ -177,6 +168,17 @@ use sqlite_rs::SqliteDb;
 use subduction_core::peer::id::PeerId;
 use subduction_iroh::error::RunError;
 use subduction_iroh::transport::IrohTransport;
+
+mod route;
+pub use route::AS_HEADER;
+pub use route::RouteLimits;
+pub use route::RouteRefused;
+pub use route::TO_HEADER;
+
+use route::Routes;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 /// The largest response body a part-store call accepts, which bounds a replay page.
 const MAX_RPC_RESPONSE: usize = 16 << 20;

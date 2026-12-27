@@ -31,18 +31,18 @@ use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyline::power::Power;
 
+use super::Ref;
+use super::hive::Decrypted;
+use crate::cipher::Opened;
+use crate::cipher::Plain;
+use sedimentree_core::loose_commit::id::CommitId;
+
 mod batch;
 pub(crate) use batch::Batch;
 pub(crate) use batch::BatchStep;
 pub use batch::GroupRef;
 pub use batch::Principal;
 pub use batch::Resource;
-
-use super::Ref;
-use super::hive::Decrypted;
-use crate::cipher::Opened;
-use crate::cipher::Plain;
-use sedimentree_core::loose_commit::id::CommitId;
 
 /// A change of who holds what over a group or a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

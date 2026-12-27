@@ -1,4 +1,3 @@
-mod pair;
 use super::*;
 use crate::ConfigurationRequest;
 use crate::Endpoint;
@@ -25,6 +24,8 @@ use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
+
+mod pair;
 
 /// The cached package for one prepared guest component on the test binary's one engine. The
 /// component is compiled once and reused across incarnations, as a composition root does.

@@ -16,8 +16,6 @@
 //! The part-store service itself (replay and the sync rpc, hosted by `big_automata_rpc`) is
 //! exercised over iroh in [`part_store`], with no hive behind it.
 
-mod part_store;
-
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -54,6 +52,8 @@ use crate::IrohConnection;
 use crate::IrohHive;
 use crate::RouteLimits;
 use crate::UNROUTED_CODE;
+
+mod part_store;
 
 static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {

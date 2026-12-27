@@ -8,7 +8,6 @@ use crate::interlude::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-const WASI_KEYVALUE_ID: &str = "wasi-keyvalue";
 use tokio::sync::RwLock;
 use wash_runtime::engine::workload::WorkloadItem;
 use wash_runtime::plugin::WitInterfaces;
@@ -22,6 +21,8 @@ use wash_runtime::plugin::HostPlugin;
 use wash_runtime::wit::WitInterface;
 use wash_runtime::wit::WitWorld;
 
+const WASI_KEYVALUE_ID: &str = "wasi-keyvalue";
+
 mod bindings {
     wasmtime::component::bindgen!({
         path: "../wash_plugin_wflow/wit",
@@ -32,7 +33,6 @@ mod bindings {
         },
     });
 }
-
 use bindings::wasi::keyvalue::store::Error as StoreError;
 use bindings::wasi::keyvalue::store::KeyResponse;
 

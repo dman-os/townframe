@@ -53,10 +53,10 @@ use big_automata_rpc_core::part::PartSummary;
 use big_automata_rpc_core::part::PayloadDigest;
 
 mod access;
+pub use access::MemoryAccessRows;
+
 mod buckets;
 mod objects;
-
-pub use access::MemoryAccessRows;
 
 /// The state a policy judges in: what the memory store is about to read, under its lock.
 pub struct MemoryRead<'a>(&'a State);

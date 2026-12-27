@@ -1,13 +1,6 @@
 //! The shell's presentations: the frame that arranges the panels, the home panel and the
 //! navigation rack (ADR 058). The frame is the whole app: sidebar, list and details edge to edge, with
 //! sheets and (on a compact host) the sidebar drawer over them.
-mod rack;
-
-use self::rack::Rack;
-#[cfg(test)]
-use self::rack::RackButtons;
-#[cfg(test)]
-use self::rack::Situation;
 use crate::HostInputs;
 use crate::Opening;
 use crate::Shell;
@@ -54,6 +47,13 @@ use micro_shell_manifest::ShellConfig;
 use micro_shell_manifest::Socket;
 use std::cell::Cell;
 use std::rc::Rc;
+
+mod rack;
+use self::rack::Rack;
+#[cfg(test)]
+use self::rack::RackButtons;
+#[cfg(test)]
+use self::rack::Situation;
 
 /// Limits of the sidebar pane and the list/details panes, in logical px (`KIT-042`). Dragging the
 /// sidebar 48 px below its minimum hides it, as the "Hide sidebar" button does.

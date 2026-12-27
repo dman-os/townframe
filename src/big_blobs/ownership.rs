@@ -1,7 +1,7 @@
 use crate::encrypt::CipherBlobProvider;
 use crate::pair_roots::PairRoots;
 use crate::parts::Parts;
-pub(crate) mod sqlite;
+
 use crate::service::ImportedBlob;
 use big_automata_sqlite::SqlitePartTx;
 use big_blobs_core::BlobId;
@@ -19,6 +19,8 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+pub(crate) mod sqlite;
 
 type Operation = Box<dyn for<'a> FnOnce(&'a mut State) -> BoxFuture<'a, ()> + Send>;
 

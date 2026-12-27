@@ -17,15 +17,6 @@
 //! manifest installation scope (ADR 031 §4), so rows are visible while their micro is stopped.
 //! There is no supervisor reconfiguration yet: enablement and startup are fixed by the catalog
 //! except for the enable/disable/retry controls of the lifecycle section.
-mod bindings;
-pub mod browser;
-pub mod lifecycle;
-mod requirements;
-mod tools;
-
-use bindings::BindingsDatum;
-use bindings::DeclaredCollections;
-use bindings::Resolution;
 use clay_collection::ReplicaId;
 use clay_dioxus::NativeComponents;
 use clay_docs::DocumentGrant;
@@ -79,6 +70,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+
+mod bindings;
+use bindings::BindingsDatum;
+use bindings::DeclaredCollections;
+use bindings::Resolution;
+
+pub mod browser;
+pub mod lifecycle;
+mod requirements;
+mod tools;
 
 /// One installed micro in the launcher-supplied catalog: its self-describing sidecar (package
 /// identity, authority and manifest), its
