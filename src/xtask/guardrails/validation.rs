@@ -45,7 +45,6 @@ pub fn fingerprint(root: &Path) -> Res<String> {
                 | "flake.nix"
                 | "flake.lock"
                 | "rustfmt.toml"
-                | "clippy.toml"
                 | ".gitattributes"
                 | "AGENTS.md"
                 | "CONTRIBUTING.md"

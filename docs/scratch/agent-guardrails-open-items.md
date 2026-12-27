@@ -1139,8 +1139,12 @@ exists and what to do instead — the error message is effectively the agent's p
       spawn helper that enforces the AGENTS.md panic-propagation contract
       (`AbortableJoinSet` exists at `src/utils_rs/lib.rs:823` but is not mandated).
       Also `futures::executor::block_on`, `std::env::var` outside config edges.
-- [ ] `print_stdout` / `print_stderr` / `dbg_macro = deny`, with crate-level `#![expect]`
-      in `daybook_cli` and `xtask`.
+      Measured 2026-12-27, production and test sites: `tokio::spawn` 31 and 104,
+      `block_on` 12 and 482 (the 12 are test support), `env::var` and `var_os` 46 and 59. None
+      is in: most sites are right. What is banned is in `src/clippy.toml` and
+      `src/clippy-web.toml`.
+- [x] `print_stdout` and `dbg_macro`, 2026-12-27. `print_stderr` stays out: of its 19
+      production sites nearly all are messages of commands.
 - [ ] `todo` / `unimplemented = warn` (9 sites), `unsafe_code = deny` (4 sites → `#[expect]`).
 - [ ] `clippy::ignore_without_reason` — matches AGENTS.md "never add skip to tests".
 - [ ] `clippy::wildcard_enum_match_arm` — a new variant in branch A then breaks every site

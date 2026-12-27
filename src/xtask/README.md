@@ -28,7 +28,10 @@ Each crate has a `guardrails.toml` with its policy: the internal crates it may d
 
 ### What lint rejects
 
-What you're likely to meet, and what to do about it. Clippy covers the rest.
+What you're likely to meet, and what to do about it. Clippy covers the rest: [`clippy.toml`](../clippy.toml) bans what
+blocks an executor, changes the environment or holds a guard across an await, and
+[`clippy-web.toml`](../clippy-web.toml) what panics in a page. Each ban says what to use instead. Where the call is right,
+put an `#[expect]` on it with the reason.
 
 | Finding | Do this |
 |---|---|
