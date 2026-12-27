@@ -3,6 +3,9 @@ dependency_reason = "The datum vocabulary every declared type states itself in (
 allowed_dependencies = []
 allowed_dev_dependencies = ["macros"]
 
+[api]
+external_crates = ["const_format", "indexmap", "schemars", "serde", "serde_json"]
+
 [builds.native]
 features = ["schemars", "jiff", "automerge"]
 

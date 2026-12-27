@@ -2,6 +2,9 @@ version = 1
 dependency_reason = "the test nodule's handlers, written on the nodule development kit and shared by the wasm guest and the native test harness"
 allowed_dependencies = ["big_ndk", "method_core", "service_client_core_rs", "service_core_rs"]
 
+[api]
+opt_out = "fixtures: the handlers the wasm runtime's tests install"
+
 [builds.native]
 
 [builds.wasm32-wasip3]

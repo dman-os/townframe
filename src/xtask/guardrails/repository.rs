@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 
 use crate::guardrails::Finding;
 use crate::guardrails::analysis;
+use crate::guardrails::policy::Api;
 use crate::guardrails::policy::Exemption;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::policy::Reason;
@@ -39,6 +40,20 @@ pub struct PackageTarget {
 }
 
 impl Package {
+    /// Whether another crate can link this one. A binary and a wasm guest have a different contract
+    /// (a command line, a WIT world).
+    pub fn is_linkable(&self) -> bool {
+        let is = |target: &PackageTarget, kinds: &[&str]| {
+            target
+                .kind
+                .iter()
+                .any(|kind| kinds.contains(&kind.as_str()))
+        };
+        self.targets
+            .iter()
+            .any(|target| is(target, &["lib", "rlib", "proc-macro"]) && !is(target, &["cdylib"]))
+    }
+
     /// Does this package have a library target the matrix can `clippy --lib`?
     pub fn has_lib(&self) -> bool {
         self.targets.iter().any(|target| {
@@ -385,7 +400,7 @@ impl Repository {
                     .get(name)
                     .cloned()
                     .unwrap_or_default(),
-                api: None,
+                api: Api::default(),
                 builds: BTreeMap::new(),
                 exemptions: findings
                     .iter()

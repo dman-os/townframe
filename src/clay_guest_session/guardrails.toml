@@ -8,6 +8,9 @@ allowed_dependencies = [
     "clay_surface",
 ]
 
+[api]
+external_crates = ["bytes", "ciborium", "futures", "http", "http_body_util", "tokio"]
+
 # The browser host (ADR 018) links this crate on wasm32, so both targets are contracts.
 [builds.native]
 # `test-utils` carries the engine conformance scenarios the engine crates run natively.

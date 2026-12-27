@@ -18,7 +18,4 @@ allowed_dependencies = [
     "utils_rs",
 ]
 
-[api]
-external_crates = []
-
 [builds.native]

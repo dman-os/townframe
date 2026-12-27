@@ -5,6 +5,9 @@ allowed_dependencies = [
     "clay_collection",
 ]
 
+[api]
+external_crates = ["futures"]
+
 # Native hosts and the browser host (ADR 018) lease rows from it; the Daytxt shell does both.
 # `fake` stays native: it is the cabinet tests feed collections from.
 [builds.native]

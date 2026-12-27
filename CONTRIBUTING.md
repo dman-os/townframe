@@ -182,7 +182,9 @@ instead of hand-merging them. Regenerate SQLite query/migration bindings with
 `cargo x sql gen --all` and verify with `cargo x sql gen --check --all`. For
 intentional public-interface changes, regenerate snapshots with
 `cargo x guardrails api --all --bless`, review the contract diff, then run
-`cargo x guardrails api --all --check`.
+`cargo x guardrails api --all --check`. Every crate that
+another can link has a `public.md`; a crate nobody builds against, such as a test
+fixture, opts out with a reason: `opt_out = "..."` under `[api]` in its `guardrails.toml`.
 
 Both root and guest `Cargo.lock` files are tracked. Resolve dependency intent in
 the manifests, use Cargo to regenerate each affected workspace's lockfile, and

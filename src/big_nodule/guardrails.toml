@@ -27,9 +27,6 @@ allowed_dev_dependencies = [
     "secret_utils_rs",
 ]
 
-[api]
-external_crates = []
-
 [builds.native]
 features = ["test-support"]
 

@@ -9,6 +9,9 @@ allowed_dev_dependencies = [
     "clay_surface",
 ]
 
+[api]
+external_crates = ["wcmp"]
+
 [builds.native]
 
 [[exemptions]]

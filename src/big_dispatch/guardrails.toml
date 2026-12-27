@@ -12,9 +12,6 @@ allowed_dependencies = [
 ]
 allowed_dev_dependencies = ["secret_utils_rs", "sqlite_rs"]
 
-[api]
-external_crates = []
-
 [builds.native]
 
 [builds.wasm32-unknown-unknown]

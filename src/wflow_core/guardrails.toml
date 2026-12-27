@@ -2,6 +2,9 @@ version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs"]
 
+[api]
+external_crates = ["futures"]
+
 [[exemptions]]
 code = "ERROR_FN_LENGTH"
 path = "src/wflow_core/partition/reduce.rs"

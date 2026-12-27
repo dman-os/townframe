@@ -22,6 +22,9 @@ allowed_dev_dependencies = [
     "wasm_rt_wasmtime",
 ]
 
+[api]
+external_crates = ["bytes", "dioxus_core", "futures", "serde", "serde_json"]
+
 # Both engines compose through this crate: Wasmtime is native-only (cfg-gated dep); `wcmp`
 # links on wasm32 for the browser shell. Features ≤8 so the matrix needs no powerset.
 [builds.native]

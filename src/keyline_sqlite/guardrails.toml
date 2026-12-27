@@ -3,6 +3,9 @@ dependency_reason = "The SQLite Keyline backend implements keyline's authority-g
 allowed_dependencies = ["sqlite_rs"]
 allowed_dev_dependencies = ["utils_rs"]
 
+[api]
+external_crates = ["keyhive_codec", "keyhive_crypto", "keyline"]
+
 [builds.native]
 features = ["bench-support"]
 required_features = []

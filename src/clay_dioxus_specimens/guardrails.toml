@@ -4,6 +4,9 @@ allowed_dependencies = ["clay_dioxus_kit"]
 allowed_dev_dependencies = ["clay_surface"]
 # Every public prop is a Dioxus type (`Element`, `MountedData` handles): a Dioxus library.
 
+[api]
+opt_out = "specimens the renderer's tests draw"
+
 [builds.native]
 
 [builds.wasm32-unknown-unknown]

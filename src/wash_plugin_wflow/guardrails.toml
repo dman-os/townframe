@@ -6,6 +6,9 @@ allowed_dependencies = [
     "wflow_tokio",
 ]
 
+[api]
+external_crates = ["wash_runtime"]
+
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
 path = "src/wash_plugin_wflow/lib.rs"

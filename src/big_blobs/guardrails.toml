@@ -19,6 +19,18 @@ allowed_dependencies = [
 ]
 allowed_dev_dependencies = ["keyhive_sqlite"]
 
+[api]
+external_crates = [
+    "automerge",
+    "bytes",
+    "futures",
+    "iroh",
+    "iroh_blobs",
+    "keyhive_crypto",
+    "serde_json",
+    "tokio",
+]
+
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
 path = "src/big_blobs/interlude.rs"
@@ -36,18 +48,6 @@ ceiling = 178
 class = "LEGACY_DEBT"
 reason = "initial guardrail baseline: extract focused helpers so independent changes do not collide inside one large function"
 reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[api]
-external_crates = [
-    "automerge",
-    "bytes",
-    "futures",
-    "iroh",
-    "iroh_blobs",
-    "keyhive_crypto",
-    "serde_json",
-    "tokio",
-]
 
 [builds.native]
 

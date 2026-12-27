@@ -2,6 +2,9 @@ version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs", "sqlite_rs"]
 
+[api]
+external_crates = ["keyring_core"]
+
 # Everything but the OS keyring store builds for the browser: the KEK provider trait, the
 # envelopes, and the WebCrypto backend, which is the only wasm code.
 [builds.native]

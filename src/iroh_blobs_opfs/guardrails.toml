@@ -4,6 +4,9 @@ allowed_dependencies = [
     "sqlite_rs",
 ]
 
+[api]
+external_crates = ["iroh_blobs"]
+
 [builds.native]
 features = ["test-support"]
 
