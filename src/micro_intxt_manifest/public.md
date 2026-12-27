@@ -20,7 +20,7 @@ pub const FORGE_GET_BINDING: &str = "getPullRequest";
 pub const FORGE_LIST: &str = "org.example.forges.listPullRequests";
 pub const FORGE_LIST_BINDING: &str = "listPullRequests";
 pub const ID: &str = "dayframe.intxt";
-pub const PACKAGE_VERSION: u32 = 4;
+pub const PACKAGE_VERSION: u32 = 5;
 pub const PANELS_BINDING: &str = "panels";
 pub const RECORD_BLOB: &str = "org.example.daybook.blob";
 pub const RECORD_BODY: &str = "org.example.intxt.body";
@@ -31,6 +31,7 @@ pub const RECORD_SESSION: &str = "org.example.intxt.work.agentSession";
 pub const RECORD_SESSION_ENTRY: &str = "org.example.intxt.work.sessionEntry";
 pub const RECORD_TITLE: &str = "org.example.intxt.title";
 pub const RECORD_TURN: &str = "org.example.intxt.work.promptTurn";
+pub const SHELL_NAVIGATION_RACK: &str = _;
 pub const VIEW: &str = "view";
 
 pub struct Intxt;
