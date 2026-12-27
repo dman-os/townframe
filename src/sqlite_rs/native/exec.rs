@@ -72,6 +72,10 @@ impl Exec {
         if let Self::Inline(delay) = self
             && !delay.is_zero()
         {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "blocking the polling thread, as a slow disk would, is what the option is for"
+            )]
             std::thread::sleep(*delay);
         }
     }

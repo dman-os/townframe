@@ -99,6 +99,10 @@ fn idle_connections_close_when_the_next_lease_is_taken() -> SqlResult<()> {
     let busy = runtime.ephemeral(MIGRATIONS).expect("ephemeral");
     ready(idle.execute("INSERT INTO items (name) VALUES ('kept')", ()))?;
     assert_eq!(runtime.open_connection_count(), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test is about a connection's idle time, which SQLite's runtime reads from the real clock"
+    )]
     std::thread::sleep(Duration::from_millis(120));
     ready(busy.execute("INSERT INTO items (name) VALUES ('other')", ()))?;
     // `idle`'s connection was closed by the sweep that came with `busy`'s lease.

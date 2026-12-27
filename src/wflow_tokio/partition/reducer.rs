@@ -321,6 +321,10 @@ impl TokioPartitionReducer {
     }
 
     #[tracing::instrument(skip(self))]
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the partition locks its jobs before its effects everywhere, and nothing that holds the effects waits for the jobs"
+    )]
     async fn check_and_snapshot(&mut self) -> Res<()> {
         let entry_id = self.state.last_applied_entry_id.load(Ordering::Relaxed);
         // Only snapshot if we haven't already snapshotted this entry
@@ -390,6 +394,10 @@ impl TokioPartitionReducer {
     }
 
     #[tracing::instrument(skip(self, entry_id))]
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "the partition locks its jobs before its effects everywhere, and nothing that holds the effects waits for the jobs"
+    )]
     async fn handle_job_event(&mut self, entry_id: u64, evt: log::PartitionLogEntry) -> Res<()> {
         debug!("reducing job event");
 

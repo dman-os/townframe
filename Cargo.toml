@@ -757,8 +757,12 @@ debug-assertions = false
 
 [workspace.lints]
 clippy.clone_on_ref_ptr = "warn"
+clippy.dbg_macro = "warn"
 clippy.let_underscore_must_use = "warn"
 clippy.let_underscore_untyped = "deny"
+# `println!` panics when the reader of a pipe has gone, breaks the output of a command that prints JSON,
+# and goes nowhere in a page. Libraries use `tracing`; a command writes to a `stdout` it holds.
+clippy.print_stdout = "warn"
 rust.let_underscore_drop = "deny"
 # `methods!` / `service_method!` test the caller's `schemars` feature; a crate that declares
 # methods without publishing Lexicons has no such feature, and its absence is the answer.

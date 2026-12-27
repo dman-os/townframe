@@ -145,21 +145,22 @@ impl Session {
     }
 
     async fn update_cookies(&self, jar: &CookieJar) {
-        let state = self.state.read().await;
-        if state.needs_update {
-            jar.add(
-                Cookie::build((
-                    Self::SESSION_COOKIE,
-                    serde_json::to_string(&state.data).expect_or_log("json error"),
-                ))
+        let data = {
+            let state = self.state.read().await;
+            if !state.needs_update {
+                return;
+            }
+            serde_json::to_string(&state.data).expect_or_log("json error")
+        };
+        jar.add(
+            Cookie::build((Self::SESSION_COOKIE, data))
                 .same_site(axum_extra::extract::cookie::SameSite::Lax)
                 .http_only(true)
                 // TODO: session expiry
                 .secure(!cfg!(debug_assertions))
                 .build(),
-            )
-            .await;
-        }
+        )
+        .await;
     }
 }
 

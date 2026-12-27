@@ -628,6 +628,10 @@ pub fn dotenv_hierarchical() -> Res<Vec<PathBuf>> {
     }
     for (key, val) in found_vars {
         unsafe {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "loading `.env` is this function's job; it runs once at startup, and nextest gives each test a process of its own"
+            )]
             std::env::set_var(key, val);
         }
     }

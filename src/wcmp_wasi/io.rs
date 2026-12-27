@@ -45,6 +45,7 @@ impl Console {
         }
         #[cfg(not(all(target_arch = "wasm32", not(target_os = "wasi"))))]
         match self {
+            #[expect(clippy::print_stdout, reason = "this is the guest's stdout, passed on")]
             Console::Stdout => println!("{label} {line}"),
             Console::Stderr => eprintln!("{label} {line}"),
         }

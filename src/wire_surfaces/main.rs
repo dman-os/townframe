@@ -1,3 +1,8 @@
+#![expect(
+    clippy::print_stdout,
+    reason = "a command line tool, whose report is its output"
+)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use utils_rs::prelude::*;

@@ -339,6 +339,10 @@ mod tests {
         test_sum_async_multi tokio,
         (arg1, arg2, expected),
         {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it panics unless `multi_thread` reached the runtime, which this case checks"
+            )]
             tokio::task::block_in_place(||{
                 let sum = arg1 + arg2;
                 println!("arg1: {arg1}, arg2: {arg2}, sum: {sum}");

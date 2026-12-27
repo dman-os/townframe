@@ -19,6 +19,12 @@
 //! join by a hosted invite, exactly as two strangers would, and never hold each other's address:
 //! [`Load::only_through_mother`] fails the run if they connect directly.
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::print_stdout,
+    reason = "two processes talk over stdin and stdout, on multi-thread runtimes with nothing else to do meanwhile"
+)]
+
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;

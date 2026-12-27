@@ -27,6 +27,10 @@
 // the driver itself, so the proof is a cycle of opaque types deeper than the default limit of 128
 // (rustc `recursion_depth_exceeding_limit`, future-incompatible).
 #![recursion_limit = "256"]
+#![expect(
+    clippy::print_stdout,
+    reason = "the parent reads the address and the answers from stdout"
+)]
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
