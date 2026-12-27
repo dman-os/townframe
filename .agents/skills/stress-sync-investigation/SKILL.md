@@ -5,7 +5,7 @@ description: Diagnose Townframe/Daybook synchronization, worker-liveness, blob p
 
 # Stress Sync Investigation
 
-Use this workflow for load-only hangs and `nextest` timeouts. Read the repository `AGENTS.md` first, especially the warning about BigSync/Keyhive races. Suggest and update this skill with better scripts, methodology, step-by-step runbook whenever you use it by evaluating what uncessary steps you took. Mantain a hint cache section at the end for stuff that was recently failing.
+Use this workflow for load-only hangs and `nextest` timeouts. Read the repository `AGENTS.md` first, then `src/big_hive/AGENTS.md`, which has the warning about BigSync/Keyhive races and what each refusal means. Suggest and update this skill with better scripts, methodology, step-by-step runbook whenever you use it by evaluating what uncessary steps you took. Mantain a hint cache section at the end for stuff that was recently failing.
 
 ## Non-negotiable output discipline
 

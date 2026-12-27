@@ -255,7 +255,7 @@ named after it.
 ### Tests and specimens
 
 - **KIT-070** Behaviour tests live in the component's module and run through
-  `src/testing.rs`: a real `VirtualDom` renders into a small retained DOM that implements
+  `testing.rs`: a real `VirtualDom` renders into a small retained DOM that implements
   `WriteMutations`, events dispatch through the runtime, and elements are found by ARIA role and
   accessible name (`Page::by_role`, which skips `aria-hidden` subtrees). Rejected: Dioxus SSR
   (renders markup, cannot dispatch an event, and adds a crate to every target); driving a
@@ -300,12 +300,12 @@ named after it.
 
 ## Mechanical enforcement
 
-What fails, and where, when a rule is broken. `src/conventions.rs` reads this crate's sources as
+What fails, and where, when a rule is broken. `conventions.rs` reads this crate's sources as
 text (comments stripped, test modules excluded where the rule is about production code) and runs
 under `cargo nextest run -p clay_dioxus_kit`, so it gates CI with the rest of the tests; its
 component list is derived from `headless/`, so a new component needs no edit there. Rules not
 listed are review-only: KIT-003, 020 to 023, 041, 042, 050, 051 and 205. KIT-053 and
-KIT-070 are enforced by the harness itself (`src/testing.rs`).
+KIT-070 are enforced by the harness itself (`testing.rs`).
 
 | Rule | Enforced by |
 |---|---|
@@ -318,7 +318,7 @@ KIT-070 are enforced by the harness itself (`src/testing.rs`).
 | KIT-053 | the harness panics on a tag, attribute or style property outside the guest vocabulary |
 | KIT-071 | `conventions::tests_neither_sleep_nor_wait` (no sleeps, timers, clocks, threads, async runtimes) |
 | KIT-072 | `conventions::a_component_is_a_public_headless_module_and_a_skin` (every `headless/<name>.rs` has a `#[test]`) |
-| KIT-200 | `conventions::contract_parts_set_only_custom_properties_inline`; the harness (`src/testing.rs`) panics on any other inline style, per-property or raw; `a_component_is_a_public_headless_module_and_a_skin` (no styled Rust part); `headless_parts_hold_no_styling` (only the root class); `components_take_no_class_or_style_pass_through` |
+| KIT-200 | `conventions::contract_parts_set_only_custom_properties_inline`; the harness (`testing.rs`) panics on any other inline style, per-property or raw; `a_component_is_a_public_headless_module_and_a_skin` (no styled Rust part); `headless_parts_hold_no_styling` (only the root class); `components_take_no_class_or_style_pass_through` |
 | KIT-201 | the component's own tests (`Page::by_class`, `Page::parts`); `contract_skins_are_stylesheets_in_the_kit_layer` (the sheet styles its root class) |
 | KIT-202, KIT-203 | `conventions::contract_skins_are_stylesheets_in_the_kit_layer` (layer import, bundle in sync, no `!important`/`@apply`/`url(`, reduced-motion guard) |
 | KIT-204 | `conventions::every_component_has_a_specimen` |

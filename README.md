@@ -20,6 +20,27 @@ Daybook is an experiental attempt to build to build a "notes app" heavily inform
 
 It currently consists of:
 - WIP Dioxus app, daytxt [^](./src/daytxt_core/)
+- A node that keeps and syncs its documents, and `day`, the CLI for it [^](./src/day_cli/)
+
+## Running it
+
+You need [Nix](https://nixos.org/download/) with flakes, and patience: the first run downloads and builds a lot.
+
+```sh
+nix develop
+# the app, on the desktop or in a browser
+deno run --allow-all x/daytxt.ts desktop
+deno run --allow-all x/daytxt.ts web
+# the CLI
+cargo r -p day_cli -- --help
+```
+
+## Where to start reading
+
+- [src/README.md](./src/README.md): the crates, and which to read first.
+- [CONTRIBUTING.md](./CONTRIBUTING.md): getting set up, and the code style.
+- [AGENTS.md](./AGENTS.md): the rules for the work itself, and an index of everything else.
+- [docs/README.md](./docs/README.md): decision records and working notes.
 
 ## Why?
 

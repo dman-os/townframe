@@ -2,7 +2,7 @@
 
 `session.qnt` models the replay session protocol of
 [`src/big_automata/replay.rs`](../../replay.rs) (its 14 laws) and
-[`wire.rs`](../wire.rs): one client and one server, over a network that
+[its wire types](../../../big_automata_rpc_core/replay.rs): one client and one server, over a network that
 drops, duplicates, reorders and delays messages. The server can forget a
 session (`CloseSession`, a TTL sweep and a restart are one step), and the
 client can restart onto a fresh session id. TLC explores each configuration's
