@@ -38,7 +38,7 @@ commit hook, so it cannot compile the services.
    `sidecars/<nsid>.schema.json`, beside its `Cargo.toml`. One NSID has one file in the repository. The owners are
    `big_automata_rpc_core`, `big_blobs_core`, `big_cabinet_core`, `big_cartridges_core`, `big_cartridges` (three payload
    tags built by hand), `big_dispatch_core`, `big_hive`, `big_nodule_core`, `daytxt_views`, `intxt_core`,
-   `micros_nodule`, `service_utils_rs` (the sample service), and `clay_mdk`, whose two files are written by hand.
+   `micros_nodule`, and `clay_mdk`, whose two files are written by hand.
 2. **A unit test in the owner, `contract.rs`, compares the types with the files.** With `BLESS_CONTRACT=1` it writes
    them. CI's nextest run already covers it. `lexicon_contract`, a crate that needs only `serde_json`, does the comparing
    and holds the evolution rules; the owners' tests, `big_cabinet_core` and `xtask` share it.
@@ -47,7 +47,9 @@ commit hook, so it cannot compile the services.
 4. **`cargo x guardrails lint` fails on a declaration without a contract.** It finds `methods!`, `service_method!`,
    `impl Method for` and `#[macros::datum(authority = …)]` in the syntax tree of code that is not test-only, works out
    each NSID, and looks for its file. A type that repeats another crate's method by naming its `XRPC` constant is a
-   mirror and declares nothing. An NSID the lint cannot work out is a finding too.
+   mirror and declares nothing. An NSID the lint cannot work out is a finding too. A crate that opts out of `public.md`
+   is skipped, and two crates are exempt: `service_utils_rs`, whose example service no node publishes, and
+   `micro_intxt`, for the reason below.
 5. **`cargo x guardrails wire` compares the files with the commit the branch left the trunk at.** It matches them by
    NSID, so a contract may move between crates. The rules stay as they are: an item is unstable unless it states `since`,
    only stable items are under the rules, and a stable Lexicon keeps being published. `wire --bless` runs the owners'
@@ -57,7 +59,8 @@ commit hook, so it cannot compile the services.
 ## Consequences
 
 - `src/wire_surfaces` goes away, and with it the list of owners in `big_node_core::schema_groups`.
-- `wire` no longer compiles a service, so it can run at commit instead of at push.
+- `wire` no longer compiles a service, so it can run at commit instead of at push. On the shared build host, under load, it
+  took 211 s after a change to `big_cabinet_core` and now takes 1.5 s.
 - A type change without a bless fails in the owner's own tests. It no longer fails at push, so a push that skipped the
   tests is caught by CI.
 - A reviewer reads the wire change in the owner's `public.md`, next to the Rust change that caused it.
@@ -67,6 +70,7 @@ commit hook, so it cannot compile the services.
 ## Deferred
 
 - The TypeScript service `src/forges_nodule` derives its Lexicons from `lexicons.ts`, so its methods have no checked-in
-  contract. `micro_intxt` declares Rust copies of two of them.
+  contract. `micro_intxt` declares Rust readers of two of them, which are exempt until the service
+  checks in a contract.
 - Tags that are plain string constants (`MINTED_TAG`, `LEXICON_TAG`, `COMPONENT_TAG`, `SIDECAR_TAG`) are not declared by
   a macro, so the lint cannot see them.
