@@ -182,6 +182,17 @@ test("intxt browses open changes on a phone once the operator grants it, and say
   context.on("request", (request) => {
     if (new URL(request.url()).origin === api) requests.push(request);
   });
+  // The e2e site has the forge service but doesn't list it (`x/daytxt-web.ts`).
+  await context.route("**/services/index.json", (route) =>
+    route.fulfill({
+      json: [
+        {
+          manifest: "services/forges.json",
+          wasm: "services/forges_nodule.wasm",
+        },
+      ],
+    }),
+  );
   const github = new GitHubFixture(api);
   await context.route(`${api}/**`, async (route) => {
     const request = route.request();
