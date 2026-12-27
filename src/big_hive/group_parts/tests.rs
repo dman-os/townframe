@@ -18,7 +18,6 @@ use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead as _;
-use big_automata::part_store::PartStoreWrite as _;
 use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -45,7 +44,6 @@ use sqlite_rs::SqliteDb;
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::declared::HiveNamespaces as _;
 use crate::executor::suite::file_db;
 use crate::facade::directory::object_key;
 use crate::heads::key as automerge_heads_key;
