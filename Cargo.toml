@@ -46,6 +46,7 @@ members = [
   "./src/secret_utils_rs",
   "./src/method_core/",
   "./src/method_lexicon/",
+  "./src/lexicon_contract/",
   "./src/service_core_rs/",
   "./src/service_client_core_rs/",
   "./src/service_client_native_rs/",
@@ -198,6 +199,7 @@ big_blobs_native = { path = "./src/big_blobs_native/" }
 big_blobs_web = { path = "./src/big_blobs_web/" }
 macros = { path = "./src/macros/" }
 method_lexicon = { path = "./src/method_lexicon/" }
+lexicon_contract = { path = "./src/lexicon_contract/" }
 big_cartridges = { path = "./src/big_cartridges/" }
 big_dispatch_core = { path = "./src/big_dispatch_core/" }
 big_dispatch = { path = "./src/big_dispatch/" }

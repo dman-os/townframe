@@ -3,6 +3,7 @@ dependency_reason = "Cabinet datum and service contracts use shared sync identif
 allowed_dependencies = [
     "big_sync_core",
     "datum_core",
+    "lexicon_contract",
     "macros",
     "method_core",
     "service_core_rs",

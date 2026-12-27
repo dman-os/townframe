@@ -8,7 +8,7 @@
 //! `<union>/$union/<member id>`; `$` cannot begin an application key, so the spelling is free.
 
 use crate::evolution::Surface;
-use big_cabinet_core::datum::lexicon::stability::Declared;
+use crate::stability::Declared;
 use serde_json::Value;
 use std::collections::BTreeMap;
 

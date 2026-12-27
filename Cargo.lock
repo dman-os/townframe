@@ -1492,6 +1492,7 @@ dependencies = [
  "jiff",
  "json-canon",
  "jsonschema",
+ "lexicon_contract",
  "macros",
  "method_core",
  "postcard",
@@ -8817,6 +8818,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "409851a618475d2d5796377cad353802345cba92c867d9fbcde9cf4eac4e14df"
 dependencies = [
  "lexical-util",
+]
+
+[[package]]
+name = "lexicon_contract"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "utils_rs",
 ]
 
 [[package]]
@@ -18631,6 +18640,7 @@ dependencies = [
  "big_cabinet_core",
  "big_node_core",
  "clap",
+ "lexicon_contract",
  "method_lexicon",
  "serde_json",
  "tempfile",

@@ -1,0 +1,20 @@
+[package]
+name = "lexicon_contract"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+#
+# misc
+serde_json.workspace = true
+
+[dev-dependencies]
+#
+# internal
+utils_rs = { workspace = true, default-features = false }

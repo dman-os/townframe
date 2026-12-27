@@ -2,36 +2,7 @@
 
 Written by `cargo x guardrails api --package wire_surfaces --bless`.
 
-External crates in signatures: `serde_json`.
-
-## wire_surfaces::evolution
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Difference {
-    pub path: String,
-    pub severity: Severity,
-    pub what: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Severity {
-    Compatible,
-    Breaking,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Surface<'a> {
-    pub lexicon: &'a Value,
-    pub sidecar: Option<&'a Value>,
-}
-impl<'a> Surface<'a> {
-    pub fn of(lexicon: &'a Value) -> Self;
-}
-
-pub fn classify(old: &Value, new: &Value) -> Vec<Difference>;
-pub fn violations(nsid: &str, old: Surface, new: Surface) -> Vec<String>;
-```
+External crates in signatures: none.
 
 ## wire_surfaces::snapshot
 

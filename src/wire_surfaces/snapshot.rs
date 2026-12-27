@@ -4,11 +4,11 @@
 //! a sidecar exists), `lexicons/<nsid>.json`, and `sidecars/<nsid>.schema.json`: a datum's
 //! sidecar JSON Schema document, which carries the storage forms its Lexicon cannot state.
 
-use crate::evolution;
-use crate::evolution::Surface;
-use crate::items;
 use big_cabinet::SchemaRepo;
-use big_cabinet_core::datum::lexicon::stability::Declared;
+use lexicon_contract::evolution;
+use lexicon_contract::evolution::Surface;
+use lexicon_contract::items;
+use lexicon_contract::stability::Declared;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;

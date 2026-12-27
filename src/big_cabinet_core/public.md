@@ -706,32 +706,6 @@ pub fn project_position(
 ) -> Result<Value, String>;
 ```
 
-## big_cabinet_core::datum::lexicon::stability
-
-```rust
-pub const DEPRECATED: &str = "x-deprecated";
-pub const SINCE: &str = "x-since";
-pub const UNSTABLE: &str = "x-unstable";
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Declared {
-    pub since: Option<u64>,
-    pub deprecated: Option<(u64, String)>,
-    pub unstable: Option<String>,
-}
-impl Declared {
-    pub fn read(object: &Map<String, Value>) -> Result<Self, String>;
-    pub fn is_stable(&self) -> bool;
-    pub fn revision(&self) -> Option<u64>;
-}
-
-pub fn object_revision(
-    object: &Map<String, Value>,
-    skip: &[&str],
-) -> Result<Option<u64>, String>;
-pub fn revision(value: &Value) -> Result<Option<u64>, String>;
-```
-
 ## big_cabinet_core::datum::operation
 
 ```rust
