@@ -113,9 +113,8 @@ async fn law_2_a_cancel_drops_the_call_and_still_reports() {
 }
 
 /// Law 3: the driver adds no concurrency of its own, so the machine's bounds hold at the
-/// backend: at most `fetch_cap` fetches and `window` objects with a call at once. A replay
-/// page is never split inside a revision, so the window may be exceeded by the rows of one
-/// revision less one: the backlog is committed two objects to a revision, so up to 4.
+/// backend: at most `fetch_cap` fetches and `window` objects with a call at once. The backlog is
+/// committed two objects to a revision, so an odd window also has to split one.
 #[tokio::test(start_paused = true)]
 async fn law_3_the_machines_bounds_are_the_drivers() {
     let rig = Rig::with(Facts::new(), LOCAL_PEER, |config| {
@@ -130,7 +129,7 @@ async fn law_3_the_machines_bounds_are_the_drivers() {
     rig.connect();
     rig.synced(1).await;
     assert_eq!(rig.backend.peak(Kind::Fetch), 1);
-    assert!(rig.backend.peak_objs() <= 4, "{}", rig.backend.peak_objs());
+    assert!(rig.backend.peak_objs() <= 3, "{}", rig.backend.peak_objs());
     rig.assert_converged(1, 12).await;
 }
 

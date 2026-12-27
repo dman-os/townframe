@@ -51,28 +51,23 @@ impl Sim {
                 "law 1 of ObjectJobs: {records} records and {fetches} fetches of {obj} in flight"
             );
         }
-        // a page is never split inside a revision, so it can overshoot the window by the
-        // objects of one revision less one: a batch commits at most `MAX_BATCH` objects. An
-        // object that failed may have waited its backoff out of the window and be retried
+        // An object that failed may have waited its backoff out of the window and be retried
         // beside a full one (law 7 of ObjectJobs), so only the others are bounded.
-        let bound = jobs.window + MAX_BATCH - 1;
         let counted = per_obj
             .keys()
             .filter(|obj| !self.local.failed.contains(**obj))
             .count();
         assert!(
-            counted <= bound,
-            "{counted} objects that never failed have calls in flight, the window is {} and a \
-             revision brings up to {MAX_BATCH}",
+            counted <= jobs.window,
+            "{counted} objects that never failed have calls in flight, the window is {}",
             jobs.window
         );
-        // law 7's cap on tracked objects, backing off or not: admission stops at it, and what
-        // goes past it is a revision's overshoot and the routed objects, which are not
-        // admitted through `room`
-        let tracked_bound = jobs.max_tracked + MAX_BATCH - 1 + usize::from(self.shape.obj_routes);
+        // law 7's cap on tracked objects, backing off or not: admission stops at it, and only
+        // the routed objects, which are not admitted through `room`, go past it
+        let tracked_bound = jobs.max_tracked + usize::from(self.shape.obj_routes);
         assert!(
             self.sync.jobs.tracked() <= tracked_bound,
-            "{} objects tracked, the cap is {} and a revision brings up to {MAX_BATCH}",
+            "{} objects tracked, the cap is {}",
             self.sync.jobs.tracked(),
             jobs.max_tracked
         );
