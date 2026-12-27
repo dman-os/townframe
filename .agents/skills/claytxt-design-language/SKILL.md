@@ -113,12 +113,11 @@ The goal is not to prohibit bespoke design. The goal is to ensure that bespoke d
 For token or styling changes, normally run:
 
 ```sh
-deno check x/design-tokens.ts
-deno run --allow-read --allow-write x/design-tokens.ts --self-test
-deno run --allow-read --allow-write x/design-tokens.ts --write
-deno run --allow-read --allow-write x/design-tokens.ts --check
-deno run --allow-all x/check-kit-bundle.ts --write   # token CSS and the Tailwind bundle
-deno run --allow-all x/check-kit-bundle.ts           # what the pre-commit hook runs: fails on a stale bundle
+node x/design-tokens.ts --self-test
+node x/design-tokens.ts --write
+node x/design-tokens.ts --check
+node x/check-kit-bundle.ts --write   # token CSS and the Tailwind bundle
+node x/check-kit-bundle.ts           # what the pre-commit hook runs: fails on a stale bundle
 cargo fmt --all -- --check
 ```
 

@@ -13,7 +13,7 @@ nix develop
 # run the day CLI
 cargo r -p day_cli -- --help
 # run daytxt on the desktop
-deno run --allow-all x/daytxt.ts desktop
+node x/daytxt.ts desktop
 # the repo's own tasks: SQL generation, guardrails
 cargo x --help
 

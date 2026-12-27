@@ -1,9 +1,9 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
 // Build and serve the `big_hive_web` browser host.
 //
-//   deno run --allow-all x/big-hive-web.ts            build and serve on HOST:PORT
-//   deno run --allow-all x/big-hive-web.ts --build    build only
+//   node x/big-hive-web.ts            build and serve on HOST:PORT
+//   node x/big-hive-web.ts --build    build only
 //
 // The page opens in-memory SQLite databases (SQLite compiled from Rust, linked into the wasm
 // module) and runs the hive's stores on them; its worker runs a real BigHive on OPFS and serves
@@ -15,10 +15,11 @@
 // worker reads the relay's URL. The fixture runs until its stdin closes, so this script's death
 // (however it ends) takes it along.
 
-import { $ } from "./utils.ts";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { serve, siteFile, startFixture } from "./serve.ts";
+import { $, output, root, run } from "./utils.ts";
 
-const buildOnly = Deno.args.includes("--build");
-const root = $.relativeDir("../");
+const buildOnly = process.argv.includes("--build");
 
 // Web builds resolve features in isolation (see CONTRIBUTING.md on
 // `resolver.feature-unification`).
@@ -28,47 +29,56 @@ const isolated = ["--config", 'resolver.feature-unification="selected"'];
 // `CC=gcc` (ci-desktop) would hand it a host compiler, whose objects fail at link, so the
 // target-specific variable names a clang, which targets wasm32 itself (and the wrapper's
 // hardening flags, which wasm32 rejects, are switched off).
-await $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`
-  .env({
-    CC_wasm32_unknown_unknown: "clang",
-    // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
-    // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
-    // stubs a 64-bit glibc lacks (ci-desktop). wasm32-unknown-unknown has no libc to include.
-    CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
-    // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
-    // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
-    // stubs a 64-bit glibc lacks. wasm32-unknown-unknown has no libc to include, so say so.
-    // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
-    NIX_HARDENING_ENABLE: "",
-  });
-await $`cargo build --locked -p big_hive_iroh --example web_fixture`;
-const metadata = await $`cargo metadata --locked --no-deps --format-version 1`
-  .json<{ target_directory: string }>();
-const target = $.path(metadata.target_directory);
+await run(
+  $`cargo build --locked ${isolated} -p big_hive_web --bin big_hive_web --target wasm32-unknown-unknown --profile wasm-release`,
+  {
+    env: {
+      CC_wasm32_unknown_unknown: "clang",
+      // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
+      // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
+      // stubs a 64-bit glibc lacks (ci-desktop). wasm32-unknown-unknown has no libc to include.
+      CFLAGS_wasm32_unknown_unknown: "-ffreestanding",
+      // The endpoint's rustls provider, `ring`, compiles C for wasm32 too, and its `<stdint.h>`
+      // is clang's, which (hosted) includes the next one: the Nix wrapper's glibc, whose 32-bit
+      // stubs a 64-bit glibc lacks. wasm32-unknown-unknown has no libc to include, so say so.
+      // Nix's clang wrapper adds hardening flags (`-fzero-call-used-regs`) that wasm32 rejects.
+      NIX_HARDENING_ENABLE: "",
+    },
+  },
+);
+await run($`cargo build --locked -p big_hive_iroh --example web_fixture`);
+const metadata = JSON.parse(
+  await output($`cargo metadata --locked --no-deps --format-version 1`),
+);
+const target: string = metadata.target_directory;
 
-const lockedBindgen = (await root.join("Cargo.lock").readText())
-  .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
-const cliBindgen = (await $`wasm-bindgen --version`.text()).split(" ")[1];
+const lockedBindgen = (await readFile(`${root}/Cargo.lock`, "utf8")).match(
+  /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+)?.[1];
+const cliBindgen = (await output($`wasm-bindgen --version`)).split(" ")[1];
 if (lockedBindgen !== cliBindgen) {
   throw new Error(
     `wasm-bindgen CLI ${cliBindgen} does not match Cargo.lock's ${lockedBindgen}; use nix develop .#ci-desktop`,
   );
 }
 
-const site = target.join("big_hive_web/site");
-await $`rm -rf ${site}`;
-await Deno.mkdir(site.toString(), { recursive: true });
-await $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${
-  target.join("wasm32-unknown-unknown/wasm-release/big_hive_web.wasm")
-}`;
-await site.join("worker.js").writeText(
+const site = `${target}/big_hive_web/site`;
+await rm(site, { recursive: true, force: true });
+await mkdir(site, { recursive: true });
+await run(
+  $`wasm-bindgen --target web --no-typescript --out-dir ${site} --out-name big_hive_web ${target}/wasm32-unknown-unknown/wasm-release/big_hive_web.wasm`,
+);
+await writeFile(
+  `${site}/worker.js`,
   `// The node's dedicated worker: the same wasm module, which serves messages when it finds
 // itself without a window (OPFS's synchronous access handles exist only here).
 import init from "./big_hive_web.js";
 await init();
 `,
 );
-await site.join("index.html").writeText(`<!doctype html>
+await writeFile(
+  `${site}/index.html`,
+  `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -169,62 +179,29 @@ await site.join("index.html").writeText(`<!doctype html>
     </script>
   </body>
 </html>
-`);
+`,
+);
 
 if (!buildOnly) {
-  const relay = new Deno.Command(
-    target.join("debug/examples/web_fixture").toString(),
-    { stdin: "piped", stdout: "piped", stderr: "inherit" },
-  ).spawn();
-  // Held for the process's life: closing it is the fixture's cue to stop.
-  const relayStdin = relay.stdin.getWriter();
-  const lines = relay.stdout.pipeThrough(new TextDecoderStream()).getReader();
-  let first = "";
-  while (!first.includes("\n")) {
-    const chunk = await lines.read();
-    if (chunk.done) throw new Error("the fixture exited before printing");
-    first += chunk.value;
-  }
-  const fixture = first.slice(0, first.indexOf("\n"));
-  JSON.parse(fixture); // a malformed line fails here, not in a page
-  console.log(`fixture ${fixture}`);
-  globalThis.addEventListener("unload", () => relayStdin.close());
+  const fixture = await startFixture(`${target}/debug/examples/web_fixture`);
+  console.log(`fixture ${fixture.ready}`);
 
-  const types: Record<string, string> = {
-    ".html": "text/html; charset=utf-8",
-    ".json": "application/json",
-    ".js": "text/javascript; charset=utf-8",
-    ".wasm": "application/wasm",
-  };
-  const hostname = Deno.env.get("HOST") ?? "127.0.0.1";
-  const port = Number(Deno.env.get("PORT") ?? "0");
-  Deno.serve({ hostname, port }, async (request) => {
-    const path = decodeURIComponent(new URL(request.url).pathname);
+  const hostname = process.env.HOST ?? "127.0.0.1";
+  const port = Number(process.env.PORT ?? "0");
+  await serve({ hostname, port }, (url) => {
+    const path = decodeURIComponent(url.pathname);
     const name = path === "/" ? "index.html" : path.slice(1);
     // Browsers probe this without a <link rel="icon">; an empty 204 keeps console clean.
-    if (name === "favicon.ico") {
-      return new Response(null, { status: 204 });
-    }
+    if (name === "favicon.ico") return { status: 204 };
     if (name === "fixture.json") {
-      return new Response(fixture, {
-        headers: { "content-type": types[".json"] },
-      });
+      return {
+        headers: { "content-type": "application/json" },
+        body: fixture.ready,
+      };
     }
-    const file = site.resolve(name);
-    if (
-      !file.toString().startsWith(`${site}/`) || !(await file.stat())?.isFile
-    ) {
-      return new Response("not found", { status: 404 });
-    }
-    const extension = name.slice(name.lastIndexOf("."));
-    return new Response((await Deno.open(file.toString())).readable, {
-      headers: {
-        "content-type": types[extension] ?? "application/octet-stream",
-      },
-    });
+    return siteFile(site, name);
   });
   // The fixture's end is the script's end: a crashed relay must not leave pages syncing through
   // nothing.
-  const status = await relay.status;
-  throw new Error(`the fixture exited (${status.code})`);
+  throw new Error(`the fixture exited (${await fixture.ended})`);
 }

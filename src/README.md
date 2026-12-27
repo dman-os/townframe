@@ -82,12 +82,12 @@ purpose, because Cargo builds every workspace binary for the native lanes.
 
 ```sh
 # the packaged micros, for tests or a shell; prints the DAYTXT_* variables
-deno run --allow-all x/check-daytxt.ts --prepare-only
+node x/check-daytxt.ts --prepare-only
 # the members of the guest workspace
 cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --target wasm32-wasip3 --release
 # the web app, and the smaller browser hosts
-deno run --allow-all x/daytxt-web.ts
-deno run --allow-all x/big-node-web.ts
+node x/daytxt-web.ts
+node x/big-node-web.ts
 ```
 
 ### Contracts

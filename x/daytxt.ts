@@ -1,14 +1,18 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
 // One entry point for running daytxt locally. `--help` lists the commands.
 
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { prepareDaytxtPackages } from "./daytxt-packages.ts";
-import { $ } from "./utils.ts";
+import { $, output, root, run } from "./utils.ts";
 
-const root = $.relativeDir("../");
-const [command, ...rest] = Deno.args;
+const node = process.execPath;
+const [command, ...rest] = process.argv.slice(2);
 
-const help = `usage: deno run --allow-all x/daytxt.ts <command> [flags]
+const help = `usage: node x/daytxt.ts <command> [flags]
 
   desktop     build the Wasm packages and run the desktop shell in a webview (Wry)
                 --native         the Blitz renderer instead
@@ -45,9 +49,8 @@ function flag(name: string): boolean {
   return rest.includes(name);
 }
 
-function dx(...args: string[]) {
-  return $`deno run --allow-all ${root.join("x/dx.ts")} serve --desktop ${args}`
-    .cwd(root);
+function dx(args: string[], env: Record<string, string>) {
+  return run($`${node} x/dx.ts serve --desktop ${args}`, { env });
 }
 
 switch (command) {
@@ -63,33 +66,35 @@ switch (command) {
       if (!store) throw new Error("--store needs a path");
     } else if (flag("--fresh")) {
       // A path that does not exist yet: the app creates it, so the run starts empty.
-      store = `${await Deno.makeTempDir({ prefix: "daytxt-store-" })}/store`;
+      store = `${await mkdtemp(join(tmpdir(), "daytxt-store-"))}/store`;
       // The desktop's node is the one `day` uses (DAY_NODE, else the platform data directory):
       // a fresh run gets a fresh node directory too, not the operator's own.
-      env["DAY_NODE"] = await Deno.makeTempDir({ prefix: "daytxt-node-" });
+      env["DAY_NODE"] = await mkdtemp(join(tmpdir(), "daytxt-node-"));
     }
     // One binary carries both launchers; the variable picks Blitz (see daytxt_desktop/main.rs).
     if (flag("--native")) env["DAYTXT_RENDERER"] = "blitz";
-    if (store) env["DAYTXT_STORE_PATH"] = $.path(store).resolve().toString();
+    if (store) env["DAYTXT_STORE_PATH"] = resolve(store);
     console.log(`package dir: ${env["DAYTXT_PACKAGE_DIR"]}`);
     console.log(`store path: ${env["DAYTXT_STORE_PATH"] ?? "(app default)"}`);
     await dx(
-      "-p",
-      "daytxt_desktop",
-      ...(flag("--native")
-        ? ["--renderer", "native", "--features", "desktop,blitz"]
-        : ["--renderer", "webview"]),
-      ...(flag("--release") ? ["--release"] : []),
-      "--hot-patch",
-      "false",
-    ).env(env);
+      [
+        "-p",
+        "daytxt_desktop",
+        ...(flag("--native")
+          ? ["--renderer", "native", "--features", "desktop,blitz"]
+          : ["--renderer", "webview"]),
+        ...(flag("--release") ? ["--release"] : []),
+        "--hot-patch",
+        "false",
+      ],
+      env,
+    );
     break;
   }
   case "android": {
     const guestProfileFlag = rest.indexOf("--guest-profile");
-    const guestProfile = guestProfileFlag >= 0
-      ? rest[guestProfileFlag + 1]
-      : "wasm-release";
+    const guestProfile =
+      guestProfileFlag >= 0 ? rest[guestProfileFlag + 1] : "wasm-release";
     if (guestProfile !== "dev" && guestProfile !== "wasm-release") {
       throw new Error(
         `--guest-profile must be dev or wasm-release, got ${guestProfile}`,
@@ -101,14 +106,13 @@ switch (command) {
     });
     // `asset!("/packages")` bundles the entire generated directory, including any obsolete
     // files left by a previous APK build. Start empty and stage only the mobile packages.
-    const staged = root.join("src/daytxt_mobile/packages");
-    await $`rm -rf ${staged}`;
-    await Deno.mkdir(staged.toString(), { recursive: true });
+    const staged = `${root}/src/daytxt_mobile/packages`;
+    await rm(staged, { recursive: true, force: true });
+    await mkdir(staged, { recursive: true });
     for (const name of ["counter", "layout"]) {
       for (const suffix of ["manifest.json", "component.wasm"]) {
-        await $`cp ${
-          $.path(env["DAYTXT_PACKAGE_DIR"]).join(`${name}.${suffix}`)
-        } ${staged.join(`${name}.${suffix}`)}`;
+        const file = `${name}.${suffix}`;
+        await copyFile(join(env.DAYTXT_PACKAGE_DIR, file), join(staged, file));
       }
     }
     const abiFlag = rest.indexOf("--abi");
@@ -128,29 +132,29 @@ switch (command) {
     // `CARGO_TARGET_*_LINKER`) and, failing that, builds the NDK clang name from it, which
     // does not exist (the NDK ships `x86_64-linux-android<api>-clang`). aarch64 prints back
     // unchanged and needs nothing. Alias the NDK's own linker under dx's spelling.
-    const ndkLinker = Deno.env.get("CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER");
+    const ndkLinker = process.env.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER;
     if (abi === "x86_64" && ndkLinker) {
-      Deno.env.set(
-        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_ANDROID_LINKER",
-        ndkLinker,
-      );
+      process.env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_ANDROID_LINKER = ndkLinker;
     }
     // `dx build` assembles through Gradle into the target dir; `--release` also needs a
     // signing config in Dioxus.toml to yield a signed APK.
-    await $`deno run --allow-all ${
-      root.join("x/dx.ts")
-    } build --platform android --target ${androidTarget} --renderer webview -p daytxt_mobile ${
-      flag("--release") ? ["--release"] : []
-    }`.cwd(root);
-    const metadata =
-      await $`cargo metadata --locked --no-deps --format-version 1`
-        .json<{ target_directory: string }>();
-    const apks =
-      await $`find -H ${metadata.target_directory} -name '*.apk' -path '*daytxt_mobile*' -printf '%T@ %p\n'`
-        .text();
-    const apk = apks.trim().split("\n").filter(Boolean).sort().pop()?.split(
-      " ",
-    )[1];
+    const release = flag("--release") ? ["--release"] : [];
+    await run(
+      $`${node} x/dx.ts build --platform android --target ${androidTarget} --renderer webview -p daytxt_mobile ${release}`,
+    );
+    const metadata = JSON.parse(
+      await output($`cargo metadata --locked --no-deps --format-version 1`),
+    );
+    const apks = await output(
+      $`find -H ${metadata.target_directory} -name *.apk -path *daytxt_mobile* -printf ${"%T@ %p\n"}`,
+    );
+    const apk = apks
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .sort()
+      .pop()
+      ?.split(" ")[1];
     if (!apk) {
       throw new Error("dx reported success but no daytxt_mobile APK exists");
     }
@@ -158,10 +162,8 @@ switch (command) {
     // predictive back (dx's template has no hook for application attributes). Check the shipped
     // APK's manifest rather than trust that dx still honors `android_manifest`: without the
     // attribute, API 33 ignores `MainActivity`'s back callback and back at Home does nothing.
-    const shippedManifest = await $`apkanalyzer manifest print ${apk}`.text();
-    if (
-      !/android:enableOnBackInvokedCallback="true"/.test(shippedManifest)
-    ) {
+    const shippedManifest = await output($`apkanalyzer manifest print ${apk}`);
+    if (!/android:enableOnBackInvokedCallback="true"/.test(shippedManifest)) {
       throw new Error(
         `${apk} lacks android:enableOnBackInvokedCallback="true"; ` +
           "dx did not use src/daytxt_mobile/AndroidManifest.xml (Dioxus.toml android_manifest)",
@@ -171,58 +173,58 @@ switch (command) {
     if (flag("--install")) {
       // `adb install` fails with "no devices/emulators found" when nothing is attached; that is
       // the right error, not something to paper over.
-      await $`adb install -r ${apk}`;
+      await run($`adb install -r ${apk}`);
     }
     break;
   }
   case "web":
-    await $`deno run --allow-all ${root.join("x/daytxt-web.ts")} ${
-      flag("--build") ? ["--build"] : []
-    }`;
+    await run($`${node} x/daytxt-web.ts ${flag("--build") ? ["--build"] : []}`);
     break;
   case "showcase":
     await dx(
-      "-p",
-      "claytxt_showcase",
-      "--renderer",
-      flag("--native") ? "native" : "webview",
-    ).env(flag("--native") ? { DAYTXT_RENDERER: "blitz" } : {});
+      [
+        "-p",
+        "claytxt_showcase",
+        "--renderer",
+        flag("--native") ? "native" : "webview",
+      ],
+      flag("--native") ? { DAYTXT_RENDERER: "blitz" } : {},
+    );
     break;
   case "showcase-web": {
     const portFlag = rest.indexOf("--port");
     const port = portFlag >= 0 ? rest[portFlag + 1] : "8765";
     if (!port) throw new Error("--port needs a number");
-    const served = root.join("src/claytxt_showcase/public");
-    await Deno.mkdir(served.toString(), { recursive: true });
-    const override = Deno.env.get("DAYTXT_LAB_DIFF");
-    const diff = override ? $.path(override) : served.join("pr84.diff");
-    if (override && await diff.exists()) {
-      await diff.copyFile(served.join("pr84.diff"));
-    } else if (!(await diff.exists())) {
+    const served = `${root}/src/claytxt_showcase/public`;
+    await mkdir(served, { recursive: true });
+    const override = process.env.DAYTXT_LAB_DIFF;
+    const diff = override || `${served}/pr84.diff`;
+    if (override && existsSync(diff)) {
+      await copyFile(diff, `${served}/pr84.diff`);
+    } else if (!existsSync(diff)) {
       console.warn(
         `${diff} is missing: the PR #84 view will say how to produce it`,
       );
     }
     // Isolated feature resolution: workspace unification would pull the desktop renderer into
     // the wasm32 build (CONTRIBUTING.md, `resolver.feature-unification`).
-    await $`deno run --allow-all ${
-      root.join("x/dx.ts")
-    } serve --web -p claytxt_showcase --no-default-features --features web --profile wasm-release --addr 127.0.0.1 --port ${port} --open false --interactive false --hot-reload false --hot-patch false`
-      .cwd(root)
-      .env({ CARGO_RESOLVER_FEATURE_UNIFICATION: "selected" });
+    await run(
+      $`${node} x/dx.ts serve --web -p claytxt_showcase --no-default-features --features web --profile wasm-release --addr 127.0.0.1 --port ${port} --open false --interactive false --hot-reload false --hot-patch false`,
+      { env: { CARGO_RESOLVER_FEATURE_UNIFICATION: "selected" } },
+    );
     break;
   }
   case "packages":
     await prepareDaytxtPackages({ testFixtures: true });
     break;
   case "test":
-    await $`deno run --allow-all ${root.join("x/check-daytxt.ts")}`;
+    await run($`${node} x/check-daytxt.ts`);
     if (!flag("--no-e2e")) {
-      await $`pnpm -C src/daytxt_web run e2e`.cwd(root);
+      await run($`pnpm -C src/daytxt_web run e2e`);
     }
     break;
   case "bombadil":
-    await $`pnpm -C src/daytxt_web run bombadil`.cwd(root);
+    await run($`pnpm -C src/daytxt_web run bombadil`);
     break;
   case "--help":
   case "-h":
@@ -231,5 +233,5 @@ switch (command) {
     break;
   default:
     console.error(`unknown command: ${command}\n\n${help}`);
-    Deno.exit(2);
+    process.exit(2);
 }

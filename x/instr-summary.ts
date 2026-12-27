@@ -1,7 +1,7 @@
-#!/usr/bin/env -S deno run --allow-read
+#!/usr/bin/env node
 // Summarize INSTR lines from a captured test log (see .agents/skills/perf-investigation).
 //
-//   deno run --allow-read x/instr-summary.ts <log> [--skip N]
+//   node x/instr-summary.ts <log> [--skip N]
 //
 // Two line shapes are read; ANSI colour codes are stripped first.
 // - Per-sample lines, one per scripted operation, as costs.rs prints them:
@@ -15,18 +15,20 @@
 // `--skip N` drops samples with ordinal < N, and timing lines before the `INSTR ... begin
 // ordinal=N` marker, to leave warm-up out.
 
-const args = Deno.args;
+import { readFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
 const path = args.find((arg) => !arg.startsWith("--"));
 if (!path) {
   console.error("usage: x/instr-summary.ts <log> [--skip N]");
-  Deno.exit(2);
+  process.exit(2);
 }
 const skipAt = args.indexOf("--skip");
 const skip = skipAt >= 0 ? Number(args[skipAt + 1]) : 0;
 
 const UNITS: Record<string, number> = {
   ns: 1e-6,
-  "µs": 1e-3,
+  µs: 1e-3,
   us: 1e-3,
   ms: 1,
   s: 1e3,
@@ -47,7 +49,7 @@ const timings = new Map<string, Map<string, number[]>>();
 let started = skip === 0;
 
 const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
-const text = Deno.readTextFileSync(path).replace(ANSI, "");
+const text = readFileSync(path, "utf8").replace(ANSI, "");
 for (const line of text.split("\n")) {
   const begin = line.match(/INSTR .* begin ordinal=(\d+)/);
   if (begin) {
@@ -60,11 +62,9 @@ for (const line of text.split("\n")) {
     if (Number(ordinal) < skip) continue;
     const metrics = samples.get(op) ?? new Map();
     samples.set(op, metrics);
-    for (
-      const [, name, value, unit] of rest.matchAll(
-        /([a-z_]+) ([\d.]+)\s?(ns|µs|us|ms|s)?\b/g,
-      )
-    ) {
+    for (const [, name, value, unit] of rest.matchAll(
+      /([a-z_]+) ([\d.]+)\s?(ns|µs|us|ms|s)?\b/g,
+    )) {
       const key = unit ? `${name} (ms)` : name;
       const list = metrics.get(key) ?? [];
       list.push([Number(ordinal), unit ? toMs(value, unit) : Number(value)]);
@@ -77,11 +77,9 @@ for (const line of text.split("\n")) {
     const [, name, rest] = timing;
     const metrics = timings.get(name) ?? new Map();
     timings.set(name, metrics);
-    for (
-      const [, key, value, unit] of rest.matchAll(
-        /(\w+)=([\d.]+)(ns|µs|us|ms|s)\b/g,
-      )
-    ) {
+    for (const [, key, value, unit] of rest.matchAll(
+      /(\w+)=([\d.]+)(ns|µs|us|ms|s)\b/g,
+    )) {
       const list = metrics.get(key) ?? [];
       list.push(toMs(value, unit));
       metrics.set(key, list);

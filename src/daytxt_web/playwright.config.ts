@@ -25,7 +25,7 @@ export default defineConfig({
   webServer: deployed
     ? undefined
     : {
-        command: "deno run --allow-all ../../x/daytxt-web.ts",
+        command: "node ../../x/daytxt-web.ts",
         // The trapper package is what the sync-export trap spec opens (`e2e/trap.spec.ts`).
         env: {
           HOST: "127.0.0.1",

@@ -50,8 +50,6 @@ pub fn fingerprint(root: &Path) -> Res<String> {
                 | "AGENTS.md"
                 | "CONTRIBUTING.md"
                 | "README.md"
-                | "deno.json"
-                | "deno.lock"
                 | "package.json"
                 | "pnpm-lock.yaml"
                 | ".pre-commit-config.yaml"

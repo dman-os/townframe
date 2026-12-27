@@ -5,9 +5,9 @@
 Run from the repository root inside `nix develop` with the pinned Playwright package. Use a fresh output path per run. The normal suite includes all five drawer scenarios and excludes the two separate Bombadil explorations.
 
 ```sh
-DAYTXT_WEB_TRAPPER=1 deno run --allow-all x/daytxt-web.ts --build
-# In one terminal; note the loopback port printed by Deno.
-HOST=127.0.0.1 PORT=0 deno run --allow-all x/daytxt-web.ts --serve-only
+DAYTXT_WEB_TRAPPER=1 node x/daytxt-web.ts --build
+# In one terminal; note the loopback port it prints.
+HOST=127.0.0.1 PORT=0 node x/daytxt-web.ts --serve-only
 # In another terminal, set DAYTXT_WEB_PORT to that port.
 DRAWER_BENCH_OUT="$TMPDIR/drawer.json" pnpm -C src/daytxt_web exec playwright test --workers=1 --trace off --grep-invert @bombadil
 ```
@@ -92,7 +92,7 @@ Of the 31,991,583-byte raw increase, 749,243 bytes remain after removing the deb
 From the repo root in `nix develop`, with daytxt_web's pinned Playwright already provisioned:
 
 ```sh
-DAYTXT_GUI_STRICT=1 deno run --allow-all x/daytxt-gui.ts run src/daytxt_web/gui/bench/micro-lab.ts --browser chromium > /tmp/micro-lab.json
+DAYTXT_GUI_STRICT=1 node x/daytxt-gui.ts run src/daytxt_web/gui/bench/micro-lab.ts --browser chromium > /tmp/micro-lab.json
 ```
 
 The wrapper builds/serves on a free local port. To reuse a manager-served build **without building or opening a listener**, use the existing driver directly (replace the example origin with the agreed one):

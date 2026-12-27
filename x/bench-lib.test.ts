@@ -1,10 +1,11 @@
 // Tests of the record schema, the comparison and the noise logic. Run:
-//   deno test x/bench-lib.test.ts
+//   node --test x/bench-lib.test.ts
 
+import { test } from "node:test";
 import {
   type BenchRecord,
-  compare,
   CrossBasisError,
+  compare,
   failures,
   fromDivanOutput,
   fromGungraunSummary,
@@ -20,14 +21,12 @@ import {
 
 // JSON with keys in order, so two objects are equal whatever order their keys came in.
 function canonical(value: unknown): string {
-  return JSON.stringify(
-    value,
-    (_key, entry) =>
-      entry && typeof entry === "object" && !Array.isArray(entry)
-        ? Object.fromEntries(
+  return JSON.stringify(value, (_key, entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(
           Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)),
         )
-        : entry,
+      : entry,
   );
 }
 
@@ -50,9 +49,10 @@ function throws(
   try {
     run();
   } catch (error) {
-    const matches = expected instanceof RegExp
-      ? expected.test(String((error as Error).message))
-      : error instanceof expected;
+    const matches =
+      expected instanceof RegExp
+        ? expected.test(String((error as Error).message))
+        : error instanceof expected;
     if (!matches) throw new Error(`threw the wrong error: ${error}`);
     return;
   }
@@ -80,7 +80,7 @@ const record = (
   ...overrides,
 });
 
-Deno.test("a partial record validates its shape", () => {
+test("a partial record validates its shape", () => {
   const ok = {
     bench: "c::b",
     metric: "wall_ns",
@@ -96,7 +96,7 @@ Deno.test("a partial record validates its shape", () => {
   eq(parsePartial({ ...ok, params: undefined }).params, {});
 });
 
-Deno.test("a full record needs its environment", () => {
+test("a full record needs its environment", () => {
   const full = record({ value: 1 });
   eq(parseRecord(JSON.parse(JSON.stringify(full))), full);
   throws(() => parseRecord({ ...full, target: "wasm" }), /target/);
@@ -104,18 +104,18 @@ Deno.test("a full record needs its environment", () => {
   throws(() => parseRecord({ ...full, commit: "" }), /commit/);
 });
 
-Deno.test("records are read out of a run's mixed output", () => {
+test("records are read out of a run's mixed output", () => {
   const output = [
     "running 1 test",
     `        PASS [ 0.1s] c SCALING x BENCH_RECORD {"bench":"c::b","metric":"allocations","unit":"count","value":7,"params":{"n":"10"}}`,
     "BENCH_RECORD " +
-    JSON.stringify({
-      bench: "c::b",
-      metric: "sim_time",
-      unit: "s",
-      value: 1.5,
-      params: {},
-    }),
+      JSON.stringify({
+        bench: "c::b",
+        metric: "sim_time",
+        unit: "s",
+        value: 1.5,
+        params: {},
+      }),
     "unrelated",
   ].join("\n");
   const records = recordsFromOutput(output);
@@ -124,23 +124,25 @@ Deno.test("records are read out of a run's mixed output", () => {
   throws(() => recordsFromOutput("BENCH_RECORD {not json"));
 });
 
-Deno.test("gungraun's summary becomes an instruction-count record", () => {
+test("gungraun's summary becomes an instruction-count record", () => {
   // the shape gungraun 0.20 writes (summary version 7), trimmed to what is read
   const summary = {
     module_path: "instr::layers::okv_write",
     function_name: "okv_write",
     id: "n10k",
-    profiles: [{
-      tool: "Callgrind",
-      data: {
-        total: {
-          metrics: {
-            Ir: { values: { new: 1234 } },
-            Dr: { values: { new: 5 } },
+    profiles: [
+      {
+        tool: "Callgrind",
+        data: {
+          total: {
+            metrics: {
+              Ir: { values: { new: 1234 } },
+              Dr: { values: { new: 5 } },
+            },
           },
         },
       },
-    }],
+    ],
   };
   const [one] = fromGungraunSummary(summary, "big_automata");
   eq(one.bench, "big_automata::instr::layers::okv_write");
@@ -162,7 +164,7 @@ Deno.test("gungraun's summary becomes an instruction-count record", () => {
   );
 });
 
-Deno.test("divan's tree becomes wall_ns records by median", () => {
+test("divan's tree becomes wall_ns records by median", () => {
   const output = [
     "Timer precision: 10 ns",
     "wall                               fastest       │ slowest       │ median        │ mean          │ samples │ iters",
@@ -174,9 +176,11 @@ Deno.test("divan's tree becomes wall_ns records by median", () => {
     "   ╰─ 1000                         30.91 ms      │ 124.6 ms      │ 0.5 s         │ 52.02 ms      │ 100     │ 100",
   ].join("\n");
   eq(
-    fromDivanOutput(output, "big_automata").map((
-      r,
-    ) => [r.bench, r.params.n, r.value]),
+    fromDivanOutput(output, "big_automata").map((r) => [
+      r.bench,
+      r.params.n,
+      r.value,
+    ]),
     [
       ["big_automata::wall::okv_write", "10000", 4_444_000],
       ["big_automata::wall::okv_write", "100000", 58_250_000],
@@ -186,13 +190,13 @@ Deno.test("divan's tree becomes wall_ns records by median", () => {
   );
 });
 
-Deno.test("noise is tight for counts and loose for wall time", () => {
+test("noise is tight for counts and loose for wall time", () => {
   ok(noiseOf("instructions") < noiseOf("wall_ns"));
   ok(noiseOf("allocations") <= 0.01);
   eq(noiseOf("something_new"), 0.05);
 });
 
-Deno.test("compare flags only changes beyond the metric's noise", () => {
+test("compare flags only changes beyond the metric's noise", () => {
   const before = [
     record({ value: 1000 }),
     record({ metric: "wall_ns", unit: "ns", value: 1000 }),
@@ -222,7 +226,7 @@ Deno.test("compare flags only changes beyond the metric's noise", () => {
   eq(failures(better).length, 0);
 });
 
-Deno.test("a threshold override moves the line", () => {
+test("a threshold override moves the line", () => {
   const result = compare([record({ value: 100 })], [record({ value: 103 })], {
     thresholds: { allocations: 0.05 },
   });
@@ -234,13 +238,15 @@ Deno.test("a threshold override moves the line", () => {
   );
 });
 
-Deno.test("comparison refuses another machine, toolchain or profile unless forced", () => {
+test("comparison refuses another machine, toolchain or profile unless forced", () => {
   const here = [record({ value: 10 })];
-  for (
-    const other of [{ machine: "other (cpu)" }, { toolchain: "rustc 2.0" }, {
+  for (const other of [
+    { machine: "other (cpu)" },
+    { toolchain: "rustc 2.0" },
+    {
       profile: "release",
-    }]
-  ) {
+    },
+  ]) {
     throws(
       () => compare(here, [record({ value: 10, ...other })]),
       CrossBasisError,
@@ -256,7 +262,7 @@ Deno.test("comparison refuses another machine, toolchain or profile unless force
   throws(() => compare([], here), CrossBasisError);
 });
 
-Deno.test("only the basis both sides share is compared", () => {
+test("only the basis both sides share is compared", () => {
   const before = [
     record({ value: 10 }),
     record({ value: 5, profile: "release" }),
@@ -271,27 +277,31 @@ Deno.test("only the basis both sides share is compared", () => {
   );
 });
 
-Deno.test("the latest of a measurement recorded twice counts", () => {
-  const result = compare([record({ value: 10 }), record({ value: 20 })], [
-    record({ value: 20 }),
-  ]);
+test("the latest of a measurement recorded twice counts", () => {
+  const result = compare(
+    [record({ value: 10 }), record({ value: 20 })],
+    [record({ value: 20 })],
+  );
   eq(result.changes[0].before, 20);
   eq(result.changes[0].verdict, "unchanged");
 });
 
-Deno.test("accepts name a bench glob and a reason", () => {
-  const accepts = parseAccepts([
-    "feat: slower but right",
-    "",
-    "Bench-Accept: big_automata::scaling::okv* -- the row now carries a checksum",
-    "Bench-Accept: nonsense without a reason",
-  ].join("\n"));
+test("accepts name a bench glob and a reason", () => {
+  const accepts = parseAccepts(
+    [
+      "feat: slower but right",
+      "",
+      "Bench-Accept: big_automata::scaling::okv* -- the row now carries a checksum",
+      "Bench-Accept: nonsense without a reason",
+    ].join("\n"),
+  );
   eq(accepts.length, 1);
   ok(accepts[0].pattern.test("big_automata::scaling::okv_write"));
   ok(!accepts[0].pattern.test("big_automata::scaling::rev"));
-  const regression = compare([record({ value: 100 })], [
-    record({ value: 200 }),
-  ]);
+  const regression = compare(
+    [record({ value: 100 })],
+    [record({ value: 200 })],
+  );
   eq(failures(regression).length, 1);
   eq(
     failures(regression, parseAccepts("Bench-Accept: big_automata::* -- why"))
@@ -300,7 +310,7 @@ Deno.test("accepts name a bench glob and a reason", () => {
   );
 });
 
-Deno.test("scaling ratios catch a tenfold input costing a hundredfold", () => {
+test("scaling ratios catch a tenfold input costing a hundredfold", () => {
   const sized = (
     n: string,
     value: number,
@@ -336,17 +346,23 @@ Deno.test("scaling ratios catch a tenfold input costing a hundredfold", () => {
       params: { n: "10" },
     }),
   ]);
-  eq(found.map((s) => [s.bench, Math.round(s.ratio)]), [
-    ["b", 10],
-    ["bytes", 16],
-    ["n-param", 10],
-    ["odd", 16],
-    ["quadratic", 100],
-  ]);
-  eq(overScaled(found).map((s) => s.bench), ["odd", "quadratic"]);
+  eq(
+    found.map((s) => [s.bench, Math.round(s.ratio)]),
+    [
+      ["b", 10],
+      ["bytes", 16],
+      ["n-param", 10],
+      ["odd", 16],
+      ["quadratic", 100],
+    ],
+  );
+  eq(
+    overScaled(found).map((s) => s.bench),
+    ["odd", "quadratic"],
+  );
 });
 
-Deno.test("trends flag steps beyond noise and skip dirty and foreign records", () => {
+test("trends flag steps beyond noise and skip dirty and foreign records", () => {
   const sha = (letter: string) => letter.repeat(40);
   const records = [
     record({ value: 100, commit: sha("a") }),
@@ -361,10 +377,9 @@ Deno.test("trends flag steps beyond noise and skip dirty and foreign records", (
     profile: env.profile,
     target: env.target,
   });
-  eq(trend.steps.map((step) => step.flagged), [
-    false,
-    false,
-    true,
-  ]);
+  eq(
+    trend.steps.map((step) => step.flagged),
+    [false, false, true],
+  );
   eq(trend.steps.at(-1)!.relative, 0.5);
 });

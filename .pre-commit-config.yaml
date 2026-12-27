@@ -12,7 +12,7 @@ repos:
       - id: check-merge-conflict
       - id: check-json
         # These may have comments.
-        exclude: ^\.vscode/|^deno\.json$|\.graph\.json$|^src/daybook_
+        exclude: ^\.vscode/|\.graph\.json$|^src/daybook_
       - id: check-toml
       - id: check-yaml
         args: [--allow-multiple-documents]
@@ -50,7 +50,7 @@ repos:
       - id: kit-bundle
         name: check the kit's token CSS and Tailwind bundle are regenerated
         language: system
-        entry: deno run --allow-read --allow-write --allow-run x/check-kit-bundle.ts
+        entry: node x/check-kit-bundle.ts
         pass_filenames: false
         # The bundle is a function of the skins, the tokens and every class the sources name, so
         # an edit to any `.rs` file can change it; it costs about a second.
@@ -58,7 +58,7 @@ repos:
       - id: check-tsc
         name: check tsc
         language: system
-        entry: deno run -A ./x/check-tsc.ts
+        entry: node x/check-tsc.ts
         pass_filenames: false
         stages: [pre-push]
   - repo: local
@@ -74,18 +74,6 @@ repos:
         entry: bash -c 'statix check flake.nix && statix check src/nix'
         pass_filenames: false
         files: \.nix$
-      - id: deno-lint
-        name: lint the Deno scripts
-        language: system
-        entry: deno lint
-        files: ^x/.*\.ts$
-      - id: deno-check
-        name: type check the Deno scripts
-        language: system
-        entry: deno check --frozen ./x/
-        pass_filenames: false
-        files: ^x/|^deno\.(json|lock)$
-        stages: [pre-push]
       - id: github-workflows
         name: check the workflows against GitHub's schema
         language: system
@@ -94,7 +82,7 @@ repos:
       - id: wit-deps
         name: check that the checked-in WIT packages match each wkg.lock
         language: system
-        entry: deno run --allow-all x/wit-fetch.ts --check
+        entry: node x/wit-fetch.ts --check
         pass_filenames: false
         files: ^src/([^/]+/(wkg\.(lock|toml)$|wit/)|wit_deps/)
       - id: sqlite-gen

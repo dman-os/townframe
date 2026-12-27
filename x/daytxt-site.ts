@@ -1,12 +1,11 @@
-#!/usr/bin/env -S deno run --no-config --allow-read --allow-write --allow-run
+#!/usr/bin/env node
 // Assembles the static `daytxt_web` site from a cargo-built `daytxt_web.wasm` and a package
 // directory (`<name>.manifest.json` + `<name>.component.wasm` pairs). Called by
 // `x/daytxt-web.ts` (the dev loop) and by the `daytxt-web` Nix package, so the site has one
 // implementation.
 //
-// It has no imports and shells out only to `wasm-bindgen`, `wasm-tools` and `b3sum` (all on
-// PATH), so it runs inside the Nix sandbox, where `jsr:` imports cannot be fetched. Run it with
-// `--no-config`.
+// It imports nothing from `x/`, because the Nix package copies this one file, and it shells out only
+// to `wasm-bindgen`, `wasm-tools`, `b3sum` and `gzip`, all on PATH.
 //
 //   daytxt-site.ts --wasm <cargo daytxt_web.wasm> --node-wasm <cargo big_node_web.wasm>
 //                    --core-nodule <micros_nodule_guest.wasm> --packages <dir>
@@ -21,38 +20,46 @@
 // The Content-Security-Policy is an HTTP header and so belongs to whatever serves the site; see
 // `x/daytxt-web.ts`.
 
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+
 function arg(name: string, required = true): string | undefined {
-  const at = Deno.args.indexOf(name);
-  const value = at < 0 ? undefined : Deno.args[at + 1];
+  const at = process.argv.indexOf(name);
+  const value = at < 0 ? undefined : process.argv[at + 1];
   if (required && value === undefined) throw new Error(`missing ${name}`);
   return value;
 }
 
-async function run(command: string, args: string[]): Promise<string> {
-  const output = await new Deno.Command(command, {
-    args,
-    stdout: "piped",
-    stderr: "inherit",
-  }).output();
-  if (!output.success) {
-    throw new Error(`${command} ${args.join(" ")} exited with ${output.code}`);
+function run(command: string, args: string[]): Buffer {
+  const { status, stdout, error } = spawnSync(command, args, {
+    stdio: ["ignore", "pipe", "inherit"],
+    maxBuffer: Number.POSITIVE_INFINITY,
+  });
+  if (error) throw error;
+  if (status !== 0) {
+    throw new Error(`${command} ${args.join(" ")} exited with ${status}`);
   }
-  return new TextDecoder().decode(output.stdout);
+  return stdout;
+}
+
+/** The BLAKE3 digest of a file, in hex. */
+function blake3(file: string): string {
+  return run("b3sum", ["--no-names", file]).toString().trim();
 }
 
 // Strip DWARF (`--delete '^[.]debug_'`) but keep `name` and the other non-debug custom sections:
 // guest panic frames use `name`, and `component-name`/`producers` are part of the component
 // contract. Bare `wasm-tools strip` deletes those too. Re-stripping is byte-identical, so callers
 // may pass an already-stripped input.
-async function stripDebug(input: string, output: string): Promise<void> {
-  await run("wasm-tools", [
-    "strip",
-    "--delete",
-    "^[.]debug_",
-    input,
-    "-o",
-    output,
-  ]);
+function stripDebug(input: string, output: string) {
+  run("wasm-tools", ["strip", "--delete", "^[.]debug_", input, "-o", output]);
 }
 
 // multiformats' base58btc.encode writes this multibase prefix before the base58 digits.
@@ -87,7 +94,7 @@ function base58btc(hex: string): string {
 const wasmInput = arg("--wasm")!;
 // Replaces the shell, its assets and any `--packages` in a site an earlier full run assembled, and
 // leaves the node.
-const shellOnly = Deno.args.includes("--shell-only");
+const shellOnly = process.argv.includes("--shell-only");
 const nodeWasmInput = arg("--node-wasm", !shellOnly)!;
 const coreNoduleInput = arg("--core-nodule", !shellOnly)!;
 const packageDirectory = arg("--packages", !shellOnly);
@@ -102,9 +109,12 @@ if ((serviceManifest === undefined) !== (serviceWasm === undefined)) {
 }
 
 if (cargoLock !== undefined) {
-  const lockedBindgen = (await Deno.readTextFile(cargoLock))
-    .match(/\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/)?.[1];
-  const cliBindgen = (await run("wasm-bindgen", ["--version"])).split(" ")[1]
+  const lockedBindgen = readFileSync(cargoLock, "utf8").match(
+    /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+  )?.[1];
+  const cliBindgen = run("wasm-bindgen", ["--version"])
+    .toString()
+    .split(" ")[1]
     .trim();
   if (lockedBindgen !== cliBindgen) {
     throw new Error(
@@ -113,11 +123,11 @@ if (cargoLock !== undefined) {
   }
 }
 
-if (shellOnly && !(await Deno.stat(`${site}/big_node_web_bg.wasm`)).isFile) {
+if (shellOnly && !statSync(`${site}/big_node_web_bg.wasm`).isFile()) {
   throw new Error(`${site} has no node: build the whole site first`);
 }
-await Deno.mkdir(`${site}/packages`, { recursive: true });
-await run("wasm-bindgen", [
+mkdirSync(`${site}/packages`, { recursive: true });
+run("wasm-bindgen", [
   "--target",
   "web",
   "--no-typescript",
@@ -129,7 +139,7 @@ await run("wasm-bindgen", [
 ]);
 let guestBytes = 0;
 if (!shellOnly) {
-  await run("wasm-bindgen", [
+  run("wasm-bindgen", [
     "--target",
     "web",
     "--no-typescript",
@@ -139,39 +149,34 @@ if (!shellOnly) {
     "big_node_web",
     nodeWasmInput,
   ]);
-  await stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
-  await Deno.writeTextFile(`${site}/fixture.json`, "{}\n");
+  stripDebug(coreNoduleInput, `${site}/micros_nodule_guest.wasm`);
+  writeFileSync(`${site}/fixture.json`, "{}\n");
 }
 
 // One index entry per `<name>.manifest.json` beside its `<name>.component.wasm`, in name order
 // (the order the desktop shell scans them in). The entry is pinned with the BLAKE3 digest of the
 // component bytes, the digest big_blobs uses and `clay_mdk::package::Package::digest` computes;
-// the shell verifies it before `wcmp` compiles the package. Deno's WebCrypto lacks BLAKE3, so
-// `b3sum` computes it.
+// the shell verifies it before `wcmp` compiles the package. Node has no BLAKE3, so `b3sum` computes it.
 if (packageDirectory !== undefined) {
-  const packageNames = [...Deno.readDirSync(packageDirectory)]
-    .flatMap((entry) => entry.name.match(/^(.+)\.manifest\.json$/)?.[1] ?? [])
+  const packageNames = readdirSync(packageDirectory)
+    .flatMap((name) => name.match(/^(.+)\.manifest\.json$/)?.[1] ?? [])
     .sort();
   {
     const index = [];
     for (const name of packageNames) {
       const source = `${packageDirectory}/${name}.component.wasm`;
       const target = `${site}/packages/${name}.component.wasm`;
-      await stripDebug(source, target);
-      const bytes = await Deno.readFile(target);
-      guestBytes += bytes.length;
+      stripDebug(source, target);
+      guestBytes += statSync(target).size;
       index.push({
         location: `packages/${name}.component.wasm`,
-        digest: (await run("b3sum", ["--no-names", target])).trim(),
+        digest: blake3(target),
         sidecar: JSON.parse(
-          await Deno.readTextFile(`${packageDirectory}/${name}.manifest.json`),
+          readFileSync(`${packageDirectory}/${name}.manifest.json`, "utf8"),
         ),
       });
     }
-    await Deno.writeTextFile(
-      `${site}/packages/index.json`,
-      JSON.stringify(index),
-    );
+    writeFileSync(`${site}/packages/index.json`, JSON.stringify(index));
   }
 }
 
@@ -180,34 +185,28 @@ if (!shellOnly) {
   // names a nodule component and its permbinds; the component bytes are verified by the node's
   // registry, not by a package index, because the shell installs the pair as a service rather than
   // loading a micro.
-  await Deno.mkdir(`${site}/services`, { recursive: true });
+  mkdirSync(`${site}/services`, { recursive: true });
   const services = [];
   if (serviceManifest !== undefined && serviceWasm !== undefined) {
     const manifestName = serviceManifest.split("/").pop()!;
     const wasmName = serviceWasm.split("/").pop()!;
     const target = `${site}/services/${wasmName}`;
-    await stripDebug(serviceWasm, target);
-    const before = await Deno.readFile(serviceWasm);
-    const after = await Deno.readFile(target);
-    const unchanged = before.length === after.length &&
-      before.every((byte, i) => byte === after[i]);
-    if (unchanged) {
-      await Deno.copyFile(serviceManifest, `${site}/services/${manifestName}`);
+    stripDebug(serviceWasm, target);
+    if (readFileSync(serviceWasm).equals(readFileSync(target))) {
+      copyFileSync(serviceManifest, `${site}/services/${manifestName}`);
     } else {
       // The recipe pins the component digest and size; a node rejects a service whose bytes
       // disagree with the recipe it was installed from. Rewrite the pins when stripping changed
       // the component.
-      const recipe = JSON.parse(await Deno.readTextFile(serviceManifest));
+      const recipe = JSON.parse(readFileSync(serviceManifest, "utf8"));
       if (!recipe.handler || typeof recipe.handler.digest !== "string") {
         throw new Error(
           `${serviceManifest}: stripped service bytes changed but the recipe has no handler pin`,
         );
       }
-      recipe.handler.digest = base58btc(
-        (await run("b3sum", ["--no-names", target])).trim(),
-      );
-      recipe.handler.size = after.length;
-      await Deno.writeTextFile(
+      recipe.handler.digest = base58btc(blake3(target));
+      recipe.handler.size = statSync(target).size;
+      writeFileSync(
         `${site}/services/${manifestName}`,
         `${JSON.stringify(recipe, null, 2)}\n`,
       );
@@ -217,10 +216,7 @@ if (!shellOnly) {
       wasm: `services/${wasmName}`,
     });
   }
-  await Deno.writeTextFile(
-    `${site}/services/index.json`,
-    JSON.stringify(services),
-  );
+  writeFileSync(`${site}/services/index.json`, JSON.stringify(services));
 }
 
 function matchesAt(
@@ -247,10 +243,10 @@ function matchesAt(
 const PLACEHOLDER =
   "This should be replaced by dx as part of the build process. If you see this error, make sure you are using a matching version of dx and dioxus and you are not stripping symbols from your binary.";
 const MANGANIS_SECTION_SIZE = 4096;
-await Deno.mkdir(`${site}/assets`, { recursive: true });
+mkdirSync(`${site}/assets`, { recursive: true });
 {
   const hostWasmPath = `${site}/daytxt_web_bg.wasm`;
-  const wasm = await Deno.readFile(hostWasmPath);
+  const wasm = readFileSync(hostWasmPath);
   const ph = new TextEncoder().encode(PLACEHOLDER);
   const key = new TextEncoder().encode("bundled_path");
   const needle = new Uint8Array(key.length + 2 + ph.length);
@@ -266,7 +262,8 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
     let mapStart = -1;
     for (let i = at; i >= 3; i--) {
       if (
-        wasm[i] === 0xa3 && wasm[i + 1] === 0x74 &&
+        wasm[i] === 0xa3 &&
+        wasm[i + 1] === 0x74 &&
         matchesAt(wasm, i + 2, srcKey)
       ) {
         mapStart = i;
@@ -287,7 +284,7 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
       );
     }
     let pathLength = wasm[pathAt++];
-    if (header === 0x59) pathLength = pathLength << 8 | wasm[pathAt++];
+    if (header === 0x59) pathLength = (pathLength << 8) | wasm[pathAt++];
     const sourcePath = new TextDecoder().decode(
       wasm.subarray(pathAt, pathAt + pathLength),
     );
@@ -302,7 +299,7 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
       );
     }
     copied.set(name, relative);
-    await Deno.copyFile(
+    copyFileSync(
       new URL(`../${relative}`, import.meta.url),
       `${site}/assets/${name}`,
     );
@@ -328,18 +325,15 @@ await Deno.mkdir(`${site}/assets`, { recursive: true });
       "daytxt_web_bg.wasm: the kit's stylesheet has no unpatched record (already patched, or dioxus changed the blob format)",
     );
   }
-  await Deno.writeFile(hostWasmPath, wasm);
+  writeFileSync(hostWasmPath, wasm);
 }
 
 // Bundle-size tracking (ADR 018 §7): the host module carries `wasmtime-environ` and a second
 // `wasmparser` next to the Dioxus web runtime. Print raw + gzip so regressions are visible.
 if (!shellOnly) {
   const hostWasm = `${site}/daytxt_web_bg.wasm`;
-  const hostBytes = (await Deno.stat(hostWasm)).size;
-  const gzipped = (await new Deno.Command("gzip", {
-    args: ["-c", "-9", hostWasm],
-    stdout: "piped",
-  }).output()).stdout.length;
+  const hostBytes = statSync(hostWasm).size;
+  const gzipped = run("gzip", ["-c", "-9", hostWasm]).length;
   console.log(
     `bundle-size daytxt_web host=${hostBytes} gzip=${gzipped} guests=${guestBytes}`,
   );
@@ -347,23 +341,24 @@ if (!shellOnly) {
 
 // Fetch streams report decoded bytes, regardless of how the server compressed the files.
 // The same static head serves Home and invitations without reading a fragment.
-const startupBytes = (await Deno.stat(`${site}/daytxt_web_bg.wasm`)).size +
-  (await Deno.stat(`${site}/big_node_web_bg.wasm`)).size;
+const startupBytes =
+  statSync(`${site}/daytxt_web_bg.wasm`).size +
+  statSync(`${site}/big_node_web_bg.wasm`).size;
 const publicDir = new URL("../src/daytxt_web/public/", import.meta.url);
-for await (const { name } of Deno.readDir(publicDir)) {
+for (const name of readdirSync(publicDir)) {
   const source = new URL(name, publicDir);
   if (name === "index.html") {
-    const html = await Deno.readTextFile(source);
-    await Deno.writeTextFile(
+    const html = readFileSync(source, "utf8");
+    writeFileSync(
       `${site}/${name}`,
       html.replace("{{startupBytes}}", String(startupBytes)),
     );
   } else if (name === "node-worker.js") {
     // A shell-only rebuild keeps the installed worker and its hosting choice.
     if (shellOnly) continue;
-    const worker = await Deno.readTextFile(source);
+    const worker = readFileSync(source, "utf8");
     const ticket = arg("--default-mother-ticket", false);
-    await Deno.writeTextFile(
+    writeFileSync(
       `${site}/${name}`,
       worker.replace(
         '"{{defaultMotherTicket}}"',
@@ -371,6 +366,6 @@ for await (const { name } of Deno.readDir(publicDir)) {
       ),
     );
   } else {
-    await Deno.copyFile(source, `${site}/${name}`);
+    copyFileSync(source, `${site}/${name}`);
   }
 }

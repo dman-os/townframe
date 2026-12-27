@@ -152,15 +152,15 @@ _: {
         protobuf
         curl
         mold
-        deno
+        # runs the scripts in `x/`
+        nodejs_24
         cargoX
       ];
 
-      # Node and the formatters and linters of the git hooks.
+      # pnpm, and the formatters and linters of the git hooks.
       repoTools = with pkgs; [
         b3sum
         pnpm
-        nodejs_24
         biome
         # The kit's bundle check (`x/check-kit-bundle.ts`) regenerates the stylesheet.
         tailwindcss_4
@@ -332,8 +332,8 @@ _: {
           toolchain = tools.rustAndroid;
           inputs = androidInputs ++ kotlinInputs;
           env = androidEnv // {
-            # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries, so
-            # `x/gradle.ts` sets LD_LIBRARY_PATH to this for its process.
+            # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries: to run
+            # it, set LD_LIBRARY_PATH to this for Gradle only.
             DAYBOOK_LIBRARY_PATH = lib.makeLibraryPath (nativeInputs ++ guiInputs ++ kotlinInputs);
           };
         };
@@ -343,7 +343,7 @@ _: {
         deploy = pkgs.mkShell {
           name = "deploy";
           buildInputs = with pkgs; [
-            deno
+            nodejs_24
             caddy
             crane
             openssh

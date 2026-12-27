@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-read --allow-write --allow-run --allow-env
+#!/usr/bin/env node
 // Append build wait times to one JSONL file we can trend (see docs/scratch/mbx-hit-rate.md).
 //
 //   x/build-timings.ts mbx [--out FILE] [--host NAME]      local cargo sessions from mbx's recordings
@@ -24,76 +24,81 @@
 // gh source: `gh run list` then `gh run view --json jobs`; one row per job with queue time
 // (createdAt to startedAt) and run time, plus the slowest steps.
 
-const args = Deno.args;
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
+import { hostname } from "node:os";
+import { dirname } from "node:path";
+import { $, output } from "./utils.ts";
+
+const args = process.argv.slice(2);
 const mode = args[0];
 const opt = (name: string): string | undefined => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
 };
-const home = Deno.env.get("HOME") ?? ".";
-const out = opt("--out") ?? Deno.env.get("BUILD_TIMINGS") ??
+const home = process.env.HOME ?? ".";
+const out =
+  opt("--out") ??
+  process.env.BUILD_TIMINGS ??
   `${home}/.local/state/townframe/build-timings.jsonl`;
 if (mode !== "mbx" && mode !== "gh") {
   console.error(
     "usage: x/build-timings.ts <mbx|gh> [--out FILE] [--host NAME] [--limit N] [--repo OWNER/NAME]",
   );
-  Deno.exit(2);
+  process.exit(2);
 }
 
-async function run(cmd: string, cmdArgs: string[]): Promise<string> {
-  const res = await new Deno.Command(cmd, {
-    args: cmdArgs,
-    stdout: "piped",
-    stderr: "inherit",
-  }).output();
-  if (!res.success) {
-    throw new Error(`${cmd} ${cmdArgs.join(" ")} failed (${res.code})`);
-  }
-  return new TextDecoder().decode(res.stdout);
-}
+// `gh` reads the repository from the directory it runs in, which is the caller's.
+const here = { cwd: process.cwd(), quiet: true };
 
 const seen = new Set<string>();
-try {
-  for (const line of Deno.readTextFileSync(out).split("\n")) {
+if (existsSync(out)) {
+  for (const line of readFileSync(out, "utf8").split("\n")) {
     if (!line) continue;
     const row = JSON.parse(line);
     seen.add(`${row.src}/${row.id}`);
   }
-} catch (err) {
-  if (!(err instanceof Deno.errors.NotFound)) throw err;
 }
-await Deno.mkdir(out.replace(/\/[^/]*$/, ""), { recursive: true });
+mkdirSync(dirname(out), { recursive: true });
 const rows: Record<string, unknown>[] = [];
 const push = (row: Record<string, unknown>) => {
   if (!seen.has(`${row.src}/${row.id}`)) rows.push(row);
 };
 
 if (mode === "mbx") {
-  const host = opt("--host") ?? (await run("hostname", [])).trim();
-  const dir = `${(await run("mbx", ["cache", "dir"])).trim()}/sessions/v1`;
+  const host = opt("--host") ?? hostname();
+  const dir = `${await output($`mbx cache dir`, here)}/sessions/v1`;
   const secs = (ns: number | undefined) => Math.round((ns ?? 0) / 1e6) / 1e3;
-  for (const entry of Deno.readDirSync(dir)) {
-    if (!entry.name.endsWith(".jsonl")) continue;
-    const path = `${dir}/${entry.name}`;
-    const id = entry.name.slice(0, -".jsonl".length);
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".jsonl")) continue;
+    const id = name.slice(0, -".jsonl".length);
     if (seen.has(`mbx/${host}:${id}`)) continue;
     // Sessions are capped at events_max_size (16 MiB): read the head for the start line and the
     // tail for the finish line instead of the whole file.
-    const file = Deno.openSync(path);
-    const size = file.statSync().size;
-    const head = new Uint8Array(Math.min(size, 16384));
-    file.readSync(head);
-    const tail = new Uint8Array(Math.min(size, 262144));
-    file.seekSync(size - tail.length, Deno.SeekMode.Start);
-    file.readSync(tail);
-    file.close();
-    const dec = new TextDecoder();
-    const started = dec.decode(head).split("\n").find((l) =>
-      l.includes('"type":"session_started"')
-    );
-    const finished = dec.decode(tail).split("\n").find((l) =>
-      l.includes('"type":"session_finished"')
-    );
+    const file = openSync(`${dir}/${name}`, "r");
+    const { size } = fstatSync(file);
+    const head = Buffer.alloc(Math.min(size, 16384));
+    readSync(file, head, 0, head.length, 0);
+    const tail = Buffer.alloc(Math.min(size, 262144));
+    readSync(file, tail, 0, tail.length, size - tail.length);
+    closeSync(file);
+    const started = head
+      .toString()
+      .split("\n")
+      .find((l) => l.includes('"type":"session_started"'));
+    const finished = tail
+      .toString()
+      .split("\n")
+      .find((l) => l.includes('"type":"session_finished"'));
     if (!started || !finished) continue; // still running, or killed before it could write stats
     const start = JSON.parse(started);
     const stats = JSON.parse(finished).stats;
@@ -123,38 +128,31 @@ if (mode === "mbx") {
   const repo = opt("--repo");
   const repoArgs = repo ? ["--repo", repo] : [];
   const runs = JSON.parse(
-    await run("gh", [
-      "run",
-      "list",
-      ...repoArgs,
-      "--status",
-      "completed",
-      "--limit",
-      opt("--limit") ?? "30",
-      "--json",
-      "databaseId,name,event,headBranch,headSha,createdAt,conclusion",
-    ]),
+    await output(
+      $`gh run list ${repoArgs} --status completed --limit ${opt("--limit") ?? "30"} --json databaseId,name,event,headBranch,headSha,createdAt,conclusion`,
+      here,
+    ),
   );
   const ms = (iso: string) => Date.parse(iso);
   for (const r of runs) {
     if ([...seen].some((k) => k.startsWith(`gh/${r.databaseId}:`))) continue;
     const view = JSON.parse(
-      await run("gh", [
-        "run",
-        "view",
-        String(r.databaseId),
-        ...repoArgs,
-        "--json",
-        "jobs",
-      ]),
+      await output(
+        $`gh run view ${String(r.databaseId)} ${repoArgs} --json jobs`,
+        here,
+      ),
     );
     for (const job of view.jobs) {
       if (
-        !job.startedAt || !job.completedAt || job.startedAt.startsWith("0001")
-      ) continue; // skipped
+        !job.startedAt ||
+        !job.completedAt ||
+        job.startedAt.startsWith("0001")
+      )
+        continue; // skipped
       const steps = (job.steps ?? [])
-        .filter((s: { startedAt?: string; completedAt?: string }) =>
-          s.startedAt && s.completedAt
+        .filter(
+          (s: { startedAt?: string; completedAt?: string }) =>
+            s.startedAt && s.completedAt,
         )
         .map((s: { name: string; startedAt: string; completedAt: string }) => ({
           name: s.name,
@@ -181,10 +179,6 @@ if (mode === "mbx") {
 }
 
 if (rows.length) {
-  Deno.writeTextFileSync(
-    out,
-    rows.map((r) => JSON.stringify(r)).join("\n") + "\n",
-    { append: true },
-  );
+  appendFileSync(out, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
 }
 console.error(`${mode}: appended ${rows.length} rows to ${out}`);

@@ -26,9 +26,9 @@ Tailwind aliases are derived from semantic token paths. For example, `color.surf
 Validate and regenerate with:
 
 ```sh
-deno run --allow-read --allow-write x/design-tokens.ts --write
-deno run --allow-read --allow-write x/design-tokens.ts --check
-deno run --allow-read --allow-write x/design-tokens.ts --self-test
+node x/design-tokens.ts --write
+node x/design-tokens.ts --check
+node x/design-tokens.ts --self-test
 ```
 
 Rules use stable identifiers such as `FOUND-001`. A change that violates a rule must either be rejected or explicitly update the rule and its examples.

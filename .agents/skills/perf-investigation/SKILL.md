@@ -62,7 +62,7 @@ TASK_CENSUS_FILE=$S/census.tsv \
 RUST_LOG_TEST="info,instr=debug,subduction_core=warn,keyhive_core=warn" \
 ./x/agent-build.ts -- cargo nextest run --release -p big_node -j 6 --no-capture \
   -E 'test(/costs::a_note_costs/)' > $S/run.log 2>&1
-deno run --allow-read x/instr-summary.ts $S/run.log --skip 5
+node x/instr-summary.ts $S/run.log --skip 5
 ```
 
 INSTR lines log under the `instr` tracing target. `setup_tracing` and the test setup always prepend
@@ -110,7 +110,7 @@ agent is editing get INSTR lines only.
 `src/utils_rs/census.rs`). Summarize it with:
 
 ```bash
-deno run --allow-read x/census-report.ts <census.tsv> --top 30
+node x/census-report.ts <census.tsv> --top 30
 ```
 
 The census key columns are `worker`, `task_id`, `peer_id`, `doc_id` and `obj_id`. **Service calls are

@@ -14,7 +14,7 @@ replaces the links with copies). After changing a `wkg.lock`, a `wkg.toml` or wh
 `src/<crate>/wit/*.wit` imports, run this in the dev shell and commit the result:
 
 ```sh
-deno run --allow-all x/wit-fetch.ts
+node x/wit-fetch.ts
 ```
 
 - A name that ends in a digest (`wasi-io-0.2.6-<digest>`) is one of several contents of the same

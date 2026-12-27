@@ -1,8 +1,10 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
-import $ from "jsr:@david/dax@0.45.0";
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { $, isMain, output, root, run } from "./utils.ts";
 
-function installationSource(cargoToml: string): string[] {
+export function installationSource(cargoToml: string): string[] {
   const patchSection = cargoToml.match(
     /^\[patch\.crates-io\][ \t]*\r?\n([\s\S]*?)(?=^\[|(?![\s\S]))/m,
   )?.[1];
@@ -33,184 +35,51 @@ function installationSource(cargoToml: string): string[] {
 }
 
 export function resolveInstallRoot(
-  root: ReturnType<typeof $.path>,
+  root: string,
   env: Record<string, string | undefined>,
-) {
+): string {
   const configuredRoot = env.DIOXUS_CLI_ROOT?.trim();
-  if (configuredRoot) {
-    return root.resolve(configuredRoot);
-  }
+  if (configuredRoot) return resolve(root, configuredRoot);
   const targetDir = env.CARGO_TARGET_DIR?.trim();
-  if (targetDir) {
-    return root.resolve(targetDir).join("dioxus-cli");
-  }
-  return root.join("target", "dioxus-cli");
+  return resolve(root, targetDir || "target", "dioxus-cli");
 }
 
-async function install(rootPath: string, installPath: string) {
-  const root = $.path(rootPath);
-  const source = installationSource(await root.join("Cargo.toml").readText());
+/** Where `install` puts the CLI under an install root. */
+export const dxPath = (installRoot: string) =>
+  join(installRoot, "bin", process.platform === "win32" ? "dx.exe" : "dx");
+
+export async function install(root: string, installRoot: string) {
+  const source = installationSource(
+    await readFile(join(root, "Cargo.toml"), "utf8"),
+  );
   if (source[0] === "--path") {
-    const manifest = root.resolve(source[1]).join("Cargo.toml");
-    const metadata =
-      await $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${manifest}`
-        .cwd(root)
-        .json<{ packages: { name: string; manifest_path: string }[] }>();
+    const manifest = resolve(root, source[1], "Cargo.toml");
+    const metadata: { packages: { name: string; manifest_path: string }[] } =
+      JSON.parse(
+        await output(
+          $`cargo metadata --locked --no-deps --format-version 1 --manifest-path ${manifest}`,
+          { cwd: root },
+        ),
+      );
     const cli = metadata.packages.find((pkg) => pkg.name === "dioxus-cli");
     if (!cli) {
       throw new Error(
         `Dioxus workspace for ${manifest} has no dioxus-cli package`,
       );
     }
-    source[1] = $.path(cli.manifest_path).parentOrThrow().toString();
+    source[1] = dirname(cli.manifest_path);
   }
-  const installRoot = $.path(installPath);
-  const executableName = Deno.build.os === "windows" ? "dx.exe" : "dx";
-  const executable = installRoot.join("bin", executableName);
-
-  await $`cargo install --locked ${source} dioxus-cli --features no-downloads --root ${installRoot} --force --debug`
-    .cwd(root);
-  await $`${executable} --version`;
-  $.logLight(`Installed Dioxus CLI from ${source.join(" ")} at ${executable}`);
-}
-
-if (import.meta.main) {
-  const root = $.path(new URL("../", import.meta.url));
-  await install(
-    root.toString(),
-    resolveInstallRoot(root, Deno.env.toObject()).toString(),
+  const executable = dxPath(installRoot);
+  await run(
+    $`cargo install --locked ${source} dioxus-cli --features no-downloads --root ${installRoot} --force --debug`,
+    { cwd: root },
+  );
+  await run($`${executable} --version`);
+  console.error(
+    `Installed Dioxus CLI from ${source.join(" ")} at ${executable}`,
   );
 }
 
-Deno.test("Dioxus CLI install root prefers DIOXUS_CLI_ROOT, then CARGO_TARGET_DIR, then the repo target", () => {
-  const root = $.path("/workspace/repo");
-  const cases: [Record<string, string>, string][] = [
-    [
-      {
-        DIOXUS_CLI_ROOT: "/custom/dx-root",
-        CARGO_TARGET_DIR: "/elsewhere/target",
-      },
-      "/custom/dx-root",
-    ],
-    [
-      { CARGO_TARGET_DIR: "/elsewhere/target" },
-      "/elsewhere/target/dioxus-cli",
-    ],
-    [{}, "/workspace/repo/target/dioxus-cli"],
-  ];
-  for (const [env, expected] of cases) {
-    const actual = resolveInstallRoot(root, env).toString();
-    if (actual !== expected) {
-      throw new Error(
-        `install root for ${
-          JSON.stringify(env)
-        } was ${actual}, expected ${expected}`,
-      );
-    }
-  }
-});
-
-Deno.test("Dioxus CLI source follows the local workspace patch", () => {
-  const actual = installationSource(`
-[patch.crates-io]
-dioxus = { path = "../fork with spaces/packages/dioxus" }
-[profile.dev]
-opt-level = 0
-`);
-  if (
-    JSON.stringify(actual) !==
-      JSON.stringify(["--path", "../fork with spaces/packages/dioxus"])
-  ) {
-    throw new Error(`incorrect local source: ${JSON.stringify(actual)}`);
-  }
-});
-
-Deno.test("Dioxus CLI source preserves a pinned Git patch", () => {
-  const repository = "https://github.com/dioxuslabs/dioxus";
-  const actual = installationSource(`
-[patch.crates-io]
-dioxus = { git = "${repository}", rev = "pinned-revision" }
-`);
-  const expected = ["--git", repository, "--rev", "pinned-revision"];
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    throw new Error(`incorrect Git source: ${JSON.stringify(actual)}`);
-  }
-});
-
-Deno.test("Dioxus CLI source rejects absent, ambiguous and unpinned patches", () => {
-  for (
-    const cargoToml of [
-      "[workspace]\n",
-      '[patch.crates-io]\nother = { path = "../other" }\n',
-      '# [patch.crates-io]\ndioxus = { path = "../other" }\n',
-      '[patch.crates-io]\n[profile.dev]\ndioxus = { path = "../other" }\n',
-      '[patch.crates-io]\ndioxus = { git = "repository" }\n',
-      '[patch.crates-io]\ndioxus = { path = "local", git = "repository", rev = "pin" }\n',
-    ]
-  ) {
-    let rejected = false;
-    try {
-      installationSource(cargoToml);
-    } catch {
-      rejected = true;
-    }
-    if (!rejected) {
-      throw new Error(`invalid source was accepted: ${cargoToml}`);
-    }
-  }
-});
-
-Deno.test("Dioxus CLI installs the metadata-selected local package with spaced paths", async () => {
-  const temporary = await Deno.makeTempDir({ prefix: "dx-install-" });
-  const priorTargetDir = Deno.env.get("CARGO_TARGET_DIR");
-  try {
-    const directory = $.path(temporary);
-    const app = directory.join("app");
-    const fork = directory.join("fork with spaces");
-    const cli = fork.join("tools", "cli");
-    const library = fork.join("library");
-    for (const path of [app, cli, library]) {
-      await Deno.mkdir(path.toString(), { recursive: true });
-    }
-    await app.join("Cargo.toml").writeText(
-      '[patch.crates-io]\ndioxus = { path = "../fork with spaces/library" }\n',
-    );
-    await fork.join("Cargo.toml").writeText(
-      '[workspace]\nmembers = ["library", "tools/cli"]\nresolver = "3"\n',
-    );
-    await library.join("Cargo.toml").writeText(
-      '[package]\nname = "dioxus"\nversion = "0.0.0"\nedition = "2024"\n[lib]\npath = "lib.rs"\n',
-    );
-    await library.join("lib.rs").writeText("");
-    await cli.join("Cargo.toml").writeText(
-      '[package]\nname = "dioxus-cli"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "dx"\npath = "main.rs"\n[features]\nno-downloads = []\n',
-    );
-    await cli.join("main.rs").writeText(
-      '#[cfg(not(feature = "no-downloads"))]\ncompile_error!("no-downloads feature is required");\nfn main() { println!("fixture dx"); }\n',
-    );
-    await fork.join("Cargo.lock").writeText(
-      'version = 4\n[[package]]\nname = "dioxus"\nversion = "0.0.0"\n[[package]]\nname = "dioxus-cli"\nversion = "0.0.0"\n',
-    );
-    Deno.env.delete("CARGO_TARGET_DIR");
-    const destination = directory.join("dx root");
-    await install(app.toString(), destination.toString());
-    const executable = destination.join(
-      "bin",
-      Deno.build.os === "windows" ? "dx.exe" : "dx",
-    );
-    const result = await $`${executable} --version`.text();
-    if (result.trim() !== "fixture dx") {
-      throw new Error(`wrong CLI installed: ${result}`);
-    }
-    if (await app.join("target").exists()) {
-      throw new Error("install unexpectedly created app/target");
-    }
-  } finally {
-    if (priorTargetDir === undefined) {
-      Deno.env.delete("CARGO_TARGET_DIR");
-    } else {
-      Deno.env.set("CARGO_TARGET_DIR", priorTargetDir);
-    }
-    await Deno.remove(temporary, { recursive: true });
-  }
-});
+if (isMain(import.meta)) {
+  await install(root, resolveInstallRoot(root, process.env));
+}

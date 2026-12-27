@@ -18,9 +18,9 @@ pnpm exec tsx \
 The authored foundation source is in `tokens/*.tokens.json` and follows the supported DTCG subset. Validate and generate the runtime contract with:
 
 ```sh
-deno run --allow-read --allow-write x/design-tokens.ts --write
-deno run --allow-read --allow-write x/design-tokens.ts --check
-deno run --allow-read --allow-write x/design-tokens.ts --self-test
+node x/design-tokens.ts --write
+node x/design-tokens.ts --check
+node x/design-tokens.ts --self-test
 ```
 
 ### The palette

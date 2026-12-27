@@ -276,7 +276,7 @@ jobs:
           #
           # Prepare the wasm guest components first: the clay_*/micro_* tests read
           # DAYTXT_<NAME>_COMPONENT paths printed by the prepare step.
-          nix develop .#ci-desktop --command deno run --allow-all x/check-daytxt.ts --prepare-only > /tmp/daytxt-components.env
+          nix develop .#ci-desktop --command node x/check-daytxt.ts --prepare-only > /tmp/daytxt-components.env
           # `set -a` exports every variable the prepare step prints, so a new fixture needs no
           # edit here (a hand-kept export list silently left new fixtures unset).
           set -a
@@ -358,7 +358,7 @@ jobs:
           key: big-ndk-ts-runtime-${{ hashFiles('src/big_ndk_ts/runtime/componentize-qjs-runtime.sha256') }}
       - name: Build the TypeScript nodules' runtime
         run: |
-          runtime=$(nix develop .#ci-desktop --command deno run --allow-all ./x/big-ndk-ts-runtime.ts | tail -n 1)
+          runtime=$(nix develop .#ci-desktop --command node ./x/big-ndk-ts-runtime.ts | tail -n 1)
           test -f "$runtime"
           echo "BIG_NDK_TS_RUNTIME=$runtime" >> "$GITHUB_ENV"
       # ADR 018 migration steps 6–7: the shared composition + counter guest on `daytxt_web`.
@@ -369,7 +369,7 @@ jobs:
       # the script then finds every crate built. DAYTXT_WEB_TRAPPER matches what
       # `playwright.config.ts` sets, so the build includes the same packages it serves.
       - name: Build daytxt web
-        run: nix develop .#ci-desktop --command deno run --allow-all ./x/daytxt-web.ts --build
+        run: nix develop .#ci-desktop --command node ./x/daytxt-web.ts --build
         env:
           DAYTXT_WEB_TRAPPER: "1"
       - name: Run daytxt web e2e
@@ -428,7 +428,7 @@ jobs:
         run: |
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_wflows --target wasm32-wasip3 --release
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release
-          nix develop .#ci-desktop --command deno run --allow-all x/check-daytxt.ts --prepare-only > /tmp/daytxt-components.env
+          nix develop .#ci-desktop --command node x/check-daytxt.ts --prepare-only > /tmp/daytxt-components.env
 
       - name: run
         env:

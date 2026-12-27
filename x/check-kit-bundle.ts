@@ -1,4 +1,4 @@
-#!/usr/bin/env -S deno run --allow-read --allow-write --allow-run
+#!/usr/bin/env node
 
 /**
  * Fails when the kit's generated stylesheets are stale: the token CSS
@@ -11,61 +11,56 @@
  * `--write` it updates the committed files instead of failing.
  */
 
-const kit = new URL("../src/clay_dioxus_kit/", import.meta.url);
-const entry = new URL("tailwind.css", kit);
-const bundle = new URL("assets/tailwind.css", kit);
-const write = Deno.args.includes("--write");
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { root } from "./utils.ts";
 
-async function run(command: string, args: string[]): Promise<void> {
-  const { code, stderr } = await new Deno.Command(command, {
-    args,
-    cwd: new URL("../", import.meta.url),
-    stdout: "inherit",
-    stderr: "piped",
-  }).output();
-  if (code !== 0) {
-    console.error(new TextDecoder().decode(stderr));
-    throw new Error(`${command} ${args.join(" ")} exited with ${code}`);
+const kit = join(root, "src/clay_dioxus_kit");
+const bundle = join(kit, "assets/tailwind.css");
+const write = process.argv.includes("--write");
+
+/** Runs a command, whose stderr matters only when it fails. */
+function run(command: string, args: string[]) {
+  const { status, stderr, error } = spawnSync(command, args, {
+    cwd: root,
+    stdio: ["ignore", "inherit", "pipe"],
+    encoding: "utf8",
+  });
+  if (error) throw error;
+  if (status !== 0) {
+    console.error(stderr);
+    throw new Error(`${command} ${args.join(" ")} exited with ${status}`);
   }
 }
 
 // The Tailwind bundle imports the generated tokens, so they are brought up to date first.
-await run(Deno.execPath(), [
-  "run",
-  "--allow-read",
-  "--allow-write",
-  "x/design-tokens.ts",
-  write ? "--write" : "--check",
-]);
+run(process.execPath, ["x/design-tokens.ts", write ? "--write" : "--check"]);
 
-const scratch = await Deno.makeTempDir({ prefix: "kit-bundle-" });
+const scratch = mkdtempSync(join(tmpdir(), "kit-bundle-"));
+let fresh: string;
 try {
-  const fresh = `${scratch}/tailwind.css`;
-  await run("tailwindcss", [
-    "-i",
-    entry.pathname,
-    "-o",
-    write ? bundle.pathname : fresh,
-  ]);
-  if (!write) {
-    const committed = await Deno.readTextFile(bundle);
-    const regenerated = await Deno.readTextFile(fresh);
-    if (committed !== regenerated) {
-      const line = committed.split("\n").findIndex((text, index) =>
-        text !== regenerated.split("\n")[index]
-      ) + 1;
-      console.error(
-        `assets/tailwind.css is stale (first difference at line ${line}). ` +
-          "Regenerate it: deno run --allow-all x/check-kit-bundle.ts --write",
-      );
-      Deno.exit(1);
-    }
-  }
+  const output = write ? bundle : join(scratch, "tailwind.css");
+  run("tailwindcss", ["-i", join(kit, "tailwind.css"), "-o", output]);
+  fresh = readFileSync(output, "utf8");
 } finally {
-  await Deno.remove(scratch, { recursive: true });
+  rmSync(scratch, { recursive: true });
 }
-console.log(
-  write
-    ? "regenerated the kit's token CSS and Tailwind bundle"
-    : "the kit's token CSS and Tailwind bundle are current",
-);
+if (write) {
+  console.log("regenerated the kit's token CSS and Tailwind bundle");
+  process.exit();
+}
+
+const committed = readFileSync(bundle, "utf8");
+if (committed !== fresh) {
+  const lines = fresh.split("\n");
+  const line =
+    committed.split("\n").findIndex((text, index) => text !== lines[index]) + 1;
+  console.error(
+    `assets/tailwind.css is stale (first difference at line ${line}). ` +
+      "Regenerate it: node x/check-kit-bundle.ts --write",
+  );
+  process.exit(1);
+}
+console.log("the kit's token CSS and Tailwind bundle are current");

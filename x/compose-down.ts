@@ -1,8 +1,11 @@
-#!/usr/bin/env -S deno run --allow-all
+#!/usr/bin/env node
 
-import { $, allProfiles, DOCKER_CMD, toolsDir } from "./utils.ts";
+import { $, allProfiles, DOCKER_CMD, run, toolsDir } from "./utils.ts";
 
-const profileList = $.argv.length ? $.argv : allProfiles();
-const profiles = profileList.map((prof) => `--profile ${prof}`).join(" ");
+const args = process.argv.slice(2);
+const profiles = (args.length ? args : allProfiles).flatMap((name) => [
+  "--profile",
+  name,
+]);
 
-await $.raw`${DOCKER_CMD} compose ${profiles} down -v`.cwd(toolsDir());
+await run($`${DOCKER_CMD} compose ${profiles} down -v`, { cwd: toolsDir });

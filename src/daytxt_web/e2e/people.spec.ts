@@ -84,20 +84,16 @@ async function ensureExtraOrigin(
   }
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const child = spawn(
-    "deno",
-    ["run", "--allow-all", "x/daytxt-web.ts", "--serve-only"],
-    {
-      cwd: REPO_ROOT,
-      env: {
-        ...process.env,
-        HOST: "127.0.0.1",
-        PORT: String(port),
-        RELAY_URL: relayUrl,
-      },
-      stdio: "ignore",
+  const child = spawn("node", ["x/daytxt-web.ts", "--serve-only"], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      RELAY_URL: relayUrl,
     },
-  );
+    stdio: "ignore",
+  });
   try {
     await waitForHttpOk(`${origin}/fixture.json`);
   } catch (error) {
