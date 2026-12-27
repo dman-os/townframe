@@ -1,4 +1,5 @@
-use crate::interlude::*;
+use color_eyre::eyre::Result as Res;
+use color_eyre::eyre::format_err as ferr;
 
 /// Whether stderr gets ANSI colour: only on a terminal, and never when `NO_COLOR` is set
 /// (https://no-color.org: set and not empty). tracing's formatter colours unconditionally

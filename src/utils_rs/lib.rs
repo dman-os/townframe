@@ -1,4 +1,16 @@
-use crate::interlude::*;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use ::tracing::warn;
+use color_eyre::eyre;
+use color_eyre::eyre::Result as Res;
+use color_eyre::eyre::WrapErr;
+use color_eyre::eyre::format_err as ferr;
+use serde::Serialize;
+
+use crate::expect_tags::ERROR_MUTEX;
 
 pub mod batching;
 pub mod census;
@@ -8,29 +20,6 @@ pub mod testing;
 pub mod tracing;
 
 pub mod prelude {
-    pub use crate::interlude::*;
-
-    pub use bs58;
-    pub use dashmap;
-    pub use displaydoc;
-    pub use dotenv_flow;
-    pub use educe;
-    pub use futures;
-    pub use regex;
-    pub use serde_json;
-    pub use tokio;
-}
-
-mod interlude {
-    pub use crate::CHeapStr;
-    pub use crate::DHashMap;
-    pub use crate::JsonExt;
-    pub use crate::ToAnyhow;
-    pub use crate::ToEyre;
-    pub use crate::default;
-    pub use crate::error_loc;
-    pub use crate::warn_loc;
-
     pub use std::collections::BTreeMap;
     pub use std::collections::BTreeSet;
     pub use std::collections::HashMap;
@@ -42,27 +31,31 @@ mod interlude {
     pub use std::sync::LazyLock;
     pub use std::time::Duration;
 
-    #[cfg(feature = "hash")]
-    pub use crate::hash::UuidExt;
     pub use async_trait::async_trait;
+    pub use bs58;
     pub use color_eyre::eyre::OptionExt as EyreOptExt;
     pub use color_eyre::eyre::Result as Res;
     pub use color_eyre::eyre::WrapErr;
     pub use color_eyre::eyre::format_err as ferr;
     pub use color_eyre::eyre::{self as eyre};
+    pub use dashmap;
+    pub use displaydoc;
+    pub use dotenv_flow;
+    pub use educe;
+    pub use futures;
+    pub use futures::FutureExt;
+    pub use futures::StreamExt;
     pub use indexmap::IndexMap;
     pub use indexmap::indexmap;
     pub use jiff::Timestamp;
     pub use jiff::{self};
+    pub use regex;
     pub use serde::Deserialize;
     pub use serde::Serialize;
+    pub use serde_json;
     pub use serde_json::json;
-    pub use url::Url;
-    pub use uuid::Uuid;
-    pub use uuid::{self};
-
-    pub use crate::expect_tags::*;
-
+    pub use structstruck::strike;
+    pub use tokio;
     pub use tracing::debug;
     pub use tracing::error;
     pub use tracing::info;
@@ -70,12 +63,34 @@ mod interlude {
     pub use tracing::warn;
     pub use tracing::{self};
     pub use tracing_futures::Instrument;
-    pub use tracing_unwrap::*;
+    pub use tracing_unwrap::OptionExt;
+    pub use tracing_unwrap::ResultExt;
+    pub use url::Url;
+    pub use uuid::Uuid;
+    pub use uuid::{self};
 
-    pub use futures::FutureExt;
-    pub use futures::StreamExt;
-
-    pub use structstruck::strike;
+    pub use crate::CHeapStr;
+    pub use crate::DHashMap;
+    pub use crate::JsonExt;
+    pub use crate::ToAnyhow;
+    pub use crate::ToEyre;
+    pub use crate::default;
+    pub use crate::error_loc;
+    pub use crate::expect_tags::ERROR_ACTOR;
+    pub use crate::expect_tags::ERROR_CALLER;
+    pub use crate::expect_tags::ERROR_CANCELLED;
+    pub use crate::expect_tags::ERROR_CHANNEL;
+    pub use crate::expect_tags::ERROR_IMPOSSIBLE;
+    pub use crate::expect_tags::ERROR_INVALID_PATCH;
+    pub use crate::expect_tags::ERROR_JSON;
+    pub use crate::expect_tags::ERROR_MUTEX;
+    pub use crate::expect_tags::ERROR_PARSE;
+    pub use crate::expect_tags::ERROR_TOKIO;
+    pub use crate::expect_tags::ERROR_UNRECONIZED;
+    pub use crate::expect_tags::ERROR_UTF8;
+    #[cfg(feature = "hash")]
+    pub use crate::hash::UuidExt;
+    pub use crate::warn_loc;
 }
 
 // the hope is to ban unwrap and use these for the common
@@ -169,11 +184,12 @@ pub fn app_startup_elapsed_ms() -> u128 {
 }
 
 mod cheapstr {
-    use crate::interlude::*;
-
     use std::borrow::Cow;
     use std::hash::Hash;
     use std::hash::Hasher;
+
+    use serde::Deserialize;
+    use serde::Serialize;
     // lifted from github.com/bevyengine/bevy 's bevy_core/Name struct
     // MIT/APACHE2 licence
     #[derive(Clone, Serialize, Deserialize)]
@@ -283,6 +299,8 @@ mod cheapstr {
 pub use cheapstr::CHeapStr;
 
 pub mod hash {
+    use uuid::Uuid;
+
     use super::*;
 
     #[cfg(feature = "hash")]

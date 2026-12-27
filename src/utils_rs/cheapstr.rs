@@ -1,8 +1,9 @@
-use crate::interlude::*;
-
 use std::borrow::Cow;
 use std::hash::Hash;
 use std::hash::Hasher;
+
+use serde::Deserialize;
+use serde::Serialize;
 // lifted from github.com/bevyengine/bevy 's bevy_core/Name struct
 // MIT/APACHE2 licence
 #[derive(Clone, Serialize, Deserialize)]

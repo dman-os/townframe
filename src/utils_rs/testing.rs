@@ -1,4 +1,7 @@
-use crate::interlude::*;
+use std::sync::LazyLock;
+
+use color_eyre::eyre::Result as Res;
+use color_eyre::eyre::format_err as ferr;
 
 pub mod alloc_count;
 
