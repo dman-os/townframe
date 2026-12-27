@@ -88,6 +88,11 @@ repos:
         language: system
         entry: cargo x guardrails lint
         pass_filenames: false
+      - id: guardrails-debt
+        name: check that the branch adds no legacy-debt exemption
+        language: system
+        entry: cargo x guardrails debt
+        pass_filenames: false
       - id: guardrails-api
         name: check boundary crate public API snapshots
         language: system

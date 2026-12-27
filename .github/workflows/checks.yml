@@ -108,6 +108,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # The legacy-debt check needs the commit the branch left `main` at.
+          fetch-depth: 0
+          filter: blob:none
           submodules: recursive
 
       - uses: DeterminateSystems/nix-installer-action@v16

@@ -10,9 +10,7 @@ use walkdir::WalkDir;
 
 use crate::guardrails::Finding;
 use crate::guardrails::analysis;
-use crate::guardrails::policy::Api;
 use crate::guardrails::policy::Exemption;
-use crate::guardrails::policy::LayerRole;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::policy::Reason;
 use crate::interlude::*;
@@ -79,6 +77,7 @@ pub struct Report {
     pub metrics: Vec<analysis::Metric>,
     pub findings: BTreeMap<String, Vec<Finding>>,
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
+    pub dev_dependencies: BTreeMap<String, BTreeSet<String>>,
     pub reverse_dependencies: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -88,22 +87,6 @@ pub struct Plan {
     pub affected: BTreeSet<String>,
     pub global_input_changed: bool,
     pub commands: Vec<Vec<String>>,
-}
-
-const PILOT_API_PACKAGES: &[&str] = &["big_sync_core", "wflow_sdk"];
-
-fn infer_role(name: &str) -> LayerRole {
-    match name {
-        "utils_rs" | "sqlite_rs" | "am_utils_rs" | "wasm_utils_rs" | "secret_utils_rs" => {
-            LayerRole::Foundation
-        }
-        "big_sync_core" | "wflow_core" => LayerRole::Domain,
-        "wflow_sdk" => LayerRole::Interface,
-        "test_wflows" => LayerRole::Plugin,
-        "btress_sysadmin" => LayerRole::Application,
-        "xtask" => LayerRole::Tooling,
-        _ => LayerRole::Runtime,
-    }
 }
 
 impl Repository {
@@ -175,6 +158,19 @@ impl Repository {
             .collect()
     }
 
+    /// The edges its library or build script needs, and those only its tests need.
+    fn edges_by_use(&self, package: &Package) -> (BTreeSet<String>, BTreeSet<String>) {
+        let needed: BTreeSet<String> = package
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind.as_deref() != Some("dev"))
+            .map(|dependency| dependency.name.clone())
+            .collect();
+        self.edges(package)
+            .into_iter()
+            .partition(|name| needed.contains(name))
+    }
+
     pub fn reverse_dependencies(&self, target: &str) -> BTreeSet<String> {
         let mut affected = BTreeSet::new();
         affected.insert(target.to_string());
@@ -198,6 +194,7 @@ impl Repository {
             metrics: Vec::new(),
             findings: BTreeMap::new(),
             dependencies: BTreeMap::new(),
+            dev_dependencies: BTreeMap::new(),
             reverse_dependencies: BTreeMap::new(),
         };
         for package in self.packages.values() {
@@ -226,9 +223,13 @@ impl Repository {
             )?);
             findings.sort();
             report.findings.insert(package.name.clone(), findings);
+            let (dependencies, dev_dependencies) = self.edges_by_use(package);
             report
                 .dependencies
-                .insert(package.name.clone(), self.edges(package));
+                .insert(package.name.clone(), dependencies);
+            report
+                .dev_dependencies
+                .insert(package.name.clone(), dev_dependencies);
             report.reverse_dependencies.insert(
                 package.name.clone(),
                 self.reverse_dependencies(&package.name),
@@ -274,27 +275,41 @@ impl Repository {
             let policy: Policy = toml::from_str(&std::fs::read_to_string(&path)?)
                 .wrap_err_with(|| format!("invalid policy {}", path.display()))?;
             result.extend(policy.apply(&relative(&self.root, &path)?, findings)?);
-            if let Some(dependencies) = report.dependencies.get(name) {
-                for added in dependencies.difference(&policy.allowed_dependencies) {
+            for (actual, allowed, list) in [
+                (
+                    report.dependencies.get(name),
+                    &policy.allowed_dependencies,
+                    "allowed_dependencies",
+                ),
+                (
+                    report.dev_dependencies.get(name),
+                    &policy.allowed_dev_dependencies,
+                    "allowed_dev_dependencies",
+                ),
+            ] {
+                let Some(actual) = actual else { continue };
+                for added in actual.difference(allowed) {
                     result.push(Finding::new(
                         "ERROR_DEPENDENCY_BOUNDARY",
                         &relative(&self.root, &path)?,
                         name,
                         1,
                         format!(
-                            "new dependency on {added}; review architecture and amend policy explicitly"
+                            "{added} is not in `{list}`; review the architecture and amend the policy explicitly"
                         ),
                     ));
                 }
-                for removed in policy.allowed_dependencies.difference(dependencies) {
+                for removed in allowed.difference(actual) {
                     result.push(Finding::new(
                         "ERROR_STALE_DEPENDENCY",
                         &relative(&self.root, &path)?,
                         name,
                         1,
-                        format!("remove obsolete dependency allowance {removed}"),
+                        format!("remove {removed} from `{list}`"),
                     ));
                 }
+            }
+            if self.packages.contains_key(name) {
                 let actual = self.migrations(name)?;
                 for (migration, checksum) in &policy.migrations {
                     if actual.get(migration) != Some(checksum) {
@@ -361,27 +376,16 @@ impl Repository {
             );
         }
         for (name, findings) in &report.findings {
-            let api = if PILOT_API_PACKAGES.contains(&name.as_str()) {
-                Some(Api {
-                    target: "x86_64-unknown-linux-gnu".into(),
-                    default_features: true,
-                    features: Vec::new(),
-                })
-            } else {
-                None
-            };
-            let role = if name == "@docs" {
-                LayerRole::Tooling
-            } else {
-                infer_role(name)
-            };
             let policy = Policy {
                 version: 1,
-                role,
                 dependency_reason: reason.into(),
                 allowed_dependencies: report.dependencies.get(name).cloned().unwrap_or_default(),
-                allow_external_api_types: name.as_str() == "utils_rs",
-                api,
+                allowed_dev_dependencies: report
+                    .dev_dependencies
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default(),
+                api: None,
                 builds: BTreeMap::new(),
                 exemptions: findings
                     .iter()

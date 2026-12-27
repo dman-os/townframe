@@ -1,13 +1,16 @@
 version = 1
-role = "domain"
 dependency_reason = "Cabinet datum and service contracts use shared sync identifiers, portable utilities, and datum declaration macros."
-allowed_dependencies = ["big_sync_core", "datum_core", "macros", "method_core", "service_core_rs", "utils_rs"]
-allow_external_api_types = false
+allowed_dependencies = [
+    "big_sync_core",
+    "datum_core",
+    "macros",
+    "method_core",
+    "service_core_rs",
+    "utils_rs",
+]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = ["manifest"]
+external_crates = ["automerge", "autosurgeon", "jiff", "schemars", "serde", "serde_json", "uuid"]
 
 [builds.native]
 features = ["manifest", "schemars", "test-support"]

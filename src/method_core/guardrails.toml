@@ -1,13 +1,9 @@
 version = 1
-role = "foundation"
 dependency_reason = "The typed-call trait (`Method`) and its XRPC declaration, small enough that a wasm guest links it without the service runtime."
 allowed_dependencies = []
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["bytes", "futures", "schemars", "serde", "serde_json"]
 
 [builds.native]
 features = ["schemars"]

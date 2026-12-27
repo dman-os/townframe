@@ -1,13 +1,9 @@
 version = 1
-role = "domain"
 dependency_reason = "The big_automata sync protocols and the ids, revisions, fingerprints and summaries on their wire, declared with service_core_rs and method_core and built on the shared prelude and hashing in utils_rs and the NSID grammar of datum_core (a namespace is named as a Lexicon is), so a typed client, a service host or a Lexicon list depends on the declarations without the sync machines."
 allowed_dependencies = ["datum_core", "method_core", "service_core_rs", "utils_rs"]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = ["automerge", "schemars"]
+external_crates = ["serde_json", "siphasher"]
 
 [builds.native]
 features = ["automerge", "schemars"]

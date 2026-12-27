@@ -1,8 +1,6 @@
 version = 1
-role = "runtime"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["native_utils_rs", "utils_rs"]
-allow_external_api_types = false
 
 [[exemptions]]
 code = "ERROR_FIXED_TEMP_PATH"

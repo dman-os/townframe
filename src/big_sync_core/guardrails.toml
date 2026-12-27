@@ -1,13 +1,9 @@
 version = 1
-role = "domain"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["datum_core", "utils_rs"]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = []
 
 [builds.native]
 features = ["schemars", "automerge", "test-support"]

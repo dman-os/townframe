@@ -1,5 +1,4 @@
 version = 1
-role = "runtime"
 dependency_reason = "Blob storage, encryption and retention use Cabinet drawers and BigHive access interests, and project into the shared sync driver, RPC object keys, and SQLite part stores."
 allowed_dependencies = [
     "big_automata",
@@ -11,7 +10,6 @@ allowed_dependencies = [
     "big_hive",
     "big_sync_core",
     "keyed_frontier_sqlite",
-    "keyhive_sqlite", # Test hives supply a KEK for their fixture storage.
     "keyline_sqlite",
     "method_core",
     "service_client_core_rs",
@@ -19,7 +17,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
-allow_external_api_types = false
+allowed_dev_dependencies = ["keyhive_sqlite"]
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
@@ -40,9 +38,16 @@ reason = "initial guardrail baseline: extract focused helpers so independent cha
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = [
+    "automerge",
+    "bytes",
+    "futures",
+    "iroh",
+    "iroh_blobs",
+    "keyhive_crypto",
+    "serde_json",
+    "tokio",
+]
 
 [builds.native]
 

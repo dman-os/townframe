@@ -1,5 +1,4 @@
 version = 1
-role = "runtime"
 dependency_reason = "The runtime-generic nodule executor hosts handler components through the shared wasm runtime layer (wasmtime natively, the component-model polyfill in a browser): it takes handler bytes from a store, verifies them against the artifact digest in the nodule envelope, and answers the nodule service's executor seam and dispatch's provider contract."
 allowed_dependencies = [
     "big_blobs_core",
@@ -13,15 +12,11 @@ allowed_dependencies = [
     "service_core_rs",
     "service_utils_rs",
     "wasm_rt",
-    "wasm_rt_wasmtime",
-    "wasm_rt_wcmp",
 ]
-allow_external_api_types = false
+allowed_dev_dependencies = ["wasm_rt_wasmtime", "wasm_rt_wcmp"]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["http"]
 
 # Native links the hyper/rustls `#net` client; `wasm32-unknown-unknown` wraps the single-threaded
 # worker's `Runtime` and `HttpWorkload` handles in `SendWrapper` and performs `#net` requests

@@ -1,8 +1,6 @@
 version = 1
-role = "foundation"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = []
-allow_external_api_types = true
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

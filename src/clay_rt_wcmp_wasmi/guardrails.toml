@@ -1,15 +1,13 @@
 version = 1
-role = "runtime"
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
-allowed_dependencies = [
+allowed_dependencies = ["clay_rt_wcmp"]
+allowed_dev_dependencies = [
     "clay_collection",
     "clay_docs",
     "clay_guest_session",
     "clay_host",
-    "clay_rt_wcmp",
     "clay_surface",
 ]
-allow_external_api_types = false
 
 [builds.native]
 

@@ -1,5 +1,4 @@
 version = 1
-role = "interface"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = [
     "am_utils_rs",
@@ -9,12 +8,9 @@ allowed_dependencies = [
     "mltools",
     "utils_rs",
 ]
-allow_external_api_types = true
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = []
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

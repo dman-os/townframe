@@ -26,7 +26,8 @@ All in `src/xtask/` (`cargo x …`), no separate checker crate:
   `ERROR_SKILL_DOC`). `@generated` files are skipped.
 - Crate-local `guardrails.toml` next to each `Cargo.toml` (+ `docs/guardrails.toml`):
   allowed workspace deps, per-symbol exemptions with `class`/`reason`/`reference`,
-  migration hashes. `role` and `allow_external_api_types` are stored but not enforced (GR-03).
+  migration hashes. Dependencies on
+  this repository's crates are allowlisted, tests' separately (`allowed_dev_dependencies`).
   Exemptions are ceilings: an improved site is `ERROR_STALE_EXEMPTION`
   until `cargo x guardrails bless` lowers it. `bless` never raises or adds. `adopt` refuses
   to run when a policy already exists.
@@ -157,7 +158,7 @@ splitting work into issues or PRs. Do not delete unfinished rows during a handof
 |---|---|---|
 | GR-01 | **Approved, reversed without approval**: component-exported plug manifest | Turns 9–10; user explicitly approved WIT changes and opt-in Wasmtime (lines 931, 970). At lines 983–996 the unrelated “don't use offline eval” instruction was misread as dropping the runner. `src/xtask/main.rs:214` still runs native `--bin manifest`. Restore component export while preserving manifest/routines crates and native e2e tests; ordinary xtask builds must exclude Wasmtime. Verify the manifest extracted from the shipped component and OCI round-trip. No operator reversal is recorded. |
 | GR-02 | **Approved, partial; cleanup audit required**: retain only live `api_utils_rs` code | Turn 16 (lines 1836, 1863–1867, 1991). `src/daybook_types/wit.rs:47` and `:60` retain WIT `FacetMeta`/`Dmeta`, the codec moved to `wasm_utils_rs`, and `daybook_types/Cargo.toml:24` depends on it unconditionally. Recheck consumers including re-exports, macros and native tests; remove genuinely unused WIT types/codec/dependencies and recheck native/WASI contracts and API snapshots. Do not confuse these with live `daybook_types::doc` types of the same names. Audit `wflow_sdk`/`daybook_pdk` native consumers separately; root membership or native binding generation alone is not proof of a defect. |
-| GR-03 | **Partial**: architecture policy is narrower than its fields imply | Turns 1–3, §5.4. `Policy::role` and `allow_external_api_types` in `src/xtask/guardrails/policy.rs` are serialized but do not enforce layer direction or external-type restrictions. Dependency allowlists do work. Agree the role/edge semantics, then enforce or explicitly remove nonoperative policy fields, with negative tests. Network/fs/DB/spawn capability metadata remains proposed (already listed in §5.4), not implemented; static dependency checks cannot prove absence of effects. |
+| GR-03 | **Done** (2026-12-26): the policy has no field that is not enforced | `role` is gone: the dependency allowlist is stricter than a layer order, which 46 edges already broke. `[api] external_crates` replaces `allow_external_api_types` and is compared with the real API. Capability metadata (network, fs, DB, spawn) stays a proposal in §5.4. |
 | GR-04 | **Declined** (operator, 2026-12-26): compiler-resolved API snapshots | The snapshot stays read from source. Rustdoc's JSON would compile every crate with its dependencies before the check could pass. Re-exports are resolved from source and a `#[cfg]` is shown on the item. |
 | GR-05 | **Partial / calibration open**: public-surface and coupling metrics | Turn 2, §4.1. `Metric::public_items` is counted per module, not checked as a crate export budget. Define reachable authored exports and report per-crate API size, fan-out/reverse fan-out; calibrate before proposing new budgets. Existing module/type/function/match-arm/test-module gates are implemented. Do not invent a coupling gate or a new raw-file-length gate. |
 | GR-06 | **Approved, not run**: pedantic Clippy measurement | Turn 2 next steps, Turn 3 “let's do all of that” (lines 573–588). Q4 must not ask for the same measurement approval again. Measure the named candidate lints on `utils_rs`, `big_sync_core`, `daybook_types`; report counts/examples before enabling them. |
@@ -708,7 +709,7 @@ depending on the implementation crate, or dumping another abstraction into `util
       whether external library types may appear in its public interface.
 - **Superseded location / partial enforcement (GR-03):** crate-local `guardrails.toml`
       replaced the proposed central `tools/lint/layers.toml`. Cargo metadata dependency
-      allowlists are enforced; role-based direction is not. Guppy was suggested for richer
+      allowlists are enforced; tests' dependencies are listed apart, and there is no layer order (see GR-03). Guppy was suggested for richer
       package/feature graph queries, not adopted. Define the missing policy before gating it.
 - [ ] **`rust.unreachable_pub`** so `pub` actually means public.
 - [ ] **Ban `pub use x::*` re-exports** (4 today). Without the ban, a snapshot changes

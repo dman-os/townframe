@@ -1,11 +1,9 @@
 version = 1
-role = "runtime"
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = [
     "utils_rs",
     "wflow_core",
 ]
-allow_external_api_types = false
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

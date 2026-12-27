@@ -1,13 +1,15 @@
 version = 1
-role = "domain"
 dependency_reason = "Blob identities, Cabinet datum declarations, and typed service contracts use shared object keys and transport-neutral protocols."
-allowed_dependencies = ["big_automata_rpc_core", "big_cabinet_core", "macros", "method_core", "service_core_rs"]
-allow_external_api_types = false
+allowed_dependencies = [
+    "big_automata_rpc_core",
+    "big_cabinet_core",
+    "macros",
+    "method_core",
+    "service_core_rs",
+]
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = []
 
 [builds.native]
 features = ["schemars"]

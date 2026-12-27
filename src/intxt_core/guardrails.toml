@@ -1,5 +1,4 @@
 version = 1
-role = "domain"
 dependency_reason = "intxt declares its own content vocabulary and reads it over Cabinet XRPC."
 allowed_dependencies = [
     "big_cabinet_core",
@@ -7,12 +6,9 @@ allowed_dependencies = [
     "service_client_core_rs",
     "service_core_rs",
 ]
-allow_external_api_types = false
 
 [api]
-target = "x86_64-unknown-linux-gnu"
-default_features = true
-features = []
+external_crates = ["jiff", "serde_json"]
 
 # The vocabulary does not build without its schemas: the open string vocabularies get their
 # `JsonSchema` from the `schemars` feature and the records that hold them derive it always.

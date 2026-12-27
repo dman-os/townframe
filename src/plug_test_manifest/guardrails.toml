@@ -1,5 +1,4 @@
 version = 1
-role = "plugin"
 dependency_reason = "native manifest, portable helpers, and plug tests"
 allowed_dependencies = [
     "daybook_core",
@@ -8,7 +7,6 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
-allow_external_api_types = false
 
 [builds.native]
 

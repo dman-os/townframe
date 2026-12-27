@@ -1,8 +1,6 @@
 version = 1
-role = "application"
 dependency_reason = "day_node finds or boots the node. The CLI calls its typed operations over the holder's socket, or serves big_node's dispatch router in process when it holds the node itself. The intxt commands drive intxt_nodule's native operator over that same surface."
 allowed_dependencies = [
-    "big_blobs_core",
     "big_cabinet",
     "big_cabinet_core",
     "big_cartridges_core",
@@ -21,7 +19,7 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
 ]
-allow_external_api_types = false
+allowed_dev_dependencies = ["big_blobs_core"]
 
 [builds.native]
 features = ["docs"]

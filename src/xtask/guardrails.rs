@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod contracts;
+pub mod debt;
 pub mod docs;
 pub mod manifests;
 pub mod matrix;
@@ -47,6 +48,12 @@ pub enum GuardrailsCmd {
     Bless {
         #[arg(long)]
         package: Option<String>,
+    },
+    /// Fail when the branch added `LEGACY_DEBT`: per rule, the ceilings may move or fall, not rise.
+    Debt {
+        /// The trunk; the branch is compared with the commit it left it at.
+        #[arg(long, default_value = "origin/main")]
+        base: String,
     },
     /// Compute affected crates and validation commands for workspace-relative changed paths.
     Plan {
@@ -174,6 +181,7 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
             println!("ratcheted down {lowered} exemption(s)");
             true
         }
+        GuardrailsCmd::Debt { base } => debt::check(&root, &base)?,
         GuardrailsCmd::Plan { files } => {
             let repo = repository::Repository::load(&root)?;
             println!("{}", serde_json::to_string_pretty(&repo.plan(&files)?)?);
@@ -242,7 +250,6 @@ pub fn run_check(root: &Path, package: Option<&str>, json: bool) -> Res<bool> {
 mod tests {
     use super::*;
     use crate::guardrails::policy::Exemption;
-    use crate::guardrails::policy::LayerRole;
     use crate::guardrails::policy::Policy;
     use crate::guardrails::policy::Reason;
 
@@ -358,10 +365,9 @@ mod tests {
         };
         let policy_of = |exemption| Policy {
             version: 1,
-            role: LayerRole::Domain,
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
-            allow_external_api_types: false,
+            allowed_dev_dependencies: std::collections::BTreeSet::new(),
             api: None,
             exemptions: vec![exemption],
             migrations: std::collections::BTreeMap::new(),
@@ -446,10 +452,9 @@ mod tests {
         };
         let mut policy = Policy {
             version: 1,
-            role: LayerRole::Domain,
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
-            allow_external_api_types: false,
+            allowed_dev_dependencies: std::collections::BTreeSet::new(),
             api: None,
             exemptions: vec![Exemption {
                 code: "ERROR_MODULE_ITEMS".into(),
