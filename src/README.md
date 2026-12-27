@@ -45,7 +45,7 @@ app together. A `*_core` crate holds portable types and logic, `*_web` a browser
 | `btress_auth`, `btress_sysadmin` | The btress web pages |
 | [`xtask`](xtask/README.md), [`nix`](nix/README.md), `infra` | `cargo x`, the Nix files, Terraform |
 
-`am_utils_rs`, `native_utils_rs` and `pauperfuse` are in the workspace, but nothing current uses them.
+`am_utils_rs` and `native_utils_rs` are in the workspace, but nothing current uses them.
 
 ### Legacy
 

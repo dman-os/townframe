@@ -750,7 +750,6 @@ depending on the implementation crate, or dumping another abstraction into `util
 
 ### 5.6 Shared state between parallel runs
 
-- [ ] `src/pauperfuse/lib.rs` tests write to a fixed `/tmp/test-pauperfuse` (8+ sites).
 - [ ] Fixed ports in dev/server code: 8071, 3000, 3001, 4433
       (`daybook_cli/cmds/server.rs`, `btress_sysadmin/server.rs`, `btress_sysadmin/app.rs`).
 - [ ] `xtask/main.rs` reads fixed `/tmp/photo_2025-*.jpg` paths (3 sites).

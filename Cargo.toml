@@ -42,7 +42,6 @@ members = [
   "./src/macros",
   "./src/pierre_diffs",
   "./src/pierre_diffs_dioxus",
-  "./src/pauperfuse/",
   "./src/native_utils_rs",
   "./src/secret_utils_rs",
   "./src/method_core/",

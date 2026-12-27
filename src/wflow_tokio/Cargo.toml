@@ -3,9 +3,6 @@ name = "wflow_tokio"
 version.workspace = true
 edition.workspace = true
 
-[package.metadata.cargo-machete]
-ignored = ["async-trait"]
-
 [lints]
 workspace = true
 

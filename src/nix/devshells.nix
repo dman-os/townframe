@@ -202,18 +202,10 @@ _: {
         # refreshes the checked-in src/wit_deps (x/wit-fetch.ts)
         wash
         gh
-        watchexec
 
         cargo-nextest
         cargo-leptos
-        cargo-machete
-        cargo-udeps
-        # 0.9.0's own tests expect profile data that the Nix sandbox does not produce
-        # (`no profile can be merged`), so they fail there.
-        (cargo-llvm-cov.overrideAttrs { doCheck = false; })
         cmake
-        tokio-console
-        xdotool
 
         wasmBindgenCli
         binaryen
