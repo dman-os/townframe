@@ -1,6 +1,12 @@
-# ADR 004: Relay Usage Metering and Admission Control
+---
+status: rejected
+date: 2026-08-22
+alias: ADR 004
+---
 
-**Status:** Proposed.
+# Relay Usage Metering and Admission Control
+
+**Status:** Rejected (operator, 2026-08-22: "that's barely an ADR, i've rejected it … this is only a vibe document"). ADR 005 was written the same day in its place. This draft was never committed; it was recovered from the session that wrote it on 2026-12-26.
 
 ## Context
 

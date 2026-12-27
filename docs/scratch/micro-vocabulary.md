@@ -7,7 +7,7 @@ Scope: Glossary, schemas, kind-like fields and naming problems of the micro mani
 
 Sources, all read via git refs, nothing built. D = `origin/feat/desktop-base`, S = `stack/node-59-adr-d56`.
 - `M:n` = `src/clay_mdk/manifest.rs` on D, line n. `T` = `src/clay_mdk/manifest/tests.rs` on D (`canonical_manifest()` at line 17) and its snapshot `manifest_canonical_wire_shape.snap`.
-- ADR30 = `docs/adrs/030-micro-lifecycle-and-manifest-contract.md`, ADR31 = `docs/adrs/031-manifest-declared-collections-and-lazy-capabilities.md` (both on D, status Proposed).
+- ADR30 = `docs/adrs/2026-11-04-micro-lifecycle-and-manifest-contract.md`, ADR31 = `docs/adrs/2026-11-04-manifest-declared-collections-and-lazy-capabilities.md` (both on D, status Proposed).
 - WIT = `src/clay_guest_session/wit/{capabilities,collections,presentation}.wit` on D.
 - CS = `docs/scratch/cartridge-surfaces.md` on S (the current proposal, including the "Manager review" and "Operator review, second pass" sections). LA = `.agents/skills/lexicon-authoring/SKILL.md` on S.
 

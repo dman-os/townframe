@@ -1,11 +1,18 @@
-# ADR 073: Drawers on Keyline: roles, a listing by current standing, and realm proxies
+---
+status: proposed
+date: 2026-12-01
+alias: ADR 073
+amends: [relay-sponsorship-retention-admission, cabinet-drawers-and-selective-mirroring, authority-actors-capabilities-and-grants, drawer-native-blobs]
+---
+
+# Drawers on Keyline: roles, a listing by current standing, and realm proxies
 
 **Status:** Proposed (nodules lane, from the operator sessions of 2026-12-01). Draft for review; nothing here is built.
 Reviewed from big_hive's side by automata (`~/swarm/automata-critique-adr073.md`): model kept; costs, the ingest gate,
 the founding fork change and the scale target are folded in below.
-**Amends:** [ADR 019](019-cabinet-drawers-and-selective-mirroring.md) (the Automerge roster, groups, child entries),
-[ADR 022](022-authority-actors-capabilities-and-grants.md), [ADR 005](005-relay-sponsorship-retention-admission.md)
-(sponsorship), [ADR 026](026-drawer-native-blobs.md) (where drawer meta docs live).
+**Amends:** [ADR 019](2026-10-27-cabinet-drawers-and-selective-mirroring.md) (the Automerge roster, groups, child entries),
+[ADR 022](2026-10-27-authority-actors-capabilities-and-grants.md), [ADR 005](2026-08-23-relay-sponsorship-retention-admission.md)
+(sponsorship), [ADR 026](2026-10-31-drawer-native-blobs.md) (where drawer meta docs live).
 **Builds on:** ADR 066 (identity above nodes) and ADR 067 (an identity per drawer, invites by capability).
 **Working material:** `docs/scratch/drawers-on-keyline-ledger.md` (every decision and dropped alternative, with
 reasons), `docs/scratch/drawers-on-keyline-explainer.md`, and the scenario suite (`drawer_scenarios`, in progress), which

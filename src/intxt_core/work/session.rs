@@ -209,7 +209,7 @@ pub struct ToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
     /// The working directory the call ran in, when it differs from the session's `cwd`: what
-    /// resolves a shell call to the worktree it changed (the capture-adapter ADR §3).
+    /// resolves a shell call to the worktree it changed (ADR intxt-capture-adapter §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

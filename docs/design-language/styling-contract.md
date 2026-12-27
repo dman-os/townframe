@@ -153,7 +153,7 @@ Order, lowest precedence first:
 
 `@layer reset, tokens, kit, identity, user;` is declared once, after Tailwind's import, so Tailwind's layers sit below ours and `user` still outranks a utility (which is what a theme must do to restyle a component still on utilities).
 
-How each reaches a mount ([ADR 059](../adrs/059-web-components.md), layer 3):
+How each reaches a mount ([ADR 059](../adrs/2026-11-26-web-components.md), layer 3):
 
 - **Host document.** `FoundationStyles` links the bundle once. Layers 1 to 5 are ordinary document layers. In a browser the shell itself is mounted in a shadow root; its shared theme is not an inline document style.
 - **A micro mounted in a shadow root.** The Dioxus interpreter flattens the document stylesheets into one shared constructable sheet in `@layer host` (`host.theme ... host.reset`, `host.tokens`, `host.kit`, `host.identity`). Each generated mount adopts that sheet, the shared `@layer user` sheet, and its private unlayered sheet, in order. The frame publishes the checked theme once through `ct-style[data-ct-user-sheet]`; changing it replaces the shared sheet's rules, not the mounts. A guest's sanitized CSS arrives on the host's `data-ct-sheet`; native CSS comes from `ct-style[data-ct-sheet]` inside the mount. The declared order `@layer host, user;` puts the user above the kit and identity, while unlayered rules still win for draft previews.

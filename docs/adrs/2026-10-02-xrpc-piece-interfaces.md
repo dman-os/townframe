@@ -1,4 +1,10 @@
-# ADR 016: Typed piece interfaces with XRPC network faces
+---
+status: deferred
+date: 2026-10-02
+related: [cross-node-rpc-is-the-service-protocol]
+---
+
+# Typed piece interfaces with XRPC network faces
 
 **Status:** Deferred. This draft is not accepted and is not a prerequisite for distributed triage. A separate PR will design XRPC properly; current implementation uses the existing IRPC pattern.
 

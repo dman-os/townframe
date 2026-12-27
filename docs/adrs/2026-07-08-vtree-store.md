@@ -1,9 +1,15 @@
-# ADR 010: Pauperfuse bridge and virtual tree store
+---
+status: deferred
+date: 2026-07-08
+related: [checkouts-reconciliation, lens-recognition, dpaths-and-checkouts, checkout-vocabulary, vc-primitives, workspace-cli, drawer-native-blobs]
+---
 
-- **Status:** Accepted (replaces the superseded revision; superseded decisions are listed inline below).
-- **Supersedes:** ADR 010 rev. 2's N-way reconciliation and generic stubs. The older content-addressed `DirNode` DAG remains superseded.
-- **Depends on:** FDRs 001–004.
-- **Related:** ADR 011 defines durable Daybook checkouts; ADR 012 defines projection and ingestion through lenses; ADR 013 owns blob retention and transfer.
+# Pauperfuse bridge and virtual tree store
+
+- **Status:** Deferred. Written for the old Daybook stack on `feat/dpaths`, where it was marked accepted, and never landed. The decisions it replaced are listed inline below.
+- **Supersedes:** ADR vtree-store rev. 2's N-way reconciliation and generic stubs. The older content-addressed `DirNode` DAG remains superseded.
+- **Depends on:** FDR dpaths-and-checkouts, FDRs 002–004.
+- **Related:** ADR checkouts-reconciliation defines durable Daybook checkouts; ADR lens-recognition defines projection and ingestion through lenses; the blob design (now ADR 026) owns blob retention and transfer.
 
 ## 1. Scope
 
@@ -42,7 +48,7 @@ A file description carries:
 
 Stable output identity, content identity, and production version are different facts. A backend may expose an opaque stable output key for correspondence across path changes. A path-only backend need not manufacture one. A checkout policy can require stable output keys from its Daybook-producing side without requiring them from the filesystem or every future backend.
 
-A changed filesystem entry may carry an uncertain/dirty identity until verified. Such a marker is not a content hash. A producer recipe must include all inputs that affect its output: relevant document/facet versions, lens and execution versions, configuration, and any contextual dependency that can affect the result. ADR 012 owns those dependencies. One whole-document token for every output is correct but unnecessarily invalidates unrelated outputs; per-output dependencies permit incremental work.
+A changed filesystem entry may carry an uncertain/dirty identity until verified. Such a marker is not a content hash. A producer recipe must include all inputs that affect its output: relevant document/facet versions, lens and execution versions, configuration, and any contextual dependency that can affect the result. ADR lens-recognition owns those dependencies. One whole-document token for every output is correct but unnecessarily invalidates unrelated outputs; per-output dependencies permit incremental work.
 
 The shared byte-digest representation remains ADR 001's self-describing BLAKE3 multihash/base58btc encoding. Equal verified digests can avoid redundant byte movement; they cannot establish document ownership or prove a rename. Producer version changes remain meaningful even when the output bytes happen to be identical.
 
@@ -50,7 +56,7 @@ The shared byte-digest representation remains ADR 001's self-describing BLAKE3 m
 
 Reconciliation is between a chosen pair, not a universal N-way merged tree. Each side reports its current tree. Differences against the pair's acknowledged correspondence generate offers. A policy decides which direction to process first and how observations are correlated with existing outputs.
 
-For a Daybook checkout, ADR 011 specifies local ingestion before upstream projection, interpretation against the recorded render base, and durable staging branches. A WASI mount can simply accept producer references and resolve them on access. The generic bridge does not assume both consumers run a bidirectional ingestion cycle.
+For a Daybook checkout, ADR checkouts-reconciliation specifies local ingestion before upstream projection, interpretation against the recorded render base, and durable staging branches. A WASI mount can simply accept producer references and resolve them on access. The generic bridge does not assume both consumers run a bidirectional ingestion cycle.
 
 Durable checkout correspondence belongs to the checkout's state: output bindings, last acknowledged render versions, pending ingestion/publication outcomes, and application progress. Backend-private state carries the semantic meaning of opaque identities. The generic store may provide storage for these records, but a read-through WASI mount is not required to instantiate the full checkout recovery ledger.
 
@@ -93,7 +99,7 @@ Tree reporting describes outputs without eagerly rendering or embedding their by
 
 A WASI backend accepts an offered entry by installing its path-to-production-reference mapping. Later `stat`, `open`, or `read` requests resolve that reference through the bridge. An immutable blob may support efficient ranges; a codec may have to render the full output on first access, cache it locally, then serve ranges. Efficient ranged rendering is not a universal requirement. If size is unknown before rendering, an operation requiring an accurate size may trigger production; enumeration must not fabricate a size.
 
-A versioned reference must not silently serve a later version. If the required input or codec version is no longer available, report that inability. Retention and pinning sufficient to satisfy a reference are producer/backend concerns coordinated with ADRs 011–013, not an unlimited promise that every reported version remains available forever.
+A versioned reference must not silently serve a later version. If the required input or codec version is no longer available, report that inability. Retention and pinning sufficient to satisfy a reference are producer/backend concerns coordinated with ADRs `checkouts-reconciliation` and `lens-recognition`, and the blob design (now ADR 026), not an unlimited promise that every reported version remains available forever.
 
 There are **no generic stub files**. A valid lazy production reference is an executable promise of a particular output, not a placeholder for missing blob bytes. Unavailable inputs must be reported distinctly from absence; failure to obtain bytes is never an empty ordinary file or a deletion event.
 
@@ -155,7 +161,7 @@ A rep walk is a streamed `WHERE rep = ? AND path > ? ORDER BY path` scan. Contin
 | Rep update | O(changed rows), local transaction and generation advance. |
 | Transfer | Safe reference where possible, otherwise O(bytes) production/copy/verification. |
 
-Storage at million-entry scale, plan query performance, and chunk-level blob transfer remain measurements or ADR 013 concerns. Verification can read bytes without moving them; the old claim that only transfer ever costs O(bytes) is withdrawn.
+Storage at million-entry scale, plan query performance, and chunk-level blob transfer remain measurements or the blob design (now ADR 026) concerns. Verification can read bytes without moving them; the old claim that only transfer ever costs O(bytes) is withdrawn.
 
 ## 9. Errors, concurrency, and recovery
 
@@ -163,7 +169,7 @@ One checkout writer serializes observation and application metadata, including r
 
 Failures preserve operation/path/source context for FS operations, database/migration details, offending external path components, unsupported/corrupt row fields, and backend-defined source chains. Use a concrete object-safe error boundary if appropriate; invariants are programming errors. An unreadable subtree fails observation—it must not silently generate removals.
 
-A rep can be rebuilt from backend truth. Bindings, acknowledged bases, and local-only work cannot always be reconstructed from today's tree. Losing them is not 'just rehashing.' Real FS operations and SQLite acknowledgement are not one atomic transaction; recovery verifies or safely retries actual outcomes. ADR 011 owns the durable checkout lifecycle and its partial-publication recovery.
+A rep can be rebuilt from backend truth. Bindings, acknowledged bases, and local-only work cannot always be reconstructed from today's tree. Losing them is not 'just rehashing.' Real FS operations and SQLite acknowledgement are not one atomic transaction; recovery verifies or safely retries actual outcomes. ADR checkouts-reconciliation owns the durable checkout lifecycle and its partial-publication recovery.
 
 ## 10. Validation and remaining technical work
 
@@ -173,4 +179,4 @@ Outstanding implementation choices include streaming handle shape, storage of po
 
 ## 11. Measured baseline (lane B, landed)
 
-Scan through the bounded-page reader measures ~350k entries/s at page size 256 (page 16 is roughly 2× slower — 256 holds as the default; the coordinator's tuned page size 512 sits within the 256–2048 acceptance band). Storage cost is ~42 B/entry, flat in tree depth. `StoreError::UnknownSourceKey` is the typed corruption surface for dangling source registry ids. `synchronous=FULL` stays measured-justified; no PRAGMA relaxation. One decode pass dominates scan time (~2.5 µs/row at measurement); further gains belong to ADR 013's chunk/plan work, not micro-optimizing the codec now.
+Scan through the bounded-page reader measures ~350k entries/s at page size 256 (page 16 is roughly 2× slower — 256 holds as the default; the coordinator's tuned page size 512 sits within the 256–2048 acceptance band). Storage cost is ~42 B/entry, flat in tree depth. `StoreError::UnknownSourceKey` is the typed corruption surface for dangling source registry ids. `synchronous=FULL` stays measured-justified; no PRAGMA relaxation. One decode pass dominates scan time (~2.5 µs/row at measurement); further gains belong to the blob design (now ADR 026)'s chunk/plan work, not micro-optimizing the codec now.

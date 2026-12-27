@@ -1,11 +1,18 @@
-# ADR 072: Secrets on consumer devices: a hardware-bound wrapping key, wrapped seeds, short cleartext lifetimes
+---
+status: proposed
+date: 2026-12-01
+alias: ADR 072
+related: [open-versus-serve-and-identity-above-nodes, default-privacy-identity-per-drawer, recovery-principals, relay-sponsorship-retention-admission, big-hive-architecture-from-runtime2, big-hive-storage-and-the-write-model]
+---
+
+# Secrets on consumer devices: a hardware-bound wrapping key, wrapped seeds, short cleartext lifetimes
 
 **Status:** Proposed (draft). Held for implementation until the stack rebases on main, because the nodules lane has related PRs landing (its crates depend on `secrets_rs`, see decision 4). Nothing here is built. The open questions are at the end.
 
-**Related:** [ADR 066](066-open-versus-serve-and-identity-above-nodes.md) (open versus serve, per-individual KEKs),
-[ADR 067](067-default-privacy-identity-per-drawer.md) (an identity per drawer; its review notes say the KEK claim is untested and that `secrets_rs` "is not designed here". This ADR is that design),
-[ADR 006](006-recovery-principals.md) (recovery principals) and [ADR 005](005-relay-sponsorship-retention-admission.md) (the account document, §1; relay sponsorship),
-[ADR 064](064-big-hive-architecture-from-runtime2.md) and [ADR 065](065-big-hive-storage-and-the-write-model.md) (what the hive stores).
+**Related:** [ADR 066](2026-11-28-open-versus-serve-and-identity-above-nodes.md) (open versus serve, per-individual KEKs),
+[ADR 067](2026-11-28-default-privacy-identity-per-drawer.md) (an identity per drawer; its review notes say the KEK claim is untested and that `secrets_rs` "is not designed here". This ADR is that design),
+[ADR 006](2026-08-23-recovery-principals.md) (recovery principals) and [ADR 005](2026-08-23-relay-sponsorship-retention-admission.md) (the account document, §1; relay sponsorship),
+[ADR 064](2026-11-28-big-hive-architecture-from-runtime2.md) and [ADR 065](2026-11-28-big-hive-storage-and-the-write-model.md) (what the hive stores).
 Source rows: `docs/scratch/prod-readiness-ledger.md` ("Browser story", H16), `docs/scratch/prod-readiness-audit.md` (C49), `docs/scratch/big-hive-remaining-work.md` (C23, C49; C52 and C54 are named in the lane brief and are not in that file on this branch, so their wording here is the brief's, to verify against main).
 
 ## Context
@@ -73,9 +80,9 @@ A non-extractable key still lets an attacker with code execution as the user ask
 
 ### 5. A recovery keyring for total loss
 
-The recovery principal of [ADR 006](006-recovery-principals.md) is the spirit to keep, per the operator: a separate individual created **outside the app**, holding Admin on the authority surfaces only (the groups and account document of [ADR 005](005-relay-sponsorship-retention-admission.md) §1), never authoring content, one per relay, used through a throwaway recovery boot (ADR 006 §4). Those ADRs are old and their details are not binding here.
+The recovery principal of [ADR 006](2026-08-23-recovery-principals.md) is the spirit to keep, per the operator: a separate individual created **outside the app**, holding Admin on the authority surfaces only (the groups and account document of [ADR 005](2026-08-23-relay-sponsorship-retention-admission.md) §1), never authoring content, one per relay, used through a throwaway recovery boot (ADR 006 §4). Those ADRs are old and their details are not binding here.
 
-What changes is the count. With an identity per context ([ADR 067](067-default-privacy-identity-per-drawer.md), C23), one recovery secret no longer recovers one identity: there are N context keys and one person. The design is a **recovery keyring**:
+What changes is the count. With an identity per context ([ADR 067](2026-11-28-default-privacy-identity-per-drawer.md), C23), one recovery secret no longer recovers one identity: there are N context keys and one person. The design is a **recovery keyring**:
 
 - It holds **every context key** (the C23 context individuals' seeds) and is readable by **one recovery principal** (a single outside-the-app secret) plus our device individuals.
 - The **recovery principal's secret is held outside the app** (paper, a passkey, or a hardware token), per ADR 006 §5: total compromise of the app does not give it up, and the app holds at most its public side or a hint.

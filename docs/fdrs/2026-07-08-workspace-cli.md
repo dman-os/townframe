@@ -1,12 +1,18 @@
-# FDR 004: Daybook CLI — Nodes, Checkouts, Import, Watch, and Sync
+---
+status: deferred
+date: 2026-07-08
+alias: FDR 004
+---
 
-**Status:** Proposed (draft accepted as the working specification; technical sections marked in-text are still settling). This document describes ordinary command-line workflows and their observable results. The GUI can perform the same product actions without adopting the CLI's command spelling.
+# Daybook CLI — Nodes, Checkouts, Import, Watch, and Sync
+
+**Status:** Deferred. Written for the old Daybook stack on `feat/dpaths` as its working specification, and never landed; sections marked in the text were still settling. This document describes ordinary command-line workflows and their observable results. The GUI can perform the same product actions without adopting the CLI's command spelling.
 
 ## What the CLI is for
 
 A user can keep an existing photo library or Obsidian vault where it is, work on Daybook content using normal filesystem tools, stage an agent's proposed edits for review, and exchange selected drawers with other nodes. The CLI should make those workflows comprehensible without requiring a Git repository, a global account login, or a checkout-wide commit. It must distinguish local observation, local document writes, and network synchronization.
 
-Daybook nodes have their own identities and home drawers. A checkout belongs to one node and exposes a selected set of content. A document can belong to several drawers; branches are normally presented within their logical document even though each branch has an underlying document ID. FDRs 001–003 define the path, vocabulary, and history semantics used below. This CLI document does not turn a node into a repository or a checkout into one versioned document.
+Daybook nodes have their own identities and home drawers. A checkout belongs to one node and exposes a selected set of content. A document can belong to several drawers; branches are normally presented within their logical document even though each branch has an underlying document ID. FDR dpaths-and-checkouts, FDRs 002–003 define the path, vocabulary, and history semantics used below. This CLI document does not turn a node into a repository or a checkout into one versioned document.
 
 ## Three ways to bring content into view
 

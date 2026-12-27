@@ -1,5 +1,5 @@
 //! Dpaths: path-shaped labels a document claims, so files imported from disk keep their paths
-//! and a grant can name "documents under /projects" (FDR 001 §1).
+//! and a grant can name "documents under /projects" (FDR dpaths-and-checkouts §1).
 //!
 //! A dpath is UTF-8, begins with `/`, and has non-empty segments separated by single `/`. A
 //! segment is never `.` or `..`, and there is no trailing `/`. The root `/` alone has no

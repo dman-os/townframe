@@ -100,7 +100,7 @@ The old design was strong on ids and done-ness, but its gating and retry model w
 
 ## Questions for the operator
 
-**Resolved 2026-11-04.** See [ADR 027](../adrs/027-cartridges-nodules-and-operation-contracts.md) §10 and [ADR 028](../adrs/028-cartridge-identity-naming-and-dependencies.md).
+**Resolved 2026-11-04.** See [ADR 027](../adrs/2026-11-05-cartridges-nodules-and-operation-contracts.md) §10 and [ADR 028](../adrs/2026-11-04-cartridge-identity-naming-and-dependencies.md).
 
 1. Keep the inline envelope and reduce the catalog to a distribution tool (§1)?
 2. Package dependencies go to the catalog and runtime dependencies are operation NSIDs (§1)?

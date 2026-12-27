@@ -1,4 +1,4 @@
-//! The recorder (the capture-adapter ADR §4): turns what one capture invocation observed into the
+//! The recorder (ADR intxt-capture-adapter §4): turns what one capture invocation observed into the
 //! datums of [`crate::work`], written into the node's capture drawer.
 //!
 //! The host calls it once per invocation, holding every touched worktree's lock, so the calls for
@@ -62,7 +62,7 @@ use service_core_rs::RequestContext;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-/// Ops per op-log document (the work-capture ADR §3).
+/// Ops per op-log document (ADR work-capture-datums §3).
 const OPS_PER_LOG: u64 = 256;
 
 fn invalid(reason: impl Into<String>) -> IntxtError {
@@ -520,7 +520,7 @@ impl<H: HttpTransport + Clone> Recording<'_, H> {
     }
 
     /// The batch's commits into the repository document (a recorded commit is never rewritten) and
-    /// its refs into the clone's (the work-capture ADR §7).
+    /// its refs into the clone's (ADR work-capture-datums §7).
     async fn write_git(
         &self,
         worktree: &WorktreeBatch,

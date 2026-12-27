@@ -1,11 +1,11 @@
-//! What a capture hook observed, as the recorder takes it (the capture-adapter ADR §4), and what
+//! What a capture hook observed, as the recorder takes it (ADR intxt-capture-adapter §4), and what
 //! the recorder answers. The host half builds a [`Batch`] from a transcript, a worktree and a
 //! repository; the recorder turns it into the datums of [`crate::work`] and answers
 //! [`RecordedIds`]. They are not datums themselves, but the host persists them and a newer host's
 //! batch is carried, not refused, so they are open objects and open string vocabularies like the
 //! datums are, and hold no nullable map values.
 //!
-//! A path's content in a [`Change`] is a git blob id (the work-capture ADR §3, §4). No bytes travel:
+//! A path's content in a [`Change`] is a git blob id (ADR work-capture-datums §3, §4). No bytes travel:
 //! the host wrote the object to the clone's store and keeps it reachable under its own ref.
 
 use crate::work::AgentSession;
@@ -234,7 +234,7 @@ pub struct Change {
     pub path: String,
     pub kind: ChangeKind,
     /// The git blob id of the content after the change; none for a deletion. The host has
-    /// written the object to the clone's store and keeps it reachable (the work-capture ADR §4).
+    /// written the object to the clone's store and keeps it reachable (ADR work-capture-datums §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<String>,
     #[serde(flatten)]

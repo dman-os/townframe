@@ -358,8 +358,8 @@ impl DrawerChildEntry {
 /// future shard. `kind` is an open string vocabulary and `name` picks one slot inside it, both
 /// carried in the key slot; concurrent creators of one `(kind, name)` write the same key, so
 /// Automerge's last-writer-wins leaves exactly one doc named
-/// ([ADR 019](../../../docs/adrs/019-cabinet-drawers-and-selective-mirroring.md),
-/// [ADR 026](../../../docs/adrs/026-drawer-native-blobs.md)).
+/// ([ADR 019](../../../docs/adrs/2026-10-27-cabinet-drawers-and-selective-mirroring.md),
+/// [ADR 026](../../../docs/adrs/2026-10-31-drawer-native-blobs.md)).
 #[macros::datum(authority = Drawer::ID, name = "metaDoc")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

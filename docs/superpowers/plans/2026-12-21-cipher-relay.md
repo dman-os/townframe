@@ -13,13 +13,13 @@ Status: Proposed implementation sequence; no hosting or delivery claim
 
 **Tech stack:** Rust, SQLite generated queries, Keyline, Hive, service protocol XRPC over Iroh, BigSync and inventory mirrors.
 
-**Spec:** [ADR 087](../../adrs/087-anchor-enrollment-and-sponsorship.md), [ADR 083 §3](../../adrs/083-dialer-demand-contacts-and-scheduling-policy.md), [ADR 080 §2](../../adrs/080-voluntary-anchors-and-drawer-reachability.md), [ADR 086 §1](../../adrs/086-participant-identity-and-drawer-association.md).
+**Spec:** [ADR 087](../../adrs/2026-12-21-anchor-enrollment-and-sponsorship.md), [ADR 083 §3](../../adrs/2026-12-20-dialer-demand-contacts-and-scheduling-policy.md), [ADR 080 §2](../../adrs/2026-12-15-voluntary-anchors-and-drawer-reachability.md), [ADR 086 §1](../../adrs/2026-12-21-participant-identity-and-drawer-association.md).
 
 ## Global constraints
 
 - Hosting RPCs are off by default, independent of volunteering to serve. Configure finite allowances at the host; no implicit public spend, account service or hard-coded provider. Supply expiry, reservation lifetime, retained byte/object limits and concurrent work limits explicitly in fixtures and configuration. Do not invent public retention terms.
 - Only an owner grants Read **in Relays**, yielding Relay on drawer content and Read on Meta. No ManagerMeta, human profile placeholder, general metadata write or new invitation RPC. Keep ordinary direct sharing intact.
-- One drawer, its required history, and its exact public main inventory of encrypted pins, no recursive selection. Unsupported dependencies are explicit. Public inventories can contain arbitrary bytes; the review writer must encrypt before pinning. Preserve [ADR 026's hash-fetch boundary](../../adrs/026-drawer-native-blobs.md); don't claim the stock blob provider authenticates a hash GET.
+- One drawer, its required history, and its exact public main inventory of encrypted pins, no recursive selection. Unsupported dependencies are explicit. Public inventories can contain arbitrary bytes; the review writer must encrypt before pinning. Preserve [ADR 026's hash-fetch boundary](../../adrs/2026-10-31-drawer-native-blobs.md); don't claim the stock blob provider authenticates a hash GET.
 - An inbound relationship permits service requests back to that peer on its live authenticated pair. No callback, configured redial or independent retry to establish a relationship from R. The transfer transport can use a separate stream/connection, as part-store XRPC and iroh-blobs do today.
 - Activation means agreement and recoverable work, **not** holdings. Exact placement evidence/UI (ADR 084), public rollout, first admission without overlap and account-wide sponsorship are separate.
 

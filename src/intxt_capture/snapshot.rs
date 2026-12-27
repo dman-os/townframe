@@ -1,5 +1,5 @@
-//! What differs from the index, and what changed between two looks at it (the capture-adapter
-//! ADR §3).
+//! What differs from the index, and what changed between two looks at it (ADR
+//! intxt-capture-adapter §3).
 //!
 //! A snapshot is the files that differ from the git index (modified, deleted, and untracked but
 //! not ignored), each with the id of the blob git stores for its content, plus the index listing.
@@ -83,7 +83,7 @@ impl Snapshot {
     /// The state of a worktree that matches the tree of `HEAD` exactly. The first observation of
     /// a worktree diffs against it, so what already differs from `HEAD`, staged or not, is
     /// reported as changes: a path's content at an op is then the latest op that lists it, else
-    /// `HEAD`'s (the work-capture ADR §3).
+    /// `HEAD`'s (ADR work-capture-datums §3).
     pub(crate) fn at_head(root: &Path) -> Result<Snapshot, Error> {
         let git = Git::new(root);
         let mut index = BTreeMap::new();
@@ -122,7 +122,7 @@ impl Snapshot {
     }
 
     /// What changed from `self` to `after`, sorted by path. Renames are not paired here: a
-    /// reader pairs deletions and additions with `git diff -M` (the work-capture ADR §3).
+    /// reader pairs deletions and additions with `git diff -M` (ADR work-capture-datums §3).
     pub fn diff(&self, after: &Snapshot) -> Vec<Change> {
         let mut candidates: BTreeSet<&String> =
             self.dirty.keys().chain(after.dirty.keys()).collect();

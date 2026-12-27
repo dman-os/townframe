@@ -8,7 +8,7 @@
 
 **Tech stack:** Dioxus interpreter fork, Clay's retained mutation tree and Dioxus adapter, Playwright and Wry.
 
-**Spec:** [ADR 059 §2.4](../../adrs/059-web-components.md#24-slots-for-nesting-micros). Follow public styling acceptance; don't change Daytxt installation, provider selection, or contextual authorization.
+**Spec:** [ADR 059 §2.4](../../adrs/2026-11-26-web-components.md#24-slots-for-nesting-micros). Follow public styling acceptance; don't change Daytxt installation, provider selection, or contextual authorization.
 
 ## Global constraints
 

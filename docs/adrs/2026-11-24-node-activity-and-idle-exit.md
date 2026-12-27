@@ -1,11 +1,17 @@
-# ADR 052: Node activity and idle exit
+---
+status: accepted
+date: 2026-11-24
+related: [what-a-node-is, node-orientations-and-the-relay-alpha, client-pairing-and-operator-authentication]
+---
 
-**Status:** Accepted (operator, 2026-11-24), from the operator's ask for a TTL on auto-started servers. Proposed by the intxt lane the same day. Its number collides with `052-the-node-hosts-micros` and is fixed when it lands. Open questions 1–3 stay open; their defaults are what this ADR states.
+# Node activity and idle exit
+
+**Status:** Accepted (operator, 2026-11-24), from the operator's ask for a TTL on auto-started servers. Proposed by the intxt lane the same day. Open questions 1–3 stay open; their defaults are what this ADR states.
 
 **Related:**
-- [ADR 033: what a node is](033-what-a-node-is.md) (the node directory, its lock and socket, the background server)
-- [ADR 038: node orientations and the relay alpha](038-node-orientations-and-the-relay-alpha.md) (which nodes must never idle out)
-- [ADR 043: client pairing and operator authentication](043-client-pairing-and-operator-authentication.md)
+- [ADR 033: what a node is](2026-11-04-what-a-node-is.md) (the node directory, its lock and socket, the background server)
+- [ADR 038: node orientations and the relay alpha](2026-11-10-node-orientations-and-the-relay-alpha.md) (which nodes must never idle out)
+- [ADR 043: client pairing and operator authentication](2026-11-11-client-pairing-and-operator-authentication.md)
 - intxt layer 42 (`stack/intxt-42-capture-autostart`): a capture hook starts the node's server in the background when none serves.
 
 ## Context

@@ -74,6 +74,16 @@
 - Prefer to preserve comments unless they are progress comments written by an agent. 
 - Explain the mechanism at the site. A pointer to an ADR is not a substitute for the sentence a reader needs: state the fact where the code is, and even when the ADR carries the reasoning, state the operative part here anyway.
 
+## Decision records
+
+ADRs (`docs/adrs`) and FDRs (`docs/fdrs`) outlive the code they describe. [docs/README.md](docs/README.md) has the naming, front matter and status rules.
+
+- Commit a record in the same turn you write it. When the operator accepts one, set `status: accepted` and get it to `main` in the next pull request; don't leave it waiting on the code.
+- When you rewrite or restart a feature, carry its records over before anything else.
+- Before closing a pull request or deleting a branch, run `cargo x guardrails records --stranded` and recover what it lists.
+- Cite a record by topic (`ADR drawers-on-keyline §4`). Never give a new record a number.
+- When a change makes a record wrong, amend it or supersede it in the same pull request.
+
 ## big_sync ↔ keyhive racing (read before diagnosing sync flakes)
 
 > [!WARNING]

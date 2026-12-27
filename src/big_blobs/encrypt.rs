@@ -51,7 +51,7 @@
 //! store backend.
 //!
 //! The complete design — why the facets, pins, and worker are shaped the way
-//! they are — lives in `docs/adrs/003-cipherblob.md`.
+//! they are — lives in `docs/adrs/2026-08-22-cipherblob-format.md`.
 
 use crate::interlude::*;
 

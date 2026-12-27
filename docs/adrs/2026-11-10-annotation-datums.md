@@ -1,4 +1,11 @@
-# ADR 041: Annotation datums: comments, threads, structure, seen state
+---
+status: proposed
+date: 2026-11-10
+alias: ADR 041
+related: [work-capture-datums, references-and-urls, intxt-core]
+---
+
+# Annotation datums: comments, threads, structure, seen state
 
 **Changed 2026-11-19 (operator, ledger D70):** annotations are content, not drawer metadata, and no fixed slot names their document. Each writer (an attested actor, which today is a node's operator) keeps its own notes document, a content document of the intxt's drawer found by an `org.example.intxt.notes/main` marker naming the writer, so two nodes' first comments cannot race for one document and orphan one (§6). A thread's state is written in the document that holds its root comment (§3), and a reader's seen records in the reader's own notes document (§5). A reply points at its parent with a concrete reference, so a thread can span documents (§2). §2's `creator.id` example is a datum reference to the session's `agentSession/main`, as ledger D69 built it.
 

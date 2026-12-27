@@ -1,10 +1,17 @@
-# ADR 078: wflow uses one portable durable-execution runtime across native, Wasm, and browser hosts
+---
+status: proposed
+date: 2026-12-10
+alias: ADR 078
+related: [browser-guest-engine, cartridges-nodules-and-operation-contracts, browser-runtime, big-automata-machines-and-drivers, verification-strategy-for-big-automata-and-big-hive]
+---
+
+# wflow uses one portable durable-execution runtime across native, Wasm, and browser hosts
 
 **Status:** Proposed for operator review.
 
 **Evidence:** [`docs/scratch/wflow-automata-plan.md`](../scratch/wflow-automata-plan.md) §§8–12 records the implementation and verification ledger, including host parity, deterministic simulation, SQLite fault injection, and browser OPFS recovery.
 
-**Related:** [ADR 018](018-browser-guest-engine.md) (the separate browser component engine), [ADR 027](027-cartridges-nodules-and-operation-contracts.md) (the deferred wflow service behind dispatch), [ADR 039](039-browser-runtime.md) (dedicated-worker hosting and OPFS), [ADR 062](062-big-automata-machines-and-drivers.md) (sans-IO machines and one driver loop), and [ADR 069](069-verification-strategy-for-big-automata-and-big-hive.md) (the verification layers).
+**Related:** [ADR 018](2026-10-23-browser-guest-engine.md) (the separate browser component engine), [ADR 027](2026-11-05-cartridges-nodules-and-operation-contracts.md) (the deferred wflow service behind dispatch), [ADR 039](2026-11-19-browser-runtime.md) (dedicated-worker hosting and OPFS), [ADR 062](2026-11-28-big-automata-machines-and-drivers.md) (sans-IO machines and one driver loop), and [ADR 069](2026-11-28-verification-strategy-for-big-automata-and-big-hive.md) (the verification layers).
 
 ## Context
 

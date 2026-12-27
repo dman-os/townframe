@@ -153,9 +153,13 @@ whose members are all Wasm so unification cannot leak native features.
 - Relative Markdown link and image targets must exist (`ERROR_DOC_LINK`).
   External URLs, fragment anchors, root docs, and Rust doc comments are not
   covered by this check.
-- ADR filename prefixes must be unique (`ERROR_ADR_ID`), and each ADR must
-  contain a line starting with `Status:` or `**Status:**` (`ERROR_ADR_STATUS`).
-  Status values are not yet validated.
+- Decision records (`docs/adrs`, `docs/fdrs`) are named `YYYY-MM-DD-topic.md`, where the
+  topic is two or more words and unique (`ERROR_RECORD_NAME`), and open with front matter
+  whose status, date and relations are checked (`ERROR_RECORD_METADATA`). A record git does
+  not track fails (`ERROR_RECORD_UNTRACKED`), and so does a citation, in any tracked file, of
+  a record that is not here (`ERROR_RECORD_CITATION`). How to write and cite one is in
+  [docs/README.md](docs/README.md). `cargo x guardrails records` lists them by status, and
+  with `--stranded` lists the ones only other branches have.
 - Scratch notes need `Status:`, `Owner:`, `Updated:`, and `Scope:` in the first
   25 lines (`ERROR_DOC_METADATA`). These are plain Markdown fields; date
   validity and staleness are not checked.
@@ -181,9 +185,9 @@ intentional public-interface changes, regenerate snapshots with
 
 Both root and guest `Cargo.lock` files are tracked. Resolve dependency intent in
 the manifests, use Cargo to regenerate each affected workspace's lockfile, and
-review both resolutions. Do not silently renumber applied migrations or accepted
-ADR identities to resolve collisions. Shared-dependency lockfile-divergence
-checking remains a tracked follow-up.
+review both resolutions. Do not silently renumber applied migrations to resolve
+collisions, or change the topic of a decision record that others cite.
+Shared-dependency lockfile-divergence checking remains a tracked follow-up.
 
 ## Repo guide
 
@@ -259,7 +263,7 @@ checking remains a tracked follow-up.
   server-push subscription: the caller names a cursor, a page limit and a hold, and
   the server holds the request when it has nothing to send. A `stream` operation
   needs a stated reason in its own ADR.
-  - See [ADR 023](docs/adrs/023-cursor-consumption-is-long-poll.md), which
+  - See [ADR cursor-consumption-is-long-poll](docs/adrs/2026-10-31-cursor-consumption-is-long-poll.md), which
     generalises big_sync's `replay_page` (ADR 012 §9) to every surface.
 - Git submodules? I'm using `jj` which doesn't support submodules :'/
 - Prefer `futures_buffered::BufferedStreamExt::buffered_unordered` over

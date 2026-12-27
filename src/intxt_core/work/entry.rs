@@ -86,7 +86,7 @@ pub struct GitCommitEntry {
     /// The `org.example.daybook.blob` datum (`text/x-diff`) in the adding writer's commits
     /// document holding `git diff -M <base>..<tip>` (the empty tree when there is no base), so a
     /// reader can show the diff without parsing a git pack. Derived from the pack's commits and
-    /// absent when the diff was too large to carry (the work-capture ADR §4).
+    /// absent when the diff was too large to carry (ADR work-capture-datums §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<DatumReference>,
     #[serde(flatten)]
@@ -124,7 +124,7 @@ pub struct JjChangeEntry {
 
 /// An intxt tracks a ref as one clone saw it (`gitRefEntry/<clone uuid>/<ref name>`, keyed like
 /// the `gitRef` it follows). Tracking the same name on a second machine is a second entry:
-/// clones are never merged (the work-capture ADR §8).
+/// clones are never merged (ADR work-capture-datums §8).
 #[macros::datum(authority = "org.example.intxt.work")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

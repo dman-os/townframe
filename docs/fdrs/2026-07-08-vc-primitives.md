@@ -1,6 +1,12 @@
-# FDR 003: History, branches, and changes
+---
+status: deferred
+date: 2026-07-08
+alias: FDR 003
+---
 
-**Status:** Proposed (draft accepted as the working specification; technical sections marked in-text are still settling). This document defines user-visible version-control operations for Daybook documents and checkouts. It does not require a checkout-wide history object or a single transaction across documents.
+# History, branches, and changes
+
+**Status:** Deferred. Written for the old Daybook stack on `feat/dpaths` as its working specification, and never landed; sections marked in the text were still settling. This document defines user-visible version-control operations for Daybook documents and checkouts. It does not require a checkout-wide history object or a single transaction across documents.
 
 ## Purpose
 
@@ -36,7 +42,7 @@ Creating a successor document and redirecting paths or drawer listings can **sup
 
 ## Differences and history presentation
 
-A checkout can compare its last rendered state with the current filesystem tree and with newer document versions. Users should be able to ask for a path's owning document, the render base, changes on disk, and document changes not yet reflected in that path. A file move may be inferred from observations, but snapshots cannot always prove one: where identical bytes make two stories indistinguishable, existing path bindings win as specified in FDR 001. A diff must not report an inferred move as certain when it could equally be removal plus addition.
+A checkout can compare its last rendered state with the current filesystem tree and with newer document versions. Users should be able to ask for a path's owning document, the render base, changes on disk, and document changes not yet reflected in that path. A file move may be inferred from observations, but snapshots cannot always prove one: where identical bytes make two stories indistinguishable, existing path bindings win as specified in FDR dpaths-and-checkouts. A diff must not report an inferred move as certain when it could equally be removal plus addition.
 
 For document content, text lenses can show useful textual changes; blob content can initially show that a reference changed or bytes are unavailable without pretending to offer a textual patch. A multi-file lens may explain which output changed while associating that edit with one owning document. CLI text, summaries, and GUI inline rendering may present the same facts differently. The exact diff object shape and Automerge operation projection are technical design, not a requirement that every renderer display raw CRDT internals.
 
@@ -52,7 +58,7 @@ Remote changes that have already entered a document cannot be transferred out of
 
 ## Removal, trash, and retention
 
-Deleting a file in a checkout is a lens/path edit. It **does not** automatically delete its document or create a `/trash` claim. Deleting one output of a multi-file lens does not automatically delete the other outputs. FDR 001 specifies the filesystem operation contract and how ambiguous observations are handled. Removing a dpath claim changes that address, not document identity or other claims. Removing a document from one drawer changes its official listing there, not its other drawer memberships or its historical bytes.
+Deleting a file in a checkout is a lens/path edit. It **does not** automatically delete its document or create a `/trash` claim. Deleting one output of a multi-file lens does not automatically delete the other outputs. FDR dpaths-and-checkouts specifies the filesystem operation contract and how ambiguous observations are handled. Removing a dpath claim changes that address, not document identity or other claims. Removing a document from one drawer changes its official listing there, not its other drawer memberships or its historical bytes.
 
 Trash is a separate **document-deletion product action**, such as a user pressing Delete on a document in the GUI or invoking an equivalent explicit command. `/trash` remains an ordinary dpath convention that some checkouts omit from their selection. A document with several claims or drawer memberships needs an explicit product policy for what the delete action hides, retains, and can restore. Neither placing one claim under `/trash` nor removing a drawer listing proves that all other copies or access paths have vanished. Those details belong in the deletion/CLI design; checkout-file deletion never triggers the action implicitly.
 

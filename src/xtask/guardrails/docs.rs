@@ -13,7 +13,6 @@ use crate::interlude::*;
 
 pub fn scan(root: &Path) -> Res<Vec<Finding>> {
     let mut findings = Vec::new();
-    let mut adr_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for path in files(&root.join("docs"))? {
         if path.extension().is_none_or(|extension| extension != "md") {
             continue;
@@ -24,24 +23,6 @@ pub fn scan(root: &Path) -> Res<Vec<Finding>> {
         let name = relative(root, &path)?;
         let text = std::fs::read_to_string(&path)?;
         findings.extend(links(root, &path, &text)?);
-        if name.starts_with("docs/adrs/") {
-            let stem = path.file_stem().expect("markdown stem").to_string_lossy();
-            if let Some((id, _)) = stem.split_once('-') {
-                adr_ids.entry(id.into()).or_default().push(name.clone());
-            }
-            if !text
-                .lines()
-                .any(|line| line.starts_with("Status:") || line.starts_with("**Status:**"))
-            {
-                findings.push(Finding::new(
-                    "ERROR_ADR_STATUS",
-                    &name,
-                    "document",
-                    1,
-                    "state Proposed, Accepted, Superseded or Rejected; proposals must not look authoritative",
-                ));
-            }
-        }
         if name.starts_with("docs/scratch/") {
             for field in ["Status:", "Owner:", "Updated:", "Scope:"] {
                 if !text.lines().take(25).any(|line| line.starts_with(field)) {
@@ -56,23 +37,6 @@ pub fn scan(root: &Path) -> Res<Vec<Finding>> {
                     ));
                 }
             }
-        }
-    }
-    for (id, paths) in adr_ids {
-        if paths.len() > 1 {
-            let mut finding = Finding::new(
-                "ERROR_ADR_ID",
-                "docs/adrs",
-                &id,
-                1,
-                format!(
-                    "duplicate ADR identity: {}; do not rename accepted identities silently",
-                    paths.join(", ")
-                ),
-            );
-            finding.actual = paths.len();
-            finding.limit = 1;
-            findings.push(finding);
         }
     }
     let agents_md = root.join("AGENTS.md");
@@ -108,6 +72,7 @@ pub fn scan(root: &Path) -> Res<Vec<Finding>> {
             }
         }
     }
+    findings.extend(crate::guardrails::records::scan(root)?);
     findings.sort();
     Ok(findings)
 }

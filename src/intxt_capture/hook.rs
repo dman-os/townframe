@@ -1,4 +1,4 @@
-//! Claude Code's hook input (the capture-adapter ADR §4): the JSON a hook command reads on stdin.
+//! Claude Code's hook input (ADR intxt-capture-adapter §4): the JSON a hook command reads on stdin.
 //!
 //! Field names are Claude Code's. `session_id`, `transcript_path`, `cwd` and `hook_event_name`
 //! are on every event; tool events add `tool_name`, `tool_use_id` and `tool_input` (and a
@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// The hook events of the capture-adapter ADR §4's table, and any other name as it came.
+/// The hook events of ADR intxt-capture-adapter §4's table, and any other name as it came.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "String")]
 pub enum Event {

@@ -1,4 +1,11 @@
-# ADR 036: intxt core
+---
+status: proposed
+date: 2026-11-10
+alias: ADR 036
+related: [cabinet-drawers-and-selective-mirroring, annotation-datums, work-capture-datums, documents-repo-and-datum-writes, datum-schema-language-and-automerge-codecs, cabinet-datum-predicates-and-polling, manifest-declared-collections-and-lazy-capabilities, references-and-urls, intxt-development-context, intxt-review-loop]
+---
+
+# intxt core
 
 **Changed 2026-11-19 (operator, ledger D70):** §2's descriptor is split. The drawer's own document holds only the cabinet's descriptor, the intxt marker and a pointer to the intxt's index document (`org.example.intxt.index/main`, `{ "doc": … }`); the title, the description, the entry datums and the `body` order are in that index document, a content document `createIntxt` makes in the same routine as the drawer. A relay reads a single-group drawer's own document (it is the public metadata root, ADR 019, "Meta docs"), so the work's index no longer sits there. The annotations entry is gone: notes are found by their marker (ADR 041 §6). Entry references into the index are concrete (`dtxt:datum:<index doc>/…`), not `self` of the drawer.
 
@@ -6,7 +13,7 @@
 
 **Status:** Proposed.
 
-**Depends on:** ADR 019 (drawers), ADR 020 (documents and datum writes), ADR 021 (datum schemas and codecs), ADR 025 (predicates and polling), ADR 031 (manifest-declared collections), ADR 035 (references and URLs). **Vocabularies built on it:** ADR 040 (work capture: repos, worktrees, git, jj, agent sessions), ADR 041 (annotations: comments, threads, structure, seen state). Functional requirements: FDR 006 (intxt), FDR 007 (the review loop). Decisions: `docs/scratch/intxt-ledger.md` (D-numbers below).
+**Depends on:** ADR 019 (drawers), ADR 020 (documents and datum writes), ADR 021 (datum schemas and codecs), ADR 025 (predicates and polling), ADR 031 (manifest-declared collections), ADR 035 (references and URLs). **Vocabularies built on it:** ADR 040 (work capture: repos, worktrees, git, jj, agent sessions), ADR 041 (annotations: comments, threads, structure, seen state). Functional requirements: FDR intxt-development-context (intxt), FDR 007 (the review loop). Decisions: `docs/scratch/intxt-ledger.md` (D-numbers below).
 
 Datum tags use the placeholder authority `org.example` until the naming lane settles NSIDs.
 
@@ -16,7 +23,7 @@ An intxt is a drawer (D1) that collects the records of some piece of work so peo
 
 Every vocabulary inside an intxt follows four rules:
 
-1. **Records of history** (D8). A datum records something that happened or was said. Collaborative editing, where a vocabulary wants it, happens on its own documents or branches (ADR 007) and enters the record when something pins it.
+1. **Records of history** (D8). A datum records something that happened or was said. Collaborative editing, where a vocabulary wants it, happens on its own documents or branches (ADR 034) and enters the record when something pins it.
 2. **Multiplayer** (D13). Anything several writers produce is keyed so that each writer writes its own slot (a UUIDv7, or a key derived from content such as a commit sha, which makes concurrent writes identical). A slot several writers share holds a value whose last-writer-wins outcome is acceptable.
 3. **Legible, and hand-writable where people and agents author** (D23, D34). Every datum is readable as plain JSON. Datums that people and agents write (comments, replies, structure, entries) can be written by hand: no field requires a computation the agent can't do; it may need to read a value to copy it, never to derive one. Datums only a recorder writes (worktree ops, file contents, commits) need only be legible. Helper commands for common writes may come later; raw JSON is the default. **Updates are read-modify-write**: a datum write replaces the whole value, and a field missing from it is removed (`docs/wiki/docs.md`, Evolvability), so a writer updates a datum by editing the value it read, keeping fields it doesn't know, never by writing it again from scratch.
 4. **Authorship is attribution, not a field.** No datum carries an author field. Who wrote a datum's current version is what the cabinet attests: today the datum signature (ADR 020 §5–§6), possibly node-attested per-change attribution later (ledger F14). Reads return it as `authors` (the actor UUID and its `dtxt:actor:` URL; every author when concurrent writes are current), whatever evidence backs it, so nothing here depends on per-datum signatures existing. People shown as authors are actors resolved to identities by a later identity design; content that claims an author of its own (a git commit's author line, an imported GitHub comment's login) carries that as data and is shown as "via" whoever wrote the datum.

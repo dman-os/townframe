@@ -1012,7 +1012,7 @@ Threads (dman-os, 2026-12-19 UTC; all six unresolved, the first marked outdated)
   > this is running clippy yes? if so, can't we remove the clippy from the pre-commit job?
 - [10:49:28 · `.github/workflows/checks.yml`](https://github.com/dman-os/townframe/pull/538#discussion_r4987458556)
   > are we sure all the random/weired tests we have now are running? i know that benches are elsewhere but what about the web fixtures and stuff?
-- [10:50:27 · `docs/adrs/077-keyhive-native-invites.md`](https://github.com/dman-os/townframe/pull/538#discussion_r4987461219)
+- [10:50:27 · `docs/adrs/2026-12-05-keyhive-native-invites.md`](https://github.com/dman-os/townframe/pull/538#discussion_r4987461219)
   > okay so we have missing adrs/fdrs and other docs from across mothership-alpha and p3N and other worktrees for townframe. look especially in .claude repos and other worktree creations because...important ADRs are missing and I was able to find one on alpha but now I'm worried about what else could be missing
 - [11:01:08 · `src/big_blobs/drawers.rs:411`](https://github.com/dman-os/townframe/pull/538#discussion_r4987493593)
   > hmm, shouldn't there be a hierarchy of what drawer should be preferred? because if we're editors in a drawer that the document is rooted in, that should be preferred.

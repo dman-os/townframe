@@ -2,9 +2,7 @@
 //! file documents; git and jj objects observed in them; agent sessions, named after the Agent
 //! Client Protocol; and the entry datums an intxt uses to include them.
 //!
-//! "The work-capture ADR", "the capture-adapter ADR" and "the intxt-core ADR" in this crate are
-//! November's `040-work-capture-datums`, `039-intxt-capture-adapter` and `036-intxt-core`, kept on
-//! `stack/intxt-58-transcript-gaps`. This line reuses those numbers for other decisions.
+//! The records behind this crate: ADR work-capture-datums, ADR intxt-capture-adapter and ADR intxt-core.
 //!
 //! The datums live in submodules by concern, and every one is re-exported here: [`repo`] (repositories,
 //! clones, worktrees, their op logs, files, and the git and jj objects observed), [`rewrite`],

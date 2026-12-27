@@ -1,6 +1,12 @@
-# FDR 007: The intxt review loop
+---
+status: proposed
+date: 2026-11-10
+alias: FDR 007
+---
 
-**Status:** Proposed. The first feature built on intxt (FDR 006). It describes the loop between an author agent and the operator. UI structure is in the claytxt lane's `docs/scratch/intxt-review-loop.md` (branch `docs/intxt-review-loop`); this FDR states the behaviour both sides depend on.
+# The intxt review loop
+
+**Status:** Proposed. The first feature built on intxt (FDR intxt-development-context). It describes the loop between an author agent and the operator. UI structure is in the claytxt lane's `docs/scratch/intxt-review-loop.md` (branch `docs/intxt-review-loop`); this FDR states the behaviour both sides depend on.
 
 ## The need
 

@@ -287,6 +287,6 @@ relay sponsorship, the durable cursored management feed, and multi-provider pins
 Catalog hosting and GUI are deferred for scope, not technically blocked by
 big_blobs/big_tasks. Existing install envelopes are enough for this PR.
 
-See [ADR 027](../adrs/027-cartridges-nodules-and-operation-contracts.md) for the larger
+See [ADR 027](../adrs/2026-11-05-cartridges-nodules-and-operation-contracts.md) for the larger
 runtime contract. This scratch note records the agreed design and implementation
 for datum-backed nodule configuration and host reconciliation.

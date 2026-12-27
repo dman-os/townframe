@@ -18,7 +18,7 @@ Merge `demo/claytxt-thursday`. It did not touch `micro_intxt*`, `intxt_core` or 
 | The shell's Back and Forward in a web test | Gone in an ordinary browser tab: use `page.goBack()` |
 | The `popstate` code in `daytxt_web/shell.rs` | `src/daytxt_web/shell/history.rs` |
 
-Imports in `daytxt_core` and `daytxt_native` were reordered, so expect dull conflicts. If you branched between `9de65b5cc` and `27edc635e`: Arrange Home, `browser/profile.rs` and saved Themes views are gone ([ADR 092](../adrs/092-places-openings-and-shells.md) says what stayed).
+Imports in `daytxt_core` and `daytxt_native` were reordered, so expect dull conflicts. If you branched between `9de65b5cc` and `27edc635e`: Arrange Home, `browser/profile.rs` and saved Themes views are gone ([ADR 092](../adrs/2026-12-24-places-openings-and-shells.md) says what stayed).
 
 ## Make an address open your thing
 

@@ -1,5 +1,5 @@
-//! Which worktree a path belongs to, and the identities capture gives it (the capture-adapter
-//! ADR §5, the work-capture ADR §2).
+//! Which worktree a path belongs to, and the identities capture gives it (ADR
+//! intxt-capture-adapter §5, ADR work-capture-datums §2).
 //!
 //! git has no identity for a repository, a clone or a worktree, so capture mints UUIDv7s when a
 //! worktree is enabled and keeps them in the git directories, where they survive moves and

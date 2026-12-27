@@ -7,7 +7,7 @@ Scope: Draft description for the `feat/big-node` -> `main` PR. Numbers come from
 
 ## Summary
 
-A node is now a value you boot, not a test helper. `big_node` boots the standard services against storage it is handed, serves one router, and optionally attaches listeners and a peers endpoint. Design: [ADR 033](../adrs/033-what-a-node-is.md), with its 2026-11-06 revision.
+A node is now a value you boot, not a test helper. `big_node` boots the standard services against storage it is handed, serves one router, and optionally attaches listeners and a peers endpoint. Design: [ADR 033](../adrs/2026-11-04-what-a-node-is.md), with its 2026-11-06 revision.
 
 - **`big_dispatch` and `big_dispatch_core`** own the router, admission and providers. Authority, docs, drawers, blobs, cartridges and nodules register as `builtin:<service>` providers under their existing NSIDs; nodules register as before. `big_nodule` depends on `big_dispatch`.
 - **Credential header.** The caller's credential is `Authorization: Bearer <authority>.<signer>` in envelope metadata. Resource capabilities stay in the body (N2b).

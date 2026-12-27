@@ -1,4 +1,4 @@
-//! The host half of capture (the capture-adapter ADR §4 and §5): what one invocation observes, and
+//! The host half of capture (ADR intxt-capture-adapter §4 and §5): what one invocation observes, and
 //! the local state that makes the next invocation resume where this one ended.
 //!
 //! An invocation is a Claude Code hook ([`prepare`]) or a window of an ACP recording
@@ -160,7 +160,7 @@ impl WorktreeHost {
         // case where the segment has a cause to name. With no window open the edit was nobody's;
         // with several open, who made it is unknown, so it has no cause either. Naming the several
         // (or narrowing them by the paths calls report) waits for the operator's decision on
-        // `WorktreeOp` `causes` (November's `docs/scratch/intxt-overlapping-windows.md`, open
+        // `WorktreeOp` `causes` (`docs/scratch/intxt-overlapping-windows.md`, open
         // question 1). A call that is not the closing one is named by what its window stored, its
         // turn resolved from the session's `tool_turns` as the closing call's is.
         let resolve = |key: &str| -> Option<Cause> {
@@ -495,7 +495,7 @@ fn observe_worktree(
         });
     }
     // The last segment runs to now. A window in which HEAD moved records its file changes on the
-    // move that closed it (the capture-adapter ADR §3): a checkout is not an edit.
+    // move that closed it (ADR intxt-capture-adapter §3): a checkout is not an edit.
     let last_sole = sole.last().cloned().flatten();
     let mut changes = Some(observation.changes);
     let last_move = git.moves.len().wrapping_sub(1);
@@ -1154,7 +1154,7 @@ fn prepare_worktree(
 
 /// Observe `worktree` for an import of git history: the commits in `import` are recorded with
 /// the worktree's identity documents, as a session's observation records the commits its moves
-/// made (the November FDR 008 W6; [`crate::git::observe`] says how). It is a full observation
+/// made (FDR intxt-surface W6; [`crate::git::observe`] says how). It is a full observation
 /// under the worktree's lock, so state and sequence numbers are the ones sessions continue from:
 /// what the observation reports (a first sight's baseline, the refs, moves since the last look)
 /// is what the next invocation would have reported, and it will not report it twice.
@@ -1167,7 +1167,7 @@ pub fn prepare_import(worktree: &Enabled, import: &[String]) -> Result<Prepared,
 }
 
 /// Observe `worktree` for a `post-rewrite` hook run: the pairs git reported are recorded beside
-/// the commits (the work-capture ADR §7) in the same batch as everything the full observation
+/// the commits (ADR work-capture-datums §7) in the same batch as everything the full observation
 /// finds, which is what the next invocation would have reported (an amend is a reflog move and
 /// its new commit is a `gitCommit`), so the new commit and its link arrive together. Under the
 /// worktree's lock like every observation. There is no session and no tool call.

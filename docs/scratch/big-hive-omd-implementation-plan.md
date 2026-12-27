@@ -277,7 +277,7 @@ Residual cleanup commit C:
 - `e2e/multi_individual.rs:634-687` waits become immediate reads (`until("B's view reads A's write")` `:654`, `until("A's
   view reads B's write")` `:669`).
 - Doc updates: `facade.rs:43-50`, `directory.rs:1-45`, `translate.rs`, `hub.rs` (law 12 text, "Readable" `:~250`), ADR 066 section 3
-  (`docs/adrs/066-open-versus-serve-and-identity-above-nodes.md`), `docs/scratch/big-hive-multi-identity.md` section 3, `docs/scratch/local-sibling-sync.md`,
+  (`docs/adrs/2026-11-28-open-versus-serve-and-identity-above-nodes.md`), `docs/scratch/big-hive-multi-identity.md` section 3, `docs/scratch/local-sibling-sync.md`,
   `document/spec/README.md`, the two `.qnt`-adjacent READMEs.
 
 ## 5. Cross-crate consumers

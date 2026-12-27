@@ -12,7 +12,7 @@ between agents and turns without re-deriving intent.
 Rules for this file:
 
 - The **design discussion is the Bible**: the original transcript plus the ADR 014 amendment
-  (`docs/adrs/014-dayframe-dx-application-architecture.md`). Where this file and those disagree,
+  (`docs/adrs/2026-10-23-dayframe-dx-application-architecture.md`). Where this file and those disagree,
   those win.
 - Record every decision with its rationale and the trade-off it accepted, so a later agent can tell
   a settled decision from an accident.
@@ -763,7 +763,7 @@ contradicts the comment.
   initial `InitialTreeRequested` snapshot from `dom.rebuild()` (`Heading`, `Button[title="Close Settings"]`,
   `Switch`) and never pushes later `use_future` micro-reconciliation or interaction updates to AT-SPI.
    Stopped the temporary native window after verification.
-- **Turn 17 (generation 24)** — ADR 015 written (`docs/adrs/015-clay-composition-runtime.md`):
+- **Turn 17 (generation 24)** — ADR 015 written (`docs/adrs/2026-10-23-clay-composition-runtime.md`):
   clay runtime shapes (native process, browser module), boundary rules R1–R8, crate layout,
   data-layer spec quoting the transcript, MDK direction, FIXME disposition table, vocabulary.
   **Stage 1 landed (mechanical crate split, no behavior change intended).** `src/dayframe_dx`

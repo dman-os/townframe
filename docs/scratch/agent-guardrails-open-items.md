@@ -163,11 +163,11 @@ splitting work into issues or PRs. Do not delete unfinished rows during a handof
 | GR-06 | **Approved, not run**: pedantic Clippy measurement | Turn 2 next steps, Turn 3 “let's do all of that” (lines 573–588). Q4 must not ask for the same measurement approval again. Measure the named candidate lints on `utils_rs`, `big_sync_core`, `daybook_types`; report counts/examples before enabling them. |
 | GR-07 | **Agent-deferred, not implemented**: compiler-level lint tier | §9.1/§11 preserve the deferral rationale; this was not completely untracked. Add reasoned legacy expectations for allow/disallowed-type rules, audited spawn helper + raw-spawn rule, wildcard-enum/send-result checks, unreachable public items, module layout, print/debug/unsafe rules and other §9.1 candidates in bounded batches. Verify aliases, legitimate exceptions and warning-free affected builds. Do not mechanically replace async locks with blocking locks. |
 | GR-08 | **Partial / policy choices open**: error classes and diagnostics | Turn 2, §9.4. Named `ERROR_*` diagnostics, JSON and exemption classes landed; tagged `expect` enforcement, `ERROR_UNRECONIZED` rename, numeric IDs and diagnostic snapshots did not. `ERROR_MUTEX` spelling is fixed. Decide `unwrap_used` and whether `INTENTIONAL_BREAK` is appropriate; absence from `Reason` is not evidence of operator rejection. Test enforcement and stale expectations without treating all panic reasons as interchangeable. |
-| GR-09 | **Open proposals**: remaining syntactic/type-aware rules | Turns 0–2, §8.2/§9.2–9.3. Catch-and-log, internal test timeouts/sleeps, progress/XXX comments, ADR-link-only docs, Cargo integration-test targets, numeric fixed ports, orphan Rust files and `run_until_cancelled`/alias analysis. Existing path-string, ignored-test and send-discard checks are only partial coverage. Use the cheapest adequate analyzer and rule fixtures with valid exceptions. Do not equate a proposed XXX blocker with permission to delete all TODO/FIXME comments. |
+| GR-09 | **Open proposals**: remaining syntactic/type-aware rules | Turns 0–2, §8.2/§9.2–9.3. Catch-and-log, internal test timeouts/sleeps, progress/XXX comments, docs that only link an ADR, Cargo integration-test targets, numeric fixed ports, orphan Rust files and `run_until_cancelled`/alias analysis. Existing path-string, ignored-test and send-discard checks are only partial coverage. Use the cheapest adequate analyzer and rule fixtures with valid exceptions. Do not equate a proposed XXX blocker with permission to delete all TODO/FIXME comments. |
 | GR-10 | **Partial**: import formatting | Turns 1–3. `rustfmt.toml` enables `imports_granularity = "Item"`, not `group_imports`. Finish or explicitly decline the proposed grouping after assessing churn; the historical claim that both landed was incorrect. |
 | GR-11 | **Partial**: fast CI guardrail lane | Turn 8 promised adoption. API/doctor/SQL checks run through pre-commit, so they are not absent from CI. A dedicated early job was not added; matrix runs lint three times and explicitly formats only the guest workspace. Add the fast lane and coverage for all three workspaces, preserving per-file formatting coverage until orphan handling is settled. Verify workflow triggers and failures with minimal dependency setup. |
 | GR-12 | **Partial**: shared build admission and flag consistency | Turns 1–3 and 8. FIFO/cgroups work through `x/agent-build.ts`, not automatic devshell `MAKEFLAGS`. Finish safe shell participation and disk-watch coordination; audit `.env`/target-dir coverage too (`ci-desktop` currently lacks the loader). Separately evaluate nextest resource weights. The tokio flag-loss fix landed, but `append_tokio_unstable_rustflags` and pre-commit warning flags still need effective-invocation comparison before consolidation/`build.warnings` changes. Prove token sharing and flag parity; do not assume duplicate strings prove cache misses. |
-| GR-13 | **Promised, missing**: ADR/scratch templates | Turn 8 adoption list. Neither `docs/adrs/TEMPLATE.md` nor `docs/scratch/TEMPLATE.md` exists. Supply templates compatible with docs rules, decide naming/status lifecycle without renumbering accepted identities, and test new-doc scaffolding. CONTRIBUTING has documentation guardrails, but not the promised parallel-work guide. |
+| GR-13 | **Partial**: ADR/scratch templates. Records landed 2026-12-26 (`docs/README.md`, `ERROR_RECORD_*`); the scratch template is still missing | Turn 8 adoption list. Neither `docs/adrs/TEMPLATE.md` nor `docs/scratch/TEMPLATE.md` exists. Supply templates compatible with docs rules, decide naming/status lifecycle without renumbering accepted identities, and test new-doc scaffolding. CONTRIBUTING has documentation guardrails, but not the promised parallel-work guide. |
 | GR-14 | **Partial**: documentation QC beyond presence checks | §8. Relative targets, ADR identity/status presence, scratch metadata presence and skill discoverability landed. Root/skill/rustdoc/external/anchor checking (lychee was suggested), freshness/supersession, doc lint ratchets, glossary/wiki coverage and an AGENTS topic index remain open. Define scope and test real stale/broken examples; keep `log.md` and Kotlin untouched. |
 | GR-15 | **Recovered proposal**: SQL commas-first check | Turn 0 B.3 (line 76), absent from the previous tracker. Add a parser-aware check alongside `sql-gen --check`, with representative query fixtures; do not call current code-generation consistency a SQL-style check. Avoid unrelated runtime-query rewrites. |
 | GR-16 | **Partial + recovered proposal**: database contracts | Turn 0 C (line 80), §6.4, Q9/Q10. Migration path/hash checks landed; SQLite `.schema` snapshots did not appear in the tracker. Decide explicit persisted history identities and collision-resistant future migration/ADR naming; snapshot schema built from migrations deterministically. Never silently renumber applied migrations. |
@@ -517,9 +517,9 @@ coordination.
 - [ ] **Q9 Migration numbering.** Two branches each adding `005_` collide in both the
       `.sql` file *and* checked-in `gen.rs`. Switch to date-prefixed or UUID-suffixed
       migration names? (Never silently renumber applied history.)
-- [ ] **Q10 ADR numbering.** `ERROR_ADR_ID` already rejects new duplicate identities;
-      the two existing `007-*.md` files are tracked as legacy debt in `docs/guardrails.toml`.
-      Naming policy and resolution of those historical identities still need a decision.
+- [x] **Q10 ADR numbering.** Settled 2026-12-26: records are named by date and topic, and old
+      numbers resolve through `alias` (ADR writing-adrs §2). `ERROR_RECORD_NAME` replaced
+      `ERROR_ADR_ID`.
 - [ ] **Q11 Branch-interference coordinator.** `cargo x overlap --base <trunk>` landed
       (symbol / migration-stream / `public-api.txt` overlap across sibling worktrees).
       The advisory-claims coordinator is deferred.
@@ -1082,11 +1082,9 @@ doc burns a whole session.
 
 ### 8.3 Doc structure standards
 
-- [x] **ADR identity and status presence**: `ERROR_ADR_ID` checks filename-prefix uniqueness;
-      `ERROR_ADR_STATUS` requires a line starting with `Status:` or `**Status:**`.
-      This checks presence, not the status vocabulary. The existing `007` collision is exempted.
-- [ ] **ADR template and naming policy**: choose the identity scheme (Q10) and validate status
-      values/lifecycle, without silently renaming accepted identities.
+- [x] **Decision record identity, metadata and citations**: `ERROR_RECORD_NAME`, `_METADATA`,
+      `_UNTRACKED` and `_CITATION` (`records.rs`) check the name, front matter, status vocabulary,
+      relations, that git tracks the file, and that every cited record exists.
 - [x] **Scratch-note metadata**: `ERROR_DOC_METADATA` requires `Status:`, `Owner:`, `Updated:`,
       and `Scope:` within the first 25 lines. These are plain Markdown fields, not YAML
       frontmatter. Existing omissions remain explicit legacy exemptions.

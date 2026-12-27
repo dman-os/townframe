@@ -243,7 +243,7 @@ runs to attribute; I have not greened it, and I am not calling it test noise.
 
 ### Paste-ready replies for the non-code threads
 
-- **cubic `docs/adrs/003-cipherblob.md:182`** — Fixed. §11 no longer claims uncorrelation unconditionally: it
+- **cubic `docs/adrs/2026-08-22-cipherblob-format.md:182`** — Fixed. §11 no longer claims uncorrelation unconditionally: it
   holds *across different representations* (a different plaintext, or the same plaintext under a different
   framing). The identical-plaintext case is now stated as the deliberate consequence of §9's determinism —
   salt, key, ciphertext and therefore `representation.digest` are byte-identical within one key scope, so

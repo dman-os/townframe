@@ -549,7 +549,7 @@ fn merges_cherry_picks_reverts_and_fast_forwards_are_told_apart() {
     );
 }
 
-/// Imported commits (history the reflog never showed, the November FDR 008 W6) are reported as
+/// Imported commits (history the reflog never showed, FDR intxt-surface W6) are reported as
 /// commit datums and nothing else: no move, and the state carried forward is the one an
 /// observation without
 /// the import carries, so the next hook neither repeats nor misses anything.

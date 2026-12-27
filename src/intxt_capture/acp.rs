@@ -1,4 +1,4 @@
-//! An ACP (Agent Client Protocol) connection into the work-capture ADR's session datums: the
+//! An ACP (Agent Client Protocol) connection into ADR work-capture-datums's session datums: the
 //! `agentSession`, one `promptTurn` per `session/prompt`, and each `plan` update in event order.
 //!
 //! ACP is JSON-RPC 2.0, one message per line, between a client (an editor) and an agent. A
@@ -445,8 +445,8 @@ impl Recorder {
         }
     }
 
-    /// Record `agent_thought_chunk`s as `agentThought` messages. Off by default (the November
-    /// FDR 007).
+    /// Record `agent_thought_chunk`s as `agentThought` messages. Off by default (FDR
+    /// intxt-review-loop).
     #[must_use]
     pub fn recording_thinking(mut self) -> Self {
         self.record_thinking = true;

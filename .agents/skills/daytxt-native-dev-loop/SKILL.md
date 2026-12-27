@@ -210,7 +210,7 @@ The operator has interrupted this loop to ask for less noise. When inspecting a 
 
 - `.agents/skills/blitz-dioxus-native-limits` — the upstream Blitz/dioxus-native limits that shape
   what the app can do at all.
-- `docs/fdrs/005-tiles-primitive.md`, `docs/adrs/016-dayframe-dx-architecture.md`.
+- `docs/fdrs/2026-10-23-tiles-primitive.md`, `docs/adrs/2026-10-23-dayframe-dx-architecture.md`.
 
 ## Recently bitten by
 
