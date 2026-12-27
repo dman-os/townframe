@@ -6,7 +6,7 @@ use serde_json::json;
 /// Every built-in method: its NSID with the result of assembling its Lexicon.
 fn every_builtin() -> Vec<(&'static str, Result<Value, super::MethodLexiconError>)> {
     let mut all: Vec<_> = super::builtin_methods()
-        .map(|(nsid, _, assemble)| (nsid, assemble()))
+        .map(|(nsid, assemble)| (nsid, assemble()))
         .collect();
     all.sort_by_key(|(nsid, _)| *nsid);
     all

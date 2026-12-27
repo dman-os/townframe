@@ -656,6 +656,8 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests {
     #[test]
     fn registry_schema_groups_follow_the_node_boot_admission_path() {

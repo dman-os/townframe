@@ -2,9 +2,14 @@ version = 1
 dependency_reason = "The rules a published Lexicon changes under and the stability it declares, over plain JSON. `xtask` links it in every commit hook, so it takes no dependency on the crates whose contracts it judges."
 allowed_dependencies = []
 allowed_dev_dependencies = ["utils_rs"]
-allowed_dependents = ["big_cabinet_core", "wire_surfaces"]
+allowed_dependents = ["big_cabinet_core", "method_lexicon", "xtask"]
 
 [api]
 external_crates = ["serde_json"]
 
 [builds.native]
+
+# The crates that declare contracts build for these, and link this one for the shape of a contract.
+[builds.wasm32-unknown-unknown]
+
+[builds.wasm32-wasip3]

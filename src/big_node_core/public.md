@@ -149,9 +149,6 @@ pub async fn delete_secrets(
     sql: Option<&Database>,
 ) -> Res<usize>;
 pub fn node_id(identity_seed: &[u8; 32]) -> String;
-pub fn schema_groups() -> Vec<
-    (&'static str, big_cabinet::SchemaRegistrationGroup<'static>),
->;
 ```
 
 ## big_node_core::anchoring

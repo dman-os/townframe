@@ -378,6 +378,8 @@ declare_service_protocol! {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests {
     use super::*;
 

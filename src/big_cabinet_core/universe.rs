@@ -1,0 +1,75 @@
+use crate::anchoring;
+use crate::datum::Declaration;
+use crate::datum::Universe;
+use crate::dmeta::BranchPath;
+use crate::dmeta::Dmeta;
+use crate::dpath::DpathClaim;
+use crate::drawer::Drawer;
+use crate::drawer::DrawerChildEntry;
+use crate::drawer::DrawerDocEntry;
+use crate::drawer::DrawerMetaDoc;
+use crate::drawer::DrawerRoster;
+use crate::drawer::DrawerSuccessor;
+use crate::drawer::KnownDrawerEntry;
+use crate::drawer::SelfDocLayout;
+use crate::drawer::SingleGroupLayout;
+use crate::drawer::node::DrawerDescriptor;
+use crate::invite::Invite;
+use crate::invite::InviteAdmission;
+use crate::invite::InviteBid;
+use crate::invite::InviteRecord;
+use crate::profile::Profile;
+use std::sync::LazyLock;
+
+/// The datums Cabinet itself maintains. A schema repository registers them before any embedder's,
+/// so an embedder cannot shadow one.
+pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
+    Universe::collect([
+        Declaration::of::<Dmeta>().expect("dmeta is a well-formed datum declaration"),
+        Declaration::of::<BranchPath>().expect("branch is a well-formed datum declaration"),
+        Declaration::of::<DpathClaim>().expect("dpath is a well-formed datum declaration"),
+        Declaration::of::<Drawer>().expect("drawer is a well-formed datum declaration"),
+        // A published union's members are carried as their own lexicons at admission, whether or
+        // not the union is open.
+        Declaration::of::<SelfDocLayout>()
+            .expect("self-doc layout is a well-formed member declaration"),
+        Declaration::of::<SingleGroupLayout>()
+            .expect("single-group layout is a well-formed member declaration"),
+        Declaration::of::<DrawerRoster>()
+            .expect("drawer roster is a well-formed datum declaration"),
+        Declaration::of::<DrawerDocEntry>()
+            .expect("drawer doc entry is a well-formed datum declaration"),
+        Declaration::of::<DrawerChildEntry>()
+            .expect("drawer child entry is a well-formed datum declaration"),
+        Declaration::of::<DrawerMetaDoc>()
+            .expect("drawer meta doc is a well-formed datum declaration"),
+        Declaration::of::<KnownDrawerEntry>()
+            .expect("known drawer entry is a well-formed datum declaration"),
+        Declaration::of::<DrawerDescriptor>()
+            .expect("drawer descriptor is a well-formed datum declaration"),
+        Declaration::of::<DrawerSuccessor>()
+            .expect("drawer successor is a well-formed datum declaration"),
+        Declaration::of::<Invite>().expect("invite is a well-formed datum declaration"),
+        Declaration::of::<InviteBid>().expect("invite bid is a well-formed datum declaration"),
+        Declaration::of::<InviteRecord>()
+            .expect("invite record is a well-formed datum declaration"),
+        Declaration::of::<InviteAdmission>()
+            .expect("invite admission is a well-formed datum declaration"),
+        Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
+        Declaration::of::<anchoring::DrawerAnchor>()
+            .expect("drawer anchor is a well-formed datum declaration"),
+        Declaration::of::<anchoring::NodeAddress>()
+            .expect("node address is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Identity>()
+            .expect("identity is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Did>().expect("DID is a well-formed member declaration"),
+        Declaration::of::<anchoring::DrawerMember>()
+            .expect("drawer member is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Contact>()
+            .expect("contact is a well-formed datum declaration"),
+        Declaration::of::<anchoring::AnchorOffer>()
+            .expect("anchor offer is a well-formed datum declaration"),
+        Declaration::of::<anchoring::Anchorship>()
+            .expect("anchorship is a well-formed datum declaration"),
+    ])
+});

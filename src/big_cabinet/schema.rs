@@ -13,32 +13,13 @@
 //! compiled schema is the overlay admission produces — so there is exactly one compilation path a
 //! stored value is ever read against.
 
-use big_cabinet_core::anchoring;
+use big_cabinet_core::UNIVERSE;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
-use big_cabinet_core::datum::Declaration;
 use big_cabinet_core::datum::LexiconAdmissionError;
 use big_cabinet_core::datum::Universe;
 use big_cabinet_core::datum::UniverseError;
 use big_cabinet_core::datum::admit_lexicon;
-use big_cabinet_core::dmeta::BranchPath;
-use big_cabinet_core::dmeta::Dmeta;
-use big_cabinet_core::dpath::DpathClaim;
-use big_cabinet_core::drawer::Drawer;
-use big_cabinet_core::drawer::DrawerChildEntry;
-use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::DrawerMetaDoc;
-use big_cabinet_core::drawer::DrawerRoster;
-use big_cabinet_core::drawer::DrawerSuccessor;
-use big_cabinet_core::drawer::KnownDrawerEntry;
-use big_cabinet_core::drawer::SelfDocLayout;
-use big_cabinet_core::drawer::SingleGroupLayout;
-use big_cabinet_core::drawer::node::DrawerDescriptor;
-use big_cabinet_core::invite::Invite;
-use big_cabinet_core::invite::InviteAdmission;
-use big_cabinet_core::invite::InviteBid;
-use big_cabinet_core::invite::InviteRecord;
-use big_cabinet_core::profile::Profile;
 use big_cabinet_core::reference::node_type_libraries;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -47,65 +28,14 @@ use std::sync::LazyLock;
 use std::sync::RwLock;
 use thiserror::Error;
 
-static CORE: LazyLock<Universe> = LazyLock::new(|| {
-    Universe::collect([
-        Declaration::of::<Dmeta>().expect("dmeta is a well-formed datum declaration"),
-        Declaration::of::<BranchPath>().expect("branch is a well-formed datum declaration"),
-        Declaration::of::<DpathClaim>().expect("dpath is a well-formed datum declaration"),
-        Declaration::of::<Drawer>().expect("drawer is a well-formed datum declaration"),
-        // A published union's members are carried as their own lexicons at admission, whether or
-        // not the union is open.
-        Declaration::of::<SelfDocLayout>()
-            .expect("self-doc layout is a well-formed member declaration"),
-        Declaration::of::<SingleGroupLayout>()
-            .expect("single-group layout is a well-formed member declaration"),
-        Declaration::of::<DrawerRoster>()
-            .expect("drawer roster is a well-formed datum declaration"),
-        Declaration::of::<DrawerDocEntry>()
-            .expect("drawer doc entry is a well-formed datum declaration"),
-        Declaration::of::<DrawerChildEntry>()
-            .expect("drawer child entry is a well-formed datum declaration"),
-        Declaration::of::<DrawerMetaDoc>()
-            .expect("drawer meta doc is a well-formed datum declaration"),
-        Declaration::of::<KnownDrawerEntry>()
-            .expect("known drawer entry is a well-formed datum declaration"),
-        Declaration::of::<DrawerDescriptor>()
-            .expect("drawer descriptor is a well-formed datum declaration"),
-        Declaration::of::<DrawerSuccessor>()
-            .expect("drawer successor is a well-formed datum declaration"),
-        Declaration::of::<Invite>().expect("invite is a well-formed datum declaration"),
-        Declaration::of::<InviteBid>().expect("invite bid is a well-formed datum declaration"),
-        Declaration::of::<InviteRecord>()
-            .expect("invite record is a well-formed datum declaration"),
-        Declaration::of::<InviteAdmission>()
-            .expect("invite admission is a well-formed datum declaration"),
-        Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
-        Declaration::of::<anchoring::DrawerAnchor>()
-            .expect("drawer anchor is a well-formed datum declaration"),
-        Declaration::of::<anchoring::NodeAddress>()
-            .expect("node address is a well-formed datum declaration"),
-        Declaration::of::<anchoring::Identity>()
-            .expect("identity is a well-formed datum declaration"),
-        Declaration::of::<anchoring::Did>().expect("DID is a well-formed member declaration"),
-        Declaration::of::<anchoring::DrawerMember>()
-            .expect("drawer member is a well-formed datum declaration"),
-        Declaration::of::<anchoring::Contact>()
-            .expect("contact is a well-formed datum declaration"),
-        Declaration::of::<anchoring::AnchorOffer>()
-            .expect("anchor offer is a well-formed datum declaration"),
-        Declaration::of::<anchoring::Anchorship>()
-            .expect("anchorship is a well-formed datum declaration"),
-    ])
-});
-
 fn core_schemas() -> impl Iterator<Item = SchemaHandle> {
-    let bundle = Bundle::new(&CORE, Vec::new());
+    let bundle = Bundle::new(&UNIVERSE, Vec::new());
     let sidecar = Arc::new(
         OwnedSidecar::from_bundle(&bundle).expect("core datum declarations form a valid bundle"),
     );
     let lexicons = bundle.lexicons().expect("core datums publish lexicons");
     (0..lexicons.len()).map(move |index| {
-        let datum = &CORE.datums[index];
+        let datum = &UNIVERSE.datums[index];
         let lexicon = &lexicons[index];
         assert_eq!(datum.id, lexicon.id, "a bundle projects datums in order");
         let carried: Vec<&Value> = lexicons
@@ -123,7 +53,6 @@ fn core_schemas() -> impl Iterator<Item = SchemaHandle> {
                 datum_tag: datum.id.clone(),
                 lexicon: lexicon.file.clone(),
                 sidecar: Some(Arc::clone(&sidecar)),
-                supplement: None,
                 compiled,
             }),
         }
@@ -230,8 +159,6 @@ struct KnownSchema {
     datum_tag: String,
     lexicon: Value,
     sidecar: Option<Arc<OwnedSidecar>>,
-    /// The sidecar document a registration brought as data, for a group with no sidecar bundle.
-    supplement: Option<Value>,
     compiled: CompiledSchema,
 }
 
@@ -249,25 +176,6 @@ impl SchemaHandle {
     }
     pub fn compiled(&self) -> &CompiledSchema {
         &self.inner.compiled
-    }
-    /// The datum's sidecar JSON Schema document: the one its group's bundle renders, or the
-    /// supplement its registration carried. `None` for a datum with neither.
-    pub fn sidecar_document(&self) -> Option<Value> {
-        match (&self.inner.sidecar, &self.inner.supplement) {
-            // A bundle names a datum by its Rust type, not by the NSID the tag is.
-            (Some(sidecar), _) => {
-                let bundle = sidecar.borrowed();
-                let datum = bundle
-                    .cartridge
-                    .datums
-                    .iter()
-                    .find(|datum| datum.id == self.inner.datum_tag)?;
-                bundle
-                    .document(&datum.name)
-                    .map(|schema| serde_json::to_value(schema).expect("a schema is a JSON value"))
-            }
-            (None, supplement) => supplement.clone(),
-        }
     }
     pub fn sidecar(&self) -> Option<Bundle<'_>> {
         self.inner
@@ -381,7 +289,6 @@ impl KnownSchemas {
                             datum_tag: tag.clone(),
                             lexicon: registration.lexicon.clone(),
                             sidecar: sidecar.clone(),
-                            supplement: registration.supplement.clone(),
                             compiled,
                         }),
                     },

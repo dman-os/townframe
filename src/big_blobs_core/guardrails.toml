@@ -25,6 +25,7 @@ allowed_dependents = [
     "method_lexicon",
     "micros_nodule",
 ]
+allowed_dev_dependencies = ["lexicon_contract", "method_lexicon"]
 
 [builds.native]
 features = ["schemars"]

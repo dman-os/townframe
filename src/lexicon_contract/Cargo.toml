@@ -18,3 +18,7 @@ serde_json.workspace = true
 #
 # internal
 utils_rs = { workspace = true, default-features = false }
+
+#
+# misc
+tempfile.workspace = true

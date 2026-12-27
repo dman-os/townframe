@@ -15,6 +15,7 @@ path = "main.rs"
 # internal
 utils_rs = { workspace = true, default-features = false }
 sqlite_rs.workspace = true
+lexicon_contract.workspace = true
 
 #
 # misc

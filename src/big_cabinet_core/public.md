@@ -18,6 +18,8 @@ pub use reference::REFERENCE_SCHEME;
 pub use reference::ReferenceDocId;
 pub use reference::ReferenceError;
 pub use reference::SELF_DOC;
+
+pub static UNIVERSE: LazyLock<Universe> = _;
 ```
 
 ## big_cabinet_core::anchoring
@@ -444,6 +446,7 @@ impl<'a> Bundle<'a> {
     pub fn member_definition(&self, name: &str) -> Option<&Schema>;
     pub fn document(&self, datum_name: &str) -> Option<Schema>;
     pub fn lexicons(&self) -> Result<Vec<Lexicon>, LexiconError>;
+    pub fn contracts(&self) -> Result<Vec<Contract>, LexiconError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

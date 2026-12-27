@@ -28,6 +28,7 @@ use crate::datum::ShapeFlag;
 use crate::datum::Tagging;
 use crate::datum::check_shape;
 use crate::datum::lexicon::project_datum;
+use lexicon_contract::Contract;
 use schemars::JsonSchema;
 use schemars::Schema;
 use serde_json::Map;
@@ -479,6 +480,17 @@ impl<'a> Bundle<'a> {
                 })
             })
             .collect()
+    }
+
+    /// What the cartridge checks in for each datum it declares: the Lexicon and its sidecar.
+    pub fn contracts(&self) -> Result<Vec<Contract>, LexiconError> {
+        let lexicons = self.lexicons()?;
+        Ok(std::iter::zip(&self.cartridge.datums, lexicons)
+            .map(|(datum, lexicon)| Contract {
+                lexicon: lexicon.file,
+                sidecar: self.document(&datum.name).map(Schema::to_value),
+            })
+            .collect())
     }
 
     /// Every definition in scope, flattened, nearest cartridge first: the context a reference resolves in.

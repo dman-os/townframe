@@ -40,6 +40,7 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 [dev-dependencies]
 #
 # internal
+lexicon_contract.workspace = true
 big_cartridges_core = { workspace = true, features = ["schemars", "test-support"] }
 
 #

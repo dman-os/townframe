@@ -4,6 +4,27 @@ Written by `cargo x guardrails api --package lexicon_contract --bless`.
 
 External crates in signatures: `serde_json`.
 
+## lexicon_contract
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contract {
+    pub lexicon: Value,
+    pub sidecar: Option<Value>,
+}
+impl Contract {
+    pub fn nsid(&self) -> &str;
+    pub fn surface(&self) -> Surface<'_>;
+    pub fn from_files(
+        files: &BTreeMap<String, String>,
+    ) -> serde_json::Result<Vec<Self>>;
+    pub fn read(directory: &Path) -> io::Result<Vec<Self>>;
+}
+
+pub fn assert_current(directory: &str, declared: impl IntoIterator<Item = Contract>);
+pub fn nsid_of(path: &str) -> Option<&str>;
+```
+
 ## lexicon_contract::evolution
 
 ```rust

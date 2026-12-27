@@ -465,11 +465,7 @@ impl CoreNode {
         // Boxed: booting every service inline makes this future large enough (in debug builds); a caller awaiting it, such as a test that reboots a node, overflows its stack.
 
         let boot: Res<Self> = Box::pin(async {
-            let schemas = Arc::new(
-                config
-                    .schemas
-                    .with_groups(schema_groups().into_iter().map(|(_, group)| group))?,
-            );
+            let schemas = Arc::new(config.schemas.with_groups(schema_groups())?);
             let node_id = node_id(&config.identity_seed);
             let core_component = Arc::clone(&config.core_component);
             tracing::debug!("boot: authority");
@@ -1062,19 +1058,14 @@ async fn mint_blobs_delegator(
         .capability_id)
 }
 
-/// The schema groups the node's own services declare, each with the crate that owns it: blobs,
-/// nodules and the cartridge registry. The owner names the group in the wire-surface snapshot.
-pub fn schema_groups() -> Vec<(&'static str, big_cabinet::SchemaRegistrationGroup<'static>)> {
-    let mut groups = vec![
-        ("big_blobs", big_blobs::schema::registration()),
-        ("big_nodule", big_nodule::schema_group()),
-    ];
-    groups.extend(
-        big_cartridges::schema_groups()
-            .into_iter()
-            .map(|group| ("big_cartridges", group)),
-    );
-    groups
+/// The schema groups the node's own services declare: blobs, nodules and the cartridge registry.
+fn schema_groups() -> impl Iterator<Item = big_cabinet::SchemaRegistrationGroup<'static>> {
+    [
+        big_blobs::schema::registration(),
+        big_nodule::schema_group(),
+    ]
+    .into_iter()
+    .chain(big_cartridges::schema_groups())
 }
 
 /// Starts the peers service. It is the last attachment, so it stops first: no connection is
