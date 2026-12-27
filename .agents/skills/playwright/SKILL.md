@@ -14,7 +14,7 @@ asks for a revision the farm does not have and dies at browser launch with "Exec
 exist". Check the pair before blaming anything else:
 
 ```bash
-nix develop .#ci-desktop -c bash -c 'ls "$PLAYWRIGHT_BROWSERS_PATH"; grep -rn "@playwright/test" src/*/package.json'
+nix develop .#ci-desktop -c bash -c 'ls "$PLAYWRIGHT_BROWSERS_PATH"; git grep -n "@playwright/test" -- "src/*package.json"'
 ```
 
 Never run `playwright install`: the farm is read-only and the downloaded builds do not run on
@@ -26,6 +26,8 @@ Each browser-facing crate that has specs is a pnpm workspace package (`pnpm-work
 with its own `package.json` pinning `@playwright/test` to the driver version, a
 `playwright.config.ts`, a `tsconfig.json`, and specs under `e2e/`:
 
+- `src/browser_tests/*`: a page and its specs for a crate that has to be tested in a browser, each built and
+  served by its script in `x/`. CI doesn't run them.
 - `src/btress_sysadmin`: the sysadmin login flow; CI starts its servers itself (see the
   `sysadmin e2e` job in `.github/workflows/checks.yml`).
 - `src/daytxt_web`: the browser composition shell (ADR 018). Its config's `webServer` runs

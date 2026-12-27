@@ -2,7 +2,7 @@
 use crate::sqlite_rs_alias::Migration;
 use crate::sqlite_rs_alias::SqlResult;
 
-pub const MIGRATION_TABLE: &str = "_big_hive_web_smoke_migrations";
+pub const MIGRATION_TABLE: &str = "_browser_tests_big_hive_web_smoke_migrations";
 
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_smoke.sql", sql: include_str!("migrations/001_smoke.sql") },

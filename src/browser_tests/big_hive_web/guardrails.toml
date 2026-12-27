@@ -16,5 +16,5 @@ allowed_dependencies = [
 [builds.wasm32-unknown-unknown]
 
 [migrations]
-"src/big_hive_web/smoke/sqlite/migrations/001_smoke.sql" = "5c2dcb9094dfb3cbd686744f73fe8a13f3299a1f643e8b21b2075bd61aa9f9dd"
-"src/big_hive_web/secrets/sqlite/migrations/001_secret.sql" = "8ec7dd25e65cafa03e62e0be2e7580ca8bbc8d3780a2fec432d1f1439a69c435"
+"src/browser_tests/big_hive_web/smoke/sqlite/migrations/001_smoke.sql" = "5c2dcb9094dfb3cbd686744f73fe8a13f3299a1f643e8b21b2075bd61aa9f9dd"
+"src/browser_tests/big_hive_web/secrets/sqlite/migrations/001_secret.sql" = "8ec7dd25e65cafa03e62e0be2e7580ca8bbc8d3780a2fec432d1f1439a69c435"

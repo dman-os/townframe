@@ -1,5 +1,5 @@
-//! The native peer of the browser run (`src/big_automata_web`): a relay, and a node serving a
-//! part store over iroh through that relay.
+//! The native peer of the browser run (`src/browser_tests/big_automata_web`): a relay, and a node
+//! serving a part store over iroh through that relay.
 //!
 //! It starts an `iroh-relay` server in plain-HTTP dev mode (no TLS, no QUIC address discovery:
 //! a browser reaches a relay over a WebSocket, and a page served over `http://` may open `ws://`

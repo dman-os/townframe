@@ -6,7 +6,7 @@
 //   node x/iroh-blobs-opfs-web.ts --build    build only
 //
 // The page starts a dedicated worker (the same wasm module) that runs the durable blob store on
-// OPFS and reports each step it passes; `src/iroh_blobs_opfs_web/e2e` drives it. Built like
+// OPFS and reports each step it passes; `src/browser_tests/iroh_blobs_opfs_web/e2e` drives it. Built like
 // `x/big-hive-web.ts`, minus the relay fixture: this host has no network.
 
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
