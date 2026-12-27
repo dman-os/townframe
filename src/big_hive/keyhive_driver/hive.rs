@@ -903,7 +903,8 @@ where
 
     /// Which of `candidates` (plus `affected` and `touched`) this instance holds loaded, by their
     /// machine names. One that has no name yet is loaded all the same and cannot be listed: it is
-    /// evicted when it is named ([`Hive::evict_loaded`]).
+    /// evicted when it is named. Loaded means joined: keyhive also keeps the CGKA graph of a
+    /// document the individual has no leaf in, and does not say so ([`Keyhive::has_document`]).
     async fn loaded(
         &self,
         named: &ops::RunNames<'_>,
@@ -1789,20 +1790,6 @@ where
         self.note("evict");
         if let Some(inst) = self.open_inst(who) {
             inst.keyhive.evict(doc).await;
-        }
-    }
-
-    /// [`evict`](Self::evict) `doc` from `who`'s instance if it is loaded there. One that is not is
-    /// left alone, because keyhive reads the individual's key pairs again with the first hydration
-    /// after an eviction.
-    ///
-    /// Loaded means joined, here and in [`Inst::loaded`]: keyhive also keeps the CGKA graph of a
-    /// document the individual has no leaf in, and does not say so ([`Keyhive::has_document`]).
-    pub(super) async fn evict_loaded(&self, who: IndividualId, doc: DocumentId) {
-        if let Some(inst) = self.open_inst(who)
-            && inst.keyhive.has_document(doc).await
-        {
-            self.evict(who, doc).await;
         }
     }
 

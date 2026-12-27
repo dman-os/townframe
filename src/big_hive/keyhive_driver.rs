@@ -1994,7 +1994,13 @@ where
             let (failure, ended) = calls
                 .drive(async {
                     for (who, doc) in named_after_load {
-                        hive.evict_loaded(who, doc).await;
+                        // One that is not loaded is left alone: keyhive reads the individual's key
+                        // pairs again with the first hydration after an eviction.
+                        if let Some(inst) = hive.open_inst(who)
+                            && inst.keyhive.has_document(doc).await
+                        {
+                            hive.evict(who, doc).await;
+                        }
                     }
                     for (who, doc) in evictions {
                         hive.evict(who, doc).await;
