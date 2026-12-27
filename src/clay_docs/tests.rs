@@ -1,9 +1,11 @@
-use super::*;
-use serde_json::json;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Waker;
+
+use serde_json::json;
+
+use super::*;
 
 fn assert_pending<T>(future: Pin<&mut impl Future<Output = T>>) {
     assert!(

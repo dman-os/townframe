@@ -5,7 +5,9 @@
 //! Needs the guest component, built with
 //! `cargo build --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release`.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use big_cabinet_core::DatumPin;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
@@ -29,12 +31,10 @@ use big_cartridges_core::protocol::SetCartridgeEnabled;
 use big_cartridges_core::protocol::SetCartridgeGrant;
 use big_cartridges_core::registry::version_pin;
 use big_cartridges_core::test_support::FixtureCartridge;
-
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
-use big_dispatch_core::HttpForm;
-
 use big_dispatch_core::DispatchScope;
+use big_dispatch_core::HttpForm;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_core::Invoke;
 use big_dispatch_core::NotReadyReason;
@@ -45,8 +45,8 @@ use method_core::ByteBody;
 use method_core::Method;
 use service_utils_rs::ClientError;
 use service_utils_rs::TraceContext;
-use std::collections::BTreeMap;
-use std::time::Duration;
+
+use super::*;
 
 /// One nodule running the test guest: the guest serves `echo` and `relay` under whatever
 /// authority the nodule owns, so the same component stands in for several nodules.
@@ -1627,10 +1627,6 @@ async fn a_handler_whose_bytes_arrive_late_becomes_ready_when_they_do() {
 async fn install_a_cartridge_published_on_another_node(
     access: big_cabinet_core::drawer::views::MemberLevel,
 ) {
-    use super::cartridges::import_document;
-    use super::cartridges::operator;
-    use super::harness::Cluster;
-    use super::harness::Topology;
     use big_cabinet::keyline_drawers::host::HostError;
     use big_cabinet_core::drawer::node::RoleKind;
     use big_cabinet_core::drawer::views::MemberLevel;
@@ -1638,6 +1634,11 @@ async fn install_a_cartridge_published_on_another_node(
     use big_cartridges_core::protocol::GetCartridge;
     use big_cartridges_core::protocol::GetCartridgeVersion;
     use keyhive_crypto::identifier::Identifier;
+
+    use super::cartridges::import_document;
+    use super::cartridges::operator;
+    use super::harness::Cluster;
+    use super::harness::Topology;
 
     let bytes = guest_bytes();
     let spec = caller();
@@ -1889,8 +1890,9 @@ async fn a_nodule_requiring_built_in_methods_is_ready_after_a_restart() {
 /// that is open, and the mount is removed with the workload.
 #[tokio::test]
 async fn a_wasm_guest_materializes_blobs_into_its_working_mount() {
-    use big_cabinet_core::authority::RetractCapability;
     use std::os::unix::fs::MetadataExt as _;
+
+    use big_cabinet_core::authority::RetractCapability;
 
     let bytes = guest_bytes();
     let secrets = secrets().await;

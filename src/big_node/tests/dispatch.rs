@@ -2,10 +2,11 @@
 //! without collisions, and the node info operation is answered through dispatch. The half that
 //! invokes a nodule operation beside a built-in one is `dispatch_nodules.rs`.
 
-use super::*;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
 use method_core::Method;
+
+use super::*;
 
 /// The operator's root capability narrowed to a dispatch handle that covers `scope` only.
 pub(super) async fn narrowed(node: &BigNode, scope: DispatchScope) -> Authorization {

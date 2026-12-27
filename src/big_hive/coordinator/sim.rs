@@ -44,6 +44,7 @@ use automerge::Change;
 use automerge::ChangeHash;
 use automerge::ROOT;
 use automerge::transaction::Transactable;
+use big_automata_rpc_core::Rev;
 use proptest::prelude::*;
 use web_time::Instant;
 
@@ -56,7 +57,6 @@ use crate::document::Edit;
 use crate::document::Start;
 use crate::document::tests::oracle::World;
 use crate::document::tests::writer;
-use big_automata_rpc_core::Rev;
 
 mod cases;
 

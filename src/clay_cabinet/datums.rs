@@ -1,8 +1,11 @@
 //! `docs.datums`: one shared feed per distinct datum query.
 
-use crate::CabinetDocs;
-use crate::PollFailure;
-use crate::Spawn;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
@@ -20,12 +23,11 @@ use clay_collection::ProjectionLease;
 use clay_collection::RowEvidence;
 use clay_collection::Version;
 use futures::channel::oneshot;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::Weak;
 use tokio::sync::watch;
+
+use crate::CabinetDocs;
+use crate::PollFailure;
+use crate::Spawn;
 
 /// What a micro mounts: `pollDatums`' own query, unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -5,6 +5,9 @@
 //! egress refuses a request that names one. So each form here is the node's request without that
 //! one field, answering and failing as the original does. A method whose `capability`
 //! is optional can also be sent as its own type with `capability: None`.
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc;
@@ -17,8 +20,6 @@ use clay_mdk::method_core::Method;
 use clay_mdk::method_core::XrpcMethod;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 macro_rules! guest_forms {
     ($(

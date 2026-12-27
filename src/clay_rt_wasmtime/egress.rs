@@ -9,12 +9,13 @@
 //! The guest never holds capability bytes: its `authorization` header is dropped here, before the
 //! seam, and the composition attaches the micro's own credential.
 
+use std::future::Future;
+use std::sync::Arc;
+
 use clay_guest_session::egress::DISPATCH_AUTHORITY;
 use clay_guest_session::egress::DispatchEgress;
 use clay_guest_session::egress::EgressBody;
 use http_body_util::BodyExt;
-use std::future::Future;
-use std::sync::Arc;
 use wasmtime_wasi_http::Error;
 use wasmtime_wasi_http::RequestOptions;
 use wasmtime_wasi_http::WasiBody;

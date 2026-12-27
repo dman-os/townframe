@@ -1,4 +1,6 @@
-use super::*;
+use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::PermissionsExt as _;
+
 use big_blobs::Blobs;
 use big_blobs::Config;
 use big_blobs::boot;
@@ -12,8 +14,8 @@ use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::InlineRoute;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::StopToken;
-use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+
+use super::*;
 
 struct UnusedAuthority;
 

@@ -309,8 +309,9 @@ impl DrawerDescriptor {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn descriptor() -> DrawerDescriptor {
         DrawerDescriptor {

@@ -25,12 +25,13 @@
 //! additive value, not a reinterpretation of existing bytes, and a verifier that does not know it
 //! refuses instead of guessing.
 
-use crate::Cartridge;
 use big_cabinet_core::datum::Extra;
 use ed25519_dalek::Signature;
 use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::Cartridge;
 
 /// The algorithm name [`CartridgeSignature::alg`] carries for Ed25519.
 pub const ED25519: &str = "ed25519";

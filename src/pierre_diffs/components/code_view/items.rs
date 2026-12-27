@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::rc::Weak;
 
 use super::CodeView;
 use super::CodeViewHost;
@@ -40,7 +41,6 @@ use crate::components::virtualized_file_diff::advanced::VirtualizerKind;
 use crate::components::virtualized_file_diff::instance::VirtualizedFileDiff;
 use crate::types::view::CodeViewItem;
 use crate::utils::compute_virtual_file_metrics::PartialVirtualFileMetrics;
-use std::rc::Weak;
 
 impl<Host, Rendered, LAnnotation> CodeView<Host, Rendered, LAnnotation>
 where

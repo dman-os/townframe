@@ -1,5 +1,6 @@
-use super::*;
 use indexmap::IndexMap;
+
+use super::*;
 
 #[test]
 fn containers_require_every_nested_shape() {

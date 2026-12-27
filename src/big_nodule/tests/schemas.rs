@@ -3,11 +3,6 @@
 //! the cartridge holding the datum (with `minRevision` checked), and copies of a Lexicon that cannot
 //! be reconciled are refused. Against the fake executor, with no sleeps.
 
-use super::Node;
-use super::init::Probe;
-use super::init::init_cartridge;
-use super::init::node_hosting;
-use super::init::with_requests;
 use big_cabinet_core::datum::Codec;
 use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::DatumMember;
@@ -20,6 +15,12 @@ use big_nodule_core::providers::RequestStatus;
 use big_nodule_core::providers::Unresolved;
 use serde_json::Value;
 use serde_json::json;
+
+use super::Node;
+use super::init::Probe;
+use super::init::init_cartridge;
+use super::init::node_hosting;
+use super::init::with_requests;
 
 const ALPHA: &str = example_cartridge!("alpha");
 const BETA: &str = example_cartridge!("beta");

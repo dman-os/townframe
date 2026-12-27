@@ -10,22 +10,21 @@
 //! [`DispatchScope`]. Nothing here serves a provider; routing, readiness and the providers
 //! themselves are the host's.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::dmeta::Uuid7;
-
 use method_core::ByteRange;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use service_core_rs::declare_service_protocol;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-
 pub use service_core_rs::Body;
+use service_core_rs::declare_service_protocol;
 
 pub mod node;
 

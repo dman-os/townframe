@@ -1,9 +1,9 @@
 //! The simulation's ops and how each one acts.
 
-use crate::coordinator::PlanKind;
 use proptest::prelude::*;
 
 use super::*;
+use crate::coordinator::PlanKind;
 
 #[derive(Debug, Clone)]
 pub(in crate::hub) enum Op {

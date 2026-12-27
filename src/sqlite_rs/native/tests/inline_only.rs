@@ -1,9 +1,10 @@
 //! What `Inline` promises beyond what every executor does.
 
-use super::*;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
+
+use super::*;
 
 /// Poll `future` once and return what it produced. Panics if it is pending: under `Inline`
 /// nothing a statement does may wait, so a pending poll means a thread hop crept back in.

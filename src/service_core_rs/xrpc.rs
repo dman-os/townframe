@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use http::HeaderMap;
 use http::HeaderValue;
 use http::StatusCode;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::time::Duration;
 
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
 pub const TRACEPARENT_HEADER: &str = "traceparent";

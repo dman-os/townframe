@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use super::codec_round_trip;
 use crate::location::Location;
 use crate::navigation::Arrangement;
@@ -6,7 +8,6 @@ use crate::navigation::Navigation;
 use crate::navigation::Profile;
 use crate::navigation::Table;
 use crate::navigation::View;
-use serde_json::json;
 
 #[test]
 fn navigation_records_survive_the_cabinet_codec() {

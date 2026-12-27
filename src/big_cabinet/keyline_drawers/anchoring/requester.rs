@@ -1,9 +1,5 @@
 //! Requester-side facts. The user write has no networking side effects. A
 //! binding is durable before we grant; Keyline itself journals the grant.
-use super::Error;
-use super::Store;
-use crate::keyline_drawers::dialer::Contact as DialContact;
-use crate::keyline_drawers::dialer::Demand;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
@@ -26,6 +22,11 @@ use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use serde_json::to_value;
+
+use super::Error;
+use super::Store;
+use crate::keyline_drawers::dialer::Contact as DialContact;
+use crate::keyline_drawers::dialer::Demand;
 
 const RESERVATION_DEADLINE: &str = "reservationDeadline";
 

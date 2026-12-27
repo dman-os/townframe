@@ -1,7 +1,8 @@
-use super::lexicon;
 use method_core::schema::MethodSchema;
 use serde_json::Value;
 use serde_json::json;
+
+use super::lexicon;
 
 /// Every built-in method: its NSID with the result of assembling its Lexicon.
 fn every_builtin() -> Vec<(&'static str, Result<Value, super::MethodLexiconError>)> {

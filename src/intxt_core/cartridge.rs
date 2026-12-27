@@ -1,12 +1,14 @@
 //! Publishing intxt's records as a record-only cartridge: the Lexicons and storage sidecars a
 //! node must admit before it can decode or write intxt records. Native record installation and the
 //! browser shell both use this so they publish the same build.
-use crate::UNIVERSE;
+use std::collections::BTreeMap;
+
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::datum::Universe;
 use serde_json::Value;
-use std::collections::BTreeMap;
+
+use crate::UNIVERSE;
 
 /// The schema a record-only intxt cartridge stages: every record's Lexicon, a sidecar for each
 /// record that declares how the node stores it, and the build label derived from those schemas.

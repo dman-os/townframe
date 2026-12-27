@@ -1,10 +1,5 @@
-use super::*;
-use crate::keyline_drawers::descriptor_doc;
-use crate::keyline_drawers::found::NewDrawer;
-use crate::keyline_drawers::found::Reserved;
-use crate::keyline_drawers::found::found_drawer;
-use crate::keyline_drawers::realm::Realm;
-use crate::keyline_drawers::test_hive::node as test_node;
+use std::convert::Infallible;
+
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::views::MemberLevel as Level;
 use big_hive::MembershipBatch;
@@ -12,7 +7,14 @@ use big_hive::NewDoc;
 use big_hive::Plan;
 use big_hive::Principal;
 use keyline::power::Power;
-use std::convert::Infallible;
+
+use super::*;
+use crate::keyline_drawers::descriptor_doc;
+use crate::keyline_drawers::found::NewDrawer;
+use crate::keyline_drawers::found::Reserved;
+use crate::keyline_drawers::found::found_drawer;
+use crate::keyline_drawers::realm::Realm;
+use crate::keyline_drawers::test_hive::node as test_node;
 
 /// A doc a person's device founds: rooted at Edit in each of `roots`, or in nothing but the
 /// device itself when there are none (a doc of one's own). A device is never a root of a doc

@@ -1,10 +1,12 @@
+use std::rc::Rc;
+
+use serde::Serialize;
+
 use super::Capability;
 use super::CapabilityInner;
 use super::Error;
 use super::PresentationComponent;
 use super::PresentationInner;
-use serde::Serialize;
-use std::rc::Rc;
 
 /// An immutable input. The body contains link indices, not the authority they refer to.
 #[derive(Clone, PartialEq)]

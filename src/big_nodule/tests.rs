@@ -2,9 +2,11 @@
 //! authority, so admission, actor provisioning, persistence and the capability checks are
 //! exercised the way an embedder sees them.
 
-use crate::Nodules;
-use crate::NodulesConfig;
-use crate::boot;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet::Authority;
@@ -52,16 +54,6 @@ use big_cartridges_core::Necessity;
 use big_cartridges_core::Nodule as ManifestNodule;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::PermbindMethod;
-use big_hive::BigHive;
-use big_hive::Embedder;
-use big_hive::KeyUnavailable;
-use big_hive::Seed;
-use big_nodule_exec::executor::NoduleExecutor;
-use futures::FutureExt;
-use futures::future::BoxFuture;
-use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_sqlite::Kek;
-
 use big_cartridges_core::Routine;
 use big_cartridges_core::RoutineImpl;
 use big_cartridges_core::RoutineUse;
@@ -91,7 +83,10 @@ use big_dispatch::DispatchConfig;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::MintDispatchCapability;
 use big_dispatch_core::Readiness;
-
+use big_hive::BigHive;
+use big_hive::Embedder;
+use big_hive::KeyUnavailable;
+use big_hive::Seed;
 use big_nodule_core::protocol::GetNodule;
 use big_nodule_core::protocol::ListNodules;
 use big_nodule_core::protocol::MintNoduleCapability;
@@ -101,11 +96,16 @@ use big_nodule_core::protocol::NoduleScope;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::NodulesMessage;
 use big_nodule_core::protocol::NodulesProtocol;
+use big_nodule_exec::executor::NoduleExecutor;
+use futures::FutureExt;
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use indexmap::IndexMap;
 use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_sqlite::Kek;
 use method_core::Method;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
@@ -117,10 +117,10 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
 use sqlite_rs::test_support;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
+
+use crate::Nodules;
+use crate::NodulesConfig;
+use crate::boot;
 
 mod dev_takeover;
 mod dispatch;

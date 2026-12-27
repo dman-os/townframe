@@ -1,5 +1,6 @@
-use super::*;
 use serde_json::json;
+
+use super::*;
 
 /// A record Lexicon whose one object has `object`'s keywords, `revision` and a `defs` entry.
 fn record(object: Value) -> Value {

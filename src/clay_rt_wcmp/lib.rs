@@ -7,10 +7,24 @@
 //! `clay_guest_session`, so engines cannot diverge. Presentation calls poll the guest
 //! once and treat a suspension as a trap (ADR 018 §3 as amended); activation is async.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
+use std::task::Wake;
+use std::task::Waker;
+
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
 pub use clay_guest_session::InitializationFailure;
 use clay_guest_session::Limits as DocumentLimits;
+pub use clay_guest_session::Placement as WcmpPlacement;
+pub use clay_guest_session::Surface as WcmpSurface;
 use clay_guest_session::Work;
 use clay_guest_session::capabilities::CallError;
 use clay_guest_session::capabilities::CapabilityFailure;
@@ -44,17 +58,6 @@ use clay_surface::SurfaceSink;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 use http_body_util::Limited;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::task::Context;
-use std::task::Poll;
-use std::task::Wake;
-use std::task::Waker;
 use tokio::sync::mpsc;
 use wcmp::Component;
 use wcmp::Engine;
@@ -66,9 +69,6 @@ use wcmp::ResourceTable;
 use wcmp::Stalled;
 use wcmp::Store;
 use wcmp_wasi as wasi;
-
-pub use clay_guest_session::Placement as WcmpPlacement;
-pub use clay_guest_session::Surface as WcmpSurface;
 
 mod collections;
 mod documents;
@@ -1114,12 +1114,13 @@ impl WcmpRuntime {
 
 #[cfg(feature = "test-utils")]
 pub mod test_utils {
+    pub use wcmp_wasi::define as define_wasi;
+
     pub use crate::WcmpStoreState;
     pub use crate::convert_mutation;
     pub use crate::documents::receipt_to_wire;
     pub use crate::documents::wit;
     pub use crate::wit_presentation;
-    pub use wcmp_wasi::define as define_wasi;
 
     /// [`crate::WcmpRuntime::close`], inspecting the store once the guest released its root
     /// and provisions and before the store drops: whatever `inspect` still finds there is what

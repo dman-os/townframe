@@ -42,7 +42,6 @@
 //! should copy.
 
 pub use irpc as __irpc;
-
 pub use service_client_core_rs as __client_core;
 pub use service_core_rs::Protocol;
 pub use service_core_rs::ProtocolMethods;

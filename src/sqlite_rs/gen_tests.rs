@@ -15,9 +15,10 @@ pub mod queries {
 
 #[tokio::test]
 async fn all_query_destinations_and_row_shapes() -> crate::SqlResult<()> {
+    use queries::*;
+
     use crate::Json;
     use crate::Sql;
-    use queries::*;
     let database = crate::test_support::db(MIGRATIONS).expect("test database");
     // The derived history table name is what a unit applies itself under
     // when it shares a database; here it is the ephemeral database's own.

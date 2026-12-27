@@ -240,14 +240,6 @@
 //! `--dry-run` reports the pending plan without executing migration SQL. It is not
 //! a rehearsal of writes against the live database.
 
-use crate::MigrationState;
-use crate::portable::checksum;
-use crate::portable::judge_history;
-use crate::portable::validate_migrations;
-pub(super) use crate::query::Executor;
-pub(super) use crate::query::IntoParams;
-pub(super) use crate::query::QueryExecutor;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -265,13 +257,19 @@ use utils_rs::expect_tags::ERROR_CHANNEL;
 use utils_rs::expect_tags::ERROR_MUTEX;
 
 use crate::ExecuteResult;
+use crate::MigrationState;
 use crate::ResultSet;
 use crate::Row;
 use crate::SqlError;
 use crate::SqlResult;
 use crate::SqlValue;
-
 pub use crate::portable::Migration;
+use crate::portable::checksum;
+use crate::portable::judge_history;
+use crate::portable::validate_migrations;
+pub(super) use crate::query::Executor;
+pub(super) use crate::query::IntoParams;
+pub(super) use crate::query::QueryExecutor;
 
 mod exec;
 use exec::Exec;

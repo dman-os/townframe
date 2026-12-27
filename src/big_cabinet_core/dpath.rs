@@ -6,11 +6,12 @@
 //! datum is written. One slot per exact dpath makes one claim per exact dpath per document;
 //! several dpath datums on one document are independent. Nothing is unique across documents.
 
-use crate::DatumPin;
 use datum_core::Dpath;
 use datum_core::InvalidDpath;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::DatumPin;
 
 /// The value of one dpath claim. It is open like every datum object: a member a newer writer adds
 /// survives a round trip through this build.
@@ -55,13 +56,14 @@ impl DpathClaim {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::DatumKey;
     use crate::DatumReference;
     use crate::Location;
     use crate::ReferenceDocId;
     use crate::datum::DatumMember;
-    use serde_json::json;
 
     #[test]
     fn the_slot_is_the_dpath() {

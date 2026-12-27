@@ -1,3 +1,18 @@
+use method_core::HttpInput;
+use method_core::HttpMethod;
+use method_core::Method;
+use method_core::MethodKind;
+use method_core::Subscription;
+use method_core::Unary;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use serde_json::json;
+use service_core_rs::Envelope;
+use service_core_rs::EventReply;
+use service_core_rs::Reply;
+use service_core_rs::RequestContext;
+
 use crate::DocId;
 use crate::authority::Actor;
 use crate::authority::AuthorityProtocol;
@@ -24,20 +39,6 @@ use crate::doc::ReadDatums;
 use crate::drawer::service::DrawersProtocol;
 use crate::query::DatumSelection;
 use crate::query::Predicate;
-use method_core::HttpInput;
-use method_core::HttpMethod;
-use method_core::Method;
-use method_core::MethodKind;
-use method_core::Subscription;
-use method_core::Unary;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
-use serde_json::json;
-use service_core_rs::Envelope;
-use service_core_rs::EventReply;
-use service_core_rs::Reply;
-use service_core_rs::RequestContext;
 
 fn wire<T: Serialize + DeserializeOwned>(value: &T, expected: Value) {
     let encoded = serde_json::to_value(value).unwrap();

@@ -8,10 +8,11 @@
 //!
 //! The pages are what a theme is judged against: every cell is a stable vocabulary
 //! (`docs/design-language/styling-contract.md`) that a `user`-layer stylesheet can restyle.
-use clay_dioxus_kit::WidthClass;
-use dioxus::prelude::*;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use clay_dioxus_kit::WidthClass;
+use dioxus::prelude::*;
 
 mod alert;
 pub use alert::AlertSpecimens;

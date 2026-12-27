@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use super::TestDb;
 use async_trait::async_trait;
 use big_automata::okv::Mutation as Okv;
 use big_automata::okv::Selector;
@@ -34,6 +33,7 @@ use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
 use super::Store;
+use super::TestDb;
 use super::fresh_db;
 use super::seal_commit;
 use super::store_on;

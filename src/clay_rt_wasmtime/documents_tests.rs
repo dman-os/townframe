@@ -1,4 +1,3 @@
-use super::*;
 use clay_docs::DocumentGrant;
 use clay_docs::DocumentService;
 use clay_guest_session::Limits;
@@ -6,6 +5,8 @@ use clay_host::Host;
 use wit::HostDocumentAccess;
 use wit::HostDocumentWatch;
 use wit::HostOperation;
+
+use super::*;
 
 fn route(document: &str) -> wit::FacetRoute {
     wit::FacetRoute {

@@ -7,12 +7,11 @@
 // limit lets the proof complete.
 #![recursion_limit = "256"]
 
-use sqlite_rs as sqlite_rs_alias;
-
 pub use big_cabinet_core::doc::DatumPatch;
 pub use big_cabinet_core::doc::DatumStore;
 pub use big_cabinet_core::doc::StoreError;
 pub use big_cabinet_core::doc::StoreSnapshot;
+use sqlite_rs as sqlite_rs_alias;
 
 pub mod authority;
 pub use authority::Authority;

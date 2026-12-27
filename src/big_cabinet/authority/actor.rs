@@ -8,13 +8,6 @@
 //! exists without its registry row, so there is nothing to reconcile after a
 //! crash.
 
-use super::ActorPublicKey;
-use super::AuthorityError;
-use super::NODE_SERVICE;
-use super::cap::Chain;
-use super::cap::State;
-use super::store::ActorRow;
-use super::store::SealedKey;
 use big_cabinet_core::ActorUrl;
 use big_cabinet_core::authority::Actor;
 use big_cabinet_core::authority::Rights;
@@ -27,6 +20,14 @@ use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
 use zeroize::Zeroizing;
+
+use super::ActorPublicKey;
+use super::AuthorityError;
+use super::NODE_SERVICE;
+use super::cap::Chain;
+use super::cap::State;
+use super::store::ActorRow;
+use super::store::SealedKey;
 
 pub(super) fn recognize(
     state: &State,

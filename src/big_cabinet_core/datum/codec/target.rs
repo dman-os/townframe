@@ -26,6 +26,22 @@
 //! owns the transaction and must discard it rather than commit it; this generic API cannot rollback
 //! an arbitrary `Transactable`, and it propagates that error unchanged.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use automerge::ObjId;
+use automerge::ObjType;
+use automerge::ScalarValue;
+#[cfg(test)]
+use automerge::transaction::Transactable;
+use automerge::transaction::Transaction;
+use autosurgeon::Prop;
+use autosurgeon::ReadDoc as AutoDoc;
+use autosurgeon::Reconciler;
+use autosurgeon::reconcile::CounterReconciler;
+use autosurgeon::reconcile::TextReconciler;
+use serde_json::Value;
+
 use super::Codec;
 use super::CodecError;
 use super::bytes_value;
@@ -42,20 +58,6 @@ use super::walk::at;
 use super::walk::discriminant_matches;
 use super::walk::number_kind;
 use super::walk::type_mentions;
-use automerge::ObjId;
-use automerge::ObjType;
-use automerge::ScalarValue;
-#[cfg(test)]
-use automerge::transaction::Transactable;
-use automerge::transaction::Transaction;
-use autosurgeon::Prop;
-use autosurgeon::ReadDoc as AutoDoc;
-use autosurgeon::Reconciler;
-use autosurgeon::reconcile::CounterReconciler;
-use autosurgeon::reconcile::TextReconciler;
-use serde_json::Value;
-use std::borrow::Cow;
-use std::collections::HashMap;
 
 /// Reconcile a JSON value at a position of a document, against both its declarations and the
 /// native storage that holds it.
@@ -540,8 +542,9 @@ fn resolve<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn float_noop_equality_is_canonical_nan_and_bitwise_otherwise() {

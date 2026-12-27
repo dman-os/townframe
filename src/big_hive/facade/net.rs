@@ -128,19 +128,12 @@
 //! subduction dropped. The pump ends the keyhive session and tells the Hub the peer is gone,
 //! unless the session already connected again.
 
-use keyline::power::Power;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::GroupPartPolicy;
-use crate::HIVE_DOCS;
-use crate::HivePartStore;
-use crate::coordinator::DocId;
-use crate::facade::spawn::NodeSpawn;
-use crate::translate::Directory as _;
 use big_automata::sessions::interest::Tier;
 use big_automata_rpc_core::ObjKey;
 use big_automata_rpc_core::PartKey;
@@ -154,6 +147,7 @@ use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
@@ -177,6 +171,7 @@ use subduction_core::transport::Transport;
 use subduction_core::transport::message::MessageTransport;
 use subduction_crypto::nonce::Nonce;
 use subduction_crypto::signer::memory::MemorySigner as SubductionSigner;
+use subduction_ephemeral::clock::Clock as _;
 use subduction_ephemeral::handler::EphemeralHandler;
 use subduction_keyhive::KeyhiveAccess;
 use subduction_keyhive::KeyhivePeerId;
@@ -194,10 +189,12 @@ use super::content::Backoff;
 use super::content::Content;
 use super::content::Drivers;
 use super::content::PeerRpc;
-use crate::keyhive_driver::KeyUnavailable;
-
 use super::directory::DocDirectory;
 use super::directory::NodeDocs;
+use crate::GroupPartPolicy;
+use crate::HIVE_DOCS;
+use crate::HivePartStore;
+use crate::coordinator::DocId;
 use crate::ephemeral;
 use crate::ephemeral::Ephemeral;
 use crate::ephemeral::EphemeralConfig;
@@ -207,6 +204,7 @@ use crate::ephemeral::PublishError;
 use crate::ephemeral::Subscription;
 use crate::ephemeral::Topic;
 use crate::ephemeral::WallClock;
+use crate::facade::spawn::NodeSpawn;
 use crate::hub::RoundFailure;
 use crate::hub::Subject;
 use crate::hub::driver::HubHandle;
@@ -218,13 +216,14 @@ use crate::keyhive_boundary::Served;
 use crate::keyhive_boundary::SessionId;
 use crate::keyhive_driver::Access;
 use crate::keyhive_driver::Handle;
+use crate::keyhive_driver::KeyUnavailable;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Sessions;
 use crate::keyhive_driver::WeakHandle;
 use crate::sedimentree::SedimentreeStore;
 use crate::sync::KeylinePolicy;
 use crate::sync::Timer;
-use subduction_ephemeral::clock::Clock as _;
+use crate::translate::Directory as _;
 
 /// The session a contact card taken out of band is held under: no connection has it
 /// ([`Sessions`] counts from 1).

@@ -7,17 +7,17 @@
 //! `parent_path`, and applies or revokes service-owned local drawer grants within the nodules
 //! actor's delegated authority.
 
-use crate::cartridge_docs::CartridgeDocs;
-use crate::cartridge_docs::PinError;
-use crate::requests::GrantRequests;
-use crate::requests::GrantsFeed;
-use crate::requests::Requests;
-use crate::store;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_cabinet::DatumStore;
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
@@ -28,18 +28,6 @@ use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::RetractCapability;
 use big_cabinet_core::authority::Rights;
-use big_nodule_exec::authority::MissingAuthorityLookup;
-use big_nodule_exec::authority::NetUse;
-use big_nodule_exec::authority::RoutineUses;
-use big_nodule_exec::egress::NetPlatform;
-use big_nodule_exec::executor::HandlerSpec;
-use big_nodule_exec::executor::Hosted;
-use big_nodule_exec::executor::NoduleExecutor;
-use big_nodule_exec::executor::ReensureQueue;
-use big_nodule_exec::executor::RoutineCapabilities;
-use big_nodule_exec::executor::RoutineSpec;
-
-use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
@@ -103,6 +91,16 @@ use big_nodule_core::providers::LockedProvider;
 use big_nodule_core::providers::ProviderIndex;
 use big_nodule_core::providers::RequestStatus;
 use big_nodule_core::providers::Unresolved;
+use big_nodule_exec::authority::MissingAuthorityLookup;
+use big_nodule_exec::authority::NetUse;
+use big_nodule_exec::authority::RoutineUses;
+use big_nodule_exec::egress::NetPlatform;
+use big_nodule_exec::executor::HandlerSpec;
+use big_nodule_exec::executor::Hosted;
+use big_nodule_exec::executor::NoduleExecutor;
+use big_nodule_exec::executor::ReensureQueue;
+use big_nodule_exec::executor::RoutineCapabilities;
+use big_nodule_exec::executor::RoutineSpec;
 use indexmap::IndexMap;
 use serde_json::Value;
 use service_client_core_rs::transport::Client;
@@ -111,16 +109,19 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
 use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use utils_rs::expect_tags::ERROR_ACTOR;
 use utils_rs::expect_tags::ERROR_CHANNEL;
+
+use crate::cartridge_docs::CartridgeDocs;
+use crate::cartridge_docs::PinError;
+use crate::requests::GrantRequests;
+use crate::requests::GrantsFeed;
+use crate::requests::Requests;
+use crate::store;
 
 type Res<T> = Result<T, NodulesError>;
 type Reply<T> = oneshot::Sender<Res<T>>;

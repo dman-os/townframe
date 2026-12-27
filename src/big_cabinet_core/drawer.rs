@@ -6,10 +6,11 @@
 //! id of the thing they list (`docEntry/<docId>`, `childEntry/<drawerId>`), the same pattern the
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
-use serde::Deserialize;
-use serde::Serialize;
 use std::fmt;
 use std::str::FromStr;
+
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::datum::DatumMember;
 use crate::dmeta::DocId;

@@ -284,9 +284,10 @@ pub fn sidecar() -> Sidecar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clay_mdk::LINK_TAG;
     use clay_mdk::host::declared_rows;
+
+    use super::*;
 
     // The manifest is wire data (ADR 030 §11); the snapshot follows the current shape so drift
     // is a reviewable diff.

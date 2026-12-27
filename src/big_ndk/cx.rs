@@ -1,3 +1,9 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+
 use method_core::ContextError;
 use method_core::Unary;
 use serde_json::Value;
@@ -21,11 +27,6 @@ use service_core_rs::xrpc::NODULE_DRAWER_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_header_value;
 use service_core_rs::xrpc::bearer_token;
 use service_core_rs::xrpc::request_context;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::Pin;
-use std::rc::Rc;
 
 /// Object-safe form of [`HttpTransport`], whose `impl Future` return cannot be a trait object.
 trait LocalHttp {

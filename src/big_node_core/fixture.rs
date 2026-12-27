@@ -2,10 +2,11 @@
 //! workspace (feature `test-support`): the way a publisher does, so installs resolve the version
 //! through the cartridges service as in production.
 
-use crate::CoreNode;
 use big_cabinet_core::DatumPin;
 use big_cartridges_core::test_support::FixtureCartridge;
 use big_cartridges_core::test_support::sign_as_example;
+
+use crate::CoreNode;
 
 impl CoreNode {
     /// Publishes `fixture` as the node operator, signed as the example namespace, and returns

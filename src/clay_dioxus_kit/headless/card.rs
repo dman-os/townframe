@@ -7,9 +7,10 @@
 //!
 //! Public parts: card card-content card-footer card-header variant-tonal variant-sunken variant-plain
 //! Public parts: variant-outlined status-info status-success status-warning status-danger
+use dioxus::prelude::*;
+
 use super::Status;
 use super::part;
-use dioxus::prelude::*;
 
 /// How a card sets itself off from its surroundings: by fill, one step on the surface ladder, never
 /// by a shadow (a card does not float). A card nested in a card takes the next step.

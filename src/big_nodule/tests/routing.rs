@@ -3,15 +3,8 @@
 //! ambiguous, is never a fallback, and is the consent of every dependent: their resolution locks
 //! move to the routed provider with no confirmation. Against the fake executor, with no sleeps.
 
-use super::Node;
-use super::dispatch::not_ready;
-use super::dispatch::serving_cartridge;
-use super::init::PING;
-use super::init::Probe;
-use super::init::init_cartridge;
-use super::init::necessity;
-use super::init::node_hosting;
-use super::init::with_requests;
+use std::sync::Arc;
+
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cartridges_core::example_cartridge;
@@ -29,7 +22,16 @@ use big_nodule_core::config::route_key;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::SetMethodRoute;
 use big_nodule_core::providers::Unresolved;
-use std::sync::Arc;
+
+use super::Node;
+use super::dispatch::not_ready;
+use super::dispatch::serving_cartridge;
+use super::init::PING;
+use super::init::Probe;
+use super::init::init_cartridge;
+use super::init::necessity;
+use super::init::node_hosting;
+use super::init::with_requests;
 
 const ALPHA: &str = example_cartridge!("alpha");
 const BETA: &str = example_cartridge!("beta");

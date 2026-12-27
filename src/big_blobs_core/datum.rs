@@ -1,10 +1,11 @@
+use std::sync::LazyLock;
+
 use big_cabinet_core::datum::Declaration;
 use big_cabinet_core::datum::Extra;
 use big_cabinet_core::datum::Universe;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
-use std::sync::LazyLock;
 
 #[macros::datum(authority = "org.example.daybook")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

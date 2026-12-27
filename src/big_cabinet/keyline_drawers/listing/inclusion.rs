@@ -1,8 +1,5 @@
-use super::*;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::invites::NoopInviteNetwork;
-use crate::keyline_drawers::placement::Placement;
-use crate::keyline_drawers::test_hive;
+use std::convert::Infallible;
+
 use big_cabinet_core::drawer::node::DocKind;
 use big_hive::MembershipBatch;
 use big_hive::NewDoc;
@@ -10,7 +7,12 @@ use big_hive::Plan;
 use big_hive::Principal;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
-use std::convert::Infallible;
+
+use super::*;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::placement::Placement;
+use crate::keyline_drawers::test_hive;
 
 mod moderation;
 

@@ -1,11 +1,12 @@
-use super::*;
-use crate::reader_state::OpenIntxt;
-use crate::reader_state::ReaderSection;
 use dioxus_core::VirtualDom;
 use dioxus_storm::Storm;
 use pierre_diffs_dioxus::DiffContainer;
 use pierre_diffs_dioxus::DiffStyle;
 use serde_json::json;
+
+use super::*;
+use crate::reader_state::OpenIntxt;
+use crate::reader_state::ReaderSection;
 
 fn panel(initially: ReaderState) -> Element {
     use_context_provider(|| DiffContainer(clay_surface::render_diff_container));

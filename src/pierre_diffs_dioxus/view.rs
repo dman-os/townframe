@@ -593,8 +593,9 @@ pub(crate) mod virtual_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use pierre_diffs::types::view::AnnotationSide;
+
+    use super::*;
 
     fn file(name: &str, contents: &str) -> Box<FileContents> {
         Box::new(FileContents {

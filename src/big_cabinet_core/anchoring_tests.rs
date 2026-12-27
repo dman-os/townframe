@@ -1,7 +1,8 @@
+use serde_json::json;
+
 use super::*;
 use crate::DocId;
 use crate::drawer::GroupKey;
-use serde_json::json;
 
 fn drawer() -> DrawerRef {
     DrawerRef {
@@ -45,16 +46,17 @@ pub(crate) fn declarations() -> [crate::datum::Declaration; 8] {
 
 #[cfg(feature = "schemars")]
 fn check_storage(id: &str, mut value: serde_json::Value, paths: &[&str]) {
+    use std::collections::BTreeMap;
+    use std::sync::LazyLock;
+
+    use automerge::Automerge;
+    use automerge::ROOT;
+
     use crate::datum::Bundle;
     use crate::datum::Universe;
     use crate::datum::declared_references;
     use crate::datum::hydrate_value;
     use crate::datum::reconcile_json_atomic;
-    use automerge::Automerge;
-    use automerge::ROOT;
-
-    use std::collections::BTreeMap;
-    use std::sync::LazyLock;
 
     static SCHEMAS: LazyLock<BTreeMap<String, crate::datum::CompiledSchema>> =
         LazyLock::new(|| {

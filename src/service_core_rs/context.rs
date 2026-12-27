@@ -1,21 +1,23 @@
-use crate::cancellation::CancellationSignal;
-use crate::cancellation::CancellationTransport;
+use std::collections::HashMap;
+use std::time::Duration;
+
 use method_core::ContextError;
+// n0-future's clock is tokio's natively (so paused-time tests drive deadlines) and the
+// browser's (`web-time` plus `setTimeout`) on wasm32-unknown-unknown, where `std::time`'s clocks
+// and tokio's timer panic.
+use n0_future::time::Instant;
+use n0_future::time::SystemTime;
 use opentelemetry::Context;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::TraceContextExt;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use serde::Deserialize;
 use serde::Serialize;
-// n0-future's clock is tokio's natively (so paused-time tests drive deadlines) and the
-// browser's (`web-time` plus `setTimeout`) on wasm32-unknown-unknown, where `std::time`'s clocks
-// and tokio's timer panic.
-use n0_future::time::Instant;
-use n0_future::time::SystemTime;
-use std::collections::HashMap;
-use std::time::Duration;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
+
+use crate::cancellation::CancellationSignal;
+use crate::cancellation::CancellationTransport;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpMetadata {

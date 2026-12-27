@@ -1,14 +1,14 @@
 //! Bounded HTTP/1 serving over TCP: a connection limit, per-connection tasks,
 //! and a shutdown that aborts and joins rather than leaking.
 
-use super::expected_peer_error;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::sync::OwnedSemaphorePermit;
@@ -16,6 +16,8 @@ use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
+
+use super::expected_peer_error;
 
 pub type AcceptFuture<'a, S, P> =
     Pin<Box<dyn Future<Output = std::io::Result<(S, P)>> + Send + 'a>>;

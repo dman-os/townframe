@@ -1,7 +1,8 @@
+use std::sync::Arc;
+
 use crate::BatchOp;
 use crate::OrderedStore;
 use crate::StoreError;
-use std::sync::Arc;
 
 /// A namespaced view of one store: every key is stored under a length-prefixed namespace and
 /// the prefix is stripped again on scans, so two subspaces of the same store can never see or

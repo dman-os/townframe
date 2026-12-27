@@ -1,10 +1,7 @@
-use crate::documents::RetainedRepresentation;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use crate::ownership::OwnershipTransaction;
-use crate::ownership::Writer;
-use crate::parts::Parts;
-use crate::service::BlobService;
-use crate::workers::MetadataCapabilities;
 use big_automata_rpc_core::ObjKey;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobPin;
@@ -24,11 +21,15 @@ use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+use crate::documents::RetainedRepresentation;
+use crate::ownership::OwnershipTransaction;
+use crate::ownership::Writer;
+use crate::parts::Parts;
+use crate::service::BlobService;
+use crate::workers::MetadataCapabilities;
 
 mod sqlite;
 

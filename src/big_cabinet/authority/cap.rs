@@ -1,4 +1,6 @@
-use super::AuthorityError;
+use std::collections::HashMap;
+use std::collections::HashSet;
+
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
@@ -8,13 +10,13 @@ use big_cabinet_core::authority::RetractCapability;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::dmeta::Uuid7;
 use service_utils_rs::Spawner;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use utils_rs::expect_tags::ERROR_ACTOR;
 use utils_rs::expect_tags::ERROR_CHANNEL;
+
+use super::AuthorityError;
 
 pub(super) const MAX_CHAIN_DEPTH: usize = 64;
 pub(super) const MAX_CHAIN_NODES: usize = 4096;

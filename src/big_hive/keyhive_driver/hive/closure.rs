@@ -50,13 +50,19 @@ use std::collections::BTreeSet;
 use beekem::operation::CgkaChange;
 use beekem::operation::CgkaOperation;
 use future_form::Sendable;
+use keyhive_core::certificate::decode_stored;
+use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::digest::Digest;
+use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_sqlite::SqliteKeyhiveStore;
 use keyline::certificate::Certificate;
 use keyline::certificate::CertificateId;
 use keyline::contract::Keyline;
+use keyline::delegation::Delegation;
+use keyline::revocation::Revocation;
 use sqlite_rs::SqliteDb;
 
 use super::Fail;
@@ -64,14 +70,7 @@ use super::Hive;
 use super::Inst;
 use super::Operation;
 use super::fault;
-use keyhive_core::certificate::decode_stored;
-use keyhive_crypto::digest::Digest;
-use keyhive_crypto::identifier::Identifier;
-use keyline::delegation::Delegation;
-use keyline::revocation::Revocation;
-
 use crate::keyhive_driver::Ref;
-use keyhive_core::content::heads::ContentHeads;
 
 /// An event, decoded as far as the filter needs.
 enum Parsed {

@@ -34,6 +34,17 @@
 //! listener, as a browser does for an event whose target is that element (bubbling reaches the
 //! ancestors' handlers as usual). It does not check what the component rendered, only that
 //! nothing panicked; pair it with behaviour tests for that.
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::panic::AssertUnwindSafe;
+use std::rc::Rc;
+use std::sync::Once;
+use std::time::Duration;
+
 use dioxus_core::BorrowedAttributeValue;
 use dioxus_core::ComponentFunction;
 use dioxus_core::ElementId;
@@ -50,16 +61,6 @@ use dioxus_html::NamedKey;
 use dioxus_html::SerializedKeyboardData;
 use dioxus_html::SerializedResizeData;
 use dioxus_html::geometry::PixelsSize;
-use std::any::Any;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::VecDeque;
-use std::ops::Range;
-use std::panic::AssertUnwindSafe;
-use std::rc::Rc;
-use std::sync::Once;
-use std::time::Duration;
 
 /// How many dispatched events a failure report quotes.
 const TRACE_LEN: usize = 12;
@@ -549,8 +550,9 @@ fn synthesize(name: &str, rng: &mut Rng, viewport: (f64, f64)) -> (Rc<dyn Any>, 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dioxus::prelude::*;
+
+    use super::*;
 
     /// The bug a storm exists for: the `peek` guard lives to the end of the statement while the
     /// callee writes the same signal.

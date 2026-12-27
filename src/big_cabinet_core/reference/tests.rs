@@ -1,5 +1,6 @@
-use super::*;
 use serde_json::json;
+
+use super::*;
 
 fn doc() -> DocId {
     DocId::from_str("z11111111111111111111111111111111").unwrap()

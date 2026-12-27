@@ -1,7 +1,7 @@
 //! One leased selection and the mirror of it a board follows.
 
-use crate::browser::BrowseError;
-use crate::browser::Session;
+use std::collections::BTreeMap;
+
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -30,7 +30,9 @@ use clay_collection::ReadLimits;
 use clay_node::Operator;
 use futures::future::BoxFuture;
 use service_core_rs::ClientError;
-use std::collections::BTreeMap;
+
+use crate::browser::BrowseError;
+use crate::browser::Session;
 
 /// The node's `pollDatums` as one authority reaches it: the operator's port, asked that one
 /// method. Which handle a poll presents, and so what it may reach, is in the request.

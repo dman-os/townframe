@@ -1,6 +1,7 @@
+use big_sync_core::keyed_frontier::FrontierReadLimits;
+
 use super::*;
 use crate::open_sqlite_reader_with_byte_budget;
-use big_sync_core::keyed_frontier::FrontierReadLimits;
 
 #[derive(Clone)]
 struct Bytes;

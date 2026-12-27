@@ -15,7 +15,6 @@ use future_form::Local;
 use futures::executor::block_on;
 use keyline::contract::Keyline;
 use keyline::power::Power;
-
 use keyline::test_utils::conformance::ALICE;
 use keyline::test_utils::conformance::BOB;
 use keyline::test_utils::conformance::DOC;

@@ -1,7 +1,6 @@
 //! The ops a case is made of, and the proptest over them.
 
 use super::*;
-
 use crate::part_store::oracle::PartWrite;
 
 /// The most writes one [`Op::Batch`] commits.

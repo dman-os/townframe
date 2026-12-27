@@ -1,6 +1,8 @@
 //! Law 3: a plan's key epochs are checked first, over the plan's own documents only.
 
 use futures::executor::block_on;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 use super::Doc;
 use super::Rig;
@@ -12,8 +14,6 @@ use super::dump;
 use super::fresh_db;
 use super::plan;
 use crate::executor::Verdict;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::Statement;
 
 /// A membership change of `doc`, as a plan of its own: the next operation of its CGKA history.
 async fn membership_change(rig: &Rig<sqlite_rs::Database>, doc: u8) {

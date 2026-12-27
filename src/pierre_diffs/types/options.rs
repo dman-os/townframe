@@ -21,11 +21,13 @@
 
 //! Option and theme types: `BaseDiffOptions`, `ThemeOption`, the highlighter and rendering enums.
 
-use crate::types::patch::ParseDiffOptions;
-use crate::types::patch::SupportedLanguages;
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::HashMap;
+
+use crate::types::patch::ParseDiffOptions;
+use crate::types::patch::SupportedLanguages;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

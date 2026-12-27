@@ -1,9 +1,10 @@
-use crate::BatchOp;
-use crate::OrderedStore;
-use crate::StoreError;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::Mutex;
+
+use crate::BatchOp;
+use crate::OrderedStore;
+use crate::StoreError;
 
 /// Volatile store over a `BTreeMap`, for tests and mock setups. It never fails.
 #[derive(Default)]

@@ -17,11 +17,12 @@
 //!    nothing. It injects the live domain handles, presents the dispatch handle and signs with the
 //!    actor capability on the micro's egress, and the guest names only operations.
 
-use crate::Installed;
-use crate::MicroEgress;
-use crate::MintedState;
-use crate::egress::GuestTransport;
-use crate::egress::MicroAuthority;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::RwLock;
+
 use async_trait::async_trait;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
@@ -88,15 +89,16 @@ use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::RwLock;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::WrapErr;
 use utils_rs::prelude::ferr;
+
+use crate::Installed;
+use crate::MicroEgress;
+use crate::MintedState;
+use crate::egress::GuestTransport;
+use crate::egress::MicroAuthority;
 
 /// The largest micro component the loader reads. The whole component is held in memory while it
 /// compiles, as a nodule's handler is (`big_nodule_wasm`), so a hostile or mistaken envelope is

@@ -1,10 +1,8 @@
 //! The `wasi:http` edge: the only place the kit touches the generated bindings. Everything above
 //! it works on `http` types, so the routing and envelope logic runs natively in unit tests.
 
-use crate::HttpHandle;
-use crate::Nodule;
-use crate::serve::serve;
-use crate::wit;
+use std::io;
+
 use bytes::Bytes;
 use futures::SinkExt;
 use futures::StreamExt;
@@ -18,7 +16,6 @@ use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
 use service_core_rs::xrpc::TIMEOUT_HEADER;
-use std::io;
 use wit::wasi::http::client;
 use wit::wasi::http::types::ErrorCode;
 use wit::wasi::http::types::Fields;
@@ -29,6 +26,11 @@ use wit::wasi::http::types::Response;
 use wit::wasi::http::types::Scheme;
 use wit_bindgen::StreamReader;
 use wit_bindgen::StreamResult;
+
+use crate::HttpHandle;
+use crate::Nodule;
+use crate::serve::serve;
+use crate::wit;
 
 /// The host's egress authority: the one place a nodule's outgoing requests can go, and which
 /// admits them through dispatch.

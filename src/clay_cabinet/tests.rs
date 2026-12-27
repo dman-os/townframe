@@ -1,12 +1,7 @@
-use crate::Authority;
-use crate::BootstrapCeiling;
-use crate::DatumFeeds;
-use crate::DatumLease;
-use crate::DatumSelector;
-use crate::FeedError;
-use crate::RowKey;
-use crate::fake::Grant;
-use crate::fake::MemoryCabinet;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -18,10 +13,17 @@ use clay_collection::Change;
 use clay_collection::Cursor;
 use clay_collection::ReadError;
 use clay_collection::ReadLimits;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
 use tokio::task::JoinHandle;
+
+use crate::Authority;
+use crate::BootstrapCeiling;
+use crate::DatumFeeds;
+use crate::DatumLease;
+use crate::DatumSelector;
+use crate::FeedError;
+use crate::RowKey;
+use crate::fake::Grant;
+use crate::fake::MemoryCabinet;
 
 fn doc(byte: u8) -> DocId {
     DocId::new([byte; 32])

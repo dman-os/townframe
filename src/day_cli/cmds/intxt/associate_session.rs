@@ -2,8 +2,14 @@
 //! The CLI reads private capture under a narrow capability, remaps local identifiers, audits the
 //! exact public records, and only then calls [`intxt_nodule::Native::publish_session`].
 
-use super::*;
-use crate::client::NodeXrpc;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+
 use intxt_capture::git::Git;
 use intxt_core::client::TurnRecord;
 use intxt_core::work::AgentSession;
@@ -14,13 +20,9 @@ use intxt_nodule::CommitExcerpt;
 use intxt_nodule::MAX_EXCERPT_TEXT_OCTETS;
 use intxt_nodule::SessionExcerpt;
 use intxt_nodule::TurnExcerpt;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::io::Read;
-use std::path::Path;
-use std::path::PathBuf;
-use std::process::Command;
-use std::process::Stdio;
+
+use super::*;
+use crate::client::NodeXrpc;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct AssociateSession {

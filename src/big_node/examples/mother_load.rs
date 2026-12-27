@@ -25,6 +25,20 @@
     reason = "two processes talk over stdin and stdout, on multi-thread runtimes with nothing else to do meanwhile"
 )]
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::io::BufRead as _;
+use std::io::Write as _;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
+
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::SchemaRepo;
@@ -77,19 +91,6 @@ use secret_utils_rs::SecretStore;
 use serde_json::json;
 use service_utils_rs::RequestContext;
 use sqlite_rs::SqliteRuntime;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::io::BufRead as _;
-use std::io::Write as _;
-use std::num::NonZeroUsize;
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-use std::time::Instant;
 use utils_rs::prelude::Timestamp;
 
 const NOTE: &str = "org.example.note";

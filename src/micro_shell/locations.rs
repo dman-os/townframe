@@ -1,13 +1,15 @@
 //! Trusted, in-process navigation seam. A guest can neither claim an address through the panel
 //! collection nor ask this resolver to redeem arbitrary links.
-use crate::Shell;
-use crate::navigation::Entry;
+use std::rc::Rc;
+
 use clay_mdk::FacetState;
 use clay_mdk::Row;
 use clay_mdk::hooks::use_facet;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::ThemeSheet;
-use std::rc::Rc;
+
+use crate::Shell;
+use crate::navigation::Entry;
 
 /// Provided by the composition around the frame. Without it nothing has an address: panels open by
 /// key and the URL never changes.

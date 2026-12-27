@@ -1,7 +1,9 @@
+use std::cell::RefCell;
+
+use dioxus_storm::Storm;
+
 use super::*;
 use crate::testing::Page;
-use dioxus_storm::Storm;
-use std::cell::RefCell;
 
 /// A rule with a minimum and nothing else.
 fn at_least(min: f64) -> SizeRule {
@@ -476,9 +478,10 @@ fn a_drag_ends_with_the_pane_its_handle_was_beside() {
 
 /// Dragging a pane shut and reopening it from the edge strip.
 mod collapse {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::testing::Page;
-    use std::cell::RefCell;
 
     /// The sidebar rule of a shell: 160 to 480, collapsing 48 px below the minimum (so at 112).
     const SIDEBAR: SizeRule = SizeRule {

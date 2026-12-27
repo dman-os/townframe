@@ -1,7 +1,4 @@
 //! Authenticated administrative methods; only an opted-in host mounts them.
-use crate::peers::NodeTicket;
-use crate::peers::Peers;
-
 use big_cabinet::keyline_drawers::anchoring::Error;
 use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::anchoring::AnchoringError;
@@ -17,7 +14,6 @@ use big_cabinet_core::anchoring::Reservation;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
-
 use service_client_core_rs::Client;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -32,6 +28,9 @@ use tokio::sync::oneshot;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::Timestamp;
 use utils_rs::prelude::eyre;
+
+use crate::peers::NodeTicket;
+use crate::peers::Peers;
 
 mod auto;
 pub(crate) use auto::start_auto_anchor;

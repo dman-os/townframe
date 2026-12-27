@@ -1,10 +1,12 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use futures::FutureExt;
+
 use super::SlotState;
 use crate::Capability;
 use crate::Error;
 use crate::PropValue;
-use futures::FutureExt;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// A slot has exactly one follower. A render replaces the desired value even if the follower
 /// is currently awaiting activation. The follower reads again before it exposes a mount.

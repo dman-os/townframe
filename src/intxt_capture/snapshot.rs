@@ -14,15 +14,17 @@
 //! committed or staged after being edited, without changing again, is not a change: the commit
 //! is observed through the reflog instead (see [`crate::git`]).
 
-use crate::Error;
-use crate::git::Git;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use intxt_core::capture::Change;
 use intxt_core::capture::ChangeKind;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::path::Path;
+
+use crate::Error;
+use crate::git::Git;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {

@@ -3,9 +3,6 @@
 //! A message is a JS object `{ t, id, ... }`; header values and body chunks are `Uint8Array`s
 //! over their own `ArrayBuffer`, and a chunk's buffer is *transferred*, not copied.
 
-use crate::Down;
-use crate::Fields;
-use crate::Up;
 use bytes::Bytes;
 use futures::Sink;
 use futures::Stream;
@@ -19,6 +16,10 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
 use web_sys::MessageEvent;
 use web_sys::MessagePort;
+
+use crate::Down;
+use crate::Fields;
+use crate::Up;
 
 fn set(object: &Object, key: &str, value: impl Into<JsValue>) {
     Reflect::set(object, &key.into(), &value.into()).expect("a plain object accepts any key");

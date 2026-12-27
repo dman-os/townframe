@@ -1,8 +1,9 @@
 //! Schema-directed authoring, normalization, and hydration behavior.
 
+use autosurgeon::Hydrate as _;
+
 use super::*;
 use crate::datum::CodecError;
-use autosurgeon::Hydrate as _;
 
 /// The whole point of the facility: the codec reads what the schema says, not how the field is
 /// spelled. Two datums hold a field of the same name and the same Rust type, and the schema alone

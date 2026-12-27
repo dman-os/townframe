@@ -1,7 +1,6 @@
 //! The recorder against a real node: a batch becomes the work datums in the capture drawer, a
 //! replay of the same batch writes nothing new, and a continuation appends to the op log.
 
-use super::installed;
 use big_cabinet_core::ActorUrl;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
@@ -23,6 +22,8 @@ use intxt_core::client::Recorder;
 use intxt_core::work;
 use serde_json::Value;
 use serde_json::json;
+
+use super::installed;
 
 mod association;
 mod projection;

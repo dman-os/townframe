@@ -4,14 +4,16 @@
 //! never a supplier, since it is reached through a link a row carries and many micros
 //! implement the same contract. Resolution here only picks the micro; the transport stays
 //! Clay-local, the supervisor binding the supplier's publication of the endpoint's name.
-use crate::InstalledMicro;
+use std::collections::BTreeMap;
+
 use clay_host::Necessity;
 use clay_host::Requirement;
 use clay_mdk::Endpoint;
 use clay_mdk::LexRef;
 use clay_mdk::MicroId;
 use clay_mdk::Necessity as Declared;
-use std::collections::BTreeMap;
+
+use crate::InstalledMicro;
 
 /// Every installed micro's `requires` resolved against `installed`, in catalog order and by
 /// binding, with a message for each requirement that several micros serve.
@@ -114,9 +116,10 @@ fn suppliers<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clay_mdk::ManifestBuilder;
     use clay_mdk::Sidecar;
+
+    use super::*;
 
     const CONTRACT: &str = "org.example.test.count";
 

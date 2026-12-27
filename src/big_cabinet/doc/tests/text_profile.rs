@@ -3,8 +3,9 @@
 //! 200 lines so normal runs stay cheap; `TEXTPROF_LINES=4000` (~216 KB) is the real run, in release:
 //! `TEXTPROF_LINES=4000 cargo nextest run -p big_cabinet --release text_profile --no-capture`.
 
-use super::*;
 use std::time::Instant;
+
+use super::*;
 
 fn text_key() -> DatumKey {
     format!("{TEXT_NOTE}/main").parse().unwrap()

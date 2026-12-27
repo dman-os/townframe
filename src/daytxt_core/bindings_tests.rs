@@ -1,5 +1,6 @@
-use super::*;
 use clay_mdk::Entrypoints;
+
+use super::*;
 
 fn request(binding: &str, necessity: Necessity, resolution: BindingResolution) -> Request {
     Request {

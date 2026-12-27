@@ -1,12 +1,13 @@
-use super::*;
-use clay_surface::ElementAction;
+use std::cell::Cell;
 
 use clay_surface::AttributeValue;
+use clay_surface::ElementAction;
 use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
-use std::cell::Cell;
+
+use super::*;
 
 type SurfaceTree = clay_surface::SurfaceTree<Target>;
 type Mutation = clay_surface::Mutation<Target>;

@@ -1,12 +1,13 @@
 //! Transport tests for the HTTP router, client, and TCP server. Shared
 //! fixtures live at the top; the Iroh wire reuses them from `iroh_wire`.
 
-use super::serve::AcceptFuture;
-use super::serve::ConnectionAcceptor;
-use super::serve::serve_with_acceptor;
-use super::*;
-use crate::context::HttpMetadata;
-use crate::context::RequestContext;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
 use axum::http::HeaderMap;
 use axum::http::HeaderValue;
 use axum::http::header;
@@ -23,16 +24,17 @@ use serde_json::Value;
 use serde_json::json;
 use service_client_core_rs::xrpc::XrpcClientError;
 use service_client_native_rs::XrpcClient;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use url::Url;
+
+use super::serve::AcceptFuture;
+use super::serve::ConnectionAcceptor;
+use super::serve::serve_with_acceptor;
+use super::*;
+use crate::context::HttpMetadata;
+use crate::context::RequestContext;
 
 #[cfg(feature = "iroh-http")]
 mod iroh_wire;
@@ -1280,6 +1282,7 @@ async fn procedure_timeout_domain_error_remains_ambiguous() {
 #[tokio::test]
 async fn procedure_server_error_after_effect_remains_ambiguous() {
     use std::sync::atomic::AtomicBool;
+
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
     let effect = Arc::new(AtomicBool::new(false));

@@ -9,6 +9,8 @@
 //!
 //! Nothing here reads or writes a node, holds a grant or draws.
 
+use std::sync::LazyLock;
+
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Declaration;
 use big_cabinet_core::datum::Extra;
@@ -17,7 +19,6 @@ use big_cabinet_core::datum::UnknownMember;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
-use std::sync::LazyLock;
 
 pub mod location;
 pub mod navigation;

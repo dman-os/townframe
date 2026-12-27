@@ -1,3 +1,10 @@
+use std::collections::BTreeMap;
+
+use ed25519_dalek::Signature;
+use ed25519_dalek::VerifyingKey;
+use serde::Deserialize;
+use serde::Serialize;
+
 use super::ActorMetadata;
 use super::Attribution;
 use super::AttributionError;
@@ -17,11 +24,6 @@ use super::Uuid7;
 use super::cid_of;
 use super::encode_native;
 use crate::DatumKey;
-use ed25519_dalek::Signature;
-use ed25519_dalek::VerifyingKey;
-use serde::Deserialize;
-use serde::Serialize;
-use std::collections::BTreeMap;
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

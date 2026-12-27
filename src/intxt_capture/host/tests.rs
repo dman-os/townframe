@@ -1,14 +1,16 @@
 //! A scripted hook sequence over a real git repository and a synthetic transcript.
 
-use super::*;
-use crate::hook::Hook;
-use crate::testing::Repo;
-use crate::testing::git_in;
+use std::io::Write;
+
 use intxt_core::capture::ChangeKind;
 use intxt_core::capture::RecordedWorktree;
 use serde_json::Value;
 use serde_json::json;
-use std::io::Write;
+
+use super::*;
+use crate::hook::Hook;
+use crate::testing::Repo;
+use crate::testing::git_in;
 
 const DOC: &str = "z11111111111111111111111111111111";
 

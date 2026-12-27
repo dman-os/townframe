@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use future_form::Sendable;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
@@ -15,7 +16,6 @@ use super::Fail;
 use super::Hive;
 use super::fault;
 use crate::keyhive_boundary::EventId;
-use future_form::Sendable;
 
 /// What a locked run is told of the driver's sibling index: the individuals of ours, whether the
 /// index covers them, and (in a test world) what it holds, for the law that it equals a rebuild.

@@ -32,7 +32,11 @@
 //! through [`IrohHive::close`] *before* [`IrohHive::remove`] removes the individual from the
 //! endpoint.
 
-use crate::blob_boot::BlobTransfer;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet::hive::Hive;
 use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
@@ -46,16 +50,14 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use n0_future::time::Instant;
 use sqlite_rs::Database;
-use std::collections::HashMap;
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 use utils_rs::prelude::eyre::WrapErr;
+
+use crate::blob_boot::BlobTransfer;
 
 /// Default ciphertext-hosting mother node (distinct from Iroh transport [`PeersConfig::relays`]).
 #[derive(Debug, Clone)]

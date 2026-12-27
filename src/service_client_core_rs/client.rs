@@ -1,3 +1,8 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Context;
+use std::task::Poll;
+
 use futures::Stream;
 use futures::stream::BoxStream;
 use method_core::ContextError;
@@ -11,10 +16,6 @@ use service_core_rs::EventFrame;
 use service_core_rs::HttpMetadata;
 use service_core_rs::RequestContext;
 use service_core_rs::ResponseEnvelope;
-use std::future::Future;
-use std::pin::Pin;
-use std::task::Context;
-use std::task::Poll;
 
 const DEFAULT_EVENT_BUFFER: usize = 64;
 

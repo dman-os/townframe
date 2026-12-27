@@ -9,9 +9,9 @@ use std::sync::Mutex;
 use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use tokio::sync::watch;
 
 use clay_collection::ScopeId;
+use tokio::sync::watch;
 
 // ── Types: public lifecycle vocabulary, then host-internal records ───────────
 

@@ -10,10 +10,9 @@
 //! enum encoding is not the contract. An open union has a fallback that keeps a member this build
 //! does not know about, and no serde attribute expresses that.
 
-use crate::DatumMember;
-use crate::Extra;
 #[cfg(feature = "schemars")]
-use crate::Openness;
+use std::borrow::Cow;
+
 #[cfg(feature = "schemars")]
 use schemars::JsonSchema;
 #[cfg(feature = "schemars")]
@@ -30,8 +29,11 @@ use serde::ser::SerializeMap;
 #[cfg(feature = "schemars")]
 use serde_json::Map;
 use serde_json::Value;
+
+use crate::DatumMember;
+use crate::Extra;
 #[cfg(feature = "schemars")]
-use std::borrow::Cow;
+use crate::Openness;
 
 /// Where a union member's discriminant sits, as the macro writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,8 +428,9 @@ pub fn string_schema(known: &'static [&'static str], openness: Openness) -> Sche
 
 #[cfg(all(test, feature = "schemars"))]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     /// The branch is the payload's own schema with the discriminant added: copying only the keys
     /// the builder knows would drop every other constraint the member states, and the union would

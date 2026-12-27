@@ -12,6 +12,9 @@
 //!
 //! Its manifest is the checked-in sidecar `lifecycle_fixture.manifest.json`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use clay_mdk::bindings;
 use clay_mdk::capability_bank;
 use clay_mdk::document_events;
@@ -25,8 +28,6 @@ use clay_mdk::presentation_events::{self};
 use clay_mdk::wire::WireMutations;
 use dioxus_core::ElementId;
 use dioxus_core::WriteMutations;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 const PRESENTATION: &str = "detail";
 const ECHO: &str = "echo";

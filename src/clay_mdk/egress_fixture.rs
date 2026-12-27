@@ -5,6 +5,9 @@
 //! `clay_rt_wasmtime`'s tests pin that every attempt fails and the environment is empty, so adding
 //! `inherit_network()`, a preopen or an env var to the guest `WasiCtx` breaks a test.
 
+use std::net::ToSocketAddrs;
+use std::sync::OnceLock;
+
 use clay_mdk::bindings;
 use clay_mdk::document_events;
 use clay_mdk::documents;
@@ -16,8 +19,6 @@ use clay_mdk::presentation_events::{self};
 use clay_mdk::wire::WireMutations;
 use dioxus_core::ElementId;
 use dioxus_core::WriteMutations;
-use std::net::ToSocketAddrs;
-use std::sync::OnceLock;
 
 /// The probe report, computed once in the async `initialize` (the p3 socket and filesystem
 /// calls are async imports, which a sync `mount` export may not suspend on).

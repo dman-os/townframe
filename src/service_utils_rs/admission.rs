@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_lock::SemaphoreGuardArc;
 use method_core::ContextError;
 pub use service_core_rs::cancellation::CancellationKey;
@@ -7,7 +9,6 @@ pub use service_core_rs::cancellation::CancellationRequestGuard;
 pub use service_core_rs::cancellation::CancellationSignal;
 pub use service_core_rs::cancellation::CancellationTransport;
 pub use service_core_rs::cancellation::cancellation_channel;
-use std::sync::Arc;
 
 #[derive(Default)]
 pub struct TaskActivity {

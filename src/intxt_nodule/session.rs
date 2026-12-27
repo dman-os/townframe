@@ -2,7 +2,9 @@
 //! capture document is never an input here: the caller reads what it needs privately, remaps or
 //! removes local identifiers, and supplies only the resulting public values.
 
-use super::*;
+use std::path::Component;
+use std::path::Path;
+
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_cabinet_core::DatumReference;
@@ -15,8 +17,8 @@ use intxt_core::work::GitCommitEntry;
 use intxt_core::work::PromptTurn;
 use intxt_core::work::SessionEntry;
 use intxt_core::work::Withheld;
-use std::path::Component;
-use std::path::Path;
+
+use super::*;
 
 /// The largest public tool input, output or diff a single excerpt accepts, so a selection stays bounded and is
 /// refused rather than silently truncated.
@@ -569,10 +571,11 @@ impl<H: HttpTransport + Clone> Native<H> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use intxt_core::work::Message;
     use intxt_core::work::MessageKind;
     use jiff::Timestamp;
+
+    use super::*;
 
     fn at() -> Timestamp {
         "2026-12-20T10:00:00Z".parse().unwrap()

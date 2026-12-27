@@ -11,7 +11,6 @@
 //! [`LINE_OCTETS`], at most [`LINES_PER_SECOND`] lines per second become events (the rest are
 //! counted, and one event says how many were dropped), and the tail is a ring.
 
-use big_cartridges_core::CartridgeId;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::io;
@@ -22,6 +21,8 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
+
+use big_cartridges_core::CartridgeId;
 use tokio::io::AsyncWrite;
 use wash_runtime::engine::GuestStdio;
 use wasmtime_wasi::cli::IsTerminal;

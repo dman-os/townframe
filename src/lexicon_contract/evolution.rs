@@ -13,13 +13,15 @@
 //! other item is unstable, the pre-release default, and is outside the rules until it is
 //! stabilized.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use serde_json::Map;
+use serde_json::Value;
+
 use crate::items;
 use crate::sidecar;
 use crate::stability::Declared;
-use serde_json::Map;
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {

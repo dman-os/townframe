@@ -1,12 +1,5 @@
 //! The document locator is local, never discovered by searching for datums. A peer can
 //! legitimately send us an identically shaped record; it is not our instruction to host.
-use super::Error;
-use super::Store;
-use crate::doc::gate::Gate;
-use crate::doc::gate::Verdict;
-use crate::keyline_drawers::invites::doc_ops;
-use crate::keyline_drawers::signed;
-use crate::schema::core_schema;
 use automerge::Automerge;
 use automerge::ObjId;
 use automerge::ObjType;
@@ -23,6 +16,14 @@ use big_cabinet_core::invite::decode_b64url_32;
 use big_cabinet_core::invite::encode_b64url;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use super::Error;
+use super::Store;
+use crate::doc::gate::Gate;
+use crate::doc::gate::Verdict;
+use crate::keyline_drawers::invites::doc_ops;
+use crate::keyline_drawers::signed;
+use crate::schema::core_schema;
 
 impl Store {
     pub async fn document(&self) -> Result<DocId, Error> {

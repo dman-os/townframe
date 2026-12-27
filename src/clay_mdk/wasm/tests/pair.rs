@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use clay_host::CollectionContract;
+
 use super::*;
 use crate::CollectionDecl;
 use crate::DeclaredCollection;
@@ -6,8 +10,6 @@ use crate::native::BoundCollection;
 use crate::native::ValueSchemas;
 use crate::native::declared_rows;
 use crate::native::manifest_scope;
-use clay_host::CollectionContract;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn view_props_pair_wasmtime() {

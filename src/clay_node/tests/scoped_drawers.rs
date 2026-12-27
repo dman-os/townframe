@@ -1,7 +1,5 @@
 //! Exercise the cartridge mount and its live grant follower, not an operator's drawer listing.
 
-use super::*;
-use crate::RemoteComposition;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -66,6 +64,9 @@ use service_client_core_rs::xrpc::decode_response;
 use service_client_core_rs::xrpc::encode_request;
 use service_core_rs::ClientError;
 use tower::ServiceExt;
+
+use super::*;
+use crate::RemoteComposition;
 
 // Use the same XRPC encoder, response decoder and ClientError conversion as the guest's
 // Context::call. Only wasi:http is replaced: deliver its request straight to the mounted egress.

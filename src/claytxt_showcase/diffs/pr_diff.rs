@@ -11,6 +11,14 @@
 //! one virtualized viewer that lays out in the page's own scroller, parsed together once for the
 //! process, with a `ScrubStrip` of the files and buttons that reveal a file's first line.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use clay_dioxus_kit::ScrubStrip;
 use dioxus::prelude::*;
 use pierre_diffs_dioxus::CodeViewFile;
 use pierre_diffs_dioxus::CodeViewView;
@@ -24,17 +32,10 @@ use pierre_diffs_dioxus::ScrollRequest;
 use pierre_diffs_dioxus::ScrollRoot;
 use pierre_diffs_dioxus::SelectionSide;
 use pierre_diffs_dioxus::Virtualization;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::ops::Range;
-use std::rc::Rc;
-use std::sync::OnceLock;
-use std::time::Duration;
-
-use super::Segmented;
-use clay_dioxus_kit::ScrubStrip;
 use review_mock::DiffOptions;
 use web_time::Instant;
+
+use super::Segmented;
 
 /// Where the diff comes from unless `DAYTXT_LAB_DIFF` says otherwise: the gitignored `public/` beside the
 /// crate, the same file the browser build serves (3.6 MB, so it is never committed).

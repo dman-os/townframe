@@ -1,7 +1,3 @@
-use super::*;
-use crate::hive::test_support::TestHive;
-use crate::index::DatumRefQuery;
-use crate::index::DatumRefStore;
 use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
@@ -10,6 +6,11 @@ use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use sqlite_rs::IntoValue;
+
+use super::*;
+use crate::hive::test_support::TestHive;
+use crate::index::DatumRefQuery;
+use crate::index::DatumRefStore;
 
 /// An empty schema repo: these tests project memberships, and a tag with no known schema
 /// declares no reference position, so nothing here extracts edges. The reference tests below

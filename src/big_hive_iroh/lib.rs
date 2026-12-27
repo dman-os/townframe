@@ -154,7 +154,6 @@ use iroh::protocol::ProtocolHandler;
 use iroh::protocol::RouterBuilder;
 use keyhive_crypto::identifier::Identifier;
 use method_core::ContextError;
-
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
 use service_client_iroh_rs::IrohHttp;
 use service_utils_rs::RequestContext;
@@ -173,9 +172,8 @@ mod route;
 pub use route::AS_HEADER;
 pub use route::RouteLimits;
 pub use route::RouteRefused;
-pub use route::TO_HEADER;
-
 use route::Routes;
+pub use route::TO_HEADER;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

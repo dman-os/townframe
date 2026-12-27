@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+use std::io;
+use std::mem::MaybeUninit;
+
 use rustix::fd::AsFd;
 use rustix::fd::BorrowedFd;
 use rustix::fd::OwnedFd;
@@ -16,9 +19,6 @@ use rustix::net::ReturnFlags;
 use rustix::net::SendAncillaryBuffer;
 use rustix::net::SendAncillaryMessage;
 use serde_json::Value;
-
-use std::io;
-use std::mem::MaybeUninit;
 
 /// Maximum encoded request or response frame size.
 pub const MAX_HEADER_OCTETS: usize = 64 * 1024;
@@ -283,8 +283,9 @@ impl DescriptorBody {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::net::UnixStream;
+
+    use super::*;
 
     #[test]
     fn pipe_batch_preserves_all_descriptors() {

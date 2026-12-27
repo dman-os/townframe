@@ -1,6 +1,8 @@
-use super::*;
-use big_cabinet_core::DatumKey;
 use std::sync::Arc;
+
+use big_cabinet_core::DatumKey;
+
+use super::*;
 
 fn route(doc: u8, name: &str) -> DatumRoute {
     DatumRoute {

@@ -1,8 +1,9 @@
-use super::*;
-
-use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
+
+use proptest::prelude::*;
+
+use super::*;
 
 /// A fixed origin so tests talk in offsets.
 static T0: LazyLock<Instant> = LazyLock::new(Instant::now);

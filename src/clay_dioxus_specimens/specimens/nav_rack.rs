@@ -1,9 +1,10 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::Row;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;
 use clay_dioxus_kit::NavRack;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::Row;
 
 /// `NavRack`: the group of nav buttons a host places together, as it holds them on a wide host
 /// (everything, back and forward disabled with nowhere to go) and on a compact main one.

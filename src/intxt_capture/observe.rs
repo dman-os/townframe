@@ -5,15 +5,16 @@
 //! [`WorktreeState`], calls [`observe`], records the [`Observation`] and stores the returned
 //! state, in that order, so a failed recording is observed again by the next hook.
 
+use intxt_core::capture::Change;
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::Error;
 use crate::git;
 use crate::git::GitObserved;
 use crate::git::GitState;
 use crate::identity::Identity;
 use crate::snapshot::Snapshot;
-use intxt_core::capture::Change;
-use serde::Deserialize;
-use serde::Serialize;
 
 /// What capture remembers about one worktree between hooks: the last snapshot, and the git state
 /// (reflog position, `HEAD` and refs).

@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
 use super::CompatibilityOutcome;
 use super::Findings;
 use super::SchemaBundle;
@@ -13,8 +17,6 @@ use super::union::union_branches;
 use super::union::union_operator;
 use super::union::validate_union;
 use super::unsupported_keyword;
-use serde_json::Value;
-use std::collections::BTreeSet;
 
 pub(super) fn compare_native(old: &SchemaBundle, new: &SchemaBundle) -> CompatibilityOutcome {
     let mut findings = Findings::default();

@@ -1,14 +1,16 @@
 //! Which trusted panel shows an address. The address says what to show; it neither grants access to
 //! it nor names the panel, and the panel's own reads are checked by the node as any other.
-use super::themes;
-use crate::CompositionRuntime;
-use crate::tools;
+use std::rc::Rc;
+
 use clay_mdk::Row;
 use daytxt_views::location::Location;
 use micro_shell::locations::Locations;
 use micro_shell::locations::Resolver;
 use micro_shell_manifest::Panel;
-use std::rc::Rc;
+
+use super::themes;
+use crate::CompositionRuntime;
+use crate::tools;
 
 struct Router(CompositionRuntime);
 

@@ -1,17 +1,18 @@
 //! The navigation rack (ADR 058): separate buttons for the sidebar, back and forward, which ones
 //! depending on the width class and the position it is mounted in.
-use super::Placement;
-use super::use_state;
-use crate::HostInputs;
-use crate::Shell;
-use crate::navigation::Entry;
-use crate::navigation::Overlay;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;
 use clay_dioxus_kit::NavRack;
 use clay_dioxus_kit::WidthClass;
 use clay_mdk::host::MountTemplate;
 use dioxus::prelude::*;
+
+use super::Placement;
+use super::use_state;
+use crate::HostInputs;
+use crate::Shell;
+use crate::navigation::Entry;
+use crate::navigation::Overlay;
 
 /// What the rack is drawn from: the width class, the position it is mounted in, whether the
 /// sidebar is shown and what the stack can do.

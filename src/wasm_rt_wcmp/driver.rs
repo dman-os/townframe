@@ -1,13 +1,14 @@
 //! The one future that owns the engine and every store.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::LocalBoxFuture;
 use futures::stream::FuturesUnordered;
-use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use wasm_rt::Egress;

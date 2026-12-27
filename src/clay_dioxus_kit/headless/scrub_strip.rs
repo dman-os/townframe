@@ -104,14 +104,16 @@
 //! Public parts: scrub-strip-scrim scrub-strip-status scrub-strip-tick state-engaged state-hover state-idle
 //! Public parts: state-active state-inactive
 
-use super::part;
-use super::sections::Renderer;
+use std::rc::Rc;
+
 use dioxus::html::geometry::ClientPoint;
 use dioxus::html::geometry::Pixels;
 use dioxus::html::geometry::PixelsRect;
 use dioxus::html::geometry::euclid::Point2D;
 use dioxus::prelude::*;
-use std::rc::Rc;
+
+use super::part;
+use super::sections::Renderer;
 
 // -- geometry knobs (tuned visually) -----------------------------------------
 

@@ -17,9 +17,10 @@
 //! The host tells the shell what only it knows through [`HostInputs`], a Dioxus context the
 //! composition provides around the frame: the size available to the frame (the shell never
 //! measures the DOM, `KIT-040`) and the platform back gesture.
-pub use clay_dioxus_kit::Renderer;
-pub use micro_shell_manifest as contract;
+use std::cell::Cell;
+use std::rc::Rc;
 
+pub use clay_dioxus_kit::Renderer;
 use clay_mdk::Collection;
 use clay_mdk::Context;
 use clay_mdk::Error;
@@ -33,9 +34,7 @@ use contract::ShellConfig;
 use contract::Socket;
 use contract::ThemeSheet;
 use dioxus::prelude::*;
-
-use std::cell::Cell;
-use std::rc::Rc;
+pub use micro_shell_manifest as contract;
 use tokio::sync::watch;
 
 pub mod history;

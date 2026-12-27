@@ -71,7 +71,6 @@ pub use native::init_sqlite_vec;
 pub use native::migration_status;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run_migrations;
-
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::test_support;
 

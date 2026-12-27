@@ -1,12 +1,7 @@
-use crate::documents::DeferralReason;
-use crate::documents::DocumentBlobs;
-use crate::drawers::Follower;
-use crate::parts::Parts;
-use crate::projection::BlobProjection;
-use crate::retention::Retention;
-use crate::service::BlobService;
-use crate::tail::Tail;
-use crate::work_queue::WorkQueue;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::rev::Cursor;
@@ -45,11 +40,18 @@ use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;
+
+use crate::documents::DeferralReason;
+use crate::documents::DocumentBlobs;
+use crate::drawers::Follower;
+use crate::parts::Parts;
+use crate::projection::BlobProjection;
+use crate::retention::Retention;
+use crate::service::BlobService;
+use crate::tail::Tail;
+use crate::work_queue::WorkQueue;
 
 mod sqlite;
 

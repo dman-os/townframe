@@ -381,8 +381,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
-
-use sedimentree_core::loose_commit::id::CommitId;
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -403,6 +401,7 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_crypto::symmetric_key::SymmetricKey;
+use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 
 use crate::cipher::Cipher;
@@ -447,27 +446,26 @@ pub use codec::Resource;
 pub use codec::Roots;
 
 mod hive;
+pub use hive::Attached;
+pub use hive::Embedding;
 use hive::Fail;
+pub use hive::Founder;
 use hive::Held;
 use hive::Hive;
 #[cfg(test)]
 pub(crate) use hive::INSTANCES_CLOSED;
 #[cfg(test)]
 pub(crate) use hive::INSTANCES_OPENED;
+pub use hive::Individuals;
+pub use hive::KeyUnavailable;
 #[cfg(test)]
 pub(crate) use hive::LOCK_HOLDS;
 #[cfg(test)]
 pub(crate) use hive::PREPARE_RESTARTS;
-use hive::Ran;
-pub(crate) use hive::closure::WELCOME_MAX_EVENTS;
-
-pub use hive::Attached;
-pub use hive::Embedding;
-pub use hive::Founder;
-pub use hive::Individuals;
-pub use hive::KeyUnavailable;
 pub use hive::Partitions;
+use hive::Ran;
 pub use hive::Written;
+pub(crate) use hive::closure::WELCOME_MAX_EVENTS;
 
 mod siblings;
 use siblings::Siblings;

@@ -1,10 +1,8 @@
 //! Service-level tests: every assertion goes through `Client<AuthorityProtocol>`,
 //! so they exercise the same hosted path a real consumer uses.
 
-use super::Authority;
-use super::AuthorityBinding;
-use super::AuthorityError;
-use super::boot;
+use std::sync::Arc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::authority::Actor;
 use big_cabinet_core::authority::AttenuateCapability;
@@ -54,7 +52,11 @@ use service_utils_rs::xrpc;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
 use sqlite_rs::test_support;
-use std::sync::Arc;
+
+use super::Authority;
+use super::AuthorityBinding;
+use super::AuthorityError;
+use super::boot;
 
 const OBJECT: Rights = Rights::all();
 

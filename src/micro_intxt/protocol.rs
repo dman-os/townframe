@@ -2,6 +2,8 @@
 //! procedures `org.example.forges.listPullRequests` and `getPullRequest`, their wire types
 //! (matching the Lexicons the service publishes), and the errors they answer. Intxt holds no
 //! network access; these calls reach the forge service on the node, which owns `#net`.
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::At;
@@ -13,7 +15,6 @@ use clay_mdk::method_core::Method;
 use clay_mdk::method_core::XrpcMethod;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeSet;
 
 /// The Cabinet reads the session reader sends as a guest. A guest holds no capability: its host
 /// binds the micro's live handle to each call, and its egress refuses a request that names one.

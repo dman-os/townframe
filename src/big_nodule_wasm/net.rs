@@ -18,17 +18,6 @@
 //! only by name: [`NetTarget::HOST_LOOPBACK`] resolves to `127.0.0.1` when the node's switch is
 //! on, and a guest's own `127.0.0.1` or `localhost` never does.
 
-use big_cartridges_core::config::NetTarget;
-use bytes::Bytes;
-use http_body_util::BodyExt;
-use http_body_util::combinators::UnsyncBoxBody;
-use hyper_rustls::HttpsConnector;
-use hyper_rustls::HttpsConnectorBuilder;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::connect::dns::Name;
-use hyper_util::rt::TokioExecutor;
-use hyper_util::rt::TokioTimer;
 use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::future::Future;
@@ -40,6 +29,18 @@ use std::sync::Mutex;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
+
+use big_cartridges_core::config::NetTarget;
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
+use hyper_rustls::HttpsConnector;
+use hyper_rustls::HttpsConnectorBuilder;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::dns::Name;
+use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::TokioTimer;
 use wash_runtime::host::egress_policy::EgressAddressPolicy;
 use wash_runtime::host::http::RequestIoFuture;
 use wash_runtime::host::http::SendResult;
@@ -290,8 +291,9 @@ fn guest_error(error: &hyper_util::client::legacy::Error) -> WasiHttpError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use http_body_util::Full;
+
+    use super::*;
 
     fn request(url: &str) -> hyper::Request<WasiBody> {
         hyper::Request::get(url)

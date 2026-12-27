@@ -1,4 +1,6 @@
-use crate::BlobId;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Rights;
@@ -9,8 +11,8 @@ use method_core::ByteBody;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::BlobId;
 
 /// The most one put reads, in octets. A put streams, so this is no memory bound; it is the node's
 /// bound on what one upload may cost its store. Going over it is [`BlobsError::TooLarge`].

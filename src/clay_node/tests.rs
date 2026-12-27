@@ -3,17 +3,11 @@
 //! the egress the composition installed for it, a second node pairs with the first by a
 //! bootstrap ticket, and shutdown is clean.
 
-use crate::InstallConfig;
-use crate::MicroInstall;
-use crate::NodeComposition;
-use crate::NodeConfig;
-use crate::read_tickets;
-use crate::test_support::NOTE;
-use crate::test_support::create_drawer;
-use crate::test_support::create_note;
-use crate::test_support::no_schemas;
-use crate::test_support::note_schemas;
-use crate::test_support::read_datums;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::drawer::DrawerAccess;
@@ -59,10 +53,18 @@ use method_core::Method;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use crate::InstallConfig;
+use crate::MicroInstall;
+use crate::NodeComposition;
+use crate::NodeConfig;
+use crate::read_tickets;
+use crate::test_support::NOTE;
+use crate::test_support::create_drawer;
+use crate::test_support::create_note;
+use crate::test_support::no_schemas;
+use crate::test_support::note_schemas;
+use crate::test_support::read_datums;
 
 mod egress;
 

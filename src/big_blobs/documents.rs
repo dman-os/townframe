@@ -1,17 +1,7 @@
-use crate::encrypt::CONTENT_ENCODING_AES128GCM;
-use crate::encrypt::CipherBlobProvider;
-use crate::encrypt::CipherReader;
-use crate::encrypt::EncodingParams;
-use crate::encrypt::JwkOct;
-use crate::encrypt::MapKeySource;
-use crate::encrypt::MasterKey;
-use crate::encrypt::Padding;
-#[cfg(test)]
-use crate::encrypt::drop_pair_tags;
-use crate::encrypt::ensure_stored;
-use crate::encrypt::get_decrypted;
-use crate::pair_roots::PairRoots;
-use crate::pair_roots::VirtualPair;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use automerge::ChangeHash;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
@@ -46,12 +36,24 @@ use serde_json::Value;
 use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use url::Url;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+use crate::encrypt::CONTENT_ENCODING_AES128GCM;
+use crate::encrypt::CipherBlobProvider;
+use crate::encrypt::CipherReader;
+use crate::encrypt::EncodingParams;
+use crate::encrypt::JwkOct;
+use crate::encrypt::MapKeySource;
+use crate::encrypt::MasterKey;
+use crate::encrypt::Padding;
+#[cfg(test)]
+use crate::encrypt::drop_pair_tags;
+use crate::encrypt::ensure_stored;
+use crate::encrypt::get_decrypted;
+use crate::pair_roots::PairRoots;
+use crate::pair_roots::VirtualPair;
 
 #[derive(Clone)]
 pub struct DocumentBlobs {

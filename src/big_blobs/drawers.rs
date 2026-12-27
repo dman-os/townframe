@@ -15,9 +15,11 @@
 //! reads), and is minted again, published through a watch channel, whenever that set or a level in
 //! it changes.
 
-use crate::admission::InventoryMirrors;
-use crate::work_queue::WorkQueue;
-use crate::workers::MintCapability;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use big_cabinet::hive::DocHandle;
 use big_cabinet::hive::Hive;
 use big_cabinet::keyline_drawers::descriptor_doc;
@@ -39,13 +41,13 @@ use big_hive::Subject;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::sync::Arc;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+use crate::admission::InventoryMirrors;
+use crate::work_queue::WorkQueue;
+use crate::workers::MintCapability;
 
 pub(crate) mod sqlite;
 

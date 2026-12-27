@@ -96,9 +96,10 @@ impl<S: Clone + Eq> InboundPlan<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::BTreeMap;
     use std::collections::BTreeSet;
+
+    use super::*;
 
     #[test]
     fn inbound_plan_matches_recomputation() {

@@ -1,10 +1,11 @@
-use super::*;
 use big_cabinet::hive::document_id;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::NodeAddress;
 use big_cabinet_core::invite::encode_b64url;
 use keyhive_crypto::identifier::Identifier;
 use utils_rs::prelude::Timestamp;
+
+use super::*;
 
 async fn placed(cluster: &Cluster, writer: usize, doc: &DocId) {
     let host = &cluster.node(2).core;

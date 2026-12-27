@@ -15,6 +15,9 @@
 //!
 //! [`clay_mdk::export_micro!`] exports the lab as the `micro-client` guest on wasm32-wasip3 and as
 //! the native `ACTIVATE` entry everywhere else.
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
@@ -55,8 +58,6 @@ use micro_theme_lab_manifest::SHELL_NAVIGATION_RACK;
 use micro_theme_lab_manifest::SHELL_SET_THEME;
 use micro_theme_lab_manifest::SaveRequest;
 use micro_theme_lab_manifest::ThemeEditor;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// What the view asks of the host: the shell's navigation rack, and the theme calls, which a
 /// view may await (`Capability::call` runs them on a task of the incarnation).

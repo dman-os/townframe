@@ -615,7 +615,6 @@ mod builder {
     use crate::CollectionDecl;
     use crate::ComponentDecl;
     use crate::ConfigDecl;
-
     use crate::Link;
 
     struct Shelf;

@@ -9,13 +9,9 @@
 //! ([`Event::Shown`]) and never moves the reader itself, except by asking the shell
 //! ([`Effect::Show`]).
 
-use crate::browser::BrowseError;
-use crate::browser::Coverage;
-use crate::browser::document::DocumentRead;
-use crate::browser::document::main_note;
-use crate::browser::document::note_text;
-use crate::browser::document::note_value;
-use crate::browser::route::Destination;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
@@ -40,8 +36,14 @@ use big_cabinet_core::invite::KnownInviteGrantRole;
 use daytxt_views::presentation::Layout;
 use daytxt_views::presentation::RowText;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::rc::Rc;
+
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
+use crate::browser::document::main_note;
+use crate::browser::document::note_text;
+use crate::browser::document::note_value;
+use crate::browser::route::Destination;
 
 /// Something asked of the node.
 #[derive(Clone, Debug, PartialEq)]

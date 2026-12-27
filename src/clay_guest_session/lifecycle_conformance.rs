@@ -29,6 +29,8 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use clay_collection::Nsid;
+use clay_collection::ReadLimits;
 use clay_host::Activator;
 use clay_host::ConfiguredMicro;
 use clay_host::Factory;
@@ -45,6 +47,9 @@ use clay_host::Requirement;
 use clay_host::Root;
 use clay_host::StartError;
 use clay_host::Supervisor;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
+use tokio::task::JoinHandle;
 
 use crate::InitialContext;
 use crate::capabilities::CallError;
@@ -65,11 +70,6 @@ use crate::capabilities::RowAttachment;
 use crate::collections::BytesRegistrations;
 use crate::collections::CollectionSession;
 use crate::collections::bytes_registrations;
-use clay_collection::Nsid;
-use clay_collection::ReadLimits;
-use futures::FutureExt as _;
-use futures::future::BoxFuture;
-use tokio::task::JoinHandle;
 
 mod calls;
 pub use calls::calls_reenter_their_provider;

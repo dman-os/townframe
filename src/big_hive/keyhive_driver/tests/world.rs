@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use crate::HivePartStore;
 use future_form::Sendable;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -25,6 +24,7 @@ use nonempty::nonempty;
 use rand08::rngs::OsRng;
 use sqlite_rs::SqliteDb;
 
+use crate::HivePartStore;
 use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::keyhive_boundary::Config as BoundaryConfig;

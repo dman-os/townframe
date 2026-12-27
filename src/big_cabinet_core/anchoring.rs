@@ -1,12 +1,13 @@
 //! Private enrollment and participant records, separate from a drawer's public anchor announcement.
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::DatumReference;
 use crate::datum::Extra;
 use crate::drawer::Drawer;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerRef;
-use jiff::Timestamp;
-use serde::Deserialize;
-use serde::Serialize;
 
 #[cfg(test)]
 #[path = "anchoring_tests.rs"]

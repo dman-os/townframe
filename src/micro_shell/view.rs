@@ -1,16 +1,9 @@
 //! The shell's presentations: the frame that arranges the panels, the home panel and the
 //! navigation rack (ADR 058). The frame is the whole app: sidebar, list and details edge to edge, with
 //! sheets and (on a compact host) the sidebar drawer over them.
-use crate::HostInputs;
-use crate::Opening;
-use crate::Shell;
-use crate::State;
-use crate::locations::Locations;
-use crate::locations::Place;
-use crate::navigation::Entry;
-use crate::navigation::Overlay;
-use crate::plates::Plate;
-use crate::plates::PlateFigure;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonSize;
@@ -45,8 +38,17 @@ use micro_shell_manifest::NavigateRequest;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::ShellConfig;
 use micro_shell_manifest::Socket;
-use std::cell::Cell;
-use std::rc::Rc;
+
+use crate::HostInputs;
+use crate::Opening;
+use crate::Shell;
+use crate::State;
+use crate::locations::Locations;
+use crate::locations::Place;
+use crate::navigation::Entry;
+use crate::navigation::Overlay;
+use crate::plates::Plate;
+use crate::plates::PlateFigure;
 
 mod rack;
 use self::rack::Rack;

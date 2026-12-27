@@ -61,10 +61,10 @@ blob_key!(
 
 #[cfg(test)]
 mod tests {
+    use big_automata_rpc_core::ObjKey;
     use proptest::prelude::*;
 
     use super::*;
-    use big_automata_rpc_core::ObjKey;
 
     proptest! {
         /// The blob order is the key order, across the inline/heap boundary and for

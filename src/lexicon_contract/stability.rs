@@ -123,8 +123,9 @@ pub fn object_revision(object: &Map<String, Value>, skip: &[&str]) -> Result<Opt
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     utils_rs::table_tests! {
         reads,

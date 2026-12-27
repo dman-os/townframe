@@ -8,9 +8,10 @@
 //! second set of class strings over the same behaviour. The styled components at the crate root
 //! are the claytxt skin and the only callers in this crate.
 
-use dioxus::prelude::*;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use dioxus::prelude::*;
 
 pub mod alert;
 pub mod app_bar;

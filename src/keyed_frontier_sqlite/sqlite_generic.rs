@@ -1,8 +1,6 @@
-use super::sqlite_read::SqliteReadError;
-use super::sqlite_read::SqliteReadSource;
-use super::sqlite_read::open_sqlite_reader;
-use crate::db::Database;
-use crate::sqlite::queries;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use big_sync_core::keyed_frontier::FrontierEntry;
 use big_sync_core::keyed_frontier::FrontierRevision;
 use big_sync_core::keyed_frontier::KeyedFrontier;
@@ -14,10 +12,14 @@ use big_sync_core::keyed_frontier::TransactionIsolation;
 use sqlite_rs::Sql;
 use sqlite_rs::SqliteDb as _;
 use sqlite_rs::Tx;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 use tokio::sync::Notify;
 use utils_rs::prelude::async_trait;
+
+use super::sqlite_read::SqliteReadError;
+use super::sqlite_read::SqliteReadSource;
+use super::sqlite_read::open_sqlite_reader;
+use crate::db::Database;
+use crate::sqlite::queries;
 
 pub trait SqliteFrontierCodec: Clone + Send + Sync + 'static {
     type Key: Ord + Clone + Send + Sync + 'static;

@@ -23,6 +23,9 @@
 //! on its own account, and a field named `createdAt` is an instant because its schema says so, not
 //! because of the way it is spelled.
 
+use std::borrow::Cow;
+use std::num::FpCategory;
+
 use automerge::ObjId;
 use automerge::ObjType;
 use automerge::ReadDoc;
@@ -44,8 +47,6 @@ use serde::ser::SerializeMap;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-use std::borrow::Cow;
-use std::num::FpCategory;
 
 pub(super) use super::value::bytes_value;
 pub(super) use super::value::decode_base64;

@@ -12,7 +12,6 @@
 //! and the authorization is the blobs handle alone, under the workload's own actor as the
 //! presenter, so a handle bound to another actor is refused.
 
-use crate::mount::Mount;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
@@ -24,6 +23,8 @@ use method_core::ContextError;
 use serde::Deserialize;
 use serde_json::json;
 use service_client_core_rs::xrpc::XrpcBody;
+
+use crate::mount::Mount;
 
 /// The method's name in a guest's request path.
 pub(crate) const NSID: &str = "org.example.daybook.blobs.materialize";
@@ -144,13 +145,15 @@ pub(crate) async fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::mount::Materialized;
+    use std::path::Path;
+    use std::sync::Mutex;
+
     use async_trait::async_trait;
     use big_blobs_core::BlobInfo;
     use service_utils_rs::RequestContext;
-    use std::path::Path;
-    use std::sync::Mutex;
+
+    use super::*;
+    use crate::mount::Materialized;
 
     /// A mount that records who asked for what and answers with a canned result.
     struct FakeMount {

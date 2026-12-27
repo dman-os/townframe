@@ -17,6 +17,14 @@
 //! manifest installation scope (ADR 031 §4), so rows are visible while their micro is stopped.
 //! There is no supervisor reconfiguration yet: enablement and startup are fixed by the catalog
 //! except for the enable/disable/retry controls of the lifecycle section.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use clay_collection::ReplicaId;
 use clay_dioxus::NativeComponents;
 use clay_docs::DocumentGrant;
@@ -61,13 +69,6 @@ pub use micro_shell::Insets;
 pub use micro_shell::Renderer;
 use serde::Deserialize;
 use serde::Serialize;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::num::NonZeroUsize;
-use std::rc::Rc;
-use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 

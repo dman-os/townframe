@@ -5,11 +5,12 @@
 
 #![cfg(unix)]
 
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use service_core_rs::descriptor;
-use std::os::fd::OwnedFd;
-use std::path::PathBuf;
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::io::Interest;

@@ -254,8 +254,9 @@ impl Drop for SurfaceSession {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::cell::Cell;
+
+    use super::*;
 
     // ── session lifecycle: the drop hook is the renderer's withdrawal signal; it fires
     //    exactly once, and only for sessions created with one ──────────────────────────────

@@ -18,9 +18,10 @@ pub struct Profile {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::datum::DatumMember;
-    use serde_json::json;
 
     #[test]
     fn profile_is_open_and_round_trips_unknown_members() {

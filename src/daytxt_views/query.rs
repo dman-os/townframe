@@ -1,6 +1,5 @@
 //! `org.example.daytxt.query`: a typed path from drawers to documents to datums.
 
-use crate::Note;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -16,6 +15,8 @@ use big_cabinet_core::query::Predicate;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::Note;
 
 /// The version of the query contract this build runs.
 pub const VERSION: u64 = 1;

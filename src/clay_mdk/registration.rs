@@ -5,11 +5,12 @@
 //! held is written `concurrent`. Explicit `observed` and `compare-and-set` bases stay
 //! available through the `_with` calls.
 
-use crate::collection_registration as wire;
-use crate::collections;
 use clay_collection::Stamp;
 use clay_collection::WriteBasis;
 use clay_collection::WriterId;
+
+use crate::collection_registration as wire;
+use crate::collections;
 
 impl From<Stamp> for collections::Stamp {
     fn from(stamp: Stamp) -> Self {

@@ -10,6 +10,11 @@
 //! role (explicit or implied by the tag) and an accessible name, and skips `aria-hidden`
 //! subtrees. A test that has to reach for a tag or a class instead has found a missing role or
 //! name, which is a component bug.
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use dioxus_core::BorrowedAttributeValue;
 use dioxus_core::ElementId;
@@ -53,10 +58,6 @@ use dioxus_html::TouchData;
 use dioxus_html::TransitionData;
 use dioxus_html::VisibleData;
 use dioxus_html::WheelData;
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::rc::Rc;
 
 /// The serialized converter, except that a mounted event carries the element backing the test
 /// supplies (the serialized one has none), so a test can observe what a handler asks of the

@@ -1,5 +1,12 @@
 //! The retained surface arena: ingress validation, the `WriteMutations` stack machine, and
 //! identity/budget bookkeeping for one mounted surface.
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use dioxus_core::BorrowedAttributeValue;
+use dioxus_core::ElementId;
+use dioxus_core::WriteMutations;
+
 use crate::render::CUSTOM_ELEMENTS;
 use crate::render::DATA_ATTRIBUTES;
 use crate::render::NamesExhausted;
@@ -16,11 +23,6 @@ use crate::wire::AttributeValue;
 use crate::wire::Mutation;
 use crate::wire::NodeId;
 use crate::wire::PresentationError;
-use dioxus_core::BorrowedAttributeValue;
-use dioxus_core::ElementId;
-use dioxus_core::WriteMutations;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SurfaceNodeId(usize, pub(crate) u64);

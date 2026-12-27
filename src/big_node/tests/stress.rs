@@ -11,17 +11,19 @@
 //! fresh value, always on top of what it has. Its last value is then the field's value wherever
 //! the note converges, which is what the end checks.
 
-use super::harness::Cluster;
-use super::harness::SharedDrawer;
-use super::harness::Topology;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::views::MemberLevel;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use super::harness::Cluster;
+use super::harness::SharedDrawer;
+use super::harness::Topology;
 
 const DEFAULT_SEED: u64 = 0xB16_0DE5_EED0_0001;
 const NODES: [&str; 4] = ["alice", "bob", "carol", "dave"];

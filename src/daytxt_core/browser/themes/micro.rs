@@ -7,10 +7,10 @@
 //!
 //! It holds the operator's port, so it is locked and native, and publishes nothing but its view.
 
-use super::view;
-use crate::InstalledMicro;
-use crate::browser::BrowserHost;
-use crate::browser::Session;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use big_cabinet_core::drawer::node::DrawerRef;
 use clay_mdk::Capability;
 use clay_mdk::Collection;
@@ -30,9 +30,11 @@ use micro_shell_manifest::ShellPanels;
 use micro_shell_manifest::Socket;
 use micro_theme_lab_manifest::Editor;
 use micro_theme_lab_manifest::Editors;
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::Arc;
+
+use super::view;
+use crate::InstalledMicro;
+use crate::browser::BrowserHost;
+use crate::browser::Session;
 
 pub const ID: &str = "dayframe.themes";
 pub const VIEW: &str = "library";

@@ -1,5 +1,3 @@
-use super::*;
-use crate::hive::Hive;
 use big_cabinet_core::authority::CapabilityChange;
 use big_cabinet_core::authority::CapabilityStatus;
 use big_cabinet_core::authority::ObserveCapability;
@@ -8,6 +6,9 @@ use big_hive::Subject;
 use futures::StreamExt;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
+
+use super::*;
+use crate::hive::Hive;
 
 async fn authorize_availability(
     capabilities: &DomainCapabilities,

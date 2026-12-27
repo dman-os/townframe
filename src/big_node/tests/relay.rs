@@ -1,12 +1,13 @@
 //! A relay of a drawer (ADR 038, ADR 073): a node in the drawer's Relays role stores what it is
 //! sent and cannot read it. These tests pin what the node and keyhive do for such a member.
 
-use super::harness::Cluster;
-use super::harness::Topology;
-use super::*;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::views::MemberLevel;
 use service_utils_rs::ClientError;
+
+use super::harness::Cluster;
+use super::harness::Topology;
+use super::*;
 
 /// Whether `node` holds the document's history, readable or not.
 pub(super) async fn holds(node: &BigNode, doc: &DocId) -> bool {

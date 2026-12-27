@@ -20,18 +20,17 @@
 //! holds the resulting CID; the repository is what reads the value back out of the transaction and
 //! passes those bytes here.
 
-use jiff::Timestamp;
-
-use serde::Deserialize;
-use serde::Serialize;
 use std::collections::BTreeMap;
 use std::str::FromStr;
-use uuid::Uuid;
-
-use crate::reference::DatumKey;
 
 /// The document identity shared with BigRepo: arbitrary bytes with canonical multibase text.
 pub use big_sync_core::ObjKey as DocId;
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::reference::DatumKey;
 
 mod attribution;
 pub use attribution::Attribution;

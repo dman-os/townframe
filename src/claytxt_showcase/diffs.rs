@@ -11,7 +11,8 @@
 //! - PR #84 (per file): the same diff one virtualized `FileDiffView` at a time, the honest-port
 //!   reference.
 
-use crate::diff_fixtures;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use pierre_diffs_dioxus::AnnotationSide;
 use pierre_diffs_dioxus::DiffInput;
@@ -24,7 +25,8 @@ use pierre_diffs_dioxus::PtrEq;
 use pierre_diffs_dioxus::SelectedLineRange;
 use pierre_diffs_dioxus::Virtualization;
 use review_mock::DiffOptions;
-use std::rc::Rc;
+
+use crate::diff_fixtures;
 
 mod pr_diff;
 

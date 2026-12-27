@@ -21,21 +21,13 @@
 //! invocation, so they cannot deadlock. The worktree lock is what makes op sequence numbers
 //! single-writer across sessions.
 
-use crate::Error;
-use crate::acp::Resume;
-use crate::acp::Window;
-use crate::git::Git;
-use crate::git_hooks;
-use crate::git_hooks::HookState;
-use crate::hook::Event;
-use crate::hook::Hook;
-use crate::identity;
-use crate::identity::Identity;
-use crate::observe;
-use crate::observe::WorktreeState;
-use crate::snapshot::Snapshot;
-use crate::transcript::Imported;
-use crate::transcript::TranscriptImporter;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::File;
+use std::path::Path;
+use std::path::PathBuf;
+
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::datum::DatumMember;
 use intxt_core::capture::Batch;
@@ -55,12 +47,22 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::fs::File;
-use std::path::Path;
-use std::path::PathBuf;
+
+use crate::Error;
+use crate::acp::Resume;
+use crate::acp::Window;
+use crate::git::Git;
+use crate::git_hooks;
+use crate::git_hooks::HookState;
+use crate::hook::Event;
+use crate::hook::Hook;
+use crate::identity;
+use crate::identity::Identity;
+use crate::observe;
+use crate::observe::WorktreeState;
+use crate::snapshot::Snapshot;
+use crate::transcript::Imported;
+use crate::transcript::TranscriptImporter;
 
 pub mod follow;
 

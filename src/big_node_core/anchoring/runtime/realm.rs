@@ -1,13 +1,14 @@
 //! One restricted device per drawer. Permission to read held history is not
 //! permission to spend: the inbound plan controls the former, Hive's budget and
 //! the blob permit control the latter.
-use super::*;
-use crate::peers::Direction;
 use big_blobs::InventoryMirrors;
 use big_blobs::sync::PinReservation;
 use big_hive::Connection;
 use keyhive_core::principal::document::id::DocumentId;
 use subscriptions::Metadata;
+
+use super::*;
+use crate::peers::Direction;
 
 type Objects = BTreeSet<[u8; 32]>;
 

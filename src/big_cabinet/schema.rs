@@ -13,6 +13,11 @@
 //! compiled schema is the overlay admission produces — so there is exactly one compilation path a
 //! stored value is ever read against.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::RwLock;
+
 use big_cabinet_core::UNIVERSE;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
@@ -22,10 +27,6 @@ use big_cabinet_core::datum::UniverseError;
 use big_cabinet_core::datum::admit_lexicon;
 use big_cabinet_core::reference::node_type_libraries;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::LazyLock;
-use std::sync::RwLock;
 use thiserror::Error;
 
 fn core_schemas() -> impl Iterator<Item = SchemaHandle> {

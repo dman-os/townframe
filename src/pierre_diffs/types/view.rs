@@ -23,10 +23,11 @@
 
 use std::rc::Rc;
 
-use crate::types::patch::FileContents;
-use crate::types::patch::FileDiffMetadata;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::types::patch::FileContents;
+use crate::types::patch::FileDiffMetadata;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

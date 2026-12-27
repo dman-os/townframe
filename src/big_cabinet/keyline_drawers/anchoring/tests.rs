@@ -1,10 +1,5 @@
-use super::Error;
-use super::Phase;
-use super::Store;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::invites::NoopInviteNetwork;
-use crate::keyline_drawers::test_hive;
-use crate::keyline_drawers::test_hive::TestNode;
+use std::sync::Arc;
+
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Limits;
@@ -16,7 +11,14 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerRef;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
-use std::sync::Arc;
+
+use super::Error;
+use super::Phase;
+use super::Store;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::test_hive;
+use crate::keyline_drawers::test_hive::TestNode;
 
 async fn open(node: &TestNode) -> Arc<KeylineDrawers> {
     Arc::new(

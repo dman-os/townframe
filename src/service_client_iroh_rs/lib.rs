@@ -15,6 +15,10 @@
 //!
 //! Unary calls only, like every remote XRPC transport: `Transport` refuses to subscribe over one.
 
+use std::pin::Pin;
+use std::task::Context;
+use std::task::Poll;
+
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use http::HeaderValue;
@@ -35,9 +39,6 @@ use service_client_core_rs::xrpc::XrpcResponse;
 use service_core_rs::ClientError;
 use service_core_rs::Envelope;
 use service_core_rs::ResponseEnvelope;
-use std::pin::Pin;
-use std::task::Context;
-use std::task::Poll;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 

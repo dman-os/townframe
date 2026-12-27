@@ -1,6 +1,7 @@
+use std::process::Command;
+
 use super::*;
 use crate::testing::Repo;
-use std::process::Command;
 
 const OLD: &str = "1111111111111111111111111111111111111111";
 const NEW: &str = "2222222222222222222222222222222222222222";

@@ -1,7 +1,7 @@
 //! The cartridge registry end to end: the service over the real drawer, docs and blob stack.
 
-use super::blob_caps::put_cap;
-use super::*;
+use std::time::Duration;
+
 use big_blobs_core::BlobInfo;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::doc::ChangeHash;
@@ -10,7 +10,6 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::reference::DatumReference;
 use big_cabinet_core::reference::Location;
 use big_cabinet_core::reference::ReferenceDocId;
-
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Component as ManifestComponent;
@@ -44,7 +43,9 @@ use big_cartridges_core::test_support::sign_as_example;
 use big_cartridges_core::test_support::sign_with_seed;
 use method_core::ByteBody;
 use service_utils_rs::ClientError;
-use std::time::Duration;
+
+use super::blob_caps::put_cap;
+use super::*;
 
 const PHOTOS: &str = example_cartridge!("photos");
 

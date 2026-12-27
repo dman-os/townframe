@@ -1,9 +1,10 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::Row;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonSize;
 use clay_dioxus_kit::ButtonVariant;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::Row;
 
 /// `Button`: every variant at every size, the states a static page can show, and a toggle.
 /// Hover, press and focus are pseudo-classes: point at the cells and press Tab.

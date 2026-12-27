@@ -1,6 +1,3 @@
-use super::*;
-use crate::authority::Holder;
-use crate::test_poll::Poller;
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::InspectCapability;
@@ -10,6 +7,10 @@ use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
+
+use super::*;
+use crate::authority::Holder;
+use crate::test_poll::Poller;
 
 async fn actor(node: &Node, path: &str, rights: Rights) -> OpenedActor {
     node.authority
@@ -1345,10 +1346,12 @@ async fn creation_and_recovery_grant_originating_actor_not_bound_signer() {
 
 #[tokio::test]
 async fn datum_ref_selector_is_authorized_before_lookup_and_origins_are_batched() {
-    use crate::index::DatumRefStore;
+    use std::sync::Mutex;
+
     use big_cabinet_core::drawer::DrawerAccess;
     use sqlite_rs::IntoValue;
-    use std::sync::Mutex;
+
+    use crate::index::DatumRefStore;
 
     struct Policy {
         sql: Database,

@@ -8,6 +8,8 @@ use futures::executor::block_on;
 use futures::future::Either;
 use futures::future::select;
 use sqlite_rs::Database;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::Statement;
 
 use super::Doc;
 use super::Rig;
@@ -18,8 +20,6 @@ use super::fresh_db;
 use super::plan;
 use super::rich_plan;
 use crate::executor::Stage;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::Statement;
 
 /// A rig on `db` that already holds one committed plan (revision 1), so a failing plan changes
 /// state that exists (trees with rows, a frontier) and not just an empty file.

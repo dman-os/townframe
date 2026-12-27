@@ -1,6 +1,7 @@
+use std::sync::atomic::AtomicBool;
+
 use super::exec::SerialQueue;
 use super::*;
-use std::sync::atomic::AtomicBool;
 
 /// An owned write transaction. Dropping an unfinished transaction
 /// schedules a rollback on the shared workers; the connection is not

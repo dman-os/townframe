@@ -1,5 +1,3 @@
-use super::*;
-
 use std::io;
 use std::sync::Arc;
 
@@ -7,6 +5,8 @@ use bao_tree::io::mixed::ReadBytesAt;
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use iroh_blobs::store::virtual_blob::DynVirtualSource;
 use iroh_blobs::store::virtual_blob::Provider;
+
+use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_outboard_installs_without_rereading_plaintext() -> Res<()> {

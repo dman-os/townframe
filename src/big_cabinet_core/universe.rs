@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::anchoring;
 use crate::datum::Declaration;
 use crate::datum::Universe;
@@ -19,7 +21,6 @@ use crate::invite::InviteAdmission;
 use crate::invite::InviteBid;
 use crate::invite::InviteRecord;
 use crate::profile::Profile;
-use std::sync::LazyLock;
 
 /// The datums Cabinet itself maintains. A schema repository registers them before any embedder's,
 /// so an embedder cannot shadow one.

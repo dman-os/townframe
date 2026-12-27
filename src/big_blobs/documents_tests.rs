@@ -1,8 +1,5 @@
-use super::*;
-use crate::encrypt::Padding;
-use crate::encrypt::encrypt_bytes;
-use crate::encrypt::encrypt_with_rs;
-use crate::encrypt::has_pair_tags;
+use std::sync::Mutex;
+
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DocsMessage;
 use big_cabinet_core::doc::WriteReceipt;
@@ -12,7 +9,12 @@ use service_client_core_rs::transport::InlineRoute;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use sqlite_rs::SqliteRuntime;
-use std::sync::Mutex;
+
+use super::*;
+use crate::encrypt::Padding;
+use crate::encrypt::encrypt_bytes;
+use crate::encrypt::encrypt_with_rs;
+use crate::encrypt::has_pair_tags;
 
 /// Counts the collector's completed mark phases, so a test can let whole gc cycles run
 /// concurrently with the code under test.

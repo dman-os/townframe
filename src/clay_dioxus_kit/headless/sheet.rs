@@ -23,9 +23,10 @@
 //!
 //! Public parts: sheet sheet-panel sheet-scrim state-open placement-bottom placement-side width-compact
 //! Public parts: width-medium width-expanded
+use dioxus::prelude::*;
+
 use super::part;
 use crate::WidthClass;
-use dioxus::prelude::*;
 
 /// Where the sheet sits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -101,11 +102,13 @@ pub fn Sheet(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::Page;
-    use dioxus_storm::Storm;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    use dioxus_storm::Storm;
+
+    use super::*;
+    use crate::testing::Page;
 
     #[derive(Clone)]
     struct Probe {

@@ -1,8 +1,10 @@
-use super::*;
-use big_cabinet_core::doc::DrawerReach;
-use big_cabinet_core::drawer::DrawerAccess;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+
+use big_cabinet_core::doc::DrawerReach;
+use big_cabinet_core::drawer::DrawerAccess;
+
+use super::*;
 
 struct BoundedAccess {
     drawers: BTreeMap<DocId, DrawerAccess>,

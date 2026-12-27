@@ -13,7 +13,10 @@
 //! reference are mirrored by the nodes that ask for them: the blob sync is the blobs lane's, and
 //! its scenarios (`add_blob`, `blob_arrives`) return to the arena with it.
 
-use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use big_cabinet::doc::access::DocAccess;
 use big_cabinet::keyline_drawers::access::KeylineAccess;
 use big_cabinet_core::doc::BranchDoc;
@@ -37,10 +40,9 @@ use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_crypto::identifier::Identifier;
 use service_utils_rs::ClientError;
-use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use tokio::sync::broadcast;
+
+use super::*;
 
 /// Which nodes dial which. Edges are `(dialer, listener)` indexes into the cluster's nodes.
 #[derive(Debug, Clone, Copy)]

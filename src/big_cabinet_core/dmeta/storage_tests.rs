@@ -1,3 +1,8 @@
+use automerge::ActorId;
+use automerge::Automerge;
+use automerge::ROOT;
+use serde_json::json;
+
 use super::*;
 use crate::datum::Bundle;
 use crate::datum::Declaration;
@@ -9,10 +14,6 @@ use crate::dmeta::DatumSignature;
 use crate::dmeta::MultibaseKey;
 use crate::dmeta::SignatureBytes;
 use crate::dmeta::Uuid7;
-use automerge::ActorId;
-use automerge::Automerge;
-use automerge::ROOT;
-use serde_json::json;
 
 fn schema() -> DmetaSchema {
     let universe = Universe::collect(vec![Declaration::of::<Dmeta>().unwrap()]);

@@ -1,12 +1,13 @@
 //! Realm proxies across two nodes (ADR 073 section 7): the inviter admits the invitee's realm
 //! group, never its identity individual, and the invitee's device writes under the drawer it names.
 
-use super::harness::Cluster;
-use super::harness::Topology;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::OpenOptions;
 use keyhive_crypto::identifier::Identifier;
+
+use super::harness::Cluster;
+use super::harness::Topology;
 
 /// Alice founds a drawer and invites Bob. Bob's node mints his realm proxy there and returns the
 /// group, which Alice admits; Bob's device then writes a note into the drawer, and Alice reads it.

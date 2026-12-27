@@ -7,7 +7,10 @@
 //! installed cartridge so the state actor can snapshot them beside the node document and wake when
 //! any of them changes.
 
-use crate::store;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::DatumPin;
@@ -48,10 +51,9 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use tokio::sync::Notify;
+
+use crate::store;
 
 type Res<T> = Result<T, NodulesError>;
 

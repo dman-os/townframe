@@ -1,5 +1,5 @@
-use super::*;
-use crate::Collection;
+use std::num::NonZeroUsize;
+
 use clay_collection::WriteBasis;
 use clay_guest_session::capabilities::CapabilityLimits;
 use clay_guest_session::capabilities::CapabilitySession;
@@ -8,7 +8,9 @@ use clay_guest_session::collections::CollectionSession;
 use clay_guest_session::collections::bytes_registrations;
 use clay_host::Host;
 use clay_host::MicroId;
-use std::num::NonZeroUsize;
+
+use super::*;
+use crate::Collection;
 
 fn cbor(text: &str) -> Vec<u8> {
     let mut bytes = Vec::new();

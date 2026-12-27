@@ -21,13 +21,15 @@
 //!
 //! Public parts: tabs tabs-list tabs-panel tabs-tab state-active state-inactive orientation-horizontal
 //! Public parts: orientation-vertical
+use std::rc::Rc;
+
+use dioxus::prelude::*;
+
 use super::Orientation;
 use super::part;
 use super::sections::Renderer;
 use super::use_focus_ring;
 use super::use_instance_id;
-use dioxus::prelude::*;
-use std::rc::Rc;
 
 /// One tab of the list.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -7,6 +7,7 @@
 //! CGKA group, reachable only through the key that its descendant B's envelope lists. Whoever
 //! reads the descendant learns the key; the sibling holds it only through the sibling.
 
+use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
@@ -33,7 +34,6 @@ use crate::cipher::Sealed;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Ref;
-use keyhive_core::event::static_event::StaticEvent;
 
 const SOURCE: u64 = 7;
 

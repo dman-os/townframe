@@ -9,8 +9,6 @@
 
 use std::sync::LazyLock;
 
-use crate::MIGRATIONS;
-use crate::SqliteKeyline;
 use ed25519_dalek::SigningKey;
 use future_form::Local;
 use futures::executor::block_on;
@@ -29,6 +27,9 @@ use keyline::test_utils::revocation;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
+
+use crate::MIGRATIONS;
+use crate::SqliteKeyline;
 
 pub type Store = SqliteKeyline<(), Database>;
 

@@ -6,6 +6,8 @@
 //!
 //! [`clay_mdk::export_micro!`] exports the lab as the `micro-client` guest on wasm32-wasip3 and
 //! as the native `ACTIVATE` entry everywhere else.
+use std::rc::Rc;
+
 use clay_dioxus_kit::AppBar;
 use clay_mdk::Context;
 use clay_mdk::Error;
@@ -14,7 +16,6 @@ use dioxus::prelude::*;
 use micro_lab_manifest::LabView;
 use pierre_diffs_dioxus::PtrEq;
 use pierre_diffs_dioxus::Virtualization;
-use std::rc::Rc;
 
 mod drawers;
 

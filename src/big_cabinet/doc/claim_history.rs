@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
+
 use automerge::Automerge;
 use automerge::ChangeHash;
 use automerge::ObjId;
@@ -22,8 +25,6 @@ use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::dmeta::cid_of;
 use big_cabinet_core::dmeta::encode_native;
 use big_cabinet_core::dmeta::signature_id;
-use std::collections::HashMap;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryBudget {

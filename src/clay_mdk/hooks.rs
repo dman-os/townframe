@@ -3,6 +3,14 @@
 //! published component into this micro's tree: in-process *through the installed renderer*, in a
 //! guest by emitting `mount-component` at the slot's position. Micro views reach both through
 //! this module and so never name a renderer crate (ADR 015 §3 dependency direction).
+use std::rc::Rc;
+
+#[cfg(feature = "in_process")]
+use clay_dioxus::ComponentMount;
+use dioxus::prelude::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use crate::Capability;
 use crate::Collection;
 use crate::Facet;
@@ -13,14 +21,6 @@ use crate::context::Mount;
 use crate::context::MountInner;
 pub use crate::context::view::ViewProps;
 pub use crate::context::view::use_view_props;
-use dioxus::prelude::*;
-
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use std::rc::Rc;
-
-#[cfg(feature = "in_process")]
-use clay_dioxus::ComponentMount;
 
 mod inputs;
 use inputs::Requested;

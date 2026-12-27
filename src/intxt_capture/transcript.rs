@@ -28,11 +28,13 @@
 //! An intent line in the agent's text becomes a message of its own ([`crate::intent`]). A turn's
 //! `models` counts each API message once: its records repeat its usage, and the last one is final.
 
-use crate::intent;
-use crate::intent::Piece;
-use crate::turn::count;
-use crate::turn::message_to_extend;
-use crate::turn::next_message_id;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::path::Path;
+
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::datum::Extra;
 use intxt_core::work::AgentSession;
@@ -54,12 +56,12 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::io::Read;
-use std::io::Seek;
-use std::io::SeekFrom;
-use std::path::Path;
+
+use crate::intent;
+use crate::intent::Piece;
+use crate::turn::count;
+use crate::turn::message_to_extend;
+use crate::turn::next_message_id;
 
 #[cfg(test)]
 mod tests;

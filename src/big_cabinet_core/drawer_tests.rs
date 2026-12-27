@@ -1,5 +1,6 @@
-use super::*;
 use serde_json::json;
+
+use super::*;
 
 fn group(byte: u8) -> GroupKey {
     GroupKey([byte; 32])

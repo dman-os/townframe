@@ -1,4 +1,5 @@
-use super::*;
+use std::collections::BTreeMap;
+
 use automerge::Prop;
 use automerge::transaction::Transactable;
 use automerge::transaction::Transaction;
@@ -6,7 +7,8 @@ use big_cabinet_core::dmeta::CanonicalF64;
 use big_cabinet_core::dmeta::SignatureBytes;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
-use std::collections::BTreeMap;
+
+use super::*;
 
 const DATUM: &str = "org.example.note/main";
 const DMETA: &str = "org.example.daybook.dmeta/main";

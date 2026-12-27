@@ -18,7 +18,6 @@
 //! - a merge adds no change of its own, so it happened exactly when the target holds the source
 //!   heads the row recorded.
 
-use super::sqlite;
 use automerge::ChangeHash;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
@@ -29,6 +28,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::Database;
 use sqlite_rs::SqlError;
+
+use super::sqlite;
 
 /// How long a completed command keeps answering replays. A retry after this re-executes.
 pub(super) const DONE_TTL_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;

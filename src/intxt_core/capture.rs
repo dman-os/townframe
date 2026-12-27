@@ -8,6 +8,14 @@
 //! A path's content in a [`Change`] is a git blob id (ADR work-capture-datums §3, §4). No bytes travel:
 //! the host wrote the object to the clone's store and keeps it reachable under its own ref.
 
+use std::collections::BTreeMap;
+
+use big_cabinet_core::datum::Extra;
+use jiff::Timestamp;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::work::AgentSession;
 use crate::work::GitCommit;
 use crate::work::GitObservation;
@@ -15,12 +23,6 @@ use crate::work::GitRef;
 use crate::work::OpKind;
 use crate::work::Plan;
 use crate::work::PromptTurn;
-use big_cabinet_core::datum::Extra;
-use jiff::Timestamp;
-use schemars::JsonSchema;
-use serde::Deserialize;
-use serde::Serialize;
-use std::collections::BTreeMap;
 
 /// Everything one hook invocation observed.
 #[macros::datum]

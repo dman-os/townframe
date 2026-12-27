@@ -12,13 +12,15 @@
 //! Locating a worktree reads; identifying it writes. Only [`crate::host::enable`] identifies one,
 //! so nothing here writes to a clone the operator has not enabled.
 
-use crate::Error;
-use crate::git::Git;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+
 use uuid::Uuid;
+
+use crate::Error;
+use crate::git::Git;
 
 /// A worktree and the identities of what it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]

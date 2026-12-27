@@ -3,12 +3,18 @@
 //! `clay_surface` only, so it names no composition registry, document model, or engine. Provider
 //! assembly that needs those lives in `clay_mdk`, which implements against
 //! [`RendererRegistry`] and [`NativeComponents::publish_surface`].
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::rc::Weak;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use clay_host::AccessError;
 use clay_host::ComponentRef;
-use clay_surface::MountTarget;
-use clay_surface::PropsFeed;
-use clay_surface::PropsSnapshot;
-
 use clay_host::Host;
 use clay_host::Instance;
 use clay_host::Mount;
@@ -19,35 +25,26 @@ use clay_surface::ElementCommand;
 use clay_surface::ElementHandles;
 use clay_surface::ElementRead;
 use clay_surface::EventResponse;
-pub use clay_surface::MountTemplate;
-use clay_surface::Mutation;
-use clay_surface::NodeId;
-use clay_surface::PresentationError;
-use clay_surface::ScrollAlign;
-use clay_surface::ScrollBehavior;
-use clay_surface::SurfaceEventHandler;
-use clay_surface::SurfaceTree;
-use dioxus::prelude::*;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::rc::Rc;
-use std::rc::Weak;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use tokio::sync::mpsc;
-use tokio::sync::watch;
-
-pub use clay_surface::SurfaceSession;
-
 /// Provided by a host whose renderer has no shadow roots (Blitz): a mount's stylesheet is then
 /// a light-DOM `<style>` ahead of its content rather than its shadow root's adopted sheet (see
 /// `MountedSurface`). Without it, mounts assume a browser engine.
 pub use clay_surface::LightDomStylesheets;
-
+use clay_surface::MountTarget;
+pub use clay_surface::MountTemplate;
+use clay_surface::Mutation;
+use clay_surface::NodeId;
+use clay_surface::PresentationError;
+use clay_surface::PropsFeed;
+use clay_surface::PropsSnapshot;
+use clay_surface::ScrollAlign;
+use clay_surface::ScrollBehavior;
+use clay_surface::SurfaceEventHandler;
+pub use clay_surface::SurfaceSession;
+use clay_surface::SurfaceTree;
 pub use clay_surface::refuse_fetching_stylesheet;
+use dioxus::prelude::*;
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 pub type Target = MountTarget<ComponentRef>;
 

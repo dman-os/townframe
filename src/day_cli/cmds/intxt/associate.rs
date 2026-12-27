@@ -1,10 +1,12 @@
-use super::*;
+use std::path::Path;
+
 use intxt_capture::git::Git;
 use intxt_capture::host::follow::Lease;
 use intxt_core::work::GitCommitEntry;
 use intxt_core::work::OpKind;
 use intxt_nodule::Selection;
-use std::path::Path;
+
+use super::*;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Associate {

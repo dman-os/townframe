@@ -1,6 +1,8 @@
 //! Pins of open Blitz limits, at the document level (no window, no accessibility bus, no GPU), so
 //! the day an upstream fix lands the pin that covers it changes and says so. Each test states
 //! what it pins and what flips when the limit is fixed. See `.agents/skills/blitz-dioxus-native-limits`.
+use std::sync::Arc;
+
 use anyrender_blitz::ImageRenderer;
 use anyrender_vello_cpu_blitz::VelloCpuImageRenderer;
 use blitz_dom::DocumentConfig;
@@ -8,7 +10,6 @@ use blitz_html::HtmlDocument;
 use blitz_html::HtmlProvider;
 use blitz_traits::shell::ColorScheme;
 use blitz_traits::shell::Viewport;
-use std::sync::Arc;
 
 /// The stylesheet the apps ship (`clay_dioxus_kit::FoundationStyles` links the same file).
 const TAILWIND: &str = include_str!("../../clay_dioxus_kit/assets/tailwind.css");
@@ -116,6 +117,13 @@ fn a_rounded_overflow_hidden_box_clips_its_child_on_the_cpu_renderer() {
 /// the "Keyboard focus" section of `.agents/skills/blitz-dioxus-native-limits` and for the K7
 /// ledger entry; each states what flips when upstream (or our fork) changes.
 mod focus {
+    use std::cell::Cell;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::future::Future as _;
+    use std::rc::Rc;
+    use std::time::Duration;
+
     use blitz_dom::Document as _;
     use blitz_dom::DocumentConfig;
     use blitz_traits::events::BlitzKeyEvent;
@@ -131,12 +139,6 @@ mod focus {
     use dioxus_html::Modifiers;
     use dioxus_html::NamedKey;
     use dioxus_native_dom::DioxusDocument;
-    use std::cell::Cell;
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::future::Future as _;
-    use std::rc::Rc;
-    use std::time::Duration;
 
     /// What the page under test records: the event log, each element's mounted handle by id, and
     /// whether the dialog's keydown handler traps Tab itself (`preventDefault` plus `set_focus`).

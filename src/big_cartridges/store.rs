@@ -5,13 +5,14 @@
 //! first-seen record is not derivable: it is what the node saw first for a version label, which
 //! is what lets it keep serving that content after a synced write changes the datum.
 
-use crate::sqlite;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Revision;
 use big_cartridges_core::Version;
 use big_cartridges_core::protocol::CartridgesError;
 use sqlite_rs::Database;
+
+use crate::sqlite;
 
 /// A version label's first-seen content.
 #[derive(Debug, Clone)]

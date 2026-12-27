@@ -1,4 +1,5 @@
-use clay_dioxus_specimens::FoundationSection;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
@@ -8,11 +9,10 @@ use clay_dioxus_kit::TabPanel;
 use clay_dioxus_kit::Tabs;
 use clay_dioxus_kit::ThemeMode;
 use clay_dioxus_kit::ThemeRoot;
+use clay_dioxus_specimens::FoundationSection;
 use dioxus::prelude::*;
 use pierre_diffs_dioxus::use_scroll_root;
 use serde::Deserialize;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 mod diff_fixtures;
 mod diffs;

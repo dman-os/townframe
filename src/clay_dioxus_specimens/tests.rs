@@ -2,13 +2,14 @@
 //! render must be admitted by a Clay surface: an edit outside the vocabulary (an attribute, a
 //! style property) withdraws the whole mount.
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use dioxus_core::AttributeValue;
 use dioxus_core::Mutation;
 use dioxus_core::Mutations;
 use dioxus_core::VirtualDom;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// One Dioxus edit as the wire edit a micro sends for it. Specimen renders carry text, numbers,
 /// booleans and removals only; anything else is a new kind of value this mapping must learn.

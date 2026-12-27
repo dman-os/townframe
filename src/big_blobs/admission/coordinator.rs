@@ -1,8 +1,9 @@
-use super::*;
 use futures::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+use super::*;
 
 type Operation = Box<dyn FnOnce(State) -> BoxFuture<'static, ()> + Send>;
 

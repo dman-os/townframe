@@ -1,8 +1,9 @@
 //! Read-only discovery on the administrative session. The device is a route
 //! for ordinary replication; nothing here admits a peer or opens a session.
+use big_cabinet_core::anchoring::HostedDevices;
+
 use super::*;
 use crate::anchoring::MAX_HOSTED_DEVICES;
-use big_cabinet_core::anchoring::HostedDevices;
 
 impl Runtime {
     pub(super) async fn discover(&self, caller: [u8; 32]) -> Result<HostedDevices, Error> {

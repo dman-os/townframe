@@ -1560,6 +1560,8 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
 /// The checkpoint trigger (law 15), at the machine: what makes the question worth asking, and
 /// what does not.
 mod checkpoint_trigger {
+    use big_automata_rpc_core::Rev;
+
     use crate::document::CallId;
     use crate::document::Command;
     use crate::document::Config;
@@ -1567,7 +1569,6 @@ mod checkpoint_trigger {
     use crate::document::Materialized;
     use crate::document::Outcome;
     use crate::document::Start;
-    use big_automata_rpc_core::Rev;
 
     fn start(heads: bool, rev: Rev) -> Document<()> {
         let mut doc = Document::<()>::new(

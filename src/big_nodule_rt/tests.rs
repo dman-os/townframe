@@ -5,7 +5,6 @@
 //! Needs the guest component, built with
 //! `cargo build --manifest-path src/wasm_utils_rs/Cargo.toml -p test_nodule_guest --target wasm32-wasip3 --release`.
 
-use super::*;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::OpenedActor;
@@ -21,6 +20,8 @@ use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
 use service_core_rs::RequestContext;
+
+use super::*;
 
 const OPERATION: &str = "org.example.test.echo";
 const RELAY: &str = "org.example.test.relay";

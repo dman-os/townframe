@@ -3,11 +3,6 @@
 //! verification and document sync — without `Cluster::connect`, `PrepareAdmission`, or out-of-band
 //! contact-card exchange. The nodes meet only through the address the invite names.
 
-use super::harness::Cluster;
-use super::harness::SharedDrawer;
-use super::harness::Topology;
-use super::operator;
-use crate::BigNode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
@@ -29,6 +24,12 @@ use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteNoticeTier;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
+
+use super::harness::Cluster;
+use super::harness::SharedDrawer;
+use super::harness::Topology;
+use super::operator;
+use crate::BigNode;
 
 /// A drawers-service call `node`'s operator makes, which never fails in these scenarios.
 macro_rules! call {

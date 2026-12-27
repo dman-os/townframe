@@ -13,14 +13,13 @@
 //!   backends own runtime-bound resources.
 //! - [`encrypt_blob`] and [`decrypt_blob`]: ChaCha20-Poly1305 under a caller-held key.
 
-#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
-use sqlite_rs as sqlite_rs_alias;
-
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::Key;
 use chacha20poly1305::KeyInit;
 use chacha20poly1305::Nonce;
 use chacha20poly1305::aead::Aead;
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+use sqlite_rs as sqlite_rs_alias;
 
 pub mod kek;
 pub use kek::Algorithm;

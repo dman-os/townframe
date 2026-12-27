@@ -2,6 +2,10 @@
 //! create, drawers and notes made as the node's drawers actor does, and a `readDatums` call as a
 //! micro makes it. Shared with the hosts' tests behind the `test-support` feature.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
@@ -22,9 +26,6 @@ use method_core::Method as _;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// A vocabulary of no datum kinds.
 pub fn no_schemas() -> Arc<big_cabinet::SchemaRepo> {

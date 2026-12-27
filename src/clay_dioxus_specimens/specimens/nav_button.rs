@@ -1,8 +1,9 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::Row;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::Row;
 
 /// `NavButton`: the sidebar toggle, back and forward. The rack that groups them follows.
 #[component]

@@ -4,20 +4,6 @@
 //!
 //! The workflow is [`State`] and its pure transition ([`crate::state`]); this module draws a
 //! state and runs the requests a transition asks for.
-use crate::protocol::ForgeReadError;
-use crate::protocol::GetPullRequest;
-use crate::protocol::ListPullRequests;
-use crate::protocol::ListState;
-use crate::protocol::PageRequest;
-use crate::protocol::PullRequest;
-use crate::protocol::PullRequestSummary;
-use crate::protocol::PullState;
-use crate::state::Effect;
-use crate::state::Event;
-use crate::state::LIST_PAGE;
-use crate::state::Notice;
-use crate::state::Open;
-use crate::state::State;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
@@ -32,6 +18,21 @@ use clay_mdk::ClientError;
 use clay_mdk::Context;
 use clay_mdk::method_core::Unary;
 use dioxus::prelude::*;
+
+use crate::protocol::ForgeReadError;
+use crate::protocol::GetPullRequest;
+use crate::protocol::ListPullRequests;
+use crate::protocol::ListState;
+use crate::protocol::PageRequest;
+use crate::protocol::PullRequest;
+use crate::protocol::PullRequestSummary;
+use crate::protocol::PullState;
+use crate::state::Effect;
+use crate::state::Event;
+use crate::state::LIST_PAGE;
+use crate::state::Notice;
+use crate::state::Open;
+use crate::state::State;
 
 /// A text field. The kit has none, so this is the look the Lab's experiments give theirs.
 const FIELD: &str = "w-full rounded-md border border-border bg-surface px-3 py-2 text-foreground focus-visible:outline";

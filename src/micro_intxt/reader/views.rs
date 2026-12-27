@@ -7,6 +7,21 @@
 //! 4. Content (user request behind a left rule, agent replies and commit messages on the open sheet)
 //! 5. Activity (dense, unboxed, collapsible tool runs; only failures start open)
 
+use clay_dioxus_kit::Alert;
+use clay_dioxus_kit::Button;
+use clay_dioxus_kit::ButtonSize;
+use clay_dioxus_kit::ButtonVariant;
+use clay_dioxus_kit::Card;
+use clay_dioxus_kit::CardContent;
+use clay_dioxus_kit::CardHeader;
+use clay_dioxus_kit::Chip;
+use clay_dioxus_kit::Status;
+use clay_dioxus_kit::TabItem;
+use clay_dioxus_kit::TabPanel;
+use clay_dioxus_kit::Tabs;
+use dioxus::prelude::*;
+use pierre_diffs_dioxus::DiffStyle;
+
 use super::diff;
 use super::diff::PatchDiff;
 use super::markdown;
@@ -35,20 +50,6 @@ use crate::reader_state::summarize_activity;
 use crate::reader_state::total_withheld;
 use crate::reader_state::withheld_part;
 use crate::state::Notice;
-use clay_dioxus_kit::Alert;
-use clay_dioxus_kit::Button;
-use clay_dioxus_kit::ButtonSize;
-use clay_dioxus_kit::ButtonVariant;
-use clay_dioxus_kit::Card;
-use clay_dioxus_kit::CardContent;
-use clay_dioxus_kit::CardHeader;
-use clay_dioxus_kit::Chip;
-use clay_dioxus_kit::Status;
-use clay_dioxus_kit::TabItem;
-use clay_dioxus_kit::TabPanel;
-use clay_dioxus_kit::Tabs;
-use dioxus::prelude::*;
-use pierre_diffs_dioxus::DiffStyle;
 
 pub(super) fn alert(notice: Notice) -> Element {
     rsx! {

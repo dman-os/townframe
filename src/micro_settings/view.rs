@@ -1,7 +1,6 @@
 //! Settings presentations: the list panel (the sections collection's rows, ordered and filtered
 //! by the viewer's preferences) and the section panel (the presentation the shell has open,
 //! mounted from its row link). The shell owns which one is shown and where.
-use crate::SettingsMicro;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
@@ -22,6 +21,8 @@ use clay_mdk::hooks::use_rows;
 use dioxus::prelude::*;
 use micro_settings_manifest::ID;
 use micro_settings_manifest::Section;
+
+use crate::SettingsMicro;
 
 /// The settings' own stylesheet: the layout of its parts, which the kit has no component for. It
 /// names no colour, so a theme restyles the panels through the kit's tokens and parts.

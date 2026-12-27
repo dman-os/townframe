@@ -27,6 +27,10 @@
 // for `ensure` deeper than the default limit (rust-lang/rust#159228).
 #![recursion_limit = "256"]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use big_blobs::BlobService;
 use big_blobs_core::BlobId;
@@ -65,18 +69,14 @@ use http_body_util::Full;
 use http_body_util::Limited;
 use http_body_util::StreamBody;
 use method_core::ByteBody;
-use service_client_core_rs::xrpc::XrpcBody;
-
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use service_client_core_rs::transport::Client;
+use service_client_core_rs::xrpc::XrpcBody;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::ToEyre;
 use wash_runtime::engine::Engine;

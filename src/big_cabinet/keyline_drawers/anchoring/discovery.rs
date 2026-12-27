@@ -1,19 +1,8 @@
 //! Voluntary anchors (ADR 080). A Shared supply makes a document a candidate,
 //! not an endorsement. Neither the listing nor a manager can speak for a proxy.
-use super::Error;
-use crate::doc::gate::Gate;
-use crate::doc::gate::Verdict;
-use crate::hive::Hive;
-use crate::hive::document_id;
-use crate::index::datum_set::DatumRoute;
-use crate::keyline_drawers::dialer::Contact;
-use crate::keyline_drawers::dialer::Demand;
-use crate::keyline_drawers::host::HostError;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::invites::doc_ops;
-use crate::keyline_drawers::members::OpenDrawer;
-use crate::keyline_drawers::realm::Realm;
-use crate::keyline_drawers::signed;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
@@ -32,8 +21,21 @@ use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+
+use super::Error;
+use crate::doc::gate::Gate;
+use crate::doc::gate::Verdict;
+use crate::hive::Hive;
+use crate::hive::document_id;
+use crate::index::datum_set::DatumRoute;
+use crate::keyline_drawers::dialer::Contact;
+use crate::keyline_drawers::dialer::Demand;
+use crate::keyline_drawers::host::HostError;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::invites::doc_ops;
+use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::realm::Realm;
+use crate::keyline_drawers::signed;
 
 mod follow;
 pub use follow::discover;

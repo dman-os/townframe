@@ -1,5 +1,6 @@
 //! What the Document panel draws: the address it was opened at, and the opener that can show it.
-use super::micro::Documents;
+use std::rc::Rc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
@@ -19,7 +20,8 @@ use daytxt_views::location::Location;
 use dioxus::prelude::*;
 use micro_shell::locations::Place;
 use micro_shell_manifest::OpenedDocument;
-use std::rc::Rc;
+
+use super::micro::Documents;
 
 /// What the mount's address asks for. The address is fixed for the life of a mount ([`Place`]).
 enum Page {

@@ -2,7 +2,6 @@
 //! served (the contract every XRPC hop speaks) and how its response maps back onto dispatch's
 //! provider errors. [`crate::egress`] is the other direction.
 
-use crate::executor::RoutineCapabilities;
 use big_cabinet_core::authority::Authorization;
 use big_dispatch_core::InvocationContext;
 use big_dispatch_router::Caller;
@@ -24,6 +23,8 @@ use service_core_rs::xrpc::NODULE_CONFIG_DOC_HEADER;
 use service_core_rs::xrpc::NODULE_CONFIG_DRAWER_HEADER;
 use service_core_rs::xrpc::NODULE_DRAWER_CAPABILITY_HEADER;
 use service_core_rs::xrpc::bearer_header_value;
+
+use crate::executor::RoutineCapabilities;
 
 /// The status a transport failure (workload gone, body failed, oversize response) is reported
 /// under, as an HTTP gateway would.

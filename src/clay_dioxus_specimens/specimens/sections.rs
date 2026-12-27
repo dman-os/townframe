@@ -1,13 +1,14 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::COMPACT_PX;
-use crate::specimens::EXPANDED_PX;
-use crate::specimens::Frame;
 use clay_dioxus_kit::SectionPane;
 use clay_dioxus_kit::Sections;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Snap;
 use clay_dioxus_kit::Split;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::COMPACT_PX;
+use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 
 /// `Sections`: a resizable run of panes, two at a compact width and three at an expanded one. The
 /// first pane has the Kotlin sidebar's rule (an 80px rail, or at least 240px, never in between).

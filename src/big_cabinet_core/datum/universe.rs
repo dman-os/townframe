@@ -21,6 +21,14 @@
 //! claiming one tag, two definitions disagreeing about a name they both declare, and a reference
 //! that resolves in neither this cartridge nor a dependency.
 
+use std::collections::HashSet;
+
+use lexicon_contract::Contract;
+use schemars::JsonSchema;
+use schemars::Schema;
+use serde_json::Map;
+use serde_json::Value;
+
 use crate::datum::DatumMember;
 use crate::datum::DatumShape;
 use crate::datum::Shape;
@@ -28,12 +36,6 @@ use crate::datum::ShapeFlag;
 use crate::datum::Tagging;
 use crate::datum::check_shape;
 use crate::datum::lexicon::project_datum;
-use lexicon_contract::Contract;
-use schemars::JsonSchema;
-use schemars::Schema;
-use serde_json::Map;
-use serde_json::Value;
-use std::collections::HashSet;
 
 /// A datum a cartridge declares: the tag a datum key carries, the name a definition refers to it by, its
 /// definition, and the decisions that declaration makes at a cost.
@@ -646,8 +648,9 @@ fn same_schema(one: &Schema, two: &Schema) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn universe_with_schema(schema: Value, types: Vec<TypeDecl>) -> Universe {
         Universe {

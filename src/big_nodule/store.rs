@@ -13,7 +13,8 @@
 //! document must not inherit (config syncs for backup and activates nothing elsewhere), and the
 //! operator's consent to a provider is node-specific.
 
-use crate::sqlite;
+use std::collections::BTreeMap;
+
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
@@ -25,7 +26,8 @@ use big_dispatch_core::DispatchScope;
 use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::providers::LockedProvider;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
+
+use crate::sqlite;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActorRow {

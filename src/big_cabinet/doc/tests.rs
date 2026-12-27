@@ -4,13 +4,10 @@
 //! Forgeries are planted with raw Automerge edits on documents the repository wrote correctly, so
 //! each test states exactly which invariant the sabotage breaks.
 
-use super::*;
-use crate::authority::Authority;
-use crate::hive::test_support::TestHive;
-use crate::index::DatumSetStore;
-use crate::schema::SchemaRegistration;
-use crate::schema::SchemaRegistrationGroup;
-use crate::schema::SchemaRepo;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use automerge::Automerge;
 use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
@@ -30,9 +27,14 @@ use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+
+use super::*;
+use crate::authority::Authority;
+use crate::hive::test_support::TestHive;
+use crate::index::DatumSetStore;
+use crate::schema::SchemaRegistration;
+use crate::schema::SchemaRegistrationGroup;
+use crate::schema::SchemaRepo;
 
 mod authors;
 mod branches;

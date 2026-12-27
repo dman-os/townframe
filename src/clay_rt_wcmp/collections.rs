@@ -1,9 +1,6 @@
-use super::IncarnationWake;
-use super::WcmpComponentRef;
-use super::WcmpStoreState;
-pub use super::bindings::townframe::dayframe::capability_bank as cap_wit;
-pub use super::bindings::townframe::dayframe::collection_registration as registration_wit;
-pub use super::bindings::townframe::dayframe::collections as wit;
+use std::sync::Arc;
+use std::time::Duration;
+
 use clay_collection::AcquireError;
 use clay_collection::Change;
 use clay_collection::Cursor;
@@ -31,11 +28,16 @@ use clay_guest_session::collections::ProjectionReader;
 use clay_guest_session::collections::ReadFailure;
 use clay_guest_session::collections::RegistrationWriter;
 use clay_guest_session::collections::WriteFailure;
-use std::sync::Arc;
-use std::time::Duration;
 use wcmp::Accessor;
 use wcmp::HasSelf;
 use wcmp::Resource;
+
+use super::IncarnationWake;
+use super::WcmpComponentRef;
+use super::WcmpStoreState;
+pub use super::bindings::townframe::dayframe::capability_bank as cap_wit;
+pub use super::bindings::townframe::dayframe::collection_registration as registration_wit;
+pub use super::bindings::townframe::dayframe::collections as wit;
 
 impl wit::Host for WcmpStoreState {}
 

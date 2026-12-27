@@ -1,7 +1,8 @@
 //! The ordinary write surface: whole-datum values, explicit bases, and the four write modes.
 
-use super::*;
 use big_cabinet_core::dpath::DpathClaim;
+
+use super::*;
 
 #[tokio::test]
 async fn a_created_document_reads_back_its_datums_at_the_creation_heads() {

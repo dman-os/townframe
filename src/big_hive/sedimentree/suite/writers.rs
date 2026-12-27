@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
-use super::TestDb;
 use big_automata::rev::RevSource as _;
 use future_form::Sendable;
 use futures::executor::block_on;
@@ -28,6 +27,7 @@ use subduction_crypto::signer::memory::MemorySigner;
 use super::POOL;
 use super::Spec;
 use super::Store;
+use super::TestDb;
 use super::pooled;
 use super::seal;
 use super::seal_fragment_by;

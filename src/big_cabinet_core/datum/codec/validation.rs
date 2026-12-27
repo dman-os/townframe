@@ -5,14 +5,16 @@
 //! branch the content fits, and a member the schema does not name is plain JSON — which is what
 //! makes an open object open.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::Value;
+
 use super::Codec;
 use super::CodecError;
 use super::KEYWORD;
 use super::declared_member;
 use super::keyed_map;
-use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::Arc;
 
 /// How many reference and branch hops a position may take before its schema is a loop rather than a
 /// declaration.
@@ -856,8 +858,9 @@ fn authoring_matches(schema: &Value, value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn branch_validators_resolve_definitions_from_the_shared_root_at_any_pointer() {

@@ -1,4 +1,6 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
 use big_cabinet::index::DatumMembership;
@@ -24,8 +26,8 @@ use big_sync_core::revisioned_store::RevisionedStore;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use super::*;
 
 mod anchoring;
 mod blob_caps;

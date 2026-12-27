@@ -4,7 +4,9 @@
 //! [`MicroEgress`] as the micro's own actor. The node is an authority and a dispatch with one
 //! provider, the way `big_dispatch`'s own tests build one.
 
-use crate::MicroEgress;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use big_cabinet::Authority;
 use big_cabinet_core::authority::Authorization;
@@ -43,8 +45,8 @@ use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use crate::MicroEgress;
 
 const ECHO: &str = "org.example.clay.test.dispatch.echo";
 const REVEAL: &str = "org.example.clay.test.dispatch.reveal";

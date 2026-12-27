@@ -113,7 +113,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use crate::HivePartStore;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreWrite;
@@ -124,12 +123,13 @@ use big_automata_rpc_core::part::ObjPayload;
 use big_automata_sqlite::SqlitePartTx;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sqlite_rs::SqliteDb;
 use utils_rs::prelude::Res;
 
+use crate::HivePartStore;
 use crate::keyhive_driver::Partitions;
 use crate::keyhive_driver::Ref;
-use keyline::power::Power;
 
 const ACCESS_SCOPE: &[u8] = b"access-scope";
 

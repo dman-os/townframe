@@ -4,6 +4,9 @@
 //! current value and an `increment` call, which the toolbar's Increment button performs.
 //! [`clay_mdk::export_micro!`] exports it as the `micro-client` guest on wasm32-wasip3 and as
 //! the native `ACTIVATE` entry everywhere else; nothing here names a backend.
+use std::cell::Cell;
+use std::rc::Rc;
+
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_mdk::Context;
@@ -20,8 +23,6 @@ use micro_counter_manifest::CounterBadge;
 use micro_counter_manifest::CounterConfig;
 use micro_counter_manifest::CounterView;
 use micro_counter_manifest::INCREMENT;
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// What every presentation and the call count in: the granted configuration facet, or, when the
 /// composition granted none (the counter also runs standalone), an in-memory count that only
@@ -199,7 +200,8 @@ fn badge(counter: Counter) -> Element {
 /// engine tests over the wasm component).
 #[cfg(all(test, not(target_os = "wasi")))]
 mod tests {
-    use super::*;
+    use std::collections::BTreeMap;
+
     use clay_dioxus::NativeComponents;
     use clay_guest_session::capabilities::CapabilityLimits;
     use clay_guest_session::capabilities::CapabilitySession;
@@ -214,7 +216,8 @@ mod tests {
     use clay_mdk::host::ReplicaId;
     use clay_mdk::host::Resources;
     use clay_mdk::host::factory;
-    use std::collections::BTreeMap;
+
+    use super::*;
 
     #[tokio::test(flavor = "current_thread")]
     async fn the_native_entry_publishes_both_presentations_and_serves_the_count_call() {

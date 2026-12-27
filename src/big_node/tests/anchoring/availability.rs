@@ -1,12 +1,14 @@
-use super::*;
-use crate::tests::harness::Topology;
+use std::time::Duration;
+
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
 use big_cabinet::hive::document_id;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::views::MemberLevel;
-use std::time::Duration;
+
+use super::*;
+use crate::tests::harness::Topology;
 
 async fn introduce(cluster: &Cluster, req: &RequestAnchoring) -> Anchorship {
     let owner = &cluster.node(0).core;

@@ -151,21 +151,20 @@ use subduction_core::timestamp::TimestampSeconds;
 use subduction_crypto::signed::Signed;
 use subduction_crypto::signer::memory::MemorySigner;
 use subduction_ephemeral::clock::Clock;
+pub use subduction_ephemeral::config::EphemeralConfig;
 use subduction_ephemeral::config::EphemeralEvent;
 use subduction_ephemeral::handler::EphemeralHandler;
 use subduction_ephemeral::message::EphemeralMessage;
 use subduction_ephemeral::message::EphemeralPayload;
 use subduction_ephemeral::policy::EphemeralPolicy;
+pub use subduction_ephemeral::policy::OpenEphemeralPolicy;
+pub use subduction_ephemeral::topic::Topic;
 use subduction_keyhive::policy::peer_identifier;
 use tokio::sync::oneshot;
 
 use crate::keyhive_driver::EpochId;
 use crate::keyhive_driver::EpochKey;
 use crate::translate::Directory;
-
-pub use subduction_ephemeral::config::EphemeralConfig;
-pub use subduction_ephemeral::policy::OpenEphemeralPolicy;
-pub use subduction_ephemeral::topic::Topic;
 
 /// What a subscriber hears: one publication, from the peer that signed it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,10 +13,9 @@ use big_cabinet_core::reference::DatumPin;
 use big_cabinet_core::reference::DatumReference;
 use big_cabinet_core::reference::Location;
 use big_cabinet_core::reference::ReferenceDocId;
-
+pub use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::CartridgeId;
-
 use big_cartridges_core::Component;
 use big_cartridges_core::Digest;
 use big_cartridges_core::MicroContribution;
@@ -31,8 +30,6 @@ use big_cartridges_core::protocol::StageCartridgeVersion;
 use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
-
-pub use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 
 /// The artifact key a micro's component is published under.
 pub const MICRO_COMPONENT_ARTIFACT: &str = "component";

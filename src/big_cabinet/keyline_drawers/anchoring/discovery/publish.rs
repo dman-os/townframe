@@ -1,10 +1,11 @@
+use big_hive::Plan;
+use big_hive::Principal;
+use big_hive::coordinator::PlanError;
+
 use super::*;
 use crate::hive::Founding;
 use crate::hive::doc_id;
 use crate::keyline_drawers::listing::sqlite;
-use big_hive::Plan;
-use big_hive::Principal;
-use big_hive::coordinator::PlanError;
 
 /// Publish this device, or refresh a previous announcement in place. The caller
 /// keeps the returned document id; no owner signature or listing is involved.

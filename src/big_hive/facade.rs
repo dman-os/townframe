@@ -149,10 +149,12 @@ use crate::declared::HiveNamespaces as _;
 use crate::declared::HivePartStore;
 use crate::declared::PartitionState;
 use crate::document::Epoch;
+pub use crate::document::NotYet;
 use crate::document::Rejected;
 use crate::document::Work;
 use crate::document::Written;
 use crate::document::driver::DocumentHandle;
+pub use crate::document::driver::Notified;
 use crate::executor::Executor;
 use crate::executor::Fault;
 use crate::executor::Trap;
@@ -181,9 +183,6 @@ use crate::translate::Directory;
 use crate::translate::Genesis;
 use crate::translate::Translator;
 
-pub use crate::document::NotYet;
-pub use crate::document::driver::Notified;
-
 mod admission;
 pub use admission::AcceptLimits;
 pub use admission::Admission;
@@ -208,13 +207,12 @@ pub use interest::Subject;
 
 mod net;
 use net::Connections;
-use net::SlotRounds;
-
 pub use net::NetError;
 pub use net::NodeEphemeral;
 pub use net::NodeSubscription;
 pub use net::ReplaceError;
 pub use net::ServingNode;
+use net::SlotRounds;
 
 mod plan;
 pub use plan::MembershipBatch;

@@ -1,9 +1,10 @@
-use crate::foundations::FoundationSection;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Orientation;
 use clay_dioxus_kit::Separator;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
 
 /// `Separator`: horizontal between blocks, vertical between inline items, decorative or announced.
 #[component]

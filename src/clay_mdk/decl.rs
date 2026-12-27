@@ -10,11 +10,12 @@
 //! Calls are not declared here yet: they will implement the shared `Method` trait (the
 //! request type is the contract) once that trait is reachable from wasm micro crates, and
 //! `publish_call`, `require` and the `own_call` link keep their string forms until then.
-use crate::Link;
-use crate::manifest::CollectionCapability;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::Link;
+use crate::manifest::CollectionCapability;
 
 /// A package's identity: what its sidecar carries.
 pub trait PackageDecl {

@@ -1,4 +1,6 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+
 use automerge::ChangeHash;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DatumsRead;
@@ -10,10 +12,10 @@ use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use sqlite_rs::Sql;
 use sqlite_rs::SqliteRuntime;
-use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+use super::*;
 
 fn route(document: u8, name: &str) -> DatumRoute {
     DatumRoute {

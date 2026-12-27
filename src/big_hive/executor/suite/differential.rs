@@ -13,7 +13,9 @@ use futures::executor::block_on;
 use proptest::collection::vec;
 use proptest::option;
 use proptest::prelude::*;
+use sqlite_rs::FaultyDb;
 use sqlite_rs::SqliteDb;
+use sqlite_rs::Statement;
 
 use super::Doc;
 use super::Rig;
@@ -38,8 +40,6 @@ use crate::executor::Verdict;
 use crate::executor::frontier_part;
 use crate::sedimentree::suite::pooled;
 use crate::sqlite::queries;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::Statement;
 
 const DOCS: u8 = 3;
 

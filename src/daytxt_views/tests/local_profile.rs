@@ -1,5 +1,18 @@
 //! A drawer's listing, one test and one selection, constrained to a single kind.
 
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::DatumTag;
+use big_cabinet_core::DocId;
+use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::query::DatumSelection;
+use big_cabinet_core::query::Predicate;
+use serde_json::Value;
+use serde_json::json;
+
 use super::doc;
 use super::drawer;
 use super::list;
@@ -15,18 +28,6 @@ use crate::presentation::RowText;
 use crate::presentation::ViewError;
 use crate::query::QueryError;
 use crate::query::Set;
-use big_cabinet_core::DatumKey;
-use big_cabinet_core::DatumReference;
-use big_cabinet_core::DatumTag;
-use big_cabinet_core::DocId;
-use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::node::DrawerRef;
-use big_cabinet_core::query::DatumSelection;
-use big_cabinet_core::query::Predicate;
-use serde_json::Value;
-use serde_json::json;
 
 fn lower(value: &Value, bound: &DrawerRef) -> Result<(Predicate, DatumSelection), QueryError> {
     serde_json::from_value::<Query>(value.clone())

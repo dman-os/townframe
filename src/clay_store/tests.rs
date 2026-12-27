@@ -3,16 +3,18 @@
 //! `IndexedDbStore` is only compiled for `wasm32-unknown-unknown` in this
 //! checkpoint; it has no browser harness yet.
 
+use std::sync::Arc;
+
+use sqlite_rs::Database;
+use sqlite_rs::RuntimeConfig;
+use sqlite_rs::SqliteRuntime;
+
 use crate::BatchOp;
 use crate::MemoryStore;
 use crate::OrderedStore;
 use crate::SqliteStore;
 use crate::Subspace;
 use crate::prefix_successor;
-use sqlite_rs::Database;
-use sqlite_rs::RuntimeConfig;
-use sqlite_rs::SqliteRuntime;
-use std::sync::Arc;
 
 fn put(key: &[u8], value: &[u8]) -> BatchOp {
     BatchOp::Put(key.to_vec(), value.to_vec())

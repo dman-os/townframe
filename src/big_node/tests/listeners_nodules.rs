@@ -2,6 +2,18 @@
 //! guest's egress to a local-only method. The guest
 //! cartridge is built as in `nodule_wasm`.
 
+use std::os::unix::fs::PermissionsExt;
+
+use big_cabinet_core::doc::DocsProtocol;
+use big_dispatch_core::DispatchScope;
+use big_dispatch_core::InvocationContext;
+use big_dispatch_core::Origin;
+use method_core::Method;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use service_client_native_rs::XrpcClient;
+use service_utils_rs::HttpMetadata;
+
 use super::dispatch::narrowed;
 use super::dispatch::operations;
 use super::listeners::*;
@@ -15,16 +27,6 @@ use super::nodule_wasm::relay;
 use super::nodule_wasm::set_enabled;
 use super::nodule_wasm::set_operations;
 use super::*;
-use big_cabinet_core::doc::DocsProtocol;
-use big_dispatch_core::DispatchScope;
-use big_dispatch_core::InvocationContext;
-use big_dispatch_core::Origin;
-use method_core::Method;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use service_client_native_rs::XrpcClient;
-use service_utils_rs::HttpMetadata;
-use std::os::unix::fs::PermissionsExt;
 
 /// A node with the echo nodule enabled, listening as `listeners` says.
 async fn boot_listening(

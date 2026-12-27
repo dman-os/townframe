@@ -1,5 +1,3 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::Row;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Card;
@@ -9,6 +7,9 @@ use clay_dioxus_kit::CardHeader;
 use clay_dioxus_kit::CardVariant;
 use clay_dioxus_kit::Status;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::Row;
 
 /// `Card`: the four variants (the sunken one inside a tonal card) with all three parts, and a card with only its content.
 #[component]

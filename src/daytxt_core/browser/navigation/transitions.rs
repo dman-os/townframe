@@ -1,22 +1,7 @@
 //! [`State::next`] alone: every order of answers, with no node and no renderer.
 
-use crate::browser::BrowseError;
-use crate::browser::Coverage;
-use crate::browser::document::DocumentRead;
-use crate::browser::document::main_note;
-use crate::browser::document::note_value;
-use crate::browser::route::Destination;
-use crate::browser::route::Routes;
-use crate::browser::state::Board;
-use crate::browser::state::DraftId;
-use crate::browser::state::Effect;
-use crate::browser::state::Event;
-use crate::browser::state::InvitesLoad;
-use crate::browser::state::Load;
-use crate::browser::state::NoteRow;
-use crate::browser::state::Opened;
-use crate::browser::state::PeopleView;
-use crate::browser::state::State;
+use std::rc::Rc;
+
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
@@ -43,7 +28,24 @@ use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use std::rc::Rc;
+
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
+use crate::browser::document::main_note;
+use crate::browser::document::note_value;
+use crate::browser::route::Destination;
+use crate::browser::route::Routes;
+use crate::browser::state::Board;
+use crate::browser::state::DraftId;
+use crate::browser::state::Effect;
+use crate::browser::state::Event;
+use crate::browser::state::InvitesLoad;
+use crate::browser::state::Load;
+use crate::browser::state::NoteRow;
+use crate::browser::state::Opened;
+use crate::browser::state::PeopleView;
+use crate::browser::state::State;
 
 fn drawer(name: u8) -> DrawerRef {
     DrawerRef {

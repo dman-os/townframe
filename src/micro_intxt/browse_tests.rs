@@ -1,3 +1,6 @@
+use dioxus_core::VirtualDom;
+use dioxus_storm::Storm;
+
 use super::*;
 use crate::protocol::Branch;
 use crate::protocol::ChangeStats;
@@ -14,8 +17,6 @@ use crate::protocol::PullRequestChange;
 use crate::protocol::Repo;
 use crate::protocol::SummaryPage;
 use crate::state::DEFAULT_REPO;
-use dioxus_core::VirtualDom;
-use dioxus_storm::Storm;
 
 const HEAD_SHA: &str = "36a97982cc47861bfdc8b4249edf1fcff059a246";
 const BASE_SHA: &str = "2de3b1b1cb30ad905e19e6c4c870d4e7defe9aa6";

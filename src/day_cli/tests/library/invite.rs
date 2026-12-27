@@ -1,12 +1,14 @@
 //! Exercise the actual CLI over a serving node's socket, including the flattened list query.
 
-use super::*;
-use crate::StaticCommands;
-use crate::cmds::invite;
+use std::os::unix::fs::PermissionsExt;
+
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::invite::InviteLink;
 use clap::Parser;
-use std::os::unix::fs::PermissionsExt;
+
+use super::*;
+use crate::StaticCommands;
+use crate::cmds::invite;
 
 async fn command(client: &NodeClient, args: &[&str]) -> Res<String> {
     let cli =

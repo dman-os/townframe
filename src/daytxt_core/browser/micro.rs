@@ -8,22 +8,14 @@
 //!
 //! It holds the operator's port, so it is locked and native, and publishes nothing but its views.
 
-use crate::InstalledMicro;
-use crate::browser::BrowseError;
-use crate::browser::Session;
-use crate::browser::document::DocumentRead;
-use crate::browser::feed::BoardRows;
-use crate::browser::people;
-use crate::browser::route::Destination;
-use crate::browser::route::Routes;
-use crate::browser::state::Board;
-use crate::browser::state::DraftId;
-use crate::browser::state::Effect;
-use crate::browser::state::Event;
-use crate::browser::state::NoteRow;
-use crate::browser::state::Opened;
-use crate::browser::state::State;
-use crate::browser::view;
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::pin::pin;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::At;
@@ -58,15 +50,25 @@ use micro_shell_manifest::Panel;
 use micro_shell_manifest::ShellPanels;
 use micro_shell_manifest::Socket;
 use serde_json::Value;
-use std::cell::Cell;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::pin::pin;
-use std::rc::Rc;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
+
+use crate::InstalledMicro;
+use crate::browser::BrowseError;
+use crate::browser::Session;
+use crate::browser::document::DocumentRead;
+use crate::browser::feed::BoardRows;
+use crate::browser::people;
+use crate::browser::route::Destination;
+use crate::browser::route::Routes;
+use crate::browser::state::Board;
+use crate::browser::state::DraftId;
+use crate::browser::state::Effect;
+use crate::browser::state::Event;
+use crate::browser::state::NoteRow;
+use crate::browser::state::Opened;
+use crate::browser::state::State;
+use crate::browser::view;
 
 pub const ID: &str = "dayframe.cabinet";
 /// The panel of the sheet that holds an open page's context.

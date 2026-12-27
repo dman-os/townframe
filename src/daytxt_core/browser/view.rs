@@ -5,26 +5,8 @@
 //! highlighted and what back returns to are one stack's. A row in the list previews, one in a page
 //! or its context is followed.
 
-use crate::browser::BrowseError;
-use crate::browser::Coverage;
-use crate::browser::document::DocumentRead;
-use crate::browser::document::note_text;
-use crate::browser::micro::Browser;
-use crate::browser::people;
-use crate::browser::route::Destination;
-use crate::browser::state::Board;
-use crate::browser::state::ContextTab;
-use crate::browser::state::Draft;
-use crate::browser::state::DraftId;
-use crate::browser::state::Event;
-use crate::browser::state::LIST;
-use crate::browser::state::Load;
-use crate::browser::state::NoteRow;
-use crate::browser::state::Opened;
-use crate::browser::state::Page;
-use crate::browser::state::Selection;
-use crate::browser::state::State;
-use crate::browser::state::TILES;
+use std::fmt::Display;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
@@ -59,7 +41,27 @@ use daytxt_views::presentation::RowText;
 use dioxus::prelude::*;
 use micro_shell::Plate;
 use micro_shell::PlateFigure;
-use std::fmt::Display;
+
+use crate::browser::BrowseError;
+use crate::browser::Coverage;
+use crate::browser::document::DocumentRead;
+use crate::browser::document::note_text;
+use crate::browser::micro::Browser;
+use crate::browser::people;
+use crate::browser::route::Destination;
+use crate::browser::state::Board;
+use crate::browser::state::ContextTab;
+use crate::browser::state::Draft;
+use crate::browser::state::DraftId;
+use crate::browser::state::Event;
+use crate::browser::state::LIST;
+use crate::browser::state::Load;
+use crate::browser::state::NoteRow;
+use crate::browser::state::Opened;
+use crate::browser::state::Page;
+use crate::browser::state::Selection;
+use crate::browser::state::State;
+use crate::browser::state::TILES;
 
 const STYLES: &str = include_str!("styles.css");
 

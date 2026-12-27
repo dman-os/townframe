@@ -4,13 +4,11 @@
 //! thousands of orders can be run: what the node really answers is `screen`'s and
 //! `browser::tests`' to show.
 
-use crate::CompositionRuntime;
-use crate::HostInputs;
-use crate::Insets;
-use crate::Renderer;
-use crate::browser::document::main_note;
-use crate::browser::micro::ID;
-use crate::tests::shell_micro;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
@@ -42,10 +40,14 @@ use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
+
+use crate::CompositionRuntime;
+use crate::HostInputs;
+use crate::Insets;
+use crate::Renderer;
+use crate::browser::document::main_note;
+use crate::browser::micro::ID;
+use crate::tests::shell_micro;
 
 /// Notes in memory: a drawer the reader may write to and one they may not, over the same documents.
 #[derive(Clone)]

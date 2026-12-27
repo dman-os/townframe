@@ -1,11 +1,13 @@
-use crate::hive::Hive;
-use crate::schema::SchemaRepo;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken as ComponentStopToken;
 use sqlite_rs::Database;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
+
+use crate::hive::Hive;
+use crate::schema::SchemaRepo;
 
 pub mod datum_ref;
 pub use datum_ref::DatumRefEdge;

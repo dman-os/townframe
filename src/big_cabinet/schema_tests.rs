@@ -1,10 +1,11 @@
-use super::*;
 use big_cabinet_core::datum::DatumDecl;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Stored;
 use big_cabinet_core::datum::TypeDecl;
 use big_cabinet_core::dmeta::Dmeta;
 use serde_json::json;
+
+use super::*;
 
 fn record(tag: &str, value: Value) -> Value {
     json!({"lexicon": 1, "id": tag, "defs": {"main": {"type": "record", "key": "tid", "record": {"type": "object", "required": ["value"], "properties": {"value": value}}}}})

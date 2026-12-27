@@ -15,6 +15,8 @@
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::alloc::System;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
@@ -22,28 +24,21 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::time::Instant;
 
-use keyhive_core::principal::individual::id::IndividualId;
-
-use super::hub_keyhive::TestEmbedder;
-use super::nodes::Node;
-use crate::BigHive;
-use crate::HiveNamespaces as _;
-
-use std::collections::BTreeMap;
-
 use automerge::ROOT;
 use automerge::transaction::Transactable as _;
 use futures::future::join_all;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 
 use super::hub_keyhive::SQLITE;
+use super::hub_keyhive::TestEmbedder;
+use super::nodes::Node;
 use super::two_hives::Site;
 use super::two_hives::link;
+use crate::BigHive;
+use crate::HiveNamespaces as _;
 use crate::NewDoc;
-
-use std::sync::Arc;
-
 use crate::keyhive_driver::INSTANCES_CLOSED;
 use crate::keyhive_driver::INSTANCES_OPENED;
 

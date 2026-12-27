@@ -22,12 +22,12 @@
 //! never delete them, and [`NoduleConfig::resolve`] evaluates each nodule's desired state
 //! independently for the reconciler.
 
-use crate::Nodule;
-use crate::NoduleAdmission;
-use crate::inventory::FilledBy;
-use crate::inventory::InstalledNodule;
-use crate::inventory::InventoryError;
-use crate::inventory::admit_resolved_cartridge;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ops::Bound;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
@@ -64,11 +64,13 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::ops::Bound;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use crate::Nodule;
+use crate::NoduleAdmission;
+use crate::inventory::FilledBy;
+use crate::inventory::InstalledNodule;
+use crate::inventory::InventoryError;
+use crate::inventory::admit_resolved_cartridge;
 
 /// `org.example.daybook.nodule.devTakeover/<cartridgeId>`: the dev hook that runs the installed
 /// cartridge `by` *as* this cartridge, to test a dev build against real data (ADR 045 §5). `by`'s

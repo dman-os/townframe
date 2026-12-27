@@ -2,6 +2,8 @@
 //! header facts (`meta.bin`, a fixed 27-byte layout) and the decrypted plaintext prefix
 //! (`spill.bin`).
 
+use std::path::PathBuf;
+
 use big_blobs::encrypt::DownloadLedger;
 use big_blobs::encrypt::HeaderFacts;
 use big_blobs::encrypt::Padding;
@@ -9,7 +11,6 @@ use big_blobs::encrypt::Spill;
 use big_blobs::encrypt::SpillStream;
 use bytes::Bytes;
 use iroh_blobs::Hash;
-use std::path::PathBuf;
 use tokio::io::AsyncReadExt as _;
 use tokio::io::AsyncSeekExt as _;
 use tokio::io::AsyncWriteExt as _;
@@ -154,8 +155,9 @@ impl DownloadLedger for FsDownloadLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use futures::StreamExt as _;
+
+    use super::*;
 
     async fn spilled(ledger: &FsDownloadLedger, hash: &Hash) -> Vec<u8> {
         let mut out = Vec::new();

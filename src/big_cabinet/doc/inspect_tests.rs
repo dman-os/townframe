@@ -1,7 +1,5 @@
-use super::*;
-use crate::authority::Authority;
-use crate::hive::test_support::TestHive;
-use crate::schema::SchemaRepo;
+use std::sync::Arc;
+
 use automerge::Automerge;
 use automerge::ChangeHash;
 use automerge::ObjId;
@@ -46,7 +44,11 @@ use service_utils_rs::ServerBinding;
 use service_utils_rs::StopToken;
 use service_utils_rs::XrpcRouter;
 use service_utils_rs::xrpc;
-use std::sync::Arc;
+
+use super::*;
+use crate::authority::Authority;
+use crate::hive::test_support::TestHive;
+use crate::schema::SchemaRepo;
 
 const DATUM: &str = "org.example.note/main";
 const DMETA: &str = "org.example.daybook.dmeta/main";

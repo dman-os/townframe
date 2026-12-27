@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::future::Future;
+
 use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::authority::CapId;
@@ -34,9 +38,6 @@ use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
-use std::collections::BTreeSet;
-use std::collections::HashSet;
-use std::future::Future;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;

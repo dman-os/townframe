@@ -3,9 +3,10 @@
 //! strands nothing. The differential in [`super::differential`] runs the same law over random
 //! stores.
 
+use big_automata_rpc_core::fingerprint::Fingerprint;
+
 use super::*;
 use crate::part_store::LEAF_PAGE_BYTE_BUDGET;
-use big_automata_rpc_core::fingerprint::Fingerprint;
 
 /// `count` distinct keys of `width` bytes, told apart by a leading counter from `from`.
 fn keys(from: u16, count: u16, width: usize) -> Vec<ObjKey> {

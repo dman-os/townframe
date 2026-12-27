@@ -2,6 +2,12 @@
 //! transport-independent contracts (parity, admission, shutdown) live in the
 //! crate's `tests` module and use the sample as their subject.
 
+use std::sync::Arc;
+
+use method_core::ContextError;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+
 use super::GetValue;
 use super::PutValue;
 use super::ReadState;
@@ -13,10 +19,6 @@ use super::boot;
 use crate::CallOrigin;
 use crate::ClientError;
 use crate::RequestContext;
-use method_core::ContextError;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use std::sync::Arc;
 
 fn nsid_log(nsid: &str) -> Vec<String> {
     vec![format!("{nsid}:start"), format!("{nsid}:complete")]

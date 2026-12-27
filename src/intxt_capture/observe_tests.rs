@@ -1,13 +1,14 @@
 //! Real git repositories in temporary directories, driven by the git CLI.
 
+use intxt_core::capture::ChangeKind;
+use intxt_core::work::FileStatus;
+use intxt_core::work::OpKind;
+
 use super::*;
 use crate::git::GitMove;
 use crate::identity;
 use crate::testing::Repo;
 use crate::testing::git_in;
-use intxt_core::capture::ChangeKind;
-use intxt_core::work::FileStatus;
-use intxt_core::work::OpKind;
 
 /// The worktree `path` belongs to, with its ids: [`identity::locate`], then
 /// [`identity::identify`], which mints the ids the worktree does not have yet.

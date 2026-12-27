@@ -18,14 +18,16 @@
 //! The classifier fails closed: a keyword it has no rule for is breaking when it differs. Only
 //! prose and the stability keywords themselves (judged per item by `evolution`) are ignored.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
 use crate::evolution::Difference;
 use crate::evolution::Severity;
 use crate::items;
 use crate::stability;
-use serde_json::Value;
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 /// Every difference between two copies of one sidecar, by path into the sidecar with the datum's
 /// own definition as the root (see [`items::main_form`]).

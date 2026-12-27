@@ -1,6 +1,9 @@
-use crate::capabilities::Contract;
-use crate::capabilities::PublicationEndpoint;
-use crate::capabilities::RowAttachment;
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use clay_collection::AcquireError;
 use clay_collection::Change;
 use clay_collection::Cursor;
@@ -24,12 +27,11 @@ use clay_host::Host;
 use clay_host::Instance;
 use clay_host::Lifecycle;
 use clay_host::MicroId;
-use std::future::Future;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 use tokio::sync::watch;
+
+use crate::capabilities::Contract;
+use crate::capabilities::PublicationEndpoint;
+use crate::capabilities::RowAttachment;
 
 pub type Bytes = Vec<u8>;
 

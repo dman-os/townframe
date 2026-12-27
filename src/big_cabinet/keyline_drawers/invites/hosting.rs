@@ -1,8 +1,10 @@
 //! Throwaway drawers use the same signed request, restricted grant and placement
 //! workers as long-lived drawers. The envelope needs the assigned device card,
 //! not the administrative card used to request hosting.
-use super::*;
-use crate::keyline_drawers::anchoring::Store;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::NodeAddress;
@@ -11,9 +13,9 @@ use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::invite::InviteBootstrap;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use super::*;
+use crate::keyline_drawers::anchoring::Store;
 
 pub(super) const LIMITS: Limits = Limits {
     bytes: 512 * 1024,

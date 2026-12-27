@@ -1,3 +1,9 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use clay_docs::DocumentAccess;
 use clay_docs::DocumentError;
 use clay_docs::DocumentRef;
@@ -11,11 +17,6 @@ use clay_docs::WatchSelection;
 use clay_host::AccessError;
 use clay_host::Host;
 use clay_host::Instance;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 

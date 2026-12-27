@@ -8,6 +8,13 @@
 
 use std::rc::Rc;
 
+use super::file_diff_upstream_tests::Instance;
+use super::file_diff_upstream_tests::Options;
+use super::file_diff_upstream_tests::file;
+use super::file_diff_upstream_tests::instance;
+use super::file_diff_upstream_tests::parse;
+use super::file_diff_upstream_tests::shadow_root;
+use super::file_diff_upstream_tests::window;
 use crate::components::file_diff::FileDiff;
 use crate::components::file_diff::FileDiffRenderProps;
 use crate::components::file_diff::RenderedContent;
@@ -29,14 +36,6 @@ use crate::types::patch::ParseDiffOptions;
 use crate::types::patch::ParsePatchOptions;
 use crate::utils::compose_cache_key::compose_cache_key;
 use crate::utils::parse_patch_files::parse_patch_files;
-
-use super::file_diff_upstream_tests::Instance;
-use super::file_diff_upstream_tests::Options;
-use super::file_diff_upstream_tests::file;
-use super::file_diff_upstream_tests::instance;
-use super::file_diff_upstream_tests::parse;
-use super::file_diff_upstream_tests::shadow_root;
-use super::file_diff_upstream_tests::window;
 
 // ---- FileDiff.partialHydration.test.ts ---------------------------------------
 

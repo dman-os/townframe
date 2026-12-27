@@ -2,13 +2,13 @@
 //! recomputes each one's due time from what it was told. The differential tests hold
 //! [`LongPoll`](super::LongPoll) to it.
 
-use crate::kit::Instant;
 use big_automata_rpc_core::Rev;
 
 use super::Linger;
 use super::Output;
 use super::Park;
 use super::WaiterId;
+use crate::kit::Instant;
 
 struct Waiter<K> {
     id: WaiterId,

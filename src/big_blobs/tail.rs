@@ -8,6 +8,8 @@
 //! revision they are settled through, and the caller stores that revision **after** acting on
 //! the page, so a crash repeats the page's hints instead of losing them.
 
+use std::num::NonZeroUsize;
+
 use big_automata::part_store::LogKey;
 use big_automata::part_store::LogSelector;
 use big_automata::rev::Cursor;
@@ -18,7 +20,6 @@ use big_automata::rev::RevWatch;
 use big_automata_rpc_core::ObjKey;
 use big_hive::HivePartStore;
 use sqlite_rs::Database;
-use std::num::NonZeroUsize;
 use utils_rs::prelude::Res;
 
 pub(crate) struct Tail {

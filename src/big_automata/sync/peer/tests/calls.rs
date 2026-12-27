@@ -1,8 +1,8 @@
 //! Law 2: one call-id space, every outcome matched by id.
 
-use super::*;
-
 use std::collections::BTreeSet;
+
+use super::*;
 
 #[test]
 fn law_2_every_kind_of_call_draws_from_one_counter() {

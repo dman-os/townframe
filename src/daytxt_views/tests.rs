@@ -1,7 +1,3 @@
-use crate::Note;
-use crate::Presentation;
-use crate::Query;
-use crate::UNIVERSE;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
@@ -16,6 +12,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
+
+use crate::Note;
+use crate::Presentation;
+use crate::Query;
+use crate::UNIVERSE;
 
 mod local_profile;
 mod location;
@@ -221,13 +222,14 @@ fn unknown_members_fields_and_names_are_carried() {
 
 #[cfg(feature = "registration")]
 mod registration {
-    use crate::Note;
     use big_cabinet::SchemaRegistration;
     use big_cabinet::SchemaRegistrationGroup;
     use big_cabinet::SchemaRepo;
     use big_cabinet::SchemaRepoError;
     use big_cabinet_core::datum::DatumMember;
     use serde_json::json;
+
+    use crate::Note;
 
     /// One group makes every kind writable, none of them twice, and leaves no room for a
     /// cartridge to replace one of them.

@@ -343,9 +343,10 @@ fn escape_filename(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::SystemTime;
     use std::time::UNIX_EPOCH;
+
+    use super::*;
 
     fn temporary_root() -> PathBuf {
         let nonce = SystemTime::now()

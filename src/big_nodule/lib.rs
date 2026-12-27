@@ -13,8 +13,10 @@
 
 #![recursion_limit = "256"]
 
-use service_utils_rs::CallOrigin;
-use sqlite_rs as sqlite_rs_alias;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use big_cabinet::DatumStoreHandle;
 use big_cabinet::SchemaRegistration;
@@ -91,6 +93,7 @@ use method_core::Method;
 use n0_future::time::Instant;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
+use service_utils_rs::CallOrigin;
 use service_utils_rs::ClientError;
 use service_utils_rs::Envelope;
 use service_utils_rs::Handler;
@@ -98,12 +101,8 @@ use service_utils_rs::Host;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
+use sqlite_rs as sqlite_rs_alias;
 use sqlite_rs::Database;
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::LazyLock;
-use std::time::Duration;
 
 mod sqlite {
     include!("sqlite/gen.rs");

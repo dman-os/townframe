@@ -3,9 +3,17 @@
 //! a filesystem blob store, Unix-socket and TCP listeners, the wasmtime nodule executor and the
 //! guest component its build script embeds. The browser composition is `big_node_web`.
 
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use big_cabinet::SchemaRepo;
 use big_cabinet_core::authority::Authorization;
+#[cfg(test)]
+use big_cabinet_core::authority::Rights;
 use big_node_core::BlobsBackend;
 use big_node_core::CoreNode;
 use big_node_core::ExecutorDeps;
@@ -13,19 +21,11 @@ use big_node_core::HostedExecutor;
 use big_node_core::NodeComposition;
 use big_node_core::peers;
 use secret_utils_rs::SecretStore;
-use sqlite_rs::Database;
-use sqlite_rs::SqliteRuntime;
-use std::future::Future;
-use std::num::NonZeroUsize;
-use std::path::Path;
-use std::pin::Pin;
-use std::sync::Arc;
-use utils_rs::prelude::Res;
-
-#[cfg(test)]
-use big_cabinet_core::authority::Rights;
 #[cfg(test)]
 use service_utils_rs::RequestContext;
+use sqlite_rs::Database;
+use sqlite_rs::SqliteRuntime;
+use utils_rs::prelude::Res;
 
 mod listeners;
 #[cfg(unix)]

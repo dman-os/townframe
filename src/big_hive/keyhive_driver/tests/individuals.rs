@@ -3,7 +3,6 @@
 //! coherent, an instance is closed only when nothing depends on it, and one failed locked
 //! operation leaves every individual as committed.
 
-use crate::keyhive_driver::Roots;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -37,6 +36,7 @@ use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
+use crate::keyhive_driver::Roots;
 use crate::keyhive_driver::hive::author::Acting;
 
 const SOURCE: u64 = 7;

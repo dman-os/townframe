@@ -20,6 +20,7 @@ use keyline::test_utils::conformance::r;
 use keyline::test_utils::id;
 use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
+use sqlite_rs::SqliteDb;
 
 use super::fresh_db;
 use super::other_store;
@@ -28,7 +29,6 @@ use crate::Error;
 use crate::SqliteKeyline;
 use crate::StoredFault;
 use crate::sqlite::queries;
-use sqlite_rs::SqliteDb;
 
 type Store = SqliteKeyline<(), Database>;
 

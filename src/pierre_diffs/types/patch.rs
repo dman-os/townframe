@@ -21,9 +21,10 @@
 
 //! Patch and file-diff model: `FileDiffMetadata`, `Hunk` and the inputs that produce them.
 
-use crate::diff::PatchOptions;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::diff::PatchOptions;
 
 /// Parser options used when computing diffs from file contents: jsdiff's
 /// `CreatePatchOptionsNonabortable` plus `disableLineMatching`.

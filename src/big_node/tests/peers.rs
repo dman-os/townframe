@@ -3,10 +3,11 @@
 //! What a connection carries (documents, parts) is the hive's, keyhive-bounded; the hive's own
 //! suites cover it.
 
-use super::*;
 use big_node_core::peers::DialTarget;
 use big_node_core::peers::PeersConfig;
 use big_node_core::peers::PeersEvent;
+
+use super::*;
 
 async fn node(
     seed: u8,
@@ -450,6 +451,8 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
 /// reachable on its own once the relay answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers() {
+    use std::net::Ipv4Addr;
+
     use big_cabinet_core::drawer::service::IssueInvite;
     use big_cabinet_core::invite::InviteNotice;
     use big_cabinet_core::invite::KnownInviteGrantRole;
@@ -457,7 +460,6 @@ async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers(
     use iroh_relay::server::RelayConfig;
     use iroh_relay::server::Server;
     use iroh_relay::server::ServerConfig;
-    use std::net::Ipv4Addr;
 
     utils_rs::testing::setup_tracing_once();
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));

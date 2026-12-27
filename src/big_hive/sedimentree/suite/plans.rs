@@ -10,7 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use super::TestDb;
+use big_automata::rev::Cursor;
+use big_automata::rev::Limits;
+use big_automata::rev::Page;
+use big_automata::rev::RevSource;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::ExecuteResult;
@@ -25,15 +28,11 @@ use subduction_core::minimized_tree_store::MinimizedTreeStore;
 use subduction_core::storage::traits::Storage;
 
 use super::Spec;
+use super::TestDb;
 use super::fresh_db;
 use super::pcs_hash;
 use super::seal;
 use super::tree_id;
-use big_automata::rev::Cursor;
-use big_automata::rev::Limits;
-use big_automata::rev::Page;
-use big_automata::rev::RevSource;
-
 use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 

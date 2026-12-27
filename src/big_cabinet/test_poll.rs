@@ -5,6 +5,9 @@
 //! tests drive the same operation through the same client, so the driver lives here rather than
 //! in either test module.
 
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -20,8 +23,6 @@ use big_cabinet_core::query::Predicate;
 use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::VecDeque;
 
 /// How long a waiting poll is held open when a test asks for the next event.
 const HOLD_MS: u32 = 5_000;

@@ -2,9 +2,10 @@
 //! JSON comparison with a path-reporting diff printer. Test-only, original to
 //! this crate.
 
+use std::path::PathBuf;
+
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::path::PathBuf;
 
 /// Directory holding the checked-in goldens written by `oracle/generate.mjs`.
 pub fn golden_dir() -> PathBuf {
@@ -172,8 +173,9 @@ pub fn fnv64(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn integral_floats_equal_integers() {

@@ -1,3 +1,20 @@
+use std::cell::Cell;
+use std::num::NonZeroUsize;
+
+use clay_collection::LexRef;
+use clay_collection::ReplicaId;
+use clay_guest_session::capabilities::Contract;
+use clay_guest_session::capabilities::PublicationEndpoint;
+use clay_guest_session::collections::bytes_registrations;
+use clay_host::CollectionContract;
+use clay_host::ConfiguredMicro;
+use clay_host::MicroState;
+use clay_host::Requirement;
+use clay_host::StartError;
+use clay_host::Supervisor;
+use dioxus_core::Element;
+use dioxus_core::VNode;
+
 use super::*;
 use crate::Access;
 use crate::BindingResolution;
@@ -12,21 +29,6 @@ use crate::Request;
 use crate::RootRow;
 use crate::SHELL_ROOTS;
 use crate::Sidecar;
-use clay_collection::LexRef;
-use clay_collection::ReplicaId;
-use clay_guest_session::capabilities::Contract;
-use clay_guest_session::capabilities::PublicationEndpoint;
-use clay_guest_session::collections::bytes_registrations;
-use clay_host::CollectionContract;
-use clay_host::ConfiguredMicro;
-use clay_host::MicroState;
-use clay_host::Requirement;
-use clay_host::StartError;
-use clay_host::Supervisor;
-use dioxus_core::Element;
-use dioxus_core::VNode;
-use std::cell::Cell;
-use std::num::NonZeroUsize;
 
 const ROWS: &str = "org.example.clay.test#rows";
 const INCREMENT: &str = "org.example.clay.test.calls.increment";
@@ -1098,10 +1100,11 @@ async fn view_props_callback_can_retire_without_retargeting_pending_calls() {
 #[cfg(feature = "view")]
 #[tokio::test(flavor = "current_thread")]
 async fn view_props_slot_coalesces_activation_and_keeps_last_valid_render() {
+    use dioxus::prelude::*;
+
     use crate::PropValue;
     use crate::hooks::PresentationSlot;
     use crate::hooks::use_view_props;
-    use dioxus::prelude::*;
     struct Card;
     impl ComponentDecl for Card {
         const NAME: &'static str = "view";

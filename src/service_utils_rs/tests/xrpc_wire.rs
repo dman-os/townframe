@@ -3,6 +3,17 @@
 //! loss is classified per operation kind. The HTTP server and client themselves
 //! are tested in `xrpc::tests`.
 
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use hyper::service::Service as _;
+use hyper_util::service::TowerToHyperService;
+use method_core::Method;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use service_client_native_rs::XrpcClient;
+use url::Url;
+
 use super::SampleBinding;
 use super::Stack;
 use crate::ClientError;
@@ -19,15 +30,6 @@ use crate::xrpc::DOMAIN_ERROR_FIELD;
 use crate::xrpc::DOMAIN_ERROR_STATUS;
 use crate::xrpc::XrpcFallbackHandler;
 use crate::xrpc::XrpcFallbackResponse;
-use axum::http::StatusCode;
-use hyper::service::Service as _;
-use hyper_util::service::TowerToHyperService;
-use method_core::Method;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use service_client_native_rs::XrpcClient;
-use std::sync::Arc;
-use url::Url;
 
 #[tokio::test]
 async fn domain_errors_travel_in_the_standard_envelope_with_a_typed_detail() {

@@ -120,6 +120,7 @@ use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
+use futures::FutureExt;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
@@ -128,6 +129,7 @@ use rand08::Rng;
 use rand08::SeedableRng;
 use rand08::rngs::StdRng;
 use rand08::seq::SliceRandom;
+use sim_rs::Pipe;
 use tokio::time::Instant;
 
 use crate::Connection;
@@ -146,8 +148,6 @@ use crate::tests::nodes::sim::PLAINTEXT_MARKER;
 use crate::tests::nodes::sim::Sim;
 use crate::tests::nodes::sim::with_statement_delay;
 use crate::tests::rounds::Cuttable;
-use futures::FutureExt;
-use sim_rs::Pipe;
 
 mod model;
 use model::Acl;

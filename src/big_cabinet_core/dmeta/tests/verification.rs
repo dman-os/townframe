@@ -1,3 +1,16 @@
+use std::collections::BTreeMap;
+
+use automerge::ActorId;
+use automerge::Automerge;
+use automerge::ObjId;
+use automerge::ObjType;
+use automerge::ROOT;
+use automerge::ReadDoc;
+use automerge::transaction::Transactable;
+use ed25519_dalek::Signer;
+use ed25519_dalek::SigningKey;
+use uuid::Uuid;
+
 use crate::dmeta::ActorMetadata;
 use crate::dmeta::Attribution;
 use crate::dmeta::ClaimOperation;
@@ -18,17 +31,6 @@ use crate::dmeta::Uuid7;
 use crate::dmeta::VerificationState;
 use crate::dmeta::cid_of;
 use crate::dmeta::encode_native;
-use automerge::ActorId;
-use automerge::Automerge;
-use automerge::ObjId;
-use automerge::ObjType;
-use automerge::ROOT;
-use automerge::ReadDoc;
-use automerge::transaction::Transactable;
-use ed25519_dalek::Signer;
-use ed25519_dalek::SigningKey;
-use std::collections::BTreeMap;
-use uuid::Uuid;
 
 const DATUM: &str = "org.example.note/main";
 

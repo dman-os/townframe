@@ -17,18 +17,19 @@
 //! or removal waits for the follower to fold its write in, so what a caller reads back is what
 //! every other reader of the drawer will derive.
 
-use crate::docs_error;
-use crate::store;
-use crate::store::FirstSeen;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::sync::Arc;
+
 use big_blobs::BlobService;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
+use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::datum::DatumMember;
-
-use big_cabinet::keyline_drawers::placement::Placement;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
@@ -54,7 +55,6 @@ use big_cartridges_core::Component;
 use big_cartridges_core::ResolvedCartridge;
 use big_cartridges_core::Revision;
 use big_cartridges_core::Version;
-
 use big_cartridges_core::protocol::CartridgeChange;
 use big_cartridges_core::protocol::CartridgeChanges;
 use big_cartridges_core::protocol::CartridgeRecord;
@@ -78,14 +78,14 @@ use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 use service_utils_rs::Spawner;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+use crate::docs_error;
+use crate::store;
+use crate::store::FirstSeen;
 
 /// How long the registry's own poll of the drawer is held once caught up (ADR 023): a change is
 /// delivered the moment it lands, and an expired hold is an ordinary empty page.

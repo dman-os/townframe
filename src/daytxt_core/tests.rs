@@ -1,4 +1,6 @@
-use super::*;
+use std::cell::RefCell;
+use std::future::Future;
+
 use clay_collection::Stamped;
 use clay_dioxus::NativeComponents;
 use clay_guest_session::capabilities::RowAttachment;
@@ -12,8 +14,8 @@ use clay_mdk::Nsid;
 use clay_mdk::host::factory;
 use micro_settings_manifest::SECTIONS;
 use micro_settings_manifest::Section;
-use std::cell::RefCell;
-use std::future::Future;
+
+use super::*;
 
 /// The contracts the binding probes ask for: `ROWS` is served, `MISSING` is not.
 struct Rows;

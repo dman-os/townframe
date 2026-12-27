@@ -1,11 +1,13 @@
-use super::*;
-use crate::host::prepare_acp;
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use intxt_core::capture::RecordedIds;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
-use std::collections::BTreeSet;
-use std::path::Path;
+
+use super::*;
+use crate::host::prepare_acp;
 
 const SESSION: &str = include_str!("fixtures/session.trace");
 const LOAD: &str = include_str!("fixtures/load.trace");

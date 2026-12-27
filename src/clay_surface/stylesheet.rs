@@ -2,6 +2,8 @@
 //! rule by rule: everything the renderer can interpret locally is kept, everything that can make
 //! the renderer fetch is dropped. Fetching is egress and needs a capability; none exists yet, so
 //! there is no allow path, only removal.
+use std::borrow::Cow;
+
 use cssparser::AtRuleParser;
 use cssparser::CowRcStr;
 use cssparser::DeclarationParser;
@@ -14,7 +16,6 @@ use cssparser::RuleBodyItemParser;
 use cssparser::RuleBodyParser;
 use cssparser::StyleSheetParser;
 use cssparser::Token;
-use std::borrow::Cow;
 
 /// Functions whose arguments are resolved to a URL and fetched. `url()` itself is a token of its
 /// own (`UnquotedUrl`) or a function named `url` when its argument is quoted. `image()` and

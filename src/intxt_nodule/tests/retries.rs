@@ -1,10 +1,12 @@
 //! A transport error after a successful allocation is not evidence that nothing was created.
-use super::*;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::cell::Cell;
-use std::rc::Rc;
+
+use super::*;
 
 /// Forwards every request, and loses the reply of the first one to `once` after the node answered it.
 #[derive(Clone)]

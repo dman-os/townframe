@@ -1,12 +1,13 @@
 //! MergeDoc: merge one history-sharing document into another.
 
+use big_hive::coordinator::PlanError;
+use big_hive::document::Rejected;
+
 use super::commands::Detail;
 use super::commands::Kind;
 use super::commands::State;
 use super::pipeline::digest;
 use super::*;
-use big_hive::coordinator::PlanError;
-use big_hive::document::Rejected;
 
 impl DocsService {
     async fn merge(

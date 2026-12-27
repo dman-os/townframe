@@ -4,15 +4,16 @@
 //! one: a press or an answer from the node goes in as an [`Event`], and what has to be asked of
 //! the node comes out as [`Effect`]s. No transition touches a signal, a task or the node, so the
 //! whole workflow is tested here without one.
-use crate::protocol::ForgeReadError;
-use crate::protocol::PullRequestChange;
-use crate::protocol::PullRequestSummary;
-use crate::protocol::RepoLocator;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::service::DrawersError;
 use clay_dioxus_kit::Status;
 use clay_mdk::ClientError;
 use clay_mdk::method_core::ContextError;
+
+use crate::protocol::ForgeReadError;
+use crate::protocol::PullRequestChange;
+use crate::protocol::PullRequestSummary;
+use crate::protocol::RepoLocator;
 
 /// The repository intxt opens on: the one this MVP is dogfooded against. The field is the
 /// reader's to change; nothing is remembered across a reload, because browsing records nothing.

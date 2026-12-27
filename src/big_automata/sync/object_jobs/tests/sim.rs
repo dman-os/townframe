@@ -1,14 +1,15 @@
 //! The differential proptest: random ops against [`ObjectJobs`] and the [`Oracle`], with a
 //! simulated driver that answers calls with random outcomes.
 
-use super::*;
+use std::collections::BTreeMap;
 
+use proptest::prelude::*;
+
+use super::*;
 use crate::sync::object_jobs::oracle::End;
 use crate::sync::object_jobs::oracle::OSnap;
 use crate::sync::object_jobs::oracle::Oracle;
 use crate::sync::object_jobs::oracle::Stage;
-use proptest::prelude::*;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::sync::object_jobs::tests) enum How {

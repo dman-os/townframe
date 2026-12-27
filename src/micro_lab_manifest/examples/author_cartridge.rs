@@ -1,5 +1,9 @@
 //! Turn the publishing node's unsigned Lab stage response into a publish request.
 //! This host tool neither creates a pin nor signs the envelope.
+use std::error::Error;
+use std::io;
+use std::io::Write;
+
 use big_cabinet_core::ReferenceDocId;
 use big_cartridges_core::CLAY_MICRO_MANIFEST_SCHEMA;
 use big_cartridges_core::Cartridge;
@@ -7,9 +11,6 @@ use big_cartridges_core::CartridgeId;
 use big_cartridges_core::MicroContribution;
 use big_cartridges_core::protocol::PublishCartridgeVersion;
 use big_cartridges_core::registry::component_key;
-use std::error::Error;
-use std::io;
-use std::io::Write;
 
 const COMPONENT: &str = "component";
 
@@ -81,9 +82,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::Value;
     use serde_json::json;
+
+    use super::*;
 
     const PUBLISHER: &str = "did:key:z6MkoJLsMxtqJbrZH1syeeNBa7Ehun5RiZMLPJtrkopvUbvY";
 

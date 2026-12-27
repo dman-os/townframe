@@ -1,6 +1,7 @@
+use intxt_core::work::OpKind;
+
 use super::*;
 use crate::Native;
-use intxt_core::work::OpKind;
 
 #[tokio::test]
 async fn association_selection_reads_the_exact_recorded_slot() {

@@ -1,5 +1,6 @@
-use crate::ThemeMode;
 use dioxus::prelude::*;
+
+use crate::ThemeMode;
 
 /// Not minified: the Dioxus CLI minifies a bundled stylesheet with lightningcss at the `defaults`
 /// browserslist, which lowers every `light-dark()` to the `var(--lightningcss-light, a)

@@ -1,6 +1,7 @@
+use big_cabinet_core::drawer::views::AddDoc;
+
 use super::*;
 use crate::keyline_drawers::access::editor_fixture;
-use big_cabinet_core::drawer::views::AddDoc;
 
 struct Moderation {
     owner: OpenDrawer,

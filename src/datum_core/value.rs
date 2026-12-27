@@ -1,9 +1,10 @@
 //! The leaf and container impls of [`DatumShape`], and the overflow map of an open object.
 
-use crate::DatumShape;
-use crate::Shape;
 use indexmap::IndexMap;
 use serde_json::Value;
+
+use crate::DatumShape;
+use crate::Shape;
 
 impl<T: DatumShape> DatumShape for std::collections::BTreeSet<T> {
     const SHAPE: Shape = Shape::Value;

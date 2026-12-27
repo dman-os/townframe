@@ -1,11 +1,13 @@
-use super::*;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
 use method_core::ByteBody;
 use method_core::Encoding;
 use method_core::XrpcMethod;
 use service_core_rs::Body;
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+
+use super::*;
 
 #[derive(Serialize, Deserialize)]
 struct Upload<const TYPED: bool> {

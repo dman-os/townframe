@@ -1,10 +1,11 @@
+use big_cabinet_core::drawer::node::DocKind;
+
 use super::*;
 use crate::keyline_drawers::found::NewDrawer;
 use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
 use crate::keyline_drawers::test_hive::Person;
 use crate::keyline_drawers::test_hive::people;
-use big_cabinet_core::drawer::node::DocKind;
 
 /// A drawer `founder` founds: its reference, its realm in it and the drawer opened through it.
 async fn drawer(hive: &Arc<Hive>, founder: Person) -> (DrawerRef, Realm, OpenDrawer) {
@@ -41,12 +42,13 @@ async fn power(hive: &Hive, realm: &Realm, node: GroupKey) -> Option<Power> {
 }
 
 async fn entry(open: &OpenDrawer, proxy: GroupKey) -> serde_json::Value {
+    use big_cabinet_core::anchoring::DrawerMember;
+
     use crate::doc::ClaimHistoryResult;
     use crate::doc::HistoryBudget;
     use crate::doc::reconstruct_current_claims;
     use crate::keyline_drawers::invites::doc_ops::read_datum;
     use crate::keyline_drawers::invites::doc_ops::read_hydrated;
-    use big_cabinet_core::anchoring::DrawerMember;
     let signer = open.acting().device;
     let member = read_hydrated(open.hive(), &open.descriptor().member_list, move |doc| {
         let key = big_cabinet_core::DatumKey::from_text(
@@ -196,10 +198,11 @@ async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty
 
 #[test]
 fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
+    use big_cabinet_core::anchoring::DrawerMember;
+
     use crate::keyline_drawers::invites::doc_ops::read_datum;
     use crate::keyline_drawers::invites::doc_ops::stage_datum;
     use crate::keyline_drawers::invites::doc_ops::write_datum;
-    use big_cabinet_core::anchoring::DrawerMember;
     let proxy = GroupKey([7; 32]).to_string();
     let original: DrawerMember = serde_json::from_value(serde_json::json!({
         "role": "memberRead", "identity": null, "removedAt": null,

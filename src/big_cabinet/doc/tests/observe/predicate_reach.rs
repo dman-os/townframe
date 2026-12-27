@@ -2,13 +2,15 @@
 //! on. A match, a `Leave` or an interest would otherwise answer a question the caller may not ask,
 //! even when every row it returns is one the caller may read.
 
-use super::*;
-use crate::authority::Holder;
+use std::sync::Mutex;
+
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
-use std::sync::Mutex;
+
+use super::*;
+use crate::authority::Holder;
 
 /// The node's own document policy, over drawers whose listings the test holds.
 struct DrawerPolicy {

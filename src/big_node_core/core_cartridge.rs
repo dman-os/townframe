@@ -18,8 +18,9 @@
 //! than un-admitting what other cartridges depend on (ADR 053 §4). Changing what [`package`]
 //! carries is therefore a version bump, which the test below pins.
 
-use crate::CoreNode;
-use crate::Res;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet_core::DatumPin;
@@ -73,8 +74,9 @@ use method_core::XrpcMethod;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::CoreNode;
+use crate::Res;
 
 /// The core cartridge version this build carries.
 pub const VERSION: &str = "0.3.2";

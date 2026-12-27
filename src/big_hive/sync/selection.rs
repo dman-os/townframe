@@ -1,17 +1,19 @@
 //! Optional deny-by-default restriction on one serving individual's content path.
 //! Live session selections authorize serving. Only their funded subset drives pulls.
 //! Neither set confers standing: Keyline still checks both principals on each request.
-use crate::sedimentree::Error;
-use keyhive_crypto::identifier::Identifier;
-use sedimentree_core::id::SedimentreeId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+
+use keyhive_crypto::identifier::Identifier;
+use sedimentree_core::id::SedimentreeId;
 use subduction_core::peer::id::PeerId;
 use tokio::sync::Semaphore;
 use tokio::sync::watch;
+
+use crate::sedimentree::Error;
 
 type Documents = BTreeSet<[u8; 32]>;
 #[derive(Default)]

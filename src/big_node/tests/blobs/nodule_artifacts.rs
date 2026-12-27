@@ -1,9 +1,8 @@
 //! The blob workers retain a nodule's handler artifact through the `Blob` datum the nodule
 //! service keeps in the config document, and release it when the nodule is uninstalled.
 
-use super::all_datums;
-use super::put_cap;
-use crate::tests::*;
+use std::time::Duration;
+
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::CipherBlob;
@@ -19,7 +18,10 @@ use big_cartridges_core::protocol::UninstallCartridge;
 use big_cartridges_core::test_support::FixtureCartridge;
 use big_nodule_core::config::artifact_key;
 use method_core::ByteBody;
-use std::time::Duration;
+
+use super::all_datums;
+use super::put_cap;
+use crate::tests::*;
 
 const CARTRIDGE: &str = example_cartridge!("artifacts");
 

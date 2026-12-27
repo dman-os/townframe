@@ -13,6 +13,10 @@
 //! query parameter or JSON field with HTTP `400`, and injects the micro's live `handles.drawers`
 //! or `handles.docs` capability before forwarding.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -63,9 +67,6 @@ use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
 
 #[derive(Clone)]
 pub(crate) enum GuestTransport {
@@ -774,9 +775,10 @@ impl DispatchEgress for MicroEgress {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use big_cabinet_core::doc::GetDocAvailability;
     use big_cabinet_core::drawer::service::ListInvites;
+
+    use super::*;
 
     #[test]
     fn query_validator_rejects_plain_and_percent_encoded_capability_keys() {

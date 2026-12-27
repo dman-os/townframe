@@ -519,9 +519,10 @@ declare_service_protocol! {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::drawer::views::ListedDoc;
-    use serde_json::json;
 
     fn drawer() -> DrawerRef {
         DrawerRef {

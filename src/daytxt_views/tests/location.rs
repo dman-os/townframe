@@ -1,3 +1,6 @@
+use big_cabinet_core::reference::head_text;
+use serde_json::json;
+
 use super::codec_round_trip;
 use super::doc;
 use super::drawer;
@@ -8,8 +11,6 @@ use crate::location::Location;
 use crate::location::ToolLocation;
 use crate::location::ViewLocation;
 use crate::query::FixedDrawer;
-use big_cabinet_core::reference::head_text;
-use serde_json::json;
 
 #[test]
 fn canonical_fragments_preserve_address_heads_and_drawer_context() {

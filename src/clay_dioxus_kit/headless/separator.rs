@@ -5,9 +5,10 @@
 //! about is `role="separator"` with `aria-orientation`.
 //!
 //! Public parts: separator orientation-horizontal orientation-vertical
+use dioxus::prelude::*;
+
 use super::Orientation;
 use super::part;
-use dioxus::prelude::*;
 
 #[component]
 pub fn Separator(

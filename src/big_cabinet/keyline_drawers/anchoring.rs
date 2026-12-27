@@ -1,7 +1,7 @@
 //! Private anchorship agreements, public announcements and restricted hosting (ADR 087).
-pub use super::dialer::hosting;
-
 use big_cabinet_core::anchoring::RequestAnchoring;
+
+pub use super::dialer::hosting;
 
 mod discovery;
 pub use discovery::announce;

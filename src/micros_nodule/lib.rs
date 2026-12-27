@@ -27,6 +27,9 @@
 //! The handlers have no wasm-only code, so the crate builds for both targets: `micros_nodule_guest`
 //! exports [`Micros`] as the component and the native tests serve it too.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_blobs_core::MintBlobsCapability;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::Authorization;
@@ -60,8 +63,6 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use service_core_rs::ClientError;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 /// The settings datum kind this nodule keeps its minted handles in, one datum per cartridge.
 pub const MINTED_TAG: &str = "org.example.daybook.micros.minted";

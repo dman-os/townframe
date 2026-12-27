@@ -1,12 +1,11 @@
 //! What the shell opens, and what it can do there.
 
-use crate::browser::document::note_kind;
-use crate::browser::feed::BoardRows;
-use crate::browser::feed::DrawerRows;
-use crate::browser::feed::InviteRows;
-use crate::browser::feed::MemberRows;
-use crate::browser::feed::NodeDocs;
-use crate::browser::feed::NodeDrawers;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DrawerReach;
@@ -33,11 +32,14 @@ use clay_node::Operator;
 use daytxt_views::Query;
 use daytxt_views::query::QueryError;
 use service_core_rs::ClientError;
-use std::cell::Cell;
-use std::collections::BTreeSet;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
+
+use crate::browser::document::note_kind;
+use crate::browser::feed::BoardRows;
+use crate::browser::feed::DrawerRows;
+use crate::browser::feed::InviteRows;
+use crate::browser::feed::MemberRows;
+use crate::browser::feed::NodeDocs;
+use crate::browser::feed::NodeDrawers;
 
 /// Authority id used for host-side operator drawer/member/invite feeds.
 const OPERATOR_AUTHORITY: &str = "dayframe.browser.operator";

@@ -39,6 +39,9 @@
 //!   the host must discard;
 //! * a `feed` row keyed `name` prefixes the keys this incarnation writes (`<name>/guest`), so
 //!   several incarnations of the micro can share one collection and be told apart.
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use clay_mdk::Access;
 use clay_mdk::BindingResolution;
 use clay_mdk::CallBinding;
@@ -61,8 +64,6 @@ use clay_mdk::RowLink;
 use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::use_rows;
 use dioxus::prelude::*;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// The `feed` row whose link `slot` shows and `follow` waits for.
 const VIEW: &str = "view";

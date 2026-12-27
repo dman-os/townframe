@@ -2,6 +2,11 @@
 //! independent unary and stream capacity, cooperative cancellation, and a
 //! stop that joins every admitted task.
 
+use futures::future::join_all;
+use method_core::ContextError;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+
 use super::Stack;
 use super::wait_for_activity;
 use crate::CallOrigin;
@@ -13,10 +18,6 @@ use crate::sample::SampleError;
 use crate::sample::SampleMessage;
 use crate::sample::SampleProtocol;
 use crate::sample::SubscribeEvents;
-use futures::future::join_all;
-use method_core::ContextError;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
 
 #[tokio::test]
 async fn unary_admission_is_bounded_by_permits_not_by_queue_depth() {

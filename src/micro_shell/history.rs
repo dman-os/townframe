@@ -1,14 +1,16 @@
 //! The browser mirrors one local navigation stack (ADR 092 §6). Only a document-local
 //! visit number and an optional public fragment cross the host boundary.
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::rc::Weak;
+
+use dioxus::prelude::try_consume_context;
+use tokio::sync::watch;
+
 use crate::Shell;
 use crate::State;
 use crate::navigation::Entry;
 use crate::navigation::Navigation;
-use dioxus::prelude::try_consume_context;
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::rc::Weak;
-use tokio::sync::watch;
 
 /// Host writes. `None` removes the fragment without changing the path or search.
 #[derive(Debug, PartialEq)]

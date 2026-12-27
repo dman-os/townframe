@@ -1,7 +1,6 @@
 //! The trusted shell's read-only view of drawer hosting.
-use super::micro::Browser;
-use super::state::State;
-use super::view::short;
+use std::time::Duration;
+
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
@@ -12,7 +11,10 @@ use big_cabinet_core::drawer::views::Standing;
 use big_dispatch_core::node::ListAnchorships;
 use dioxus::prelude::*;
 use jiff::Timestamp;
-use std::time::Duration;
+
+use super::micro::Browser;
+use super::state::State;
+use super::view::short;
 
 /// A display label for this device's request, shared with Settings. A mother's drawer
 /// identity is its admitted proxy, not the node principal that answered the request.
@@ -165,10 +167,11 @@ fn Agreements(browser: Browser, drawer: DrawerRef, member: Option<GroupKey>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use big_cabinet_core::DocId;
     use big_cabinet_core::anchoring::Limits;
     use big_cabinet_core::drawer::node::DrawerId;
+
+    use super::*;
 
     #[test]
     fn hosting_requires_an_exact_local_request_and_never_displays_unknown_wire_text() {

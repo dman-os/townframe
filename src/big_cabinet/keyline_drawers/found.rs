@@ -481,11 +481,12 @@ pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
     use super::*;
     use crate::keyline_drawers::descriptor_doc;
     use crate::keyline_drawers::test_hive::people;
-    use std::collections::BTreeMap;
-    use std::sync::Mutex;
 
     fn identifier(node: GroupKey) -> Identifier {
         Identifier::from_bytes(node.0).expect("a founded group's key is a valid key")
@@ -612,10 +613,11 @@ mod tests {
 /// member of Owners. Which root sets let D, alone, found a doc?
 #[cfg(test)]
 mod realm_probe {
-    use super::*;
-    use crate::keyline_drawers::test_hive::hive;
     use big_hive::NewDoc;
     use keyhive_core::principal::individual::id::IndividualId;
+
+    use super::*;
+    use crate::keyline_drawers::test_hive::hive;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn which_roots_let_a_device_start_a_docs_history() {

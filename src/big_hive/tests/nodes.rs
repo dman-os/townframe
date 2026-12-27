@@ -8,13 +8,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use future_form::Sendable;
-use futures::FutureExt;
-use futures::future::BoxFuture;
-use sqlite_rs::Database;
-use subduction_core::connection::test_utils::ChannelTransport;
-use subduction_core::transport::Transport;
-
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::sync::rpc::BigSyncRpcClient;
 use big_automata::sync::rpc::BigSyncRpcResult;
@@ -35,6 +28,17 @@ use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
+use future_form::Sendable;
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+use sqlite_rs::Database;
+use subduction_core::connection::test_utils::ChannelTransport;
+use subduction_core::transport::Transport;
 
 use super::hub_keyhive::Db;
 use super::hub_keyhive::TestEmbedder;
@@ -48,11 +52,6 @@ use crate::PeerRpc;
 use crate::ServingNode;
 use crate::hub::Draining;
 use crate::keyhive_driver::MembershipError;
-use keyhive_core::principal::document::id::DocumentId;
-use keyhive_core::principal::group::id::GroupId;
-use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
 
 pub(super) mod sim;
 

@@ -1,11 +1,12 @@
+use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::views::MemberLevel;
+
 use super::*;
 use crate::keyline_drawers::descriptor_doc;
 use crate::keyline_drawers::found::NewDrawer;
 use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
 use crate::keyline_drawers::test_hive;
-use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::views::MemberLevel;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unlisted_supply_is_followed_and_a_role_cut_retires_the_live_reason() {

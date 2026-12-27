@@ -1,5 +1,7 @@
 //! What a guest's outgoing `wasi:http` requests reach.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use big_dispatch_core::DispatchProtocol;
 use big_nodule_exec::egress;
@@ -12,7 +14,6 @@ use http::StatusCode;
 use method_core::ByteBody;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::xrpc::XrpcBody;
-use std::sync::Arc;
 use wasm_rt::Egress;
 
 use crate::materialize;

@@ -3,6 +3,19 @@
 //! `ProviderMissing`, the resolution is recorded node-locally, and a different cartridge providing the
 //! contract is re-consented. Against the fake executor, with no sleeps.
 
+use big_cartridges_core::example_cartridge;
+use big_cartridges_core::request::Necessity;
+use big_cartridges_core::test_support::FixtureCartridge;
+use big_dispatch_core::NotReadyReason;
+use big_dispatch_core::Readiness;
+use big_nodule_core::protocol::ConfirmNoduleResolution;
+use big_nodule_core::protocol::NoduleRecord;
+use big_nodule_core::protocol::NodulesError;
+use big_nodule_core::providers::LockedProvider;
+use big_nodule_core::providers::RequestStatus;
+use big_nodule_core::providers::Unresolved;
+use serde_json::json;
+
 use super::Node;
 use super::dispatch::not_ready;
 use super::dispatch::serving_cartridge;
@@ -14,20 +27,6 @@ use super::init::necessity;
 use super::init::node_hosting;
 use super::init::with_requests;
 use super::routing::NATIVE;
-use big_cartridges_core::test_support::FixtureCartridge;
-
-use big_cartridges_core::example_cartridge;
-use big_cartridges_core::request::Necessity;
-
-use big_dispatch_core::NotReadyReason;
-use big_dispatch_core::Readiness;
-use big_nodule_core::protocol::ConfirmNoduleResolution;
-use big_nodule_core::protocol::NoduleRecord;
-use big_nodule_core::protocol::NodulesError;
-use big_nodule_core::providers::LockedProvider;
-use big_nodule_core::providers::RequestStatus;
-use big_nodule_core::providers::Unresolved;
-use serde_json::json;
 
 const ALPHA: &str = example_cartridge!("alpha");
 const BETA: &str = example_cartridge!("beta");

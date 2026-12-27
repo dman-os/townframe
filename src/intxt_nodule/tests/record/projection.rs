@@ -1,7 +1,5 @@
 //! Cabinet preflight for association. Supply a new, clean document, never the capture it describes.
 
-use super::*;
-use crate::Native;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::doc::WriteDatums;
@@ -11,6 +9,9 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use intxt_core::generic::Title;
 use service_core_rs::ClientError;
+
+use super::*;
+use crate::Native;
 
 #[tokio::test]
 async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {

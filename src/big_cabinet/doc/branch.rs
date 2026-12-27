@@ -1,5 +1,10 @@
 //! BranchDoc: fork a document into a new one and announce it on its origin.
 
+use big_cabinet_core::DatumPin;
+use big_cabinet_core::DatumReference;
+use big_cabinet_core::Location;
+use big_cabinet_core::ReferenceDocId;
+
 use super::commands::Detail;
 use super::commands::Kind;
 use super::commands::Row;
@@ -8,10 +13,6 @@ use super::pipeline::Failure;
 use super::pipeline::Plan;
 use super::pipeline::digest;
 use super::*;
-use big_cabinet_core::DatumPin;
-use big_cabinet_core::DatumReference;
-use big_cabinet_core::Location;
-use big_cabinet_core::ReferenceDocId;
 
 impl DocsService {
     async fn branch(

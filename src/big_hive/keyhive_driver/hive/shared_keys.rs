@@ -16,8 +16,10 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use future_form::Sendable;
+use keyhive_content::encrypted::EncryptedContent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::signer::async_signer::AsyncSigner;
@@ -34,8 +36,6 @@ use super::Ref;
 use super::fault;
 use super::open_with;
 use crate::cipher::Plain;
-use keyhive_content::encrypted::EncryptedContent;
-use std::sync::Arc;
 
 /// The keys of `doc`'s content among `refs` that a sibling of `who` holds, for `who` to use. With
 /// `learned`, the siblings' learned keys (the ones that opened content on their own, see

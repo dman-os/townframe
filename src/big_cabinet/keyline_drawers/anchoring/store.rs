@@ -1,10 +1,7 @@
 //! Host admission and transitions over the same private datums the requester uses.
 //! Only the drawer's local key slot lives in SQL; it never implies an agreement.
-use super::Enrollment;
-use super::Error;
-use super::Phase;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::listing::sqlite;
+use std::sync::Arc;
+
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::RequestAnchoring;
@@ -14,7 +11,12 @@ use big_cabinet_core::drawer::GroupKey;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
-use std::sync::Arc;
+
+use super::Enrollment;
+use super::Error;
+use super::Phase;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::listing::sqlite;
 
 mod configuration;
 mod document;

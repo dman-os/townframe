@@ -1,6 +1,8 @@
-use super::*;
-use futures::FutureExt;
 use std::collections::BTreeSet;
+
+use futures::FutureExt;
+
+use super::*;
 
 async fn state() -> Res<State> {
     let sql = sqlite_rs::SqliteRuntime::new(Default::default()).ephemeral(&[])?;

@@ -4,6 +4,7 @@
 
 use automerge::ROOT;
 use automerge::transaction::Transactable;
+use keyhive_core::principal::document::id::DocumentId;
 
 use super::founding::Shaky;
 use super::founding::settled;
@@ -11,7 +12,6 @@ use crate::DocEdit;
 use crate::NewDoc;
 use crate::OpenOptions;
 use crate::Plan;
-use keyhive_core::principal::document::id::DocumentId;
 
 type Hive = crate::BigHive<sqlite_rs::FaultyDb<sqlite_rs::Database>>;
 

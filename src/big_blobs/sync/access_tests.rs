@@ -1,4 +1,6 @@
-use super::*;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
 use bao_tree::ChunkRanges;
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use big_automata::driver::ObjJob;
@@ -27,9 +29,9 @@ use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 use sqlite_rs::SqliteRuntime;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use tokio::sync::Notify;
+
+use super::*;
 
 #[derive(Debug)]
 struct Response {

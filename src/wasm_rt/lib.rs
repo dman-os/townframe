@@ -39,13 +39,14 @@
 //! memory limits are wasmtime-only; [`Runtime::limits`] says what a backend enforces so an
 //! operator can tell.
 
+use std::any::Any;
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde::Deserialize;
 use serde::Serialize;
-use std::any::Any;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 /// `Send + Sync` where the engine is thread-safe, and nothing in a browser, where the page's
 /// `WebAssembly` and every future that touches it stay on one thread. The traits below use it so

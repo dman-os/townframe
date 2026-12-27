@@ -1,4 +1,3 @@
-use super::*;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
@@ -9,6 +8,8 @@ use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::InlineRoute;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
+
+use super::*;
 
 struct UnusedAuthority;
 

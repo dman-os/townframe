@@ -1,4 +1,3 @@
-use super::*;
 use big_cabinet_core::datum::DatumMember;
 use big_cartridges_core::Cartridge;
 use big_cartridges_core::ResolvedCartridge;
@@ -6,6 +5,8 @@ use big_cartridges_core::request::Necessity;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
+
+use super::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1056,17 +1057,9 @@ fn strictness_refuses_every_unrequested_foreign_nsid_with_its_path() {
 }
 
 mod admission_tests {
-    use super::*;
-    use crate::config::Admission;
-    use crate::config::AdmissionCache;
-    use crate::config::CartridgeConfig;
-    use crate::config::NoduleConfig;
-    use crate::config::NoduleResolution;
-    use crate::inventory::ArtifactState;
-    use crate::inventory::InstalledNodule;
-    use crate::inventory::InventoryError;
-    use big_cabinet_core::DocId;
+    use std::sync::Arc;
 
+    use big_cabinet_core::DocId;
     use big_cabinet_core::doc::ChangeHash;
     use big_cabinet_core::doc::DatumRead;
     use big_cabinet_core::doc::DatumStore;
@@ -1076,9 +1069,7 @@ mod admission_tests {
     use big_cabinet_core::drawer::EntryAccess;
     use big_cartridges_core::Cartridge;
     use big_cartridges_core::CartridgeId;
-
     use big_cartridges_core::MicroContribution;
-
     use big_cartridges_core::config::CartridgeInstall;
     use big_cartridges_core::config::Component;
     use big_cartridges_core::config::ComponentInstall;
@@ -1089,7 +1080,16 @@ mod admission_tests {
     use big_cartridges_core::registry::version_pin;
     use big_dispatch_core::DispatchScope;
     use big_dispatch_core::Readiness;
-    use std::sync::Arc;
+
+    use super::*;
+    use crate::config::Admission;
+    use crate::config::AdmissionCache;
+    use crate::config::CartridgeConfig;
+    use crate::config::NoduleConfig;
+    use crate::config::NoduleResolution;
+    use crate::inventory::ArtifactState;
+    use crate::inventory::InstalledNodule;
+    use crate::inventory::InventoryError;
 
     /// A resolved cartridge as the registry hands it over, which reads as its envelope so a test
     /// can edit the envelope in place and still carry the resolved payloads beside it.
@@ -1753,10 +1753,11 @@ mod admission_tests {
 
 #[cfg(feature = "schemars")]
 mod declaration {
-    use super::*;
     use big_cabinet_core::datum::Bundle;
     use big_cabinet_core::datum::Declaration;
     use big_cabinet_core::datum::Universe;
+
+    use super::*;
 
     #[test]
     fn the_description_datums_declare_publish_and_admit() {
@@ -1784,9 +1785,6 @@ mod declaration {
 
     #[test]
     fn the_config_datums_declare_publish_and_admit() {
-        use crate::config::MethodRoute;
-        use crate::config::NoduleDevTakeover;
-        use crate::config::config_universe;
         use big_cartridges_core::config::AuthorityGrant;
         use big_cartridges_core::config::CartridgeConfigIdentity;
         use big_cartridges_core::config::CartridgeGrant;
@@ -1795,6 +1793,10 @@ mod declaration {
         use big_cartridges_core::config::MethodGrant;
         use big_cartridges_core::config::NetGrant;
         use big_cartridges_core::config::UnstableDrawerStewardGrant;
+
+        use crate::config::MethodRoute;
+        use crate::config::NoduleDevTakeover;
+        use crate::config::config_universe;
 
         let universe = config_universe();
         let ids: Vec<&str> = universe
@@ -1849,8 +1851,8 @@ mod declaration {
 }
 
 mod drawer_steward_scope_tests {
-    use crate::config::ResolvedGrants;
-    use crate::inventory::RoutineScopes;
+    use std::collections::BTreeMap;
+
     use big_cabinet_core::DocId;
     use big_cabinet_core::doc::DocScope;
     use big_cabinet_core::drawer::service::HostScope;
@@ -1862,7 +1864,9 @@ mod drawer_steward_scope_tests {
     use big_cartridges_core::config::GrantBody;
     use big_cartridges_core::config::GrantKey;
     use big_dispatch_core::DispatchScope;
-    use std::collections::BTreeMap;
+
+    use crate::config::ResolvedGrants;
+    use crate::inventory::RoutineScopes;
 
     fn lower(used: bool, granted: bool) -> RoutineScopes {
         let mut cartridge = Cartridge::new(
@@ -1948,15 +1952,6 @@ mod drawer_steward_scope_tests {
 }
 
 mod config_tests {
-    use super::admission_tests::Fixture;
-    use super::admission_tests::install;
-    use super::*;
-    use crate::config::AdmissionCache;
-    use crate::config::CartridgeConfig;
-    use crate::config::DatumSlot;
-    use crate::config::NoduleConfig;
-    use crate::config::NoduleResolution;
-    use crate::config::artifact_key;
     use big_cabinet_core::DatumKey;
     use big_cabinet_core::DocId;
     use big_cabinet_core::datum::DatumMember;
@@ -1977,6 +1972,16 @@ mod config_tests {
     use big_cartridges_core::config::config_identity_key;
     use big_cartridges_core::config::install_key;
     use big_cartridges_core::example_cartridge;
+
+    use super::admission_tests::Fixture;
+    use super::admission_tests::install;
+    use super::*;
+    use crate::config::AdmissionCache;
+    use crate::config::CartridgeConfig;
+    use crate::config::DatumSlot;
+    use crate::config::NoduleConfig;
+    use crate::config::NoduleResolution;
+    use crate::config::artifact_key;
 
     fn sample_cartridge(id: &str, version: &str) -> Fixture {
         let mut resolved = photos().resolved(Some(PHOTOS));
@@ -2286,8 +2291,9 @@ mod config_tests {
 
     #[test]
     fn route_datums_round_trip_by_pattern_and_a_damaged_one_is_an_error_until_cleared() {
-        use crate::config::route_key;
         use big_dispatch_core::Route;
+
+        use crate::config::route_key;
 
         let mut config = NoduleConfig::new();
         config

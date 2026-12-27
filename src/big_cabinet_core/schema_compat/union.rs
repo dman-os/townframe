@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
 use super::Findings;
 use super::SchemaBundle;
 use super::accepts;
 use super::accessors::child;
 use super::accessors::resolve;
 use super::unsupported_keyword;
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 pub(super) fn compare_unions(
     reader_bundle: &SchemaBundle,

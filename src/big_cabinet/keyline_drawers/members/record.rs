@@ -1,9 +1,5 @@
 //! The public record of a membership change (ADR 086). This never decides standing.
 
-use super::*;
-use crate::keyline_drawers::invites::doc_ops::read_datum;
-use crate::keyline_drawers::invites::doc_ops::read_hydrated;
-use crate::keyline_drawers::signed;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
@@ -14,6 +10,11 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::profile::Profile;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
+
+use super::*;
+use crate::keyline_drawers::invites::doc_ops::read_datum;
+use crate::keyline_drawers::invites::doc_ops::read_hydrated;
+use crate::keyline_drawers::signed;
 
 pub(in crate::keyline_drawers) enum Change {
     Grant(MemberRole),
