@@ -196,9 +196,8 @@ pub fn doctor(root: &Path, json: bool) -> Res<bool> {
     }
     // A runner of another version looks for a browser revision the shell does not have.
     if let Ok(driver) = std::env::var("PLAYWRIGHT_DRIVER_VERSION") {
-        for entry in std::fs::read_dir(root.join("src"))? {
-            let manifest = entry?.path().join("package.json");
-            if !manifest.is_file() {
+        for manifest in files(&root.join("src"))? {
+            if !manifest.ends_with("package.json") {
                 continue;
             }
             let package: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;

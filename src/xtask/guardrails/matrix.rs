@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::guardrails::Finding;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::repository::Repository;
+use crate::guardrails::repository::relative;
 use crate::interlude::*;
 
 const TARGETS: [&str; 3] = ["native", "wasm32-wasip3", "wasm32-unknown-unknown"];
@@ -34,7 +35,7 @@ pub fn validate(repo: &Repository) -> Res<Vec<Finding>> {
     let mut findings = Vec::new();
     for (name, policy) in &policies {
         let package = &repo.packages[name];
-        let policy_path = format!("src/{name}/guardrails.toml");
+        let policy_path = relative(&repo.root, &repo.policy_path(name)?)?;
         let manifest: toml::Value =
             toml::from_str(&std::fs::read_to_string(&package.manifest_path)?)?;
         if manifest
