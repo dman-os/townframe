@@ -4,8 +4,8 @@
       "nullable": [
         "decidedAt",
         "decidedBy",
-        "didClaim",
-        "displayName"
+        "displayName",
+        "profileDoc"
       ],
       "properties": {
         "bidDoc": {
@@ -21,9 +21,6 @@
         "deviceCard": {
           "type": "string"
         },
-        "didClaim": {
-          "type": "string"
-        },
         "displayName": {
           "type": "string"
         },
@@ -36,13 +33,10 @@
         "inviteRealmDescriptor": {
           "type": "string"
         },
-        "inviteeAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "offeredGroup": {
+          "type": "string"
+        },
+        "profileDoc": {
           "type": "string"
         },
         "proof": {

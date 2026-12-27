@@ -902,7 +902,9 @@ where
     }
 
     /// Which of `candidates` (plus `affected` and `touched`) this instance holds loaded, by their
-    /// machine names.
+    /// machine names. One that has no name yet is loaded all the same and cannot be listed: it is
+    /// evicted when it is named. Loaded means joined: keyhive also keeps the CGKA graph of a
+    /// document the individual has no leaf in, and does not say so ([`Keyhive::has_document`]).
     async fn loaded(
         &self,
         named: &ops::RunNames<'_>,

@@ -1,18 +1,36 @@
 {
   "$defs": {
+    "InviteBootstrap": {
+      "additionalProperties": true,
+      "description": "A co-hosted invitation can reuse a verified target anchor's transport\naddresses. Authentication still names the separate invite drawer device.",
+      "properties": {
+        "contactCard": {
+          "type": "string"
+        },
+        "via": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "via",
+        "contactCard"
+      ],
+      "type": "object"
+    },
     "InviteRecord": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
       "description": "`org.example.daybook.invite.record`: manager-only custody and policy record stored in `ManagerMeta` (ADR 077 section 3).",
       "properties": {
-        "bidAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "bidNodeCard": {
-          "type": "string"
+        "bootstrap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InviteBootstrap"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "createdAt": {
           "format": "date-time",
@@ -33,11 +51,9 @@
             "memberRead",
             "memberEdit",
             "curator",
-            "memberManager"
+            "memberManager",
+            "relay"
           ],
-          "type": "string"
-        },
-        "inviteCommitment": {
           "type": "string"
         },
         "inviteDescriptor": {
@@ -79,6 +95,9 @@
           ],
           "type": "string"
         },
+        "targetCommitment": {
+          "type": "string"
+        },
         "usherBundle": {
           "type": "string"
         }
@@ -93,14 +112,12 @@
         "createdBy",
         "createdAt",
         "nonce",
-        "inviteCommitment",
+        "targetCommitment",
         "usherBundle",
         "ownerGroup",
         "ownerStewardBundle",
         "ownerDeviceBundle",
-        "readerId",
-        "bidAddresses",
-        "bidNodeCard"
+        "readerId"
       ],
       "title": "InviteRecord",
       "type": "object",

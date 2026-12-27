@@ -803,7 +803,7 @@ mod tests {
 
     #[test]
     fn domain_classifier_covers_every_drawers_and_docs_unary_operation() {
-        assert_eq!(DrawersProtocol::METHODS.unary.len(), 17);
+        assert_eq!(DrawersProtocol::METHODS.unary.len(), 18);
         assert_eq!(DocsProtocol::METHODS.unary.len(), 12);
         for method in DrawersProtocol::METHODS.unary {
             let classified = classify_domain(method.nsid).expect(method.nsid);

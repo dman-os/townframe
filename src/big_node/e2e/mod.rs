@@ -448,8 +448,8 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
     };
     assert!(
         matches!(
-            error.downcast_ref::<big_cabinet_core::doc::DocsError>(),
-            Some(big_cabinet_core::doc::DocsError::Repository(message))
+            error.downcast_ref::<big_cabinet_core::drawer::service::DrawersError>(),
+            Some(big_cabinet_core::drawer::service::DrawersError::Failed(message))
                 if message.contains("command ledger:") && message.contains("no such column: kind")
         ),
         "unexpected boot error: {error:#}"
@@ -460,4 +460,52 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
         !database.exists(),
         "partial-node cleanup retained a Cabinet SQL context"
     );
+}
+
+/// A boot that fails after the drawers service is up still stops everything it started. The node
+/// boots once so that every migration is recorded, and then a table one step reads is replaced:
+/// that step fails with its own parts already running, not in its migrations before it started any.
+#[tokio::test]
+async fn a_boot_that_fails_late_unwinds_the_partial_node() {
+    for (step, table) in [
+        ("blob admission", "big_blobs_admission_pairs"),
+        ("cartridge registry", "cartridges_first_seen"),
+        ("nodule service", "nodule_applied_settings"),
+    ] {
+        let secrets = secrets().await;
+        let runtime = Arc::new(SqliteRuntime::new(Default::default()));
+        let directory = tempfile::tempdir().unwrap();
+        let sql = runtime.ephemeral(&[]).unwrap();
+        let (_, _, filename): (i64, String, String) = sql
+            .query("PRAGMA database_list", &[])
+            .await
+            .unwrap()
+            .one()
+            .unwrap();
+        let database = std::path::PathBuf::from(filename);
+        let (node, stop) = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await)
+            .await
+            .unwrap();
+        shutdown(node, stop).await;
+        sql.execute_batch(&format!(
+            "ALTER TABLE {table} RENAME TO displaced; CREATE TABLE {table} (unusable TEXT) STRICT"
+        ))
+        .await
+        .unwrap();
+        let rebooted = BigNode::boot(disk_config(&secrets, &sql, directory.path()).await).await;
+        let error = match rebooted {
+            Err(error) => format!("{error:#}"),
+            Ok((node, stop)) => {
+                shutdown(node, stop).await;
+                panic!("a malformed {table} must fail the {step}");
+            }
+        };
+        assert!(error.contains("no such column"), "{step}: {error}");
+        assert!(database.exists());
+        drop(sql);
+        assert!(
+            !database.exists(),
+            "a failed {step} boot retained the node's database: {error}"
+        );
+    }
 }

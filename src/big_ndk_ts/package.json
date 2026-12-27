@@ -1,10 +1,11 @@
 {
   "name": "@townframe/big_ndk_ts",
+  "version": "0.0.0",
   "dependencies": {
     "whatwg-url": "14.2.0"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
+    "@types/node": "25.5.0",
     "componentize-qjs": "0.6.2",
     "typescript": "~5.9.3"
   },

@@ -597,7 +597,6 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
         .capability_id;
     let capabilities =
         DomainCapabilities::new(config.authority.clone(), config.namespace, SCOPE_PREFIX);
-    let domain_stop = capabilities.stop_token();
     let (follow_stop, tasks) = StopToken::new();
     let registry = Arc::new(
         Registry::load(
@@ -610,6 +609,9 @@ pub async fn boot(config: CartridgesConfig) -> Res<(Cartridges, StopToken)> {
         )
         .await?,
     );
+    // Dropping a stop token stops nothing, and the retirement task holds the authority (and so the
+    // node's database) until it is told to. It starts only once nothing here can fail.
+    let domain_stop = capabilities.stop_token();
     let (ready, scanned) = tokio::sync::oneshot::channel();
     let cancelled = tasks.clone();
     // The follower runs for the node's life: it either never returns or returns an error, and a

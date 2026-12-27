@@ -253,6 +253,9 @@
   .m-0 {
     margin: 0px;
   }
+  .m-1 {
+    margin: var(--ct-spacing);
+  }
   .mx-4 {
     margin-inline: calc(var(--ct-spacing) * 4);
   }

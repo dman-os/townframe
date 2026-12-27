@@ -61,8 +61,13 @@
 //! `big_hive_web` is the reference: its worker installs the pool, opens databases by name on
 //! request, and answers the page's messages.
 //!
-//! The VFS does not support shared-memory WAL (the journal is the default rollback one) or two
-//! connections on one file.
+//! The VFS does not support two connections on one file, so a database here keeps its file lock
+//! for as long as it is open (`locking_mode = EXCLUSIVE`): SQLite then need not check the file for
+//! another writer's changes at the start of every transaction. The lock is also what lets the
+//! database use WAL, as native does, though the VFS has no shared memory: with one connection the
+//! WAL index lives on its heap. WAL writes a changed page once per commit, where the rollback
+//! journal writes the old page and its framing first. Every one of those reads and writes is a
+//! call into OPFS, which costs far more than the statement it belongs to.
 //!
 //! The host hooks (clock, entropy, local time) come from `sqlite-wasm-rs`'s `wasm-bindgen`
 //! feature; its sleep is a no-op on the main thread.
@@ -101,8 +106,8 @@ const OPFS_VFS: &CStr = c"townframe-opfs";
 
 /// Install the OPFS pool every [`WebDb::open_opfs`] database lives in: `directory` is its folder
 /// under the OPFS root and `capacity` the number of files it can hold, counting each database
-/// and each rollback journal (a database needs two while it writes), so size it for N databases
-/// as `2 * N` at least. An existing pool is reused and never shrunk.
+/// and what it keeps beside it (its WAL, and the rollback journal its switch to WAL leaves), so
+/// size it for N databases as `3 * N` at least. An existing pool is reused and never shrunk.
 ///
 /// Needs a secure context and a dedicated worker (synchronous access handles exist nowhere
 /// else), and the pool is exclusive to one worker at a time: while another holds the directory's
@@ -476,24 +481,34 @@ impl WebDb {
     /// Open the in-memory database called `name`. Opening a name again, from this or any other
     /// handle, finds the same data while the page lives; different names are independent databases.
     pub fn open_memory(name: &str) -> SqlResult<Self> {
-        Self::open(name, None)
+        Ok(Self::over(Connection::open(name, None)?))
     }
 
     /// Open the database file `name` in the OPFS pool [`install_opfs_pool`] installed: the data
     /// survives a reload of the page. Each name is its own database in the one pool; open a name
     /// once at a time (the pool does not coordinate two connections on a file).
     pub fn open_opfs(name: &str) -> SqlResult<Self> {
-        Self::open(name, Some(OPFS_VFS))
+        let connection = Connection::open(name, Some(OPFS_VFS))?;
+        // In this order: without shared memory only an exclusive connection may use WAL.
+        connection.control("PRAGMA locking_mode = EXCLUSIVE")?;
+        let mode = connection.query("PRAGMA journal_mode = WAL", &[], false)?;
+        // SQLite answers a refused switch with the mode it kept, not with an error.
+        assert_eq!(
+            mode.rows[0].values[0],
+            SqlValue::Text("wal".into()),
+            "an exclusive connection can use WAL"
+        );
+        Ok(Self::over(connection))
     }
 
-    fn open(name: &str, vfs: Option<&CStr>) -> SqlResult<Self> {
-        Ok(Self {
+    fn over(connection: Connection) -> Self {
+        Self {
             inner: Arc::new(Inner {
-                connection: SendWrapper::new(Connection::open(name, vfs)?),
+                connection: SendWrapper::new(connection),
                 gate: Arc::new(Semaphore::new(WRITER_PERMITS as usize)),
                 readers: Mutex::new(0),
             }),
-        })
+        }
     }
 
     /// Open a write transaction: take every permit, then `BEGIN IMMEDIATE`. The same name and

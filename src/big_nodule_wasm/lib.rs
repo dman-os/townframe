@@ -291,6 +291,13 @@ pub async fn boot(
     platform: big_nodule_exec::egress::NetPlatform,
     allow_host_loopback: bool,
 ) -> Res<(Arc<WasmExecutor>, StopToken)> {
+    // The feed below follows blobs announced after `head`, read before any `ensure` can run. A
+    // blob announced at or before `head` is already in the store, and `ensure` registers its
+    // waiter before it checks the store, so a blob is either seen there or announced after `head`
+    // and replayed by the feed, however late its task opens it. Opening at `head` rather than 0
+    // keeps boot from replaying the store's whole announcement history. It is read before the host
+    // starts because nothing after that may fail: a failed boot would leave the host running.
+    let head = blobs.availability_revision().await?;
     let signers = Signers::default();
     let mounts = Mounts::default();
     let pipes = stdio::Pipes::default();
@@ -349,12 +356,6 @@ pub async fn boot(
         })
         .expect("a fresh stop token accepts tasks");
 
-    // The feed follows blobs announced after `head`, read before any `ensure` can run. A blob
-    // announced at or before `head` is already in the store, and `ensure` registers its waiter
-    // before it checks the store, so a blob is either seen there or announced after `head` and
-    // replayed by the feed, however late this task opens it. Opening at `head` rather than 0
-    // keeps boot from replaying the store's whole announcement history.
-    let head = blobs.availability_revision().await?;
     let watcher = spawner.clone();
     let watching = Arc::clone(&blobs);
     let waiting = Arc::clone(&arrivals);

@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "DrawerAnchor": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Published by a single drawer proxy. A route is not an endorsement or a receipt.",
+      "properties": {
+        "drawer": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "member": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "nodes": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "member",
+        "nodes",
+        "expiresAt"
+      ],
+      "title": "DrawerAnchor",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.anchor"
+    },
+    "GroupKey": {
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/DrawerAnchor",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,18 +1,30 @@
 {
   "defs": {
+    "InviteBootstrap": {
+      "properties": {
+        "contactCard": {
+          "type": "string"
+        },
+        "via": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "via",
+        "contactCard"
+      ],
+      "type": "object"
+    },
     "main": {
       "nullable": [
+        "bootstrap",
         "expiresAt"
       ],
       "properties": {
-        "bidAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "bidNodeCard": {
-          "type": "string"
+        "bootstrap": {
+          "ref": "#InviteBootstrap",
+          "type": "ref"
         },
         "createdAt": {
           "format": "datetime",
@@ -30,11 +42,9 @@
             "memberRead",
             "memberEdit",
             "curator",
-            "memberManager"
+            "memberManager",
+            "relay"
           ],
-          "type": "string"
-        },
-        "inviteCommitment": {
           "type": "string"
         },
         "inviteDescriptor": {
@@ -76,6 +86,9 @@
           ],
           "type": "string"
         },
+        "targetCommitment": {
+          "type": "string"
+        },
         "usherBundle": {
           "type": "string"
         }
@@ -90,14 +103,12 @@
         "createdBy",
         "createdAt",
         "nonce",
-        "inviteCommitment",
+        "targetCommitment",
         "usherBundle",
         "ownerGroup",
         "ownerStewardBundle",
         "ownerDeviceBundle",
-        "readerId",
-        "bidAddresses",
-        "bidNodeCard"
+        "readerId"
       ],
       "type": "object"
     }

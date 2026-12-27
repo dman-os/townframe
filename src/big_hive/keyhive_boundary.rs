@@ -133,6 +133,11 @@
 //! issues [`Command::Evict`] once nothing prepared refers to the document, or after a hydrate
 //! that was already reading stale rows. A reopen forgets every document.
 //!
+//! `NotLoaded` is a promise about the instance and not only a gap in what the machine knows: an
+//! eviction of such a document is ignored, and a hydration of it reads the rows. The driver keeps
+//! it. A run's [`Report::hydrated`] lists what it loaded, and a document that a run loaded before
+//! it had a name, which no report can list, leaves the instance when it is named.
+//!
 //! # Telling peers
 //!
 //! After a keyhive event commits, the machine tells every **directly connected** session the

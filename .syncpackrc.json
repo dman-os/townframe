@@ -1,0 +1,10 @@
+{
+  "versionGroups": [
+    {
+      "label": "Packages in this workspace depend on each other through the workspace protocol",
+      "dependencies": ["$LOCAL"],
+      "dependencyTypes": ["!local"],
+      "pinVersion": "workspace:*"
+    }
+  ]
+}

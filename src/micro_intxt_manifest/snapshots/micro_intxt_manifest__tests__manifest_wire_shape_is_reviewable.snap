@@ -3,7 +3,7 @@ source: src/micro_intxt_manifest/lib.rs
 expression: sidecar()
 ---
 id: dayframe.intxt
-package_version: 4
+package_version: 5
 authority: org.example.dayframe.intxt
 entrypoints:
   initialize: "townframe:dayframe/micro-lifecycle@0.4.0"
@@ -18,7 +18,9 @@ endpoints:
     parts:
       - intxt-changes
       - intxt-change
-requires: []
+requires:
+  - binding: navigation-rack
+    contract: org.example.dayframe.shell.navigationRack
 configuration_requests: []
 schemas:
   - id: org.example.dayframe.intxt.documentInputs

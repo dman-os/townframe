@@ -685,6 +685,11 @@ async fn a_batch_prepared_while_another_preparation_applies_is_prepared_again_no
     driven(&world, quick(), async |handle, _| {
         joined(&handle, &scene).await;
         let hive = &world.hive;
+        // the driver loads a document before it prepares anything on it, and this test calls the
+        // hive itself: naming evicted the copy that taking in the events had loaded
+        hive.hydrate(world.us, scene.doc)
+            .await
+            .expect("the document loads");
         let mut author = Author::new();
         // the checkpoint: prepared, not applied yet, and (the first write) it rotates
         let (_, _) = hive

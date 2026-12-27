@@ -45,13 +45,15 @@ async function openDrawers(
   }
   const lab = page.getByRole("region", { name: "Lab panel", exact: true });
   await expect(lab).toBeVisible({ timeout: 60_000 });
+  // The shell draws the region before the Lab has drawn anything in it, so wait for one of the two
+  // pages the Lab may be on before deciding which it is.
   const open = lab.getByRole("button", { name: "Open Drawers", exact: true });
+  const drawers = lab.getByRole("heading", { name: /^Drawers?$/ });
+  await expect(open.or(drawers)).toBeVisible({ timeout: 60_000 });
   if (await open.isVisible()) {
     await open.click({ timeout: 60_000 });
   }
-  await expect(lab.getByRole("heading", { name: /^Drawers?$/ })).toBeVisible({
-    timeout: 30_000,
-  });
+  await expect(drawers).toBeVisible({ timeout: 30_000 });
   return lab;
 }
 

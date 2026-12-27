@@ -74,6 +74,9 @@
         "managerMeta": {
           "type": "string"
         },
+        "memberList": {
+          "type": "string"
+        },
         "realmDefault": {
           "default": false,
           "type": "boolean"
@@ -90,7 +93,8 @@
         "drawer",
         "roles",
         "accepts",
-        "managerMeta"
+        "managerMeta",
+        "memberList"
       ],
       "type": "object"
     }

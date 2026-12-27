@@ -1,0 +1,23 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "proof"
+      ],
+      "properties": {
+        "did": {
+          "type": "string"
+        },
+        "proof": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "did"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.identity.did",
+  "lexicon": 1
+}

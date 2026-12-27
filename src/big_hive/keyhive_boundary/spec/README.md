@@ -123,6 +123,11 @@ a committed locked operation moves it). The graphs have no ghost variables; `che
   `mutantApplyAfterRevoke` drops it to show `s2NoStaleApply` depends on it.
 * **The hub** tells the machine a document moved (`evict`) at any time while the document is in the
   instance.
+* **A document that is `none` is not in the keyhive instance.** The model has no second fact for what
+  the instance holds, so an `evict` of such a document is not an event and a `hydrate` of it reads
+  the rows. The driver has to make that true: a run reports what it loaded (`hyd`), and a document
+  that a run loaded before it had a name, which no report can list, is evicted from the instance when
+  it is named.
 * **A trap is one node.** After `Trap` the model resets to `trapped` and the machine is not looked
   into: the model emits nothing and ignores every input; `a_trapped_machine_ignores_every_input`
   checks that of the Rust machine on every method.

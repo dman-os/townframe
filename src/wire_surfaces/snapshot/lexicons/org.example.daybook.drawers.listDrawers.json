@@ -42,6 +42,7 @@
           "enum": [
             "owner",
             "member",
+            "relay",
             "lapsed"
           ],
           "type": "string"

@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "PermbindUnstableDrawerSteward": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "UNSTABLE: whole-cartridge stewardship of every current and future drawer. The cartridge must\nalso hold `grant.unstableDrawerSteward/main`; using this permbind without that grant confers\nnothing. Its role split and invite-bid semantics are deferred until the Drawer MVP settles.",
+      "properties": {
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "description"
+      ],
+      "title": "PermbindUnstableDrawerSteward",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.cartridge.unstableDrawerSteward"
+    }
+  },
+  "$ref": "#/$defs/PermbindUnstableDrawerSteward",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

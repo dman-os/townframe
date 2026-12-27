@@ -38,6 +38,9 @@
           },
           "type": "array"
         },
+        "drawerSteward": {
+          "type": "boolean"
+        },
         "drawers": {
           "type": "unknown"
         },

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use keyhive_codec::traits::Encode;
 use keyhive_core::event::static_event::StaticEvent;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -36,6 +37,7 @@ use crate::keyhive_driver::Founded;
 use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
+use crate::keyhive_driver::hive::author::Acting;
 
 const SOURCE: u64 = 7;
 
@@ -247,6 +249,64 @@ async fn a_locked_operation_of_one_individual_makes_the_others_reload() {
         // the dropped preparation read the document again for B and told A's instance, which
         // the notices' receiver (dropped with this body) must outlive
         until(async || !world.holds(b, doc).await && !world.holds(world.us, doc).await).await;
+    })
+    .await;
+}
+
+/// What is in an instance before its document has a name. A's ingest loads the document while the
+/// hive has no name for it, so A's machine is told of no loaded document, and the naming comes
+/// after. The founder then moves the key and writes under the new one, and B, a sibling, takes in
+/// the founder's operations: they are in the rows both read. A's copy must be read again from
+/// them, or the content stays closed for the whole hive, since A is the one asked to open it (see
+/// `Hive::acting`) and no sibling has opened it whose key it could use.
+#[tokio::test]
+async fn a_document_loaded_before_it_was_named_is_read_again_after_a_siblings_ingest() {
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let (scene, for_b) = world.founded_with_sibling(b).await;
+    driven(&world, quick(), async |a_handle, _notices| {
+        let b_handle = a_handle.as_(b);
+        a_handle.ingest(SOURCE, &scene.events).await.unwrap();
+        b_handle.ingest(SOURCE, &for_b).await.unwrap();
+        assert!(
+            world.holds(world.us, scene.doc).await && world.holds(b, scene.doc).await,
+            "each ingest loads the document, which has no name yet"
+        );
+        a_handle.name_doc(DOC, scene.doc).await;
+
+        scene
+            .founder
+            .force_pcs_update(scene.doc)
+            .await
+            .expect("the founder rotates its key");
+        let change = Author::new().change("under the new key");
+        let blob = scene
+            .founder
+            .try_encrypt_content(scene.doc, change.head.as_bytes(), &[], &change.bytes)
+            .await
+            .expect("the founder writes")
+            .encrypted_content()
+            .encode()
+            .into_bytes();
+        let sealed = Sealed {
+            kind: Kind::Commit,
+            head: change.head,
+            parents: change.parents.clone(),
+            blob,
+        };
+        let for_b = world.events_for(b, &scene).await;
+        b_handle.ingest(SOURCE, &for_b).await.unwrap();
+
+        assert_eq!(
+            world.hive.acting(scene.doc, Acting::Reader).await.unwrap(),
+            Some(world.us),
+            "the content is opened as A, an admin, and not as B, an editor"
+        );
+        assert_eq!(
+            a_handle.decrypt(DOC, vec![sealed]).await,
+            Ok(vec![Opened::Plain(change.bytes)]),
+            "A opens what the operations B took in give the key of"
+        );
     })
     .await;
 }
@@ -728,7 +788,6 @@ async fn a_connection_as_one_individual_sends_and_notifies_only_what_both_may_se
 #[tokio::test]
 async fn checkpoint_authorship_goes_to_the_highest_standing_with_a_leaf_and_ties_to_the_lowest_id()
 {
-    use crate::keyhive_driver::hive::author::Acting;
     use keyhive_crypto::signer::memory::MemorySigner;
 
     let world = World::on(fresh_db().await).await;

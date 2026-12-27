@@ -736,7 +736,6 @@ pub async fn boot_host(config: DrawersConfig) -> Result<(Drawers, StopToken), Dr
         config.namespace,
         "DrawersService/scope/v1/",
     );
-    let namespace_stop = capabilities.stop_token();
     let drawers = Arc::new(
         KeylineDrawers::open(
             &config.hive,
@@ -749,6 +748,9 @@ pub async fn boot_host(config: DrawersConfig) -> Result<(Drawers, StopToken), Dr
         .await
         .map_err(|error| host_error(error, None))?,
     );
+    // Dropping a stop token stops nothing, and the retirement task holds the authority (and so the
+    // node's database) until it is told to. It starts only once nothing here can fail.
+    let namespace_stop = capabilities.stop_token();
     let service = Arc::new(DrawersService {
         drawers: Arc::clone(&drawers),
         capabilities,

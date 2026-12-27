@@ -1,0 +1,44 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "identity",
+        "profile",
+        "removedAt"
+      ],
+      "properties": {
+        "identity": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "profile": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "removedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "role": {
+          "knownValues": [
+            "memberRead",
+            "memberEdit",
+            "curator",
+            "memberManager",
+            "owner",
+            "relay"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "identity",
+        "profile"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.member",
+  "lexicon": 1
+}

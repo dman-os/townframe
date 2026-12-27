@@ -24,13 +24,8 @@
         "deviceCard": {
           "type": "string"
         },
-        "didClaim": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "displayName": {
+          "description": "Retain the name so a rejected bid remains readable after its bid drawer expires.",
           "type": [
             "string",
             "null"
@@ -45,14 +40,15 @@
         "inviteRealmDescriptor": {
           "type": "string"
         },
-        "inviteeAddresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "offeredGroup": {
           "type": "string"
+        },
+        "profileDoc": {
+          "description": "Provisional drawer-owned profile document minted with an admitted decision (ADR 086 §4).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "proof": {
           "items": {

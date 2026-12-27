@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "Anchorship": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Each party keeps its own private copy. Only `counterparty` authenticates the other party;\nchanging the contact or nodes does not transfer the agreement.",
+      "properties": {
+        "contact": {
+          "anyOf": [
+            {
+              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "counterparty": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "deviceCard": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drawer": {
+          "$ref": "#/$defs/DrawerRef"
+        },
+        "expiresAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "introducer": {
+          "$ref": "#/$defs/GroupKey"
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nodes": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        },
+        "requestedAt": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "side": {
+          "knownValues": [
+            "requester",
+            "host"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "requested",
+            "active",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "contact",
+        "nodes",
+        "counterparty",
+        "drawer",
+        "status",
+        "limits",
+        "requestedAt",
+        "expiresAt",
+        "introducer"
+      ],
+      "title": "Anchorship",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.anchorship"
+    },
+    "DrawerId": {
+      "type": "string"
+    },
+    "DrawerRef": {
+      "description": "A drawer as it is named where it travels: in invite tickets, in the records a node keeps of the\ndrawers it knows, and in links.\n\nThe descriptor's id travels with the drawer id because finding it from the drawer id alone\nmeans reading the Drawer node's closure (the reverse edge, ADR 073 section 5), which costs\nevery membership certificate of the drawer. A node that holds a `DrawerRef` goes straight to\nthe descriptor and verifies from the descriptor that it names this drawer\n([`DrawerDescriptor::drawer`]).",
+      "properties": {
+        "descriptor": {
+          "$ref": "#/$defs/ObjKey"
+        },
+        "drawer": {
+          "$ref": "#/$defs/DrawerId"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "GroupKey": {
+      "type": "string"
+    },
+    "ObjKey": {
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/Anchorship",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

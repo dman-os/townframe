@@ -21,23 +21,25 @@
         "inboxGroup"
       ],
       "properties": {
-        "bidAddresses": {
+        "bidAt": {
           "items": {
-            "type": "string"
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
           },
           "type": "array"
         },
-        "bidNodeCard": {
-          "type": "string"
+        "collectAt": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
         },
         "expiresAt": {
           "format": "datetime",
           "type": "string"
         },
         "inboxGroup": {
-          "type": "string"
-        },
-        "inviteCommitment": {
           "type": "string"
         },
         "kind": {
@@ -61,19 +63,23 @@
           ],
           "type": "string"
         },
-        "usherCard": {
+        "targetCommitment": {
           "type": "string"
+        },
+        "usher": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
         }
       },
       "required": [
         "kind",
         "status",
         "notice",
-        "usherCard",
-        "bidAddresses",
-        "bidNodeCard",
+        "usher",
+        "bidAt",
+        "collectAt",
         "nonce",
-        "inviteCommitment"
+        "targetCommitment"
       ],
       "type": "object"
     },

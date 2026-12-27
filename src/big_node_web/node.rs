@@ -89,9 +89,13 @@ impl NodeComposition for WebComposition {
     }
 
     async fn executor(&mut self, deps: ExecutorDeps) -> Res<HostedExecutor> {
+        // The engine's parts stay on this worker's thread, so they wait out the next await wrapped.
+        let engine = send_wrapper::SendWrapper::new(
+            wasm_rt_wcmp::web().map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))?,
+        );
+        // The last step that can fail: the follower it starts runs until its token stops it.
         let (handlers, handlers_stop) = big_nodule_blobs::handlers(deps.blobs).await?;
-        let (runtime, driver) =
-            wasm_rt_wcmp::web().map_err(|error| utils_rs::prelude::eyre::eyre!("{error}"))?;
+        let (runtime, driver) = engine.take();
         let (driver_done_tx, driver_done_rx) = futures::channel::oneshot::channel();
         wasm_bindgen_futures::spawn_local(async move {
             driver.run().await;

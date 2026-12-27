@@ -34,10 +34,12 @@
 //!   machine that had one is told ([`KeyhiveBoundary::instance_lost`]).
 //! - **Coherence.** The instances do not share CGKA graphs, so what one's locked operation did to
 //!   a document reaches another's loaded copy only when it is evicted there: the loop does so for
-//!   the views of the other individuals of every document the operation moved, and of a document a
-//!   instance holds), and the next use loads it from the rows (a preparation made on the old
-//!   state is stale at its commit, as after another process's change).
-//!   after another process's change).
+//!   the views of the other individuals of every document the operation moved, and the next use
+//!   loads it from the rows (a preparation made on the old state is stale at its commit, as after
+//!   another process's change). It goes by the documents' names, and a locked operation can load a
+//!   document that has none yet: no machine is told of that copy and no eviction reaches it. So a
+//!   document is evicted, when it is named, from every instance that holds it already
+//!   (`Driver::hold_name`).
 //! - **Content keys are shared for use.** The secret tables are per individual, but the local
 //!   individuals are perfectly connected for content: a decryption that finds no key in
 //!   `who`'s own instance and store, and a write whose predecessors only a sibling has read,
@@ -826,6 +828,7 @@ impl Handle {
             moved: Vec::new(),
             running: None,
             deferred: Vec::new(),
+            named_after_load: Vec::new(),
             unrouted: Vec::new(),
             readers: BTreeMap::new(),
             founded: Vec::new(),
@@ -1911,7 +1914,7 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// What the founding that is running made, from its run until its reply.
     founded: Vec<Founded>,
     /// The names its documents will be known by once the commit lands, in founding order, from its
-    /// run until its reply.
+    /// run until then (or until its reply, if it is refused).
     founded_names: Vec<(DocId, DocumentId)>,
     /// The groups the batch that is running founded, from its run until its reply.
     founded_groups: BTreeMap<usize, GroupId>,
@@ -1937,6 +1940,9 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// issued, so it did not consider these documents, and a name taken now would be acknowledged
     /// to a caller that then reads state this commit has yet to change.
     deferred: Vec<(DocId, DocumentId, oneshot::Sender<()>)>,
+    /// The documents just named, with each individual whose instance may hold a copy its machine
+    /// was never told of, until the loop evicts it ([`Driver::hold_name`]).
+    named_after_load: Vec<(IndividualId, DocumentId)>,
     /// Asks about a document that no individual's machine has been chosen for yet: the individual
     /// that acts for a document is asked of Keyline and the CGKA operations, which the loop does
     /// before it flushes the machines (see [`Hive::acting`]).
@@ -1983,9 +1989,19 @@ where
             // polled: an individual that cannot be opened now is refused by the call, and a store
             // failure is a trap.
             let hive = &self.hive;
+            let named_after_load = std::mem::take(&mut self.named_after_load);
             let to_open = std::mem::take(&mut self.to_open);
             let (failure, ended) = calls
                 .drive(async {
+                    for (who, doc) in named_after_load {
+                        // One that is not loaded is left alone: keyhive reads the individual's key
+                        // pairs again with the first hydration after an eviction.
+                        if let Some(inst) = hive.open_inst(who)
+                            && inst.keyhive.has_document(doc).await
+                        {
+                            hive.evict(who, doc).await;
+                        }
+                    }
                     for (who, doc) in evictions {
                         hive.evict(who, doc).await;
                     }
@@ -2248,7 +2264,7 @@ where
                 .is_none_or(|named| named == doc),
             "a keyhive document has one name"
         );
-        let old = Arc::make_mut(&mut self.names).insert(doc, keyhive_doc);
+        let old = self.hold_name(doc, keyhive_doc);
         assert!(
             old.is_none_or(|old| old == keyhive_doc),
             "a document keeps its keyhive document"
@@ -2256,6 +2272,30 @@ where
         if reply.send(()).is_err() {
             tracing::debug!("the namer dropped its wait");
         }
+    }
+
+    /// Hold `doc`'s name from now on, answering the one it had.
+    ///
+    /// The first time, an instance may hold the document already: a locked operation loads what
+    /// the events it takes in are about, named or not. Its report could not list the document (it
+    /// lists names), so the instance's machine takes it for not loaded, and a sibling's commit that
+    /// moved the document since did not evict it. Left there, that copy would be used as it is for
+    /// good: the machine ignores an eviction of what it does not hold, and keyhive hydrates only
+    /// what it has not loaded. The loop evicts it before any call that can name the document is
+    /// polled. An instance whose machine holds the document (its founder's) is current and keeps it.
+    ///
+    /// No run is in flight: a name that arrives during one waits for its end.
+    fn hold_name(&mut self, doc: DocId, keyhive_doc: DocumentId) -> Option<DocumentId> {
+        let old = Arc::make_mut(&mut self.names).insert(doc, keyhive_doc);
+        if old.is_none() {
+            let unaware = self
+                .lanes
+                .iter()
+                .filter(|(_, lane)| !lane.machine.holds(doc))
+                .map(|(who, _)| (*who, keyhive_doc));
+            self.named_after_load.extend(unaware);
+        }
+        old
     }
 
     fn apply_deferred_names(&mut self) {
@@ -2568,9 +2608,8 @@ where
                 let moved = std::mem::take(&mut self.moved);
                 // from here the machines may ask about the founded documents
                 if result.is_ok() && !self.founded_names.is_empty() {
-                    let names = Arc::make_mut(&mut self.names);
-                    for (doc, keyhive_doc) in &self.founded_names {
-                        names.insert(*doc, *keyhive_doc);
+                    for (doc, keyhive_doc) in std::mem::take(&mut self.founded_names) {
+                        self.hold_name(doc, keyhive_doc);
                     }
                     self.lane(who);
                 }

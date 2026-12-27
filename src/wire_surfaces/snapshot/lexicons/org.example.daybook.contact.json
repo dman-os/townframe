@@ -1,0 +1,33 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "identities": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "petname": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "petname",
+        "identities",
+        "nodes"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.contact",
+  "lexicon": 1
+}

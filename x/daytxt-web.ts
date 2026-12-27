@@ -162,6 +162,14 @@ if (!buildOnly && !uiOnly) {
         headers: headersFor("application/json"),
       });
     }
+    // Installing the forge service adds about 10 s to every first load on a CI machine, so in an e2e
+    // build only the spec that reads through it lists it (`e2e/intxt.spec.ts`).
+    if (
+      path === "/services/index.json" &&
+      Deno.env.get("DAYTXT_WEB_TRAPPER") === "1"
+    ) {
+      return new Response("[]", { headers: headersFor("application/json") });
+    }
     const name = path === "/" || path === "/invite-unstable"
       ? "index.html"
       : path.slice(1);

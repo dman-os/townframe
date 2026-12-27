@@ -149,9 +149,20 @@ impl NodeHive {
             config,
         )
         .await;
-        hive.register_individual(individual).await?;
-        realms.register_all(&hive).await?;
-        let serving = Arc::new(hive.serve(individual).await?);
+        let served = async {
+            hive.register_individual(individual).await?;
+            realms.register_all(&hive).await?;
+            Res::Ok(hive.serve(individual).await?)
+        }
+        .await;
+        let serving = match served {
+            Ok(serving) => Arc::new(serving),
+            Err(error) => {
+                // The hive's loops run from `open` until `shutdown`, and hold the database.
+                hive.shutdown().await;
+                return Err(error);
+            }
+        };
         let realm_servings = crate::realm_serving::RealmServing::new(Arc::clone(&hive));
         Ok(Self {
             hive,

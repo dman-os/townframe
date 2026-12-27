@@ -45,7 +45,6 @@ impl InventoryMirrors {
         queue: WorkQueue,
     ) -> Res<(Self, StopToken)> {
         let (admission, owner_stop) = Admission::boot(sql).await?;
-        admission.recover().await?;
         let (downloads, changes) = watch::channel(None);
         let mirrors = Self {
             admission,
@@ -64,9 +63,18 @@ impl InventoryMirrors {
             discovery_wakes: watch::channel(0).0,
             queue,
         };
-        for inventory in mirrors.admission.inventories().await? {
-            mirrors.refresh_authorization(&inventory).await?;
-            mirrors.queue.enqueue(&inventory).await?;
+        let recovered: Res<()> = async {
+            mirrors.admission.recover().await?;
+            for inventory in mirrors.admission.inventories().await? {
+                mirrors.refresh_authorization(&inventory).await?;
+                mirrors.queue.enqueue(&inventory).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = recovered {
+            owner_stop.stop().await;
+            return Err(error);
         }
         let (stop, tasks) = StopToken::new();
         let runtime = mirrors.clone();

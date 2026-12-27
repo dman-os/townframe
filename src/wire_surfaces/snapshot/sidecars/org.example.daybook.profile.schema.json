@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "Profile": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.profile`: display details of one participant within one drawer.",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "Profile",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.profile"
+    }
+  },
+  "$ref": "#/$defs/Profile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

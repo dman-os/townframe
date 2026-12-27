@@ -53,10 +53,10 @@ blitz = ["dep:dioxus-native"]
 wry = ["dep:dioxus-desktop"]
 
 [dev-dependencies]
-micro_theme_lab_manifest = { workspace = true }
 #
 # internal
 big_cabinet_core = { workspace = true }
+micro_theme_lab_manifest = { workspace = true }
 
 #
 # misc
