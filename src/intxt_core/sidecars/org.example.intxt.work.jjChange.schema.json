@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "JjChange": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A jj change's evolution (`jjChange/<change id>`): the commits it has been, in evolog order.",
+      "properties": {
+        "commits": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "commits"
+      ],
+      "title": "JjChange",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.jjChange"
+    }
+  },
+  "$ref": "#/$defs/JjChange",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

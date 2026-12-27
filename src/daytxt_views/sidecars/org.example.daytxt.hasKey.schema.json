@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "HasKey": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The document carries exactly this datum.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/DatumKey"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "HasKey",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.hasKey"
+    }
+  },
+  "$ref": "#/$defs/HasKey",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

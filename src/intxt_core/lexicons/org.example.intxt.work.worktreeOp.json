@@ -1,0 +1,105 @@
+{
+  "defs": {
+    "GitObservation": {
+      "nullable": [
+        "from",
+        "head",
+        "ref",
+        "reflog",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "reflog": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "JjObservation": {
+      "nullable": [
+        "change"
+      ],
+      "properties": {
+        "change": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "git",
+        "jj"
+      ],
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "cause": {
+          "ref": "org.example.daybook.defs#datumLocation",
+          "type": "ref"
+        },
+        "deleted": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "type": "unknown"
+        },
+        "git": {
+          "ref": "#GitObservation",
+          "type": "ref"
+        },
+        "jj": {
+          "ref": "#JjObservation",
+          "type": "ref"
+        },
+        "kind": {
+          "knownValues": [
+            "edit",
+            "checkout",
+            "reset",
+            "commit",
+            "amend",
+            "rebase",
+            "merge",
+            "cherryPick",
+            "revert",
+            "refMove",
+            "jjSnapshot"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "kind",
+        "files"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.worktreeOp",
+  "lexicon": 1
+}

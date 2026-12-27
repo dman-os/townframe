@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "Rewrite": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A commit the intxt holds was rewritten (`rewrite/<old sha>`), written in the commits document\nof the writer who saw the rewrite. [`RewrittenFrom`] is its reverse, under the successor's slot, so\nthat following a rewrite in either direction is a slot query.",
+      "properties": {
+        "how": {
+          "knownValues": [
+            "patchId",
+            "hook"
+          ],
+          "type": "string"
+        },
+        "successor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "successor",
+        "how"
+      ],
+      "title": "Rewrite",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.rewrite"
+    }
+  },
+  "$ref": "#/$defs/Rewrite",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,31 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "defaultTable": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "tables": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumPin",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "defaultTable",
+        "tables"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.profile",
+  "lexicon": 1
+}

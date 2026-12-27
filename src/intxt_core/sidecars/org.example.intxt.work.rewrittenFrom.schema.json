@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "RewrittenFrom": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The reverse of [`Rewrite`] (`rewrittenFrom/<new sha>`): the commit it replaced.",
+      "properties": {
+        "how": {
+          "knownValues": [
+            "patchId",
+            "hook"
+          ],
+          "type": "string"
+        },
+        "predecessor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "predecessor",
+        "how"
+      ],
+      "title": "RewrittenFrom",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.rewrittenFrom"
+    }
+  },
+  "$ref": "#/$defs/RewrittenFrom",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

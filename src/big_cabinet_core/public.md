@@ -27,6 +27,11 @@ procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> Prep
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
 procedure org.example.daybook.drawers.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 
+// Errors: Denied, Capacity, Conflict, Terms, Unavailable
+procedure org.example.daybook.anchoring.completeAnchoring(CompleteAnchoring) -> Outcome; // unstable
+query org.example.daybook.anchoring.discoverHostedDevices(wait_ms?: u32) -> HostedDevices; // unstable
+procedure org.example.daybook.anchoring.requestAnchoring(RequestAnchoring) -> Reservation; // unstable
+
 // Errors: Denied, InvalidCommand, UnrelatedHistory, Authority, AuthorityUnavailable, Access, Repository, DocNotFound, UnknownHeads, InvalidDocId, CommandInFlight, CommandReused, UnknownSchema, SystemDatum, SetAndRemoved, InvalidValue, InvalidSlot, ValueTooLarge, Conflict, BaseNotAccepted, Pending, ResourceRefused, Unsupported, MalformedEvidence
 procedure org.example.daybook.docs.branchDoc(BranchDoc) -> WriteReceipt; // unstable
 procedure org.example.daybook.docs.createDoc(CreateDoc) -> WriteReceipt; // unstable
@@ -134,6 +139,11 @@ struct ChangeMembers {
 }
 
 type Cid = Vec<u8>;
+
+struct CompleteAnchoring {
+    id: [u8; 16],
+    wait_ms?: u32,
+}
 
 struct CreateDoc {
     capability: String,
@@ -287,6 +297,10 @@ struct HostScope {
     drawers: unknown,
 }
 
+struct HostedDevices {
+    cards: Vec<String>,
+}
+
 struct InspectDatumClaims {
     capability: String,
     datumKey: String,
@@ -353,6 +367,12 @@ struct IssuedInvite {
     inviteDrawer: DrawerRef,
     inviteLink: String,
     inviteUrl?: Option<String>,
+}
+
+struct Limits {
+    bytes: u64,
+    concurrent: u32,
+    objects: u32,
 }
 
 type LinkMode = "personal" | "managed";
@@ -459,6 +479,8 @@ struct OpenedInvite {
     inviteDrawer: DrawerRef,
 }
 
+type Outcome = unknown;
+
 struct PollDatums {
     after?: u64,
     capability: String,
@@ -524,6 +546,22 @@ struct ReadDatums {
     datums?: Option<Vec<String>>,
     docId: String,
     optimistic?: bool,
+}
+
+struct RequestAnchoring {
+    expiresAtMs: i64,
+    introducer: [u8; 32],
+    limits: Limits,
+    reference: DrawerRef,
+    request: [u8; 16],
+}
+
+struct Reservation {
+    deadline: i64,
+    id: [u8; 16],
+    offer?: Option<PreparedAdmission>,
+    outcome: Outcome,
+    terms: RequestAnchoring,
 }
 
 struct ResolvedAuthority {

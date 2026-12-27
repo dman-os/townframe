@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "DatumTag": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "tag": {
+          "ref": "#DatumTag",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.hasTag",
+  "lexicon": 1
+}

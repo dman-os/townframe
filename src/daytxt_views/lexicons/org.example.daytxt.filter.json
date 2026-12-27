@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "test": {
+          "refs": [
+            "org.example.daytxt.hasTag",
+            "org.example.daytxt.hasKey"
+          ],
+          "type": "union"
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.filter",
+  "lexicon": 1
+}

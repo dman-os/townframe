@@ -1,0 +1,23 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "description"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.title",
+  "lexicon": 1
+}

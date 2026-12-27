@@ -1,0 +1,59 @@
+{
+  "$defs": {
+    "OpLogDoc": {
+      "additionalProperties": true,
+      "description": "One op-log document and the first sequence number it holds; it holds every op up to the next\ndocument's `from`.",
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "from": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "doc",
+        "from"
+      ],
+      "type": "object"
+    },
+    "Worktree": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "One checkout directory of a clone (`worktree/main`, one per worktree document). Written only\nby the recorder on its machine.",
+      "properties": {
+        "clone": {
+          "description": "The `gitClone` datum.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "id": {
+          "description": "The UUID kept in the worktree's own git directory.",
+          "type": "string"
+        },
+        "opLogs": {
+          "description": "The op-log documents, in sequence order.",
+          "items": {
+            "$ref": "#/$defs/OpLogDoc"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Absolute path of the checkout; a hint, not identity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "clone",
+        "id",
+        "path",
+        "opLogs"
+      ],
+      "title": "Worktree",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.worktree"
+    }
+  },
+  "$ref": "#/$defs/Worktree",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

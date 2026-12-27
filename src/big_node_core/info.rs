@@ -45,8 +45,8 @@ pub(crate) fn register(
     drawers: Arc<KeylineDrawers>,
     peers: Option<Peers>,
 ) {
-    // The node's own operations publish no Lexicon, so dispatch checks the operation kind
-    // and the provider checks operator authority for private records.
+    // The router is given no Lexicon for the node's own operations, so dispatch checks the operation
+    // kind and the provider checks operator authority for private records.
     router
         .register(
             provider_id,

@@ -1,0 +1,38 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "from": {
+          "refs": [
+            "org.example.daytxt.here",
+            "org.example.daytxt.drawers"
+          ],
+          "type": "union"
+        },
+        "steps": {
+          "items": {
+            "refs": [
+              "org.example.daytxt.listed",
+              "org.example.daytxt.filter",
+              "org.example.daytxt.datums"
+            ],
+            "type": "union"
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "from",
+        "steps"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.query",
+  "lexicon": 1
+}

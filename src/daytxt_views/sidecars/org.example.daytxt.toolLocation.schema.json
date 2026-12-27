@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "ToolLocation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A panel entry contract without a subject. Which provider implements it is local.",
+      "properties": {
+        "contract": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "title": "ToolLocation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.toolLocation"
+    }
+  },
+  "$ref": "#/$defs/ToolLocation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,175 @@
+{
+  "defs": {
+    "Anchorship": {
+      "nullable": [
+        "contact",
+        "deviceCard",
+        "member"
+      ],
+      "properties": {
+        "contact": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "counterparty": {
+          "type": "string"
+        },
+        "deviceCard": {
+          "type": "string"
+        },
+        "drawer": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "introducer": {
+          "type": "string"
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "member": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "requestedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "side": {
+          "knownValues": [
+            "requester",
+            "host"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "requested",
+            "active",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "contact",
+        "nodes",
+        "counterparty",
+        "drawer",
+        "status",
+        "limits",
+        "requestedAt",
+        "expiresAt",
+        "introducer"
+      ],
+      "type": "object"
+    },
+    "AnchorshipEntry": {
+      "properties": {
+        "anchorship": {
+          "ref": "#Anchorship",
+          "type": "ref"
+        },
+        "id": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "anchorship"
+      ],
+      "type": "object"
+    },
+    "Anchorships": {
+      "properties": {
+        "anchorships": {
+          "items": {
+            "ref": "#AnchorshipEntry",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "anchorships"
+      ],
+      "type": "object"
+    },
+    "DrawerRef": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "errors": [
+        {
+          "description": "The peers service answered that it is stopped: the node is coming down under this call.",
+          "name": "Unavailable"
+        }
+      ],
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Anchorships",
+          "type": "ref"
+        }
+      },
+      "parameters": {
+        "properties": {},
+        "type": "params"
+      },
+      "type": "query"
+    }
+  },
+  "id": "org.example.daybook.node.listAnchorships",
+  "lexicon": 1
+}

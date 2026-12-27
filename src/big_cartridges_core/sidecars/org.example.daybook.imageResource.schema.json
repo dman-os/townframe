@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "ImageResource": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "src": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "src",
+        "type"
+      ],
+      "title": "ImageResource",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.imageResource"
+    }
+  },
+  "$ref": "#/$defs/ImageResource",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

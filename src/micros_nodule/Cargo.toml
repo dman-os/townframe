@@ -9,6 +9,10 @@ workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# `JsonSchema` for the types of its methods, so their contracts can be checked in.
+schemars = ["dep:schemars", "big_cabinet_core/schemars", "method_core/schemars"]
+
 [dependencies]
 #
 # internal
@@ -26,3 +30,11 @@ service_core_rs.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars = { version = "1.2", optional = true }
+
+[dev-dependencies]
+#
+# internal
+lexicon_contract.workspace = true
+method_lexicon.workspace = true
+micros_nodule = { workspace = true, features = ["schemars"] }

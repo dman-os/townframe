@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "AgentSession": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An agent session (`agentSession/main`, one per session document), named after ACP's session.",
+      "properties": {
+        "additionalDirectories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "description": "ACP's root set: `cwd` first, then the additional directories.",
+          "type": "string"
+        },
+        "harness": {
+          "description": "`claude-code`, `opencode`, …",
+          "type": "string"
+        },
+        "parent": {
+          "description": "The spawning or continued session. ACP has no subagents.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "sessionId": {
+          "description": "The harness's own session id.",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "withheld": {
+          "description": "What the author left out of a published copy; empty on the private original.",
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "harness",
+        "sessionId",
+        "cwd"
+      ],
+      "title": "AgentSession",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.agentSession"
+    }
+  },
+  "$ref": "#/$defs/AgentSession",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

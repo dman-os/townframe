@@ -1,0 +1,42 @@
+{
+  "$defs": {
+    "Drawers": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Fixed drawers. Naming one here grants no access to it.",
+      "properties": {
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/FixedDrawer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "refs"
+      ],
+      "title": "Drawers",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.drawers"
+    },
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/Drawers",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

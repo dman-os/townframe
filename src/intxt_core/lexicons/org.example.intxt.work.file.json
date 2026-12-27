@@ -1,0 +1,22 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "blob": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "worktree": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "worktree"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.file",
+  "lexicon": 1
+}

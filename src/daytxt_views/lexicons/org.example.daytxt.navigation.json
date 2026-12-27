@@ -1,0 +1,26 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "entries": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumPin",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "entries"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.navigation",
+  "lexicon": 1
+}

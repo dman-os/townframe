@@ -1,0 +1,39 @@
+{
+  "defs": {
+    "FixedDrawer": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "through"
+      ],
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "through": {
+          "ref": "#FixedDrawer",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.documentLocation",
+  "lexicon": 1
+}

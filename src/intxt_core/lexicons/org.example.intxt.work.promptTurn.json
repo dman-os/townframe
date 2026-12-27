@@ -1,0 +1,296 @@
+{
+  "defs": {
+    "Message": {
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "userMessage",
+            "agentMessage",
+            "agentThought",
+            "intent",
+            "notification",
+            "localCommand",
+            "interrupt",
+            "spawnPrompt",
+            "meta",
+            "crossSession",
+            "compactionSummary"
+          ],
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "seq",
+        "at",
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ModelUse": {
+      "nullable": [
+        "cachedReadTokens",
+        "cachedWriteTokens",
+        "inputTokens",
+        "model",
+        "outputTokens"
+      ],
+      "properties": {
+        "cachedReadTokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cachedWriteTokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputTokens": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "outputTokens": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ToolCall": {
+      "nullable": [
+        "at",
+        "cwd",
+        "endedAt",
+        "input",
+        "name",
+        "output"
+      ],
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "diffs": {
+          "items": {
+            "ref": "#ToolDiff",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "endedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "read",
+            "edit",
+            "delete",
+            "move",
+            "search",
+            "execute",
+            "think",
+            "fetch",
+            "switch_mode",
+            "other"
+          ],
+          "type": "string"
+        },
+        "locations": {
+          "items": {
+            "ref": "#ToolLocation",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "in_progress",
+            "completed",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "withheld": {
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "seq",
+        "title",
+        "kind",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ToolDiff": {
+      "properties": {
+        "linesUnknown": {
+          "type": "boolean"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "patch"
+      ],
+      "type": "object"
+    },
+    "ToolLocation": {
+      "nullable": [
+        "line"
+      ],
+      "properties": {
+        "line": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "endedAt",
+        "parentTurn",
+        "stopReason"
+      ],
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "endedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "ref": "#Message",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "models": {
+          "items": {
+            "ref": "#ModelUse",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "parentTurn": {
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopReason": {
+          "knownValues": [
+            "end_turn",
+            "max_tokens",
+            "max_turn_requests",
+            "refusal",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "toolCalls": {
+          "items": {
+            "ref": "#ToolCall",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "withheld": {
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "messages",
+        "toolCalls"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.promptTurn",
+  "lexicon": 1
+}

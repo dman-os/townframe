@@ -34,4 +34,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+#
+# internal
+lexicon_contract.workspace = true
+
+#
+# misc
 automerge.workspace = true

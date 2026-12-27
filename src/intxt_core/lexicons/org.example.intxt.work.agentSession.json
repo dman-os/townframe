@@ -1,0 +1,56 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "title"
+      ],
+      "properties": {
+        "additionalDirectories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "parent": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "withheld": {
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "harness",
+        "sessionId",
+        "cwd"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.agentSession",
+  "lexicon": 1
+}

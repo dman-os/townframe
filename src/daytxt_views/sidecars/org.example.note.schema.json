@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "Note": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A note's text, plain or HTML.",
+      "properties": {
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "Note",
+      "type": "object",
+      "x-lexicon-id": "org.example.note"
+    }
+  },
+  "$ref": "#/$defs/Note",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

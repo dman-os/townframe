@@ -1,0 +1,10 @@
+{
+  "defs": {
+    "main": {
+      "description": "Something committed that the session's principal may see. Says nothing of what.",
+      "type": "procedure"
+    }
+  },
+  "id": "org.townframe.bighive.keyhive.changed",
+  "lexicon": 1
+}

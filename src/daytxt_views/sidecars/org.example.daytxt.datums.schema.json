@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "DatumTag": {
+      "type": "string"
+    },
+    "Datums": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Documents to those of their datums that are of any of `tags` or are exactly one of `keys`.\nWhich documents pass and which of their datums come back are separate questions: a document\nthat passes a filter on one key can still return its other datums.",
+      "properties": {
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/DatumKey"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/DatumTag"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tags",
+        "keys"
+      ],
+      "title": "Datums",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.datums"
+    }
+  },
+  "$ref": "#/$defs/Datums",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,18 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "pull": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "pull"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.githubPullEntry",
+  "lexicon": 1
+}

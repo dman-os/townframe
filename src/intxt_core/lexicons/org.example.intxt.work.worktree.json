@@ -1,0 +1,50 @@
+{
+  "defs": {
+    "OpLogDoc": {
+      "properties": {
+        "doc": {
+          "type": "string"
+        },
+        "from": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "doc",
+        "from"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "properties": {
+        "clone": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "id": {
+          "type": "string"
+        },
+        "opLogs": {
+          "items": {
+            "ref": "#OpLogDoc",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "clone",
+        "id",
+        "path",
+        "opLogs"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.worktree",
+  "lexicon": 1
+}

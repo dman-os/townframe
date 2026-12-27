@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "GitRef": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A ref of one clone (`gitRef/<clone uuid>/<ref name>`). One writer: the clone's recorder.",
+      "properties": {
+        "base": {
+          "description": "What a review compares against: the merge base with the upstream.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "GitRef",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitRef"
+    }
+  },
+  "$ref": "#/$defs/GitRef",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

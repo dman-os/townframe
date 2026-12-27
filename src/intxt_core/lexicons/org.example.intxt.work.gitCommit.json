@@ -1,0 +1,100 @@
+{
+  "defs": {
+    "CommitFile": {
+      "nullable": [
+        "oldPath"
+      ],
+      "properties": {
+        "oldPath": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "added",
+            "modified",
+            "deleted",
+            "renamed",
+            "copied"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitIdent": {
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "at"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "changeId",
+        "patchId"
+      ],
+      "properties": {
+        "author": {
+          "ref": "#GitIdent",
+          "type": "ref"
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "committer": {
+          "ref": "#GitIdent",
+          "type": "ref"
+        },
+        "files": {
+          "items": {
+            "ref": "#CommitFile",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "patchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "parents",
+        "author",
+        "committer",
+        "message",
+        "files"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitCommit",
+  "lexicon": 1
+}

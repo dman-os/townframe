@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "DatumTag": {
+      "type": "string"
+    },
+    "HasTag": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The document carries a datum of this kind.",
+      "properties": {
+        "tag": {
+          "$ref": "#/$defs/DatumTag"
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "title": "HasTag",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.hasTag"
+    }
+  },
+  "$ref": "#/$defs/HasTag",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

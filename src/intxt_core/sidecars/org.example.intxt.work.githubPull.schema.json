@@ -1,0 +1,64 @@
+{
+  "$defs": {
+    "GithubPull": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A GitHub pull request as `day x intxt github pull` imported it\n(`githubPull/<owner>/<repo>/<number>`), in the repository's GitHub document. A snapshot: the\nimporter overwrites it when `updatedAt` moves.",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "baseSha": {
+          "type": "string"
+        },
+        "body": {
+          "description": "Markdown, as written; empty when the PR has no description.",
+          "type": "string"
+        },
+        "head": {
+          "description": "The head branch's name, and the base branch's.",
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "state": {
+          "knownValues": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "GitHub's `updated_at`.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "url": {
+          "description": "The PR's page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "body",
+        "state",
+        "head",
+        "base",
+        "headSha",
+        "baseSha",
+        "updatedAt",
+        "url"
+      ],
+      "title": "GithubPull",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.githubPull"
+    }
+  },
+  "$ref": "#/$defs/GithubPull",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

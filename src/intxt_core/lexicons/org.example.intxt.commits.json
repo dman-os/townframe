@@ -1,0 +1,17 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "writer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "writer"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.commits",
+  "lexicon": 1
+}

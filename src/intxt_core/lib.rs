@@ -55,4 +55,6 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
 });
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

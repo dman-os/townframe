@@ -1,0 +1,66 @@
+{
+  "defs": {
+    "AwaitHandles": {
+      "properties": {
+        "holdMs": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since": {
+          "type": "unknown"
+        }
+      },
+      "required": [
+        "since",
+        "holdMs"
+      ],
+      "type": "object"
+    },
+    "Moved": {
+      "properties": {
+        "cartridges": {
+          "type": "unknown"
+        }
+      },
+      "required": [
+        "cartridges"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "`{ since: { <cartridgeId>: revision }, holdMs }`: holds up to `holdMs` (at most\n[`AWAIT_MAX_HOLD_MS`]) for a watched cartridge's grants to move, re-mints the micros of the\nones that did, and answers those cartridges' handles. A `since` that is not current answers\nat once.",
+      "errors": [
+        {
+          "description": "The caller is not the operator.",
+          "name": "Denied"
+        },
+        {
+          "description": "No such cartridge is installed.",
+          "name": "UnknownCartridge"
+        },
+        {
+          "description": "A call this nodule makes to the node failed.",
+          "name": "Upstream"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#AwaitHandles",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Moved",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.micros.awaitHandles",
+  "lexicon": 1
+}

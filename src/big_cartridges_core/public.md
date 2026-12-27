@@ -205,14 +205,6 @@ struct GrantRequests {
     requests: Vec<GrantRequestRecord>,
 }
 
-struct ImageResource {
-    label?: Option<String>,
-    purpose?: Option<String>,
-    sizes?: Option<String>,
-    src: org.example.daybook.defs#datumPin,
-    type: String,
-}
-
 struct ImportCartridgeDocument {
     docId: String,
     read: String,
@@ -463,6 +455,15 @@ struct ComponentExport {
     export: String,
 }
 
+// org.example.daybook.imageResource, unstable
+struct ImageResource {
+    label?: Option<String>,
+    purpose?: Option<String>,
+    sizes?: Option<String>,
+    src: org.example.daybook.defs#datumPin,
+    type: String,
+}
+
 // org.example.daybook.nodule, unstable
 struct Nodule {
     bindings?: Map<String, unknown>,
@@ -482,14 +483,6 @@ struct ComponentInstall {
 }
 
 type Digest = String;
-
-struct ImageResource {
-    label?: Option<String>,
-    purpose?: Option<String>,
-    sizes?: Option<String>,
-    src: org.example.daybook.defs#datumPin,
-    type: String,
-}
 
 struct Initializer {
     key: String,

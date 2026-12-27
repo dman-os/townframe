@@ -1,0 +1,33 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "location": {
+          "refs": [
+            "org.example.daytxt.drawerLocation",
+            "org.example.daytxt.documentLocation",
+            "org.example.daytxt.datumLocation",
+            "org.example.daytxt.viewLocation",
+            "org.example.daytxt.toolLocation"
+          ],
+          "type": "union"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "label",
+        "location"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.entry",
+  "lexicon": 1
+}

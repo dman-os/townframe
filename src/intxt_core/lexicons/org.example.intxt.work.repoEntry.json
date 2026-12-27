@@ -1,0 +1,18 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "repo": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.repoEntry",
+  "lexicon": 1
+}

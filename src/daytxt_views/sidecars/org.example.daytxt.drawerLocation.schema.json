@@ -1,0 +1,38 @@
+{
+  "$defs": {
+    "DrawerLocation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "through": {
+          "$ref": "#/$defs/FixedDrawer"
+        }
+      },
+      "required": [
+        "through"
+      ],
+      "title": "DrawerLocation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.drawerLocation"
+    },
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/DrawerLocation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

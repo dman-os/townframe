@@ -1,0 +1,27 @@
+{
+  "$defs": {
+    "JjChangeEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt names a jj change (`jjChangeEntry/<change id>`) and follows it through its rewrites:\nevery commit the change has had is in the intxt, the latest is its current form. The pack\nholds every commit of the change's evolution.",
+      "properties": {
+        "pack": {
+          "description": "The pack's `org.example.daybook.blob` datum in the adding writer's commits document,\nas [`GitCommitEntry::pack`].",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "patch": {
+          "description": "As [`GitCommitEntry::patch`], the diff of the change's current commit against its parent.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "pack"
+      ],
+      "title": "JjChangeEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.jjChangeEntry"
+    }
+  },
+  "$ref": "#/$defs/JjChangeEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

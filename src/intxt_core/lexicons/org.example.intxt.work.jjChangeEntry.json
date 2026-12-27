@@ -1,0 +1,22 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "pack": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "patch": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "pack"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.jjChangeEntry",
+  "lexicon": 1
+}

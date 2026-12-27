@@ -1,0 +1,26 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "css": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "css"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.theme",
+  "lexicon": 1
+}

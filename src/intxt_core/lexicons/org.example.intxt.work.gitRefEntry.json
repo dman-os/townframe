@@ -1,0 +1,24 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "base"
+      ],
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "ref": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitRefEntry",
+  "lexicon": 1
+}

@@ -4,6 +4,47 @@ Written by `cargo x guardrails api --package micros_nodule --bless`.
 
 External crates in signatures: `serde_json`.
 
+## Methods
+
+```rust
+// Errors: Denied, UnknownCartridge, Upstream
+procedure org.example.daybook.micros.awaitHandles(AwaitHandles) -> Moved; // unstable
+procedure org.example.daybook.micros.handles(Handles) -> CartridgeHandles; // unstable
+
+struct AwaitHandles {
+    holdMs: u32,
+    since: unknown,
+}
+
+struct CartridgeHandles {
+    micros: Vec<MicroHandles>,
+    revision: String,
+}
+
+struct Handles {
+    cartridgeId: String,
+    micro?: Option<String>,
+}
+
+struct MicroHandles {
+    actor: String,
+    config: unknown,
+    handles: MintedHandles,
+    micro: String,
+}
+
+struct MintedHandles {
+    blobs?: Option<String>,
+    dispatch: String,
+    docs?: Option<String>,
+    drawers?: Option<String>,
+}
+
+struct Moved {
+    cartridges: unknown,
+}
+```
+
 ## micros_nodule
 
 ```rust

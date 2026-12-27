@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "Binding": {
+      "additionalProperties": true,
+      "description": "What one role of the layout shows. A role is bound at most once.",
+      "properties": {
+        "role": {
+          "knownValues": [
+            "label",
+            "detail"
+          ],
+          "type": "string"
+        },
+        "via": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The row's document, shortened, and its slot.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.rowIdentity"
+                },
+                "empty": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.rowIdentity"
+            },
+            {
+              "additionalProperties": true,
+              "description": "The row's whole datum key.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.rowKey"
+                },
+                "empty": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.rowKey"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daytxt.rowIdentity",
+                      "org.example.daytxt.rowKey"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "via"
+      ],
+      "type": "object"
+    },
+    "Presentation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A layout, the query whose rows fill it, and what each of the layout's roles shows. It is a\nchoice among properties the shell already offers: it holds no expression, no markup and none of\nthe rows.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/Binding"
+          },
+          "type": "array"
+        },
+        "contract": {
+          "knownValues": [
+            "org.example.daytxt.list.v1",
+            "org.example.daytxt.tiles.v1"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "description": "The query. `self` is the document holding this presentation; `heads` freezes the query.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "contract",
+        "bindings"
+      ],
+      "title": "Presentation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.presentation"
+    }
+  },
+  "$ref": "#/$defs/Presentation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

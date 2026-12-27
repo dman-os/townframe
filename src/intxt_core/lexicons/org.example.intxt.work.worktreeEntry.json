@@ -1,0 +1,18 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "worktree": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "worktree"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.worktreeEntry",
+  "lexicon": 1
+}

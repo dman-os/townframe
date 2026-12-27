@@ -1,0 +1,35 @@
+{
+  "defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "DatumTag": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "keys": {
+          "items": {
+            "ref": "#DatumKey",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "ref": "#DatumTag",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tags",
+        "keys"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.datums",
+  "lexicon": 1
+}

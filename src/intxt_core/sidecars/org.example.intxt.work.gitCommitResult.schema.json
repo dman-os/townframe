@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "GitCommitResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An authored result about an exact accepted version of a Git range. The Body points to this\nresult independently; changing the live range does not update its citation.",
+      "properties": {
+        "revision": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "revision"
+      ],
+      "title": "GitCommitResult",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitCommitResult"
+    }
+  },
+  "$ref": "#/$defs/GitCommitResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

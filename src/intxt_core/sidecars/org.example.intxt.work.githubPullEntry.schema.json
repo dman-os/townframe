@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "GithubPullEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt includes a GitHub pull request (`githubPullEntry/<owner>/<repo>/<number>`): the\nreference is the `githubPull` datum in the pull request's own document, which the intxt's\ndrawer shares so everyone the intxt is shared with reads it.",
+      "properties": {
+        "pull": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "pull"
+      ],
+      "title": "GithubPullEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.githubPullEntry"
+    }
+  },
+  "$ref": "#/$defs/GithubPullEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

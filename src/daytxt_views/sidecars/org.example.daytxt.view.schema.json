@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "View": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A saved definition. Its presentation can use a guest's vocabulary, and its requested\nsource is independent of the drawer through which the definition was read.",
+      "properties": {
+        "alternatives": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedDrawer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "presentation": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "presentation"
+      ],
+      "title": "View",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.view"
+    }
+  },
+  "$ref": "#/$defs/View",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

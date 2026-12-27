@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "Listed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Drawers to the documents they list directly.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "Listed",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.listed"
+    }
+  },
+  "$ref": "#/$defs/Listed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

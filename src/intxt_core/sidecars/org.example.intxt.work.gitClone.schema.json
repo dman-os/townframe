@@ -1,0 +1,43 @@
+{
+  "$defs": {
+    "GitClone": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "One `.git` directory or jj repository on one machine (`gitClone/<uuid>`, the UUID kept in\n`.git/intxt-id`). Refs and the jj op log live here.",
+      "properties": {
+        "machine": {
+          "description": "The node holding the clone.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path of the git directory; a hint, not identity.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The `gitRepo` datum, once the repository has a root commit to be keyed by.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "vcs": {
+          "items": {
+            "knownValues": [
+              "git",
+              "jj"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machine",
+        "path",
+        "vcs"
+      ],
+      "title": "GitClone",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitClone"
+    }
+  },
+  "$ref": "#/$defs/GitClone",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

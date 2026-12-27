@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "CommitFile": {
+      "additionalProperties": true,
+      "description": "A path a commit changed relative to its first parent.",
+      "properties": {
+        "oldPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "added",
+            "modified",
+            "deleted",
+            "renamed",
+            "copied"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GitCommit": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A git commit (`gitCommit/<sha>`). Capture writes it into the repository document, and `add`\nwrites the commits an intxt references into the adding writer's commits document; each writer\nputs the same value in the same slot, and none rewrites it: a later fact about a commit goes into its\nown datum. Holds no pins; the op that observed the commit does. The commit object itself\ntravels in a pack (an entry's), where git checks it against its sha on import; this datum is the readable part.",
+      "properties": {
+        "author": {
+          "$ref": "#/$defs/GitIdent"
+        },
+        "changeId": {
+          "description": "The jj change id, when the commit is known to jj.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "committer": {
+          "$ref": "#/$defs/GitIdent"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/CommitFile"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "patchId": {
+          "description": "`git patch-id --stable` of the commit against its first parent: equal for a commit and its\nrebased or amended-without-change successor, which is how `add` matches a rewrite. Absent\nfor a merge, a root, and a commit that changes nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "parents",
+        "author",
+        "committer",
+        "message",
+        "files"
+      ],
+      "title": "GitCommit",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitCommit"
+    },
+    "GitIdent": {
+      "additionalProperties": true,
+      "description": "A commit's author or committer line, as git records it. It is a claim the content makes, not\nwho wrote the datum.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "email",
+        "at"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/GitCommit",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

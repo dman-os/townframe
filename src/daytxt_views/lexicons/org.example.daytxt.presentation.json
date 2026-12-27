@@ -1,0 +1,62 @@
+{
+  "defs": {
+    "Binding": {
+      "properties": {
+        "role": {
+          "knownValues": [
+            "label",
+            "detail"
+          ],
+          "type": "string"
+        },
+        "via": {
+          "refs": [
+            "org.example.daytxt.rowIdentity",
+            "org.example.daytxt.rowKey"
+          ],
+          "type": "union"
+        }
+      },
+      "required": [
+        "role",
+        "via"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "properties": {
+        "bindings": {
+          "items": {
+            "ref": "#Binding",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "contract": {
+          "knownValues": [
+            "org.example.daytxt.list.v1",
+            "org.example.daytxt.tiles.v1"
+          ],
+          "type": "string"
+        },
+        "source": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "contract",
+        "bindings"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.presentation",
+  "lexicon": 1
+}

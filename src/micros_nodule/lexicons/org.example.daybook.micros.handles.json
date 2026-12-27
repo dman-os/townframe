@@ -1,0 +1,123 @@
+{
+  "defs": {
+    "CartridgeHandles": {
+      "properties": {
+        "micros": {
+          "items": {
+            "ref": "#MicroHandles",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "micros",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "Handles": {
+      "nullable": [
+        "micro"
+      ],
+      "properties": {
+        "cartridgeId": {
+          "type": "string"
+        },
+        "micro": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cartridgeId"
+      ],
+      "type": "object"
+    },
+    "MicroHandles": {
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "config": {
+          "type": "unknown"
+        },
+        "handles": {
+          "ref": "#MintedHandles",
+          "type": "ref"
+        },
+        "micro": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "micro",
+        "actor",
+        "handles",
+        "config"
+      ],
+      "type": "object"
+    },
+    "MintedHandles": {
+      "nullable": [
+        "blobs",
+        "docs",
+        "drawers"
+      ],
+      "properties": {
+        "blobs": {
+          "type": "string"
+        },
+        "dispatch": {
+          "type": "string"
+        },
+        "docs": {
+          "type": "string"
+        },
+        "drawers": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dispatch"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "`{ cartridgeId, micro? }`: the live handles of the cartridge's micros (or the one named),\nminted the first time and never again while they are live.",
+      "errors": [
+        {
+          "description": "The caller is not the operator.",
+          "name": "Denied"
+        },
+        {
+          "description": "No such cartridge is installed.",
+          "name": "UnknownCartridge"
+        },
+        {
+          "description": "A call this nodule makes to the node failed.",
+          "name": "Upstream"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Handles",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#CartridgeHandles",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.micros.handles",
+  "lexicon": 1
+}

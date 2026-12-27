@@ -14,6 +14,8 @@ path = "lib.rs"
 # with the transport up, for an embedder's tests of reacting to `Ended::SessionDropped`. It also
 # compiles the in-memory link, which needs big_automata's own test-support exports.
 test-support = ["big_automata/test-support"]
+# `JsonSchema` for the types of its one method, so its contract can be checked in.
+schemars = ["dep:schemars", "method_core/schemars"]
 
 [dependencies]
 #
@@ -59,6 +61,7 @@ subduction_ephemeral = { git = "https://github.com/dman-os/subduction", rev = "1
 subduction_composed = { git = "https://github.com/dman-os/subduction", rev = "14bc9a4712f65e665b5995f16ca3fc161887d24f", features = ["std"] }
 async-lock.workspace = true
 zeroize = "1"
+schemars = { version = "1.2", optional = true }
 automerge.workspace = true
 future_form.workspace = true
 thiserror.workspace = true
@@ -90,6 +93,9 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 #
 # internal
+lexicon_contract.workspace = true
+method_lexicon.workspace = true
+big_hive = { workspace = true, features = ["schemars"] }
 big_automata = { workspace = true, features = ["test-support"] }
 # The deterministic simulation (`e2e::sim`): seeded streams, a paused single-thread runtime, a
 # simulated link and the trace recorder. rand_chacha 0.3 is `rand_core` 0.6's, which keyhive's

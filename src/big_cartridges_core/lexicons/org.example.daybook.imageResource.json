@@ -1,0 +1,36 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "label",
+        "purpose",
+        "sizes"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "purpose": {
+          "type": "string"
+        },
+        "sizes": {
+          "type": "string"
+        },
+        "src": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "src",
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.imageResource",
+  "lexicon": 1
+}

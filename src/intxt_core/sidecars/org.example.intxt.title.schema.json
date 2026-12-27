@@ -1,0 +1,28 @@
+{
+  "$defs": {
+    "Title": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "description": {
+          "description": "Markdown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "Title",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.title"
+    }
+  },
+  "$ref": "#/$defs/Title",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

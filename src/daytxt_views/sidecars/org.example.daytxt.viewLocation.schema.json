@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "ViewLocation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "definition": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "through": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedDrawer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "title": "ViewLocation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.viewLocation"
+    }
+  },
+  "$ref": "#/$defs/ViewLocation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
