@@ -51,8 +51,7 @@ When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), 
 
 ## Imports
 
-- One import per line. No nested braces.
-- Three groups with a blank line between: std, then external crates, then `crate` and `super`.
+- One import per line, no nested braces, in three groups with a blank line between: std, then external crates, then `crate` and `super`. `rustfmt` does both.
 - Imports come first in a module, `pub use` too, before any `mod` or other item. The exception is `pub(crate) use name;` for a `macro_rules! name` of the same module, which Rust finds only below the macro.
 - A `use` of a child module is not an import. It goes directly below the `mod` that declares the child:
 
