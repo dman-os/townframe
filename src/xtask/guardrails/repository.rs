@@ -57,6 +57,9 @@ impl Package {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dependency {
     pub name: String,
+    /// The name the source uses when the manifest renames the crate with `package = `.
+    #[serde(default)]
+    pub rename: Option<String>,
     pub path: Option<PathBuf>,
     pub kind: Option<String>,
     /// Cargo metadata's `target` cfg expression (`cfg(not(target_arch = "wasm32"))`, …), or

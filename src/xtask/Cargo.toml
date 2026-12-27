@@ -31,8 +31,9 @@ serde_json.workspace = true
 # sql codegen & guardrails
 heck = "0.5.0"
 proc-macro2 = { version = "1", features = ["span-locations"] }
+prettyplease = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 quote = "1"
-syn = { workspace = true, features = ["full", "visit", "extra-traits"] }
+syn = { workspace = true, features = ["full", "visit", "visit-mut", "extra-traits"] }
 toml = "0.9"
 walkdir = "2"

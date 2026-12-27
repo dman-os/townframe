@@ -442,6 +442,7 @@ mod tests {
         let guest_policy = wasm_policy("wasm32-wasip3", &[]);
         let host_dependency = Dependency {
             name: "host".into(),
+            rename: None,
             path: Some("host".into()),
             kind: None,
             target: None,
