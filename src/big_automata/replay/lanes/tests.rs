@@ -944,6 +944,28 @@ fn law_10_a_round_is_not_abandoned_for_a_route_the_next_could_not_name() {
 }
 
 #[test]
+fn law_10_a_round_serving_nobody_is_abandoned_though_bulk_then_lingers() {
+    let mut rig = batching();
+    rig.ack(part_route(1));
+    let out = rig.flush_with(3);
+    rig.lanes.answered(
+        rig.call_of(&out, Lane::Bulk),
+        &[advance(part_route(1), true)],
+    );
+    let held = rig.flush_with(1);
+    let held = rig.call_of(&held, Lane::Live);
+    // acknowledged again, the route starts over in Bulk, where the held round blocks it
+    rig.drop_route(&part_route(1));
+    rig.ack(part_route(1));
+    rig.wait(1);
+    let out = rig.flush_with(1);
+    assert_eq!(out, [LanesCommand::Abandon { call: held }]);
+    rig.wait(1);
+    let out = rig.flush_with(1);
+    assert_eq!(rig.routes_of(&out, Lane::Bulk), set([part_route(1)]));
+}
+
+#[test]
 fn law_10_rounds_abandoned_in_a_row_wait_longer_until_one_is_answered() {
     let mut rig = Rig::new();
     rig.ack(obj_route(1));
