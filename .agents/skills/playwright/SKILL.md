@@ -5,8 +5,8 @@ description: Drive a real browser against townframe's web pages (the btress sysa
 
 # Playwright in townframe
 
-The flake owns the browsers. `src/nix/devshells.nix` builds a browser farm from
-`pkgs.playwright-driver` (`playwrightBrowsers`) and exports it as `PLAYWRIGHT_BROWSERS_PATH`
+The flake owns the browsers. `src/nix/devshells.nix` exports nixpkgs' browser farm
+(`pkgs.playwright-driver.browsers`) as `PLAYWRIGHT_BROWSERS_PATH`
 (with `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`) in the `dev` shell and in `ci-desktop`. Playwright
 looks browsers up by *revision*, so the npm runner must be exactly the `playwright-driver`
 version of the pinned nixpkgs (currently 1.64.1, chromium revision 1248). A different version

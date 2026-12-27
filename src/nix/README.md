@@ -4,7 +4,8 @@
 
 | File | What it is |
 |---|---|
-| `devshells.nix` | The shells, and the hook that runs when you enter one |
+| `devshells.nix` | The shells |
+| `dev-shell.sh` | What entering `nix develop` or `.#android` runs |
 | `packages.nix` | What `nix build` makes: the packaged micros and the web app |
 | `toolchains.nix` | The Rust toolchains, shared by both |
 | `mbx.nix`, `wash.nix`, `formal-tools.nix` | Pinned tools: the build cache, the WIT fetcher, Quint and friends |
@@ -17,13 +18,14 @@
 |---|---|
 | `nix develop` | All work, on every machine |
 | `nix develop .#android` | The same, plus the Android SDK and NDK, the Kotlin tools and the Android Rust targets |
-| `nix develop .#deploy` | Deploying the web app. Small, with no Rust |
-| `.#ci-rust`, `.#ci-desktop`, `.#ci-android`, `.#ci-compose` | CI. Don't develop in them |
+| `nix develop .#deploy` | Deploying the web app and running `src/infra`. Small, with no Rust |
+| `.#ci-rust`, `.#ci-desktop`, `.#ci-android` | CI. Don't develop in them |
 
 The hook puts mbx's Cargo and `x/` on `PATH`, points git at `.githooks`, and loads `.env` if there is one.
 
 - **Never `nix develop path:.`** It copies untracked build output into the store, and rebuilds the toolchain from source.
 - **Never develop or verify in a CI shell.** Its Cargo is the bare toolchain, so it bypasses mbx and writes a `target` that nothing prunes.
+- **No shell sets `LD_LIBRARY_PATH`,** because it breaks the machine's own `git` and `nix`. A library that a program opens by name goes in `guiLibs`, which the linker writes into what we build.
 - **Playwright's version is the shell's.** The browsers come from Nix, so `@playwright/test` in each `package.json` must match. `cargo x guardrails doctor` checks it.
 
 ## mbx, the build cache

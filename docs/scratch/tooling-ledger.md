@@ -12,7 +12,6 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | Id | What | State |
 |---|---|---|
-| T4 | Nix directory and shell hook cleanup | Decided. Nothing that a shell needs may be lost: every removal is listed in the PR |
 | T6 | Green #689 and fix the seed 1 hang | Seed 1 is fixed: 210 keyhive tests pass, commit on `arena/seed1-fix`. A leaked partial node and two browser failures are left |
 
 ## Next
@@ -52,6 +51,7 @@ the lane suggested it and nobody has answered. Move a finished row to **Done** w
 
 | What | PR |
 |---|---|
+| Dev shells: 207 fewer packages in the default one, `ci-rust` nearly halved, no `LD_LIBRARY_PATH`, and the hook in a script of its own | `stack/fp-61-nix-shells` |
 | `AGENTS.md` and `CONTRIBUTING.md` split into nested files, with a lint for length and links | #701 |
 | WIT dependencies are checked in: 19 files and 137 links, nothing fetched on shell entry or in CI | #700 |
 | The hand-rolled WebSocket and XRPC subscription transport are gone; in-process streams stay | #699 |

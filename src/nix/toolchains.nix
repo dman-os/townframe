@@ -6,9 +6,15 @@
 { pkgs }:
 let
   rustVersion = "2026-09-17";
+  androidTargets = [
+    "armv7-linux-androideabi"
+    "aarch64-linux-android"
+    "i686-linux-android"
+    "x86_64-linux-android"
+  ];
 in
 {
-  inherit rustVersion;
+  inherit rustVersion androidTargets;
 
   # Rust toolchain for CI and packaged builds (wasm32 + native Linux targets)
   rustRust = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
@@ -33,7 +39,7 @@ in
     );
   };
 
-  # Rust toolchain for Android CI (wasm32 + Android targets)
+  # The Android shells' toolchain (wasm32 + Android targets)
   rustAndroid = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
     extensions = [
       "rust-src"
@@ -43,27 +49,7 @@ in
     targets = [
       "wasm32-unknown-unknown"
       "wasm32-wasip3"
-      "armv7-linux-androideabi"
-      "aarch64-linux-android"
-      "i686-linux-android"
-      "x86_64-linux-android"
-    ];
-  };
-
-  # Rust toolchain for dev (all targets)
-  rustFull = pkgs.rust-bin.nightly.${rustVersion}.minimal.override {
-    extensions = [
-      "rust-src"
-      "clippy"
-      "rustfmt"
-    ];
-    targets = [
-      "wasm32-unknown-unknown"
-      "wasm32-wasip3"
-      "armv7-linux-androideabi"
-      "aarch64-linux-android"
-      "i686-linux-android"
-      "x86_64-linux-android"
-    ];
+    ]
+    ++ androidTargets;
   };
 }

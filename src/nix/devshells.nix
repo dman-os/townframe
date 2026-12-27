@@ -4,87 +4,82 @@ _: {
   perSystem =
     { pkgs, ... }:
     let
+      inherit (pkgs) lib;
+      inherit (pkgs.stdenv.hostPlatform) isLinux;
       tools = import ./toolchains.nix { inherit pkgs; };
       formalTools = import ./formal-tools.nix { inherit pkgs; };
       wash = import ./wash.nix { inherit pkgs; };
       mbx = import ./mbx.nix { inherit pkgs; };
-      inherit (tools) rustRust rustAndroid rustFull;
 
-      androidBuildToolsVersion = "37.0.0";
-      androidApiLevel = "31";
-
-      # The browser farm below is keyed by browser *revision*, so the npm runner that
-      # drives it must be the same playwright version as `pkgs.playwright-driver` here
-      # (1.64.1 <-> chromium 1248). A mismatch makes playwright look for a revision this
-      # farm does not have and the sysadmin e2e job dies at browser launch.
-      # Nixpkgs' playwright-webkit at the pinned rev links libWPEWebKit against
-      # libmanette (gamepad support) but webkit.nix does not list it in buildInputs, so
-      # autoPatchelfHook dies with `could not satisfy dependency libmanette-0.2.so.0`.
-      # Upstream fixed this by adding libmanette to webkit.nix (NixOS/nixpkgs#563824,
-      # commit 67bf9043b1) -- master only, nixos-unstable had not picked it up yet.
-      # Re-link the browser farm with a webkit that carries the dependency; the other
-      # browsers keep nixpkgs' derivations (so their built store paths are reused).
-      # This resolves to nixpkgs' own browsers, bit for bit, once the pinned nixpkgs
-      # lists libmanette, so it can be deleted at any point after that.
-      playwrightBrowsers =
-        let
-          inherit (pkgs) playwright-driver;
-          webkit = playwright-driver.passthru.components.webkit;
-        in
-        if
-          !pkgs.stdenv.hostPlatform.isLinux
-          || builtins.any (input: (input.outPath or null) == pkgs.libmanette.outPath) webkit.buildInputs
-        then
-          playwright-driver.browsers
-        else
-          let
-            inherit (playwright-driver.passthru) browsersJSON;
-            components = playwright-driver.passthru.components // {
-              webkit = webkit.overrideAttrs (previousAttrs: {
-                buildInputs = previousAttrs.buildInputs ++ [ pkgs.libmanette ];
-              });
-            };
-          in
-          pkgs.linkFarm "playwright-browsers" (
-            pkgs.lib.mapAttrsToList (name: path: {
-              name = "${pkgs.lib.replaceStrings [ "-" ] [ "_" ] name}-${browsersJSON.${name}.revision}";
-              inherit path;
-            }) components
-          );
-
-      # Shell-wide build flags. `pkgs.mold` is the post-rename attr of `mold-wrapped`;
-      # the explicit -fuse-ld path keeps `--cfg tokio_unstable` from being replaced.
-      ghjkMainEnv = {
-        CARGO_BUILD_JOBS = "8";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
-        # The aarch64 build machine (mothership) links with mold too; without these it falls
-        # back to GNU ld, which is several times slower and holds gigabytes per link.
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.clang}/bin/clang";
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold --cfg tokio_unstable";
-      };
-
-      ghjkDevEnv = {
-        GDK_SCALE = "2";
-      };
-
-      # Every shell that drives a browser (the dev shell, and `ci-desktop` for the
-      # daytxt web e2e) points playwright at the farm above instead of letting
-      # it download its own builds.
+      # Playwright looks its browsers up by *revision*, so every `@playwright/test` in a
+      # `package.json` must be the version of `pkgs.playwright-driver`: with another one it asks
+      # for a revision that is not in here, and dies launching the browser.
+      # `cargo x guardrails doctor` compares the two.
       playwrightEnv = {
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
-        PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
-        # `cargo x guardrails doctor` compares it with each `package.json`.
+        PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
         PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
       };
+
+      # Libraries the desktop app opens by name at run time (winit, wgpu, xkbcommon, fontconfig,
+      # and rfd over D-Bus), so the linker does not see them.
+      guiLibs = with pkgs; [
+        wayland
+        libxkbcommon
+        libx11
+        libxcb
+        libxcursor
+        libxext
+        libxi
+        libxrandr
+        libxrender
+        fontconfig
+        libglvnd
+        vulkan-loader
+        dbus
+      ];
+
+      # What every shell with a Rust toolchain sets. `dlopenLibs` go into each executable's
+      # RUNPATH, where glibc looks for the libraries that executable opens. LD_LIBRARY_PATH would
+      # do that for every program started from the shell, and the host's git and nix break when they
+      # load this nixpkgs' libraries against the host's glibc.
+      rustEnv =
+        {
+          dlopenLibs ? [ ],
+        }:
+        let
+          linker = "${pkgs.clang}/bin/clang";
+          # This variable replaces `build.rustflags` of .cargo/config.toml, so it repeats its
+          # `--cfg tokio_unstable`.
+          rustflags = lib.concatStringsSep " " (
+            [ "-C link-arg=-fuse-ld=${pkgs.mold}/bin/mold" ]
+            ++ lib.optional (dlopenLibs != [ ]) "-C link-arg=-Wl,-rpath,${lib.makeLibraryPath dlopenLibs}"
+            ++ [ "--cfg tokio_unstable" ]
+          );
+        in
+        {
+          CARGO_BUILD_JOBS = "8";
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = linker;
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER = linker;
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = rustflags;
+          # bindgen searches the host for libclang when this is unset, and a GitHub runner's
+          # cannot load in here: it misses the host's libstdc++.
+          LIBCLANG_PATH = "${lib.getLib pkgs.llvmPackages.libclang}/lib";
+        }
+        // lib.optionalAttrs isLinux {
+          # That libclang knows no system headers.
+          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include";
+        };
 
       # `wasm-bindgen` refuses a module built by a different `wasm-bindgen` crate version,
       # so this CLI must match the single `wasm-bindgen` in Cargo.lock (0.2.128, pinned
       # by `wcmp` and `sqlite-wasm-rs`).
       wasmBindgenCli = pkgs.wasm-bindgen-cli_0_2_128;
 
-      # Android SDK/NDK without Studio (for CI)
-      androidSdkOnly = pkgs.androidenv.composeAndroidPackages {
+      androidBuildToolsVersion = "37.0.0";
+      androidApiLevel = "31";
+      androidSdk = pkgs.androidenv.composeAndroidPackages {
         includeNDK = true;
         platformToolsVersion = "37.0.1";
         buildToolsVersions = [
@@ -98,79 +93,58 @@ _: {
         ];
       };
 
-      # Android SDK/NDK with Studio (for dev)
-      # androidComposition = pkgs.android-studio.withSdk androidSdkOnly.androidsdk;
-
+      # Google ships the NDK's compilers under this name for each host.
       ndkHostTag =
-        if pkgs.stdenv.hostPlatform.isDarwin then
-          (
-            if pkgs.stdenv.hostPlatform.parsed.cpu.name == "aarch64" then "darwin-aarch64" else "darwin-x86_64"
-          )
-        else
-          (if pkgs.stdenv.hostPlatform.parsed.cpu.name == "aarch64" then "linux-aarch64" else "linux-x86_64");
-
-      dioxusBuildInputs = with pkgs; [
-        python314
-        wayland
-        wayland-protocols
-        wayland-scanner
-
-        at-spi2-atk
-        at-spi2-core
-        atkmm
-        gdk-pixbuf
-        glib
-        gtk3
-        harfbuzz
-        librsvg
-        libsoup_3
-        pango
-        webkitgtk_4_1
-        alsa-lib
-        xdotool
-      ];
-
-      androidEnvVars =
-        { androidSdk }:
         let
-          sdkPath = androidSdk.sdk or androidSdk;
+          inherit (pkgs.stdenv.hostPlatform) parsed;
         in
-        {
-          ANDROID_SDK_ROOT = "${sdkPath}/libexec/android-sdk";
-          ANDROID_HOME = "${sdkPath}/libexec/android-sdk";
-          ANDROID_NDK_ROOT = "${sdkPath}/libexec/android-sdk/ndk-bundle";
+        "${parsed.kernel.name}-${parsed.cpu.name}";
+
+      androidEnv =
+        let
+          sdk = "${androidSdk.androidsdk}/libexec/android-sdk";
+          ndkBin = "${sdk}/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin";
+          # Cargo reads the linker and archiver from `CARGO_TARGET_<TRIPLE>_*`, cc-rs the compilers
+          # from `CC_<triple>` and its siblings.
+          abiEnv =
+            triple:
+            let
+              name = lib.replaceStrings [ "-" ] [ "_" ] triple;
+              # The NDK calls its compiler for the `arm` triple by the instruction set.
+              clang = "${ndkBin}/${lib.replaceStrings [ "armv7-" ] [ "armv7a-" ] triple}${androidApiLevel}-clang";
+              ar = "${ndkBin}/llvm-ar";
+            in
+            {
+              "CARGO_TARGET_${lib.toUpper name}_LINKER" = clang;
+              "CARGO_TARGET_${lib.toUpper name}_AR" = ar;
+              "CC_${name}" = clang;
+              "CXX_${name}" = "${clang}++";
+              "AR_${name}" = ar;
+            };
+        in
+        lib.mergeAttrsList (map abiEnv tools.androidTargets)
+        // {
+          ANDROID_SDK_ROOT = sdk;
+          ANDROID_HOME = sdk;
+          ANDROID_NDK_ROOT = "${sdk}/ndk-bundle";
           ANDROID_BUILD_TOOLS_VERSION = androidBuildToolsVersion;
-          ANDROID_NDK_TOOLCHAIN_BIN_DIR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin";
-          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkPath}/libexec/android-sdk/build-tools/${androidBuildToolsVersion}/aapt2";
-
-          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang";
-          CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang";
-          CXX_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/armv7a-linux-androideabi${androidApiLevel}-clang++";
-          AR_armv7_linux_androideabi = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang";
-          CXX_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/aarch64-linux-android${androidApiLevel}-clang++";
-          AR_aarch64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
+          ANDROID_NDK_TOOLCHAIN_BIN_DIR = ndkBin;
+          # Gradle downloads an aapt2 that cannot run on NixOS; this points it at the SDK's.
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${androidBuildToolsVersion}/aapt2";
           CMAKE_SYSTEM_PROCESSOR_aarch64_linux_android = "aarch64";
           CMAKE_ANDROID_ARCH_ABI_aarch64_linux_android = "arm64-v8a";
-
-          CARGO_TARGET_I686_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_I686_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang";
-          CXX_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/i686-linux-android${androidApiLevel}-clang++";
-          AR_i686_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-
-          CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang";
-          CARGO_TARGET_X86_64_LINUX_ANDROID_AR = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
-          CC_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang";
-          CXX_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/x86_64-linux-android${androidApiLevel}-clang++";
-          AR_x86_64_linux_android = "${sdkPath}/libexec/android-sdk/ndk-bundle/toolchains/llvm/prebuilt/${ndkHostTag}/bin/llvm-ar";
         };
 
-      baseBuildInputs = with pkgs; [
+      # `cargo x`. It is a program and not an alias in .cargo/config.toml because mbx does not expand
+      # aliases: Cargo would then build xtask itself, uncached, and in a target directory where mbx
+      # also built it, that build fails on the read-only files mbx restored.
+      cargoX = pkgs.writeShellScriptBin "cargo-x" ''
+        shift
+        exec cargo run --profile xtask --package xtask -- "$@"
+      '';
+
+      # What building any crate of the workspaces takes, besides a toolchain.
+      nativeInputs = with pkgs; [
         pkg-config
         sqlite
         openssl
@@ -179,17 +153,17 @@ _: {
         curl
         mold
         deno
-        b3sum
+        cargoX
+      ];
 
+      # Node and the formatters and linters of the git hooks.
+      repoTools = with pkgs; [
+        b3sum
         pnpm
         nodejs_24
         biome
         # The kit's bundle check (`x/check-kit-bundle.ts`) regenerates the stylesheet.
         tailwindcss_4
-        playwright-driver
-        playwrightBrowsers
-
-        libarchive
         prek
         treefmt
         nixfmt
@@ -199,203 +173,137 @@ _: {
         zizmor
       ];
 
-      # `cargo-llvm-cov` drives the `rust-tests` lane (coverage collection), so it stays in
-      # `rustLintInputs` and is reachable from both `ci-rust` and `ci-desktop`. Upstream 0.9.0's
-      # own integration tests build fixture crates under `-C instrument-coverage` and then
-      # `llvm-profdata merge` them; in the Nix sandbox the fixtures emit no profile data
-      # (`no profile can be merged`), so 14 of them fail and the derivation never installs. The
-      # shell only needs the tool binary, so skip that check phase.
-      rustLintInputs = with pkgs; [
-        (cargo-llvm-cov.overrideAttrs (_previousAttrs: {
-          doCheck = false;
-        }))
-        cargo-udeps
-        cargo-nextest
-        cargo-machete
-        formalTools
-      ];
+      # Compiles the C dependencies of the browser build (`CC_wasm32_unknown_unknown` in
+      # .cargo/config.toml). Unwrapped, because nixpkgs' wrapper adds flags for the host.
+      clang = lib.getBin pkgs.llvmPackages.clang-unwrapped;
 
-      kotliLintTools = with pkgs; [
-        ktlint
-      ];
-
-      # Android and the Kotlin app only (off the validation path): the SDK/NDK, two of the three
-      # JDKs and bundletool, about 4 GiB of every shell that carries them. The default shell
-      # does not; `nix develop .#android` does.
-      androidBuildInputs = with pkgs; [
-        androidSdkOnly.androidsdk
+      androidInputs = with pkgs; [
+        androidSdk.androidsdk
         openjdk21
         bundletool
+        cargo-ndk
+        libarchive
       ];
 
-      desktopBuildInputs = with pkgs; [
-        openjdk21
-        # graalvmPackages.graalvm-ce
-        # curl
-        # file
-        # patchelf
-        # binutils
+      # The Kotlin app (`src/daybook_compose`), which is off the validation path.
+      kotlinInputs = with pkgs; [
+        ktlint
         appimage-run
         v4l-utils
         libv4l
+        libxtst
+        freetype
+        pulseaudio
+        alsa-lib
       ];
 
       devTools = with pkgs; [
         mbx
         # refreshes the checked-in src/wit_deps (x/wit-fetch.ts)
         wash
-        rogcat
-        opentofu
-        terragrunt
+        gh
+        watchexec
+
+        cargo-nextest
+        cargo-leptos
+        cargo-machete
+        cargo-udeps
+        # 0.9.0's own tests expect profile data that the Nix sandbox does not produce
+        # (`no profile can be merged`), so they fail there.
+        (cargo-llvm-cov.overrideAttrs { doCheck = false; })
+        cmake
         tokio-console
-        infisical
-        cargo-ndk
+        xdotool
 
         wasmBindgenCli
         binaryen
-        wac-cli
         wasmtime
         wasm-tools
-        cargo-leptos
-        trunk
-        watchexec
 
-        # maestro
+        # Model checking: the `spec` scripts run TLC on this JDK.
+        formalTools
+        openjdk21
       ];
 
-      devOnlyInputs = with pkgs; [
-        # FIXME: why do we need golang for again?
-        # did an llm strip comments?
-        # go
-        # (pkgs.android-studio.withSdk androidSdkOnly.androidsdk)
-        gh
-      ];
+      # What linking the desktop app takes.
+      guiInputs =
+        (with pkgs; [
+          # `stylo`'s build script runs it.
+          python314
+          at-spi2-atk
+          at-spi2-core
+          gdk-pixbuf
+          glib
+          gtk3
+          harfbuzz
+          librsvg
+          libsoup_3
+          pango
+          webkitgtk_4_1
+        ])
+        ++ guiLibs;
 
-      desktopRuntimeLibPackages = with pkgs; [
-        sqlite.dev
-        llvmPackages.libclang
-        libxrender
-        libxext
-        libxtst
-        libx11
-        libxi
-        libxrandr
-        libxcb
-        libxkbcommon
-        freetype
-        fontconfig
-        libglvnd
-        vulkan-loader
-        pulseaudio
-        alsa-lib
-        at-spi2-core
-      ];
-
-      desktopRuntimeLibraryPath = pkgs.lib.makeLibraryPath (
-        pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) desktopRuntimeLibPackages
-      );
-
-      # What every dev shell carries, without a Rust toolchain (the default and the Android
-      # shell each add their own) and without Android.
-      devShellCommonInputs =
-        baseBuildInputs
-        ++ rustLintInputs
-        ++ dioxusBuildInputs
-        ++ desktopBuildInputs
-        ++ devTools
-        ++ devOnlyInputs
-        ++ desktopRuntimeLibPackages
-        ++ [ pkgs.cmake ]
-        ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-          pkgs.linuxHeaders
-          pkgs.valgrind
-        ];
-
-      ciRustShell = pkgs.mkShell (
+      # A shell with a Rust toolchain. `gui` adds what building and running the desktop app takes.
+      mkRustShell =
         {
-          name = "ci-rust";
-          buildInputs =
-            baseBuildInputs
-            ++ rustLintInputs
-            ++ [
-              rustRust
-              pkgs.llvmPackages.clang
-              pkgs.llvmPackages.libclang
-              pkgs.stdenv.cc.cc.lib
-            ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-              pkgs.linuxHeaders
-              # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
-              pkgs.valgrind
-            ];
-          shellHook = ''
-            export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
-            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-            ''}
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${
-              pkgs.lib.makeLibraryPath [
-                (pkgs.lib.getLib pkgs.llvmPackages.libclang)
-                pkgs.stdenv.cc.cc.lib
+          name,
+          toolchain ? tools.rustRust,
+          gui ? false,
+          inputs ? [ ],
+          env ? { },
+        }:
+        pkgs.mkShell (
+          {
+            inherit name;
+            buildInputs =
+              nativeInputs
+              ++ [
+                toolchain
+                clang
               ]
-            }"
-            if [ -e .env ]; then
-              source "$PWD/x/load-dotenv-safe.sh" .env
-            fi
-          '';
-        }
-        // ghjkMainEnv
-      );
+              ++ lib.optionals gui guiInputs
+              ++ inputs;
+          }
+          // rustEnv { dlopenLibs = lib.optionals gui guiLibs; }
+          // env
+        );
 
-      ciAndroidShell = pkgs.mkShell (
+      # A shell for people, which goes on in their own login shell.
+      mkDevShell =
         {
-          name = "ci-android";
-          buildInputs = baseBuildInputs ++ androidBuildInputs ++ [ rustAndroid ];
-        }
-        // ghjkMainEnv
-        // androidEnvVars { androidSdk = androidSdkOnly.androidsdk; }
-      );
+          name,
+          toolchain ? tools.rustRust,
+          inputs ? [ ],
+          env ? { },
+        }:
+        mkRustShell {
+          inherit name toolchain;
+          gui = true;
+          inputs = repoTools ++ devTools ++ lib.optional isLinux pkgs.valgrind ++ inputs;
+          env = lib.mergeAttrsList [
+            playwrightEnv
+            {
+              GDK_SCALE = "2";
 
-      ciDesktopShell = pkgs.mkShell (
-        {
-          name = "ci-desktop";
-          buildInputs =
-            baseBuildInputs
-            ++ dioxusBuildInputs
-            ++ desktopBuildInputs
-            ++ rustLintInputs
-            ++ [
-              rustRust
-              pkgs.wasm-tools
-              wasmBindgenCli
-            ];
-          shellHook = ''
-            # bindgen searches the host's LLVM installs when LIBCLANG_PATH is unset, and a GitHub runner's /usr/lib/llvm-* libclang cannot
-            # load inside this shell (it misses the host libstdc++). Point it at the flake's.
-            export LIBCLANG_PATH="${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib"
-            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-            ''}
-            export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${desktopRuntimeLibraryPath}"
-            if [ "$(uname -s)" = "Darwin" ]; then
-              export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
-            fi
-          '';
-        }
-        // ghjkMainEnv
-        // playwrightEnv
-      );
+              # `nix develop` appends the caller's own directories.
+              XDG_DATA_DIRS = "${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share";
 
-      ciComposeShell = pkgs.mkShell (
-        {
-          name = "ci-compose";
-          buildInputs = baseBuildInputs ++ [
-            pkgs.openjdk21
-            rustRust
+              shellHook = ''
+                # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
+                # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
+                # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
+                unset CC CXX
+                # Git resolves a relative hooks path in the worktree that commits, so one shared
+                # setting gives every worktree the hooks of its own checkout. That setting, PATH,
+                # TMPDIR, `.env` and the switch to the user's own shell are in this script.
+                source ${./dev-shell.sh} ${mbx}
+              '';
+            }
+            env
           ];
-        }
-        // ghjkMainEnv
-      );
+        };
+
+      defaultShell = mkDevShell { name = "dev"; };
 
       # The web server of a daytxt release: the official binary, because it is static and nixpkgs'
       # is linked against glibc, and the image has nothing in it but this file and the site
@@ -412,111 +320,68 @@ _: {
             mkdir -p $out/bin
             tar -xzf $src -C $out/bin caddy
           '';
-
-      # Deploying the web app needs no Rust, so it can be done from a machine that built nothing.
-      deployShell = pkgs.mkShell {
-        name = "deploy";
-        buildInputs = with pkgs; [
-          deno
-          caddy
-          crane
-          openssh
-          opentofu
-          terragrunt
-        ];
-        DAYTXT_CADDY = "${deployedCaddy}/bin/caddy";
-      };
-
-      # The default dev shell, or (`android = true`) the same plus Android and the Kotlin tools
-      # with the toolchain that has the Android targets. The default uses CI's toolchain
-      # (rustRust), so the two share one store path.
-      mkDevShell =
-        {
-          android ? false,
-        }:
-        let
-          devShellBuildInputs =
-            devShellCommonInputs
-            ++ (if android then androidBuildInputs ++ kotliLintTools ++ [ rustFull ] else [ rustRust ]);
-        in
-        pkgs.mkShell (
-          {
-            name = if android then "android" else "dev";
-
-            buildInputs = devShellBuildInputs;
-
-            shellHook = ''
-                export XDG_DATA_DIRS=${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share:$XDG_DATA_DIRS
-                ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-                  export BINDGEN_EXTRA_CLANG_ARGS="-I${pkgs.linuxHeaders}/include -idirafter ${pkgs.stdenv.cc.libc.dev}/include"
-                ''}
-                export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$PWD/target/debug/:${
-                  pkgs.lib.makeLibraryPath (
-                    pkgs.lib.map (packageValue: pkgs.lib.getLib packageValue) (
-                      devShellBuildInputs ++ desktopRuntimeLibPackages
-                    )
-                  )
-                }"
-                if [ "$(uname -s)" = "Darwin" ]; then
-                  export DYLD_LIBRARY_PATH="$LD_LIBRARY_PATH"
-                fi
-                export PATH=$PATH:$PWD/x/
-                # Plain `cargo` goes through mbx's Cargo shim, which finds the real Cargo further
-                # down PATH. A build that skips mbx in an mbx-managed target dirties fingerprints
-                # and recompiles there, so the shim goes first rather than relying on `mbx build`.
-                # A machine with a system install (/opt/mbx/current) uses it in every worktree, so
-                # they all run one mbx whatever they pin (the shim and cache agent refuse to talk
-                # across versions); elsewhere the pinned release binary (./mbx.nix).
-                if [ -x /opt/mbx/current/libexec/mbx/cargo ]; then
-                  export PATH="/opt/mbx/current/bin:/opt/mbx/current/libexec/mbx:$PATH"
-                else
-                  export PATH="${mbx}/libexec/mbx:$PATH"
-                fi
-                # A machine with a bounded build volume (alpha: /home/dman-os/build, a fixed-size image) keeps
-              # build temporaries there too: `nix develop` points TMPDIR at /tmp/nix-shell.*, on the root
-              # filesystem, so a compile's temporary files (and anything else a build writes to TMPDIR)
-              # would otherwise grow root, which the host shares with its k3s node.
-              if [ -d "$HOME/build/tmp" ] && [ -w "$HOME/build/tmp" ]; then
-                export TMPDIR="$HOME/build/tmp"
-              fi
-              # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
-                # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
-                # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
-                unset CC CXX
-                # Git resolves a relative hooks path in the worktree that commits, so one shared
-                # setting gives every worktree the hooks of its own checkout.
-                if [ "$(git config core.hooksPath)" != .githooks ]; then
-                  git config core.hooksPath .githooks
-                fi
-                if [ -e .env ]; then
-                  source "$PWD/x/load-dotenv-safe.sh" .env
-                fi
-                if [[ -t 0 && -z "$NIX_SHELL_NO_EXEC" ]]; then
-                  exec $(getent passwd $USER | cut -d: -f7)
-                fi
-            '';
-          }
-          // ghjkMainEnv
-          // ghjkDevEnv
-          // playwrightEnv
-          // pkgs.lib.optionalAttrs android (androidEnvVars {
-            androidSdk = androidSdkOnly.androidsdk;
-          })
-        );
-
-      devShell = mkDevShell { };
-
     in
     {
       devShells = {
-        default = devShell;
-        dev = devShell;
-        android = mkDevShell { android = true; };
-        deploy = deployShell;
-        ci-rust = ciRustShell;
-        ci-android = ciAndroidShell;
-        ci-desktop = ciDesktopShell;
-        ci-compose = ciComposeShell;
+        default = defaultShell;
+        dev = defaultShell;
+
+        # The default shell plus Android and the Kotlin app.
+        android = mkDevShell {
+          name = "android";
+          toolchain = tools.rustAndroid;
+          inputs = androidInputs ++ kotlinInputs;
+          env = androidEnv // {
+            # The JVM of the Kotlin desktop app has no RUNPATH to its native libraries, so
+            # `x/gradle.ts` sets LD_LIBRARY_PATH to this for its process.
+            DAYBOOK_LIBRARY_PATH = lib.makeLibraryPath (nativeInputs ++ guiInputs ++ kotlinInputs);
+          };
+        };
+
+        # Deploying the web app and running `src/infra` need no Rust, so either can be done from
+        # a machine that built nothing.
+        deploy = pkgs.mkShell {
+          name = "deploy";
+          buildInputs = with pkgs; [
+            deno
+            caddy
+            crane
+            openssh
+            opentofu
+            terragrunt
+            infisical
+          ];
+          DAYTXT_CADDY = "${deployedCaddy}/bin/caddy";
+        };
+
+        # The crates that need no GUI library.
+        ci-rust = mkRustShell {
+          name = "ci-rust";
+          inputs = [
+            pkgs.cargo-nextest
+          ]
+          # callgrind, for the instruction-count benches (x/bench.ts, Gungraun)
+          ++ lib.optional isLinux pkgs.valgrind;
+        };
+
+        # The desktop app, the web app with its browser tests, and the lint job.
+        ci-desktop = mkRustShell {
+          name = "ci-desktop";
+          gui = true;
+          inputs = repoTools ++ [
+            pkgs.cargo-nextest
+            pkgs.wasm-tools
+            wasmBindgenCli
+          ];
+          env = playwrightEnv;
+        };
+
+        ci-android = mkRustShell {
+          name = "ci-android";
+          toolchain = tools.rustAndroid;
+          inputs = androidInputs;
+          env = androidEnv;
+        };
       };
     };
 }
