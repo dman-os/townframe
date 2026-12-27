@@ -236,6 +236,7 @@ fn run_check(root: &Path, package: Option<String>, files: &[PathBuf], json: bool
     };
     let report = repo.scan(only.as_ref())?;
     let mut findings = repo.check(&report)?;
+    findings.extend(repo.check_dependents()?);
     findings.extend(matrix::validate(&repo)?);
     findings.extend(manifests::scan_root(&repo)?);
     if json {
@@ -384,6 +385,7 @@ mod tests {
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
             allowed_dev_dependencies: std::collections::BTreeSet::new(),
+            allowed_dependents: policy::Dependents::default(),
             api: policy::Api::default(),
             exemptions: vec![exemption],
             migrations: std::collections::BTreeMap::new(),
@@ -471,6 +473,7 @@ mod tests {
             dependency_reason: "baseline".into(),
             allowed_dependencies: std::collections::BTreeSet::new(),
             allowed_dev_dependencies: std::collections::BTreeSet::new(),
+            allowed_dependents: policy::Dependents::default(),
             api: policy::Api::default(),
             exemptions: vec![Exemption {
                 code: "ERROR_MODULE_ITEMS".into(),

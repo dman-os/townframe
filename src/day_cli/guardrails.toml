@@ -21,6 +21,7 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["big_blobs_core"]
+allowed_dependents = []
 
 [builds.native]
 features = ["docs"]

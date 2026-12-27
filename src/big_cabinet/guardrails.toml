@@ -16,6 +16,22 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["service_client_native_rs"]
+allowed_dependents = [
+    "big_blobs",
+    "big_cartridges",
+    "big_dispatch",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "clay_node",
+    "day_cli",
+    "day_node",
+    "daytxt_native",
+    "daytxt_views",
+    "wire_surfaces",
+]
 
 [api]
 external_crates = [

@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "Service protocol, request context, and transport-neutral message contracts have no internal runtime dependencies."
 allowed_dependencies = ["method_core"]
+allowed_dependents = "any"
 
 [api]
 external_crates = ["http", "irpc", "opentelemetry", "rustix", "serde", "serde_json", "uuid"]

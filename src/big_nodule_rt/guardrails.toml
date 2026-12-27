@@ -14,6 +14,7 @@ allowed_dependencies = [
     "wasm_rt",
 ]
 allowed_dev_dependencies = ["wasm_rt_wasmtime", "wasm_rt_wcmp"]
+allowed_dependents = ["big_node_web", "big_nodule_blobs"]
 
 [api]
 external_crates = ["http"]

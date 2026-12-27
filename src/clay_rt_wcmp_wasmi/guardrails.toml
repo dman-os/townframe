@@ -8,6 +8,7 @@ allowed_dev_dependencies = [
     "clay_host",
     "clay_surface",
 ]
+allowed_dependents = []
 
 [api]
 external_crates = ["wcmp"]

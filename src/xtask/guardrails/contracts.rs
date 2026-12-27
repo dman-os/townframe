@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::guardrails::analysis::changed_symbols;
-use crate::guardrails::policy::Policy;
 use crate::guardrails::public_api;
 use crate::guardrails::public_api::PublicApi;
 use crate::guardrails::repository::Package;
@@ -41,18 +40,11 @@ fn api_packages(repo: &Repository) -> Res<Vec<String>> {
         .values()
         .filter(|package| package.is_linkable())
     {
-        if read_policy(repo, &package.name)?.api.opt_out.is_none() {
+        if repo.policy(&package.name)?.api.opt_out.is_none() {
             result.push(package.name.clone());
         }
     }
     Ok(result)
-}
-
-fn read_policy(repo: &Repository, name: &str) -> Res<Policy> {
-    let path = repo.policy_path(name)?;
-    let text =
-        std::fs::read_to_string(&path).wrap_err_with(|| format!("reading {}", path.display()))?;
-    toml::from_str(&text).wrap_err_with(|| format!("invalid policy {}", path.display()))
 }
 
 pub fn api(
@@ -82,7 +74,7 @@ pub fn api(
             .packages
             .get(name)
             .ok_or_else(|| eyre::eyre!("unknown package `{name}`"))?;
-        let policy = read_policy(&repo, name)?;
+        let policy = repo.policy(name)?;
         if let Some(reason) = policy.api.opt_out {
             eyre::bail!("`{name}` keeps no public.md: {reason}");
         }

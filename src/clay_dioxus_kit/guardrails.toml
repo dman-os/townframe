@@ -2,6 +2,23 @@ version = 1
 dependency_reason = "the component kit links into native, browser and wasm guest micros alike, so it sits at the bottom of the UI stack: Dioxus and design tokens only, never a backend or a renderer"
 allowed_dependencies = []
 allowed_dev_dependencies = ["clay_surface", "dioxus_storm"]
+allowed_dependents = [
+    "clay_dioxus_specimens",
+    "claytxt_showcase",
+    "daytxt_core",
+    "daytxt_native",
+    "daytxt_web",
+    "micro_counter",
+    "micro_intxt",
+    "micro_lab",
+    "micro_layout",
+    "micro_sample",
+    "micro_settings",
+    "micro_shell",
+    "micro_slides",
+    "micro_theme_lab",
+    "review_mock",
+]
 # Every public prop is a Dioxus type (`Element`, `EventHandler`): the kit is a Dioxus library.
 
 # The host feature is the document-and-asset loader of a native or browser host: native builds it

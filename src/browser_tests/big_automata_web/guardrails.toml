@@ -9,6 +9,7 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
 ]
+allowed_dependents = []
 
 # The page only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]

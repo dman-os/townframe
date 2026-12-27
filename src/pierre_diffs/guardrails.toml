@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "pure port of @pierre/diffs and the jsdiff subset it uses: no engine, UI or I/O dependencies, so it links into native, browser host and wasip3 guest builds alike"
 allowed_dependencies = []
+allowed_dependents = ["pierre_diffs_dioxus"]
 
 [api]
 external_crates = ["serde_json"]

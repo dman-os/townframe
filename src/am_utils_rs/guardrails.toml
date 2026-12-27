@@ -1,6 +1,14 @@
 version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs"]
+allowed_dependents = [
+    "daybook_cli",
+    "daybook_core",
+    "daybook_ffi",
+    "daybook_types",
+    "plug_plabels_routines",
+    "plug_test_routines",
+]
 
 [api]
 external_crates = ["automerge", "autosurgeon", "camino", "serde"]

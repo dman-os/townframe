@@ -27,6 +27,7 @@ allowed_dependencies = [
     "micro_toolbar_manifest",
     "service_port_rs",
 ]
+allowed_dependents = []
 
 # Web shell: engine-neutral composition + `wcmp` guest fetch (ADR 018 §7). The shell is
 # meaningless without the `web` renderer feature, so the matrix never builds it bare.

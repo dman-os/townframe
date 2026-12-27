@@ -16,6 +16,9 @@ pub struct Policy {
     /// Crates of this repository that only the package's tests, benches and examples use.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub allowed_dev_dependencies: BTreeSet<String>,
+    /// The crates whose library or build script may depend on this one. Tests may use any crate, so
+    /// an empty list also fits a crate that is there for tests.
+    pub allowed_dependents: Dependents,
     #[serde(default, skip_serializing_if = "Api::is_default")]
     pub api: Api,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -24,6 +27,29 @@ pub struct Policy {
     pub migrations: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub builds: BTreeMap<String, super::matrix::Build>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    untagged,
+    expecting = "expected a list of crate names, or \"any\" for a foundation"
+)]
+pub enum Dependents {
+    Only(BTreeSet<String>),
+    Any(AnyCrate),
+}
+
+/// The word `"any"`, which an untagged enum can only take as a type of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnyCrate {
+    Any,
+}
+
+impl Default for Dependents {
+    fn default() -> Self {
+        Self::Only(BTreeSet::new())
+    }
 }
 
 /// Every package that another can link keeps its public API in `public.md`.

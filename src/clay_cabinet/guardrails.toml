@@ -4,6 +4,7 @@ allowed_dependencies = [
     "big_cabinet_core",
     "clay_collection",
 ]
+allowed_dependents = ["daytxt_core"]
 
 [api]
 external_crates = ["futures"]

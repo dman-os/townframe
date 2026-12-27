@@ -8,6 +8,7 @@ allowed_dependencies = [
     "service_core_rs",
     "service_utils_rs",
 ]
+allowed_dependents = ["big_automata_web", "big_hive_iroh"]
 
 [builds.native]
 

@@ -29,6 +29,7 @@ allowed_dependencies = [
     "wasm_rt",
     "wasm_rt_wcmp",
 ]
+allowed_dependents = []
 
 # The worker only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]

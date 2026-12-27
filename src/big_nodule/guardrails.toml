@@ -26,6 +26,7 @@ allowed_dev_dependencies = [
     "keyhive_sqlite",
     "secret_utils_rs",
 ]
+allowed_dependents = ["big_node", "big_node_core"]
 
 [builds.native]
 features = ["test-support"]

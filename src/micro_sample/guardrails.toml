@@ -7,6 +7,7 @@ allowed_dependencies = [
     "micro_settings_manifest",
 ]
 allowed_dev_dependencies = ["clay_dioxus", "clay_guest_session", "clay_host"]
+allowed_dependents = ["daytxt_desktop", "daytxt_native", "daytxt_web"]
 
 # Linked by the shared composition on native and wasm32 shells (ADR 018 §7).
 [builds.native]

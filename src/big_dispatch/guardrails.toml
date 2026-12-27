@@ -11,6 +11,14 @@ allowed_dependencies = [
     "service_utils_rs",
 ]
 allowed_dev_dependencies = ["secret_utils_rs", "sqlite_rs"]
+allowed_dependents = [
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "clay_node",
+    "day_cli",
+]
 
 [builds.native]
 

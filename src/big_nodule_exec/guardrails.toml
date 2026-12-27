@@ -10,6 +10,17 @@ allowed_dependencies = [
     "service_client_core_rs",
     "service_core_rs",
 ]
+allowed_dependents = [
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "big_nodule_blobs",
+    "big_nodule_rt",
+    "big_nodule_wasm",
+    "clay_node",
+]
 
 [api]
 external_crates = ["bytes", "http", "http_body", "http_body_util", "serde_json"]

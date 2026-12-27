@@ -5,6 +5,7 @@ allowed_dependencies = [
     "wasm_utils_rs",
     "wflow_sdk",
 ]
+allowed_dependents = []
 
 [builds.wasm32-wasip3]
 

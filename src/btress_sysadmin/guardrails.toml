@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs"]
+allowed_dependents = []
 
 [builds.wasm32-wasip3]
 required_features = ["ssr"]

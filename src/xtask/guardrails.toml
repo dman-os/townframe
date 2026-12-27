@@ -4,6 +4,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
+allowed_dependents = []
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"

@@ -2,6 +2,7 @@ version = 1
 dependency_reason = "thin Dioxus web layer over the pure pierre_diffs port: DOM event, observer and measurement wiring for the Virtualizer; plain Dioxus, no Clay or micro dependency outside tests: clay_surface is a dev-dependency only, so the tests admit the view's output the way Clay admits a micro's"
 allowed_dependencies = ["pierre_diffs"]
 allowed_dev_dependencies = ["clay_surface"]
+allowed_dependents = ["claytxt_showcase", "micro_intxt", "micro_lab", "review_mock"]
 
 [api]
 external_crates = ["dioxus"]

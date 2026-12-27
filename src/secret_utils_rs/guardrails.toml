@@ -1,6 +1,17 @@
 version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["utils_rs", "sqlite_rs"]
+allowed_dependents = [
+    "big_cabinet",
+    "big_hive_web",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "day_cli",
+    "day_node",
+    "daybook_core",
+]
 
 [api]
 external_crates = ["keyring_core"]

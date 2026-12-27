@@ -4,6 +4,13 @@ allowed_dependencies = [
     "utils_rs",
     "wasm_utils_rs",
 ]
+allowed_dependents = [
+    "daybook_pdk",
+    "plug_dayledger_routines",
+    "plug_plabels_routines",
+    "plug_test_routines",
+    "test_wflows",
+]
 
 [api]
 external_crates = ["serde"]

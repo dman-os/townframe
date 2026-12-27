@@ -11,6 +11,7 @@ allowed_dependencies = [
     "secret_utils_rs",
     "sqlite_rs",
 ]
+allowed_dependents = []
 
 # The page only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]

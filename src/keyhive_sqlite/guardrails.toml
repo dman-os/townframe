@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The SQLite KeyhiveStore keeps keyhive's per-entity state over sqlite_rs, in transactions it shares with keyline_sqlite and the sedimentree stores of one database."
 allowed_dependencies = ["sqlite_rs"]
+allowed_dependents = ["big_cabinet", "big_hive", "big_hive_web", "big_node", "big_node_core"]
 
 [api]
 external_crates = ["beekem", "keyhive_codec", "keyhive_content", "keyhive_core", "keyhive_crypto"]

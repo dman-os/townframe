@@ -29,6 +29,7 @@ allowed_dev_dependencies = [
     "sqlite_rs",
     "wasm_rt_wasmtime",
 ]
+allowed_dependents = ["big_node_web", "daytxt_core", "daytxt_native", "daytxt_web"]
 
 [api]
 external_crates = ["futures", "serde_json", "tokio"]

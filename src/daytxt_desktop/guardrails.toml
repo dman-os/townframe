@@ -26,6 +26,7 @@ allowed_dev_dependencies = [
     "clay_surface",
     "micro_lab_manifest",
 ]
+allowed_dependents = []
 
 # Desktop is the native launch shell only (ADR 018 §7). The shell is meaningless without
 # the `desktop` (Wry) renderer feature, so the matrix never builds it bare; `blitz` adds the

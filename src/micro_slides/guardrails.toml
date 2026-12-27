@@ -9,6 +9,7 @@ allowed_dependencies = [
     "micro_slides_manifest",
 ]
 allowed_dev_dependencies = ["dioxus_storm"]
+allowed_dependents = []
 
 [builds.native]
 

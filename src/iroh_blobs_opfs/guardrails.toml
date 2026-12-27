@@ -3,6 +3,7 @@ dependency_reason = "A durable iroh-blobs store: the fork's MemStore persistence
 allowed_dependencies = [
     "sqlite_rs",
 ]
+allowed_dependents = ["big_blobs_web", "iroh_blobs_opfs_web"]
 
 [api]
 external_crates = ["iroh_blobs"]

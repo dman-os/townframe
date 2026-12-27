@@ -1,6 +1,18 @@
 version = 1
 dependency_reason = "initial guardrail baseline"
 allowed_dependencies = ["datum_core", "utils_rs"]
+allowed_dependents = [
+    "big_blobs",
+    "big_cabinet",
+    "big_cabinet_core",
+    "big_node_core",
+    "big_nodule_blobs",
+    "big_nodule_wasm",
+    "daybook_cli",
+    "daybook_core",
+    "daybook_ffi",
+    "keyed_frontier_sqlite",
+]
 
 [builds.native]
 features = ["schemars", "automerge", "test-support"]

@@ -6,6 +6,7 @@ allowed_dependencies = [
     "micro_settings_manifest",
     "micro_toolbar_manifest",
 ]
+allowed_dependents = ["daytxt_desktop", "daytxt_native", "daytxt_web", "micro_counter"]
 
 # Linked by the shared composition on native and wasm32 shells (ADR 018 §7).
 [builds.native]

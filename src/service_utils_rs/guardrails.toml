@@ -9,6 +9,26 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 allowed_dev_dependencies = ["service_client_native_rs", "service_utils_rs"]
+allowed_dependents = [
+    "big_automata_rpc",
+    "big_automata_web",
+    "big_blobs",
+    "big_blobs_native",
+    "big_cabinet",
+    "big_cartridges",
+    "big_dispatch",
+    "big_hive_iroh",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "big_nodule_blobs",
+    "big_nodule_rt",
+    "big_nodule_wasm",
+    "clay_node",
+    "day_cli",
+]
 
 [api]
 external_crates = [

@@ -4,3 +4,4 @@ allowed_dependencies = [
     "daytxt_core",
     "daytxt_native",
 ]
+allowed_dependents = []

@@ -9,5 +9,6 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 allowed_dev_dependencies = ["big_ndk_testing"]
+allowed_dependents = ["day_cli"]
 
 [builds.native]

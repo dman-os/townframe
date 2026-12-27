@@ -33,6 +33,7 @@ allowed_dev_dependencies = [
     "service_client_core_rs",
     "sqlite_rs",
 ]
+allowed_dependents = ["daytxt_desktop", "daytxt_mobile", "daytxt_native", "daytxt_web"]
 
 [api]
 external_crates = ["serde_json", "tokio"]

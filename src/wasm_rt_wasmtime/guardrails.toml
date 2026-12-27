@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The wasmtime backend of the wasm runtime layer: one wash-runtime host runs each nodule handler component as a workload and serves calls through wash's in-process ingress."
 allowed_dependencies = ["wasm_rt", "utils_rs"]
+allowed_dependents = ["daytxt_native"]
 
 [api]
 external_crates = ["wash_runtime"]

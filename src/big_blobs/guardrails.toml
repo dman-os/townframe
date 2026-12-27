@@ -18,6 +18,18 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["keyhive_sqlite"]
+allowed_dependents = [
+    "big_blobs_native",
+    "big_blobs_web",
+    "big_cartridges",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule_blobs",
+    "big_nodule_wasm",
+    "daybook_core",
+]
 
 [api]
 external_crates = [

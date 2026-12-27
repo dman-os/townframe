@@ -9,6 +9,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
+allowed_dependents = ["clay_node", "day_cli", "daytxt_desktop"]
 
 [api]
 external_crates = ["reqwest"]

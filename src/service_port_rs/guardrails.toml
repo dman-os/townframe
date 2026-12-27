@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The message-port transport frames XRPC requests over any message channel (a browser MessagePort, or an in-memory pair in tests): the wire messages and the client half, which implement the service client's HTTP transport trait."
 allowed_dependencies = ["method_core", "service_client_core_rs"]
+allowed_dependents = ["big_node_web", "daytxt_web", "service_port_host_rs"]
 
 [api]
 external_crates = ["bytes", "futures", "http", "wasm_bindgen", "web_sys"]

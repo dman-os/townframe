@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The typed service client core is the call API, the `Transport` service code stores, the transport traits and the XRPC envelope codec over the service-core message contracts; it holds no HTTP client so guests, browsers and native hosts share it."
 allowed_dependencies = ["method_core", "service_core_rs"]
+allowed_dependents = "any"
 
 [api]
 external_crates = ["futures", "http", "irpc", "serde", "serde_json", "uuid"]

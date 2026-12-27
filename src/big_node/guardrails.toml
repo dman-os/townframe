@@ -33,6 +33,7 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["big_sync_core"]
+allowed_dependents = ["big_ndk_testing", "clay_node", "day_cli", "day_node"]
 
 [builds.native]
 features = ["test-support"]

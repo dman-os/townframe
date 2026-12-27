@@ -12,6 +12,15 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["sim_rs"]
+allowed_dependents = [
+    "big_blobs",
+    "big_cabinet",
+    "big_hive_iroh",
+    "big_hive_web",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+]
 
 [api]
 external_crates = [

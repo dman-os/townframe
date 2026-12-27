@@ -1,6 +1,14 @@
 version = 1
 dependency_reason = "The SQLite part store implements big_automata's part store and peer cursor contracts over sqlite_rs; utils_rs supplies the shared prelude."
 allowed_dependencies = ["big_automata", "big_automata_rpc_core", "sqlite_rs", "utils_rs"]
+allowed_dependents = [
+    "big_blobs",
+    "big_hive",
+    "big_hive_iroh",
+    "big_hive_web",
+    "big_node",
+    "big_node_core",
+]
 
 [builds.native]
 features = []

@@ -10,6 +10,14 @@ allowed_dependencies = [
     "method_core",
 ]
 allowed_dev_dependencies = ["service_core_rs"]
+allowed_dependents = [
+    "big_dispatch",
+    "big_dispatch_router",
+    "big_node",
+    "big_node_core",
+    "big_nodule",
+    "wire_surfaces",
+]
 
 [api]
 external_crates = ["serde_json"]
