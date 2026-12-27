@@ -647,10 +647,7 @@ fn activity_block_view(
     let limit = state.activity_limit(&key);
     let remaining = items.len().saturating_sub(limit);
     let chevron = if expanded { "▾" } else { "▸" };
-    let aria_label = format!(
-        "{} {summary_text}",
-        if expanded { "Hide" } else { "Show" }
-    );
+    let aria_label = format!("{} {summary_text}", if expanded { "Hide" } else { "Show" });
 
     rsx! {
         div { class: "ct-intxt-activity",
@@ -747,10 +744,7 @@ fn tool_row_view(
     let editing = matches!(call.kind.as_str(), "edit" | "create" | "add");
     let chevron = if expanded { "▾" } else { "▸" };
     let toggle_key = key.clone();
-    let toggle_label = format!(
-        "{} {verb} {label}",
-        if expanded { "Hide" } else { "Show" }
-    );
+    let toggle_label = format!("{} {verb} {label}", if expanded { "Hide" } else { "Show" });
     let row_class = if failed {
         "ct-intxt-tool ct-intxt-tool-failed"
     } else {

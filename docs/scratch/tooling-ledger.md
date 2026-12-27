@@ -1,0 +1,60 @@
+# Tooling and repository hygiene ledger
+
+Status: active
+Owner: operator + the flashpoint tooling lane
+Updated: 2026-12-26
+Scope: hooks, formatting, guardrails, WIT dependencies, the Nix directory, repository docs, test layout and public contracts. Product work is only listed where it waits for this lane.
+
+One row is one pull request unless it says otherwise. `Decided` means the operator said yes; `Proposed` means
+the lane suggested it and nobody has answered. Move a finished row to **Done** with its PR number, never delete it.
+
+## In progress
+
+| Id | What | State |
+|---|---|---|
+| T3 | Check in `wit/deps`: fetch once, keep one copy of each file, symlink the rest | Built on `stack/fp-wit-lane`: 26 files and 137 links. Being finished: our own `townframe-*` packages link to the crate that owns them |
+| T4 | Nix directory and shell hook cleanup | Decided. Nothing that a shell needs may be lost: every removal is listed in the PR |
+| T5 | Split `AGENTS.md` and `CONTRIBUTING.md` into nested `README.md` and `AGENTS.md` files, and fix what is stale | Built on `stack/fp-docs-lane`. Being finished: lint checks line budgets and links |
+| T6 | Green #689 and fix the seed 1 hang | Subagents on alpha |
+| T7 | Remove the WebSocket and XRPC subscription transport | Decided. `stack/fp-subs-remove-subscriptions`, needs restacking and `public.md` |
+
+## Next
+
+| Id | What | State |
+|---|---|---|
+| T8 | Remove every `interlude` module (227 of 1,689 files use one) | Decided. Needs builds, so it waits for disk on alpha |
+| T9 | `rustfmt`: one import per line, in three groups with a blank line between (`group_imports = "StdExternalCrate"`) | Decided. 897 files change |
+| T10 | Guardrail: `use` before `mod`, and no `super::super` (211 uses) | Decided. `rustfmt` can do neither |
+| T11 | Test layout: `foo.rs` keeps its tests in `foo/tests.rs`, larger sets in `foo/tests/<topic>.rs`; `e2e` goes away | Proposed. Open: are inline tests banned, or capped at 100 lines? |
+| T12 | Wire contracts move to each crate's `public.md`; retire `wire_surfaces`; a guardrail finds undeclared datums and methods | Proposed |
+| T13 | Mark what is stable; everything else is unstable | Proposed |
+| T14 | Examples good enough to publish: pilots are a commented `node.json`, a small nodule and a small micro. Measure what they cost to run | Decided in principle, pilots proposed |
+| T15 | Silcrow pilot on one accepted ADR, without `silcrow install` | Decided. `2026-11-29-the-walker-kit.md` is still `proposed` although it is built |
+| T16 | Single-letter names in Clippy; merge the two `clippy.toml` files | Decided, last of the mechanical ones |
+| T17 | `[profile.dev]`: line tables only, no debug info for dependencies | Decided in principle |
+| T18 | Move the fixture-only `*_web` crates out of the root of `src/` | Decided in principle |
+| T19 | Remove the 17 or so workspace dependencies Cargo reports as unused | Mechanical |
+| T20 | Finish the bumps: nightly `2026-12-25`, Quint `0.35.0`, Apalache `0.62.4`, `@playwright/test` in six `package.json` files | Decided. The Nix half is uncommitted in the main tree |
+| T21 | Burn down `LEGACY_DEBT`, inline SQL first | Decided |
+| T22 | Eight `_apalache-out` files are tracked | Mechanical |
+| T23 | Eight broken links in `docs/wiki`: people only, so the operator runs the fix | Waiting for the operator |
+| T24 | 28 decision records are still `proposed` | Waiting for the operator |
+| T25 | mbx 1.31.0 → 2.6.0, which fixes "output file … is not writeable" and one checkout making another rebuild. Every worktree on a machine must use one version | Needs the operator: /opt/mbx on alpha |
+| T26 | Delete the scripts in `x/` for crates that are gone (`dev`, `test-rust`, `dev-gran`, `build-btress-http`, `deploy-btress`, `db-mig*`, `db-seed*`), and `src/pauperfuse` | Waiting for the operator |
+| T27 | `guardrails debt` lets a rule in that `main` does not know yet | With T10 |
+
+## Waiting for this lane
+
+- C29 (replay scale), right after the flashpoint stack: see [big-hive-remaining-work.md](big-hive-remaining-work.md).
+- The swipe engine, `origin/wip/claytxt/feat/dayframe-kit-swipe`.
+- Review findings on #612: see [2026-12-19-stack-612-review-findings.md](2026-12-19-stack-612-review-findings.md).
+- Guardrail backlog GR-01 to GR-28: see [agent-guardrails-open-items.md](agent-guardrails-open-items.md). T9 closes GR-10.
+
+## Done
+
+| What | PR |
+|---|---|
+| Fast hooks on every commit from the dev shell, in any worktree; `nix flake check` replaced by `treefmt` and hooks; clippy in its own CI job | `stack/fp-57-fast-hooks` |
+| Records recovered, named by date, and required to be tracked | #691, #692 |
+| Each library's public API reads as Rust in `public.md`, on by default | #695, #697 |
+| Every guardrail policy field is enforced; new legacy debt is refused | #696 |

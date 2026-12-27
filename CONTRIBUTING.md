@@ -15,13 +15,8 @@ cargo r -p day_cli -- --help
 # run the xtask CLI
 cargo x --help
 
-# hermetic source-only checks: nixfmt, statix/deadnix, rustfmt (every .rs
-# file), deno fmt/lint/check for ./x, biome, JSON/TOML/YAML validity. Runs as a
-# pre-commit hook; cache hits make an unchanged tree free. clippy, nextest and
-# the cargo x checks stay in the devshell (they need ./target).
-nix flake check
-# apply the formatting those checks enforce (nixfmt, rustfmt, deno fmt, biome)
-nix fmt
+# format everything, or only the files you name (treefmt.toml)
+treefmt
 
 # test rust code
 # CRITICAL: nextest is preferred test runner
@@ -35,8 +30,10 @@ cargo x guardrails doctor
 cargo x guardrails check-matrix --dry-run
 cargo x guardrails check-matrix --target wasm32-wasip3
 cargo x guardrails check-matrix --target wasm32-unknown-unknown
-# run pre commit hooks
+# the fast hooks run on each commit made in the dev shell; to run them over every file
 prek -a
+# and the slow ones CI also runs
+prek -a --stage pre-push
 ```
 
 ## Dual targets: host vs guest
@@ -83,9 +80,7 @@ are never built for the guest.
 
 Use `cargo x guardrails check-matrix --package utils_rs --dry-run` to inspect
 commands and omit `--dry-run` to execute them. CI checks native, WASI, and
-browser contracts in separate jobs. Format with `nix fmt`; it runs rustfmt over
-every `.rs` file in all three workspaces (root, `src/wasm_utils_rs`,
-`src/btress_sysadmin`), including files outside any module tree. Build guest
+browser contracts in separate jobs. Format with `treefmt`. Build guest
 artifacts with
 `cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --target wasm32-wasip3 --release`;
 browser builds require the browser target and their declared features. Guest

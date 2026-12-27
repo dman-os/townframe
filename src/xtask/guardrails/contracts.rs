@@ -57,20 +57,23 @@ fn read_policy(repo: &Repository, name: &str) -> Res<Policy> {
 
 pub fn api(
     root: &Path,
-    package_name: Option<&str>,
-    all: bool,
+    package: Option<String>,
+    files: &[PathBuf],
     accept: bool,
     json: bool,
 ) -> Res<bool> {
     let repo = Repository::load(root)?;
-    let targets: Vec<String> = if all || package_name.is_none() {
-        api_packages(&repo)?
-    } else if let Some(pkg) = package_name {
-        vec![pkg.to_string()]
-    } else {
-        Vec::new()
+    let targets = match package {
+        Some(name) => vec![name],
+        None => {
+            let mut targets = api_packages(&repo)?;
+            if !files.is_empty() {
+                let owners = repo.owners(files)?;
+                targets.retain(|name| owners.contains(name));
+            }
+            targets
+        }
     };
-    eyre::ensure!(!targets.is_empty(), "no package can be linked by another");
 
     let mut all_ok = true;
     let mut reports = Vec::new();

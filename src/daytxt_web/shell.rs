@@ -698,9 +698,7 @@ async fn node_catalog(
     };
     let operator = node.composition.operator();
     if let Err(error) = install_intxt_records(&operator).await {
-        errors.push(format!(
-            "installing intxt's records on the node: {error}"
-        ));
+        errors.push(format!("installing intxt's records on the node: {error}"));
     }
     for entry in bundled {
         if let Err(error) = install_bundled(&operator, entry).await {

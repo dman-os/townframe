@@ -24,7 +24,7 @@ rustflags = [
 CC_wasm32_unknown_unknown = "clang"
 
 [alias]
-x = "run --package xtask --"
+x = "run --profile xtask --package xtask --"
 
 [build]
 rustflags = ["--cfg", "tokio_unstable"]

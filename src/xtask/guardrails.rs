@@ -20,6 +20,9 @@ pub enum GuardrailsCmd {
     Lint {
         #[arg(long)]
         package: Option<String>,
+        /// Lint only the packages these files belong to.
+        #[arg(conflicts_with = "package")]
+        files: Vec<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -64,6 +67,9 @@ pub enum GuardrailsCmd {
     Api {
         #[arg(long)]
         package: Option<String>,
+        /// Check only the packages these files belong to.
+        #[arg(conflicts_with_all = ["package", "all"])]
+        files: Vec<PathBuf>,
         #[arg(long)]
         all: bool,
         #[arg(long, alias = "accept")]
@@ -148,7 +154,11 @@ impl Finding {
 pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
     let root = root.canonicalize()?;
     let ok = match cmd {
-        GuardrailsCmd::Lint { package, json } => run_check(&root, package.as_deref(), json)?,
+        GuardrailsCmd::Lint {
+            package,
+            files,
+            json,
+        } => run_check(&root, package, &files, json)?,
         GuardrailsCmd::CheckMatrix {
             package,
             target,
@@ -160,7 +170,7 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
         }
         GuardrailsCmd::Inventory { package } => {
             let repo = repository::Repository::load(&root)?;
-            let report = repo.scan(package.as_deref())?;
+            let report = repo.scan(package.map(|name| [name].into()).as_ref())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             true
         }
@@ -176,7 +186,7 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
         }
         GuardrailsCmd::Bless { package } => {
             let repo = repository::Repository::load(&root)?;
-            let report = repo.scan(package.as_deref())?;
+            let report = repo.scan(package.map(|name| [name].into()).as_ref())?;
             let lowered = repo.bless(&report)?;
             println!("ratcheted down {lowered} exemption(s)");
             true
@@ -189,11 +199,12 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
         }
         GuardrailsCmd::Api {
             package,
-            all,
+            files,
+            all: _,
             bless,
             check: _,
             json,
-        } => contracts::api(&root, package.as_deref(), all, bless, json)?,
+        } => contracts::api(&root, package, &files, bless, json)?,
         GuardrailsCmd::Wire { bless } => contracts::wire(&root, bless)?,
         GuardrailsCmd::Records { status, stranded } => {
             if stranded {
@@ -216,9 +227,14 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
     Ok(())
 }
 
-pub fn run_check(root: &Path, package: Option<&str>, json: bool) -> Res<bool> {
+fn run_check(root: &Path, package: Option<String>, files: &[PathBuf], json: bool) -> Res<bool> {
     let repo = repository::Repository::load(root)?;
-    let report = repo.scan(package)?;
+    let only = match package {
+        Some(name) => Some([name].into()),
+        None if files.is_empty() => None,
+        None => Some(repo.owners(files)?),
+    };
+    let report = repo.scan(only.as_ref())?;
     let mut findings = repo.check(&report)?;
     findings.extend(matrix::validate(&repo)?);
     findings.extend(manifests::scan_root(&repo)?);

@@ -139,13 +139,21 @@ fn a_call_shows_its_command_tells_withheld_from_unreported_and_collapses_routine
     // Routine read and completed edit stay folded behind the activity summary until expanded.
     assert!(!rendered.contains("README body text"), "{rendered}");
     assert!(!rendered.contains("read_file README.md"), "{rendered}");
-    assert!(!rendered.contains("Line numbers are not the file&#39;s."), "{rendered}");
+    assert!(
+        !rendered.contains("Line numbers are not the file&#39;s."),
+        "{rendered}"
+    );
 
     // Expanding the activity run reveals the completed edit row and the collapsed read row.
     let mut expanded_run_state = state_with_entries(vec![session_entry(turn())]);
-    expanded_run_state.toggled.insert("activity:turn-1:2".into());
+    expanded_run_state
+        .toggled
+        .insert("activity:turn-1:2".into());
     let expanded_run = render(expanded_run_state.clone());
-    assert!(expanded_run.contains("read_file README.md"), "{expanded_run}");
+    assert!(
+        expanded_run.contains("read_file README.md"),
+        "{expanded_run}"
+    );
     assert!(!expanded_run.contains("README body text"), "{expanded_run}");
     assert!(
         !expanded_run.contains("Line numbers are not the file&#39;s."),
@@ -168,7 +176,11 @@ fn a_call_shows_its_command_tells_withheld_from_unreported_and_collapses_routine
             "{shown:?} is not in {expanded_all}"
         );
     }
-    assert_eq!(expanded_all.matches("reported no").count(), 1, "{expanded_all}");
+    assert_eq!(
+        expanded_all.matches("reported no").count(),
+        1,
+        "{expanded_all}"
+    );
 
     // Session/turn provenance lives behind the Details disclosure.
     let mut details_state = state_with_entries(vec![session_entry(turn())]);
@@ -299,7 +311,10 @@ fn a_turn_heads_with_its_place_and_time_and_only_an_unusual_ending() {
         assert!(!spine.contains(hidden), "{hidden:?} is in {spine}");
     }
     for shown in ["Turn 1", "21 Dec 2026, 10:00 UTC", "took 2 min 5 s"] {
-        assert!(with_details.contains(shown), "{shown:?} is not in {with_details}");
+        assert!(
+            with_details.contains(shown),
+            "{shown:?} is not in {with_details}"
+        );
     }
     let (abnormal_spine, _) = ended("max_tokens");
     assert!(abnormal_spine.contains("Turn 1") && abnormal_spine.contains("max_tokens"));
@@ -331,7 +346,10 @@ fn a_turn_heads_with_its_place_and_time_and_only_an_unusual_ending() {
         "21 Dec 2026, 10:00 UTC · took 2 min 5 s",
         "21 Dec 2026, 10:05 UTC",
     ] {
-        assert!(multi_page.contains(shown), "{shown:?} is not in {multi_page}");
+        assert!(
+            multi_page.contains(shown),
+            "{shown:?} is not in {multi_page}"
+        );
     }
 }
 

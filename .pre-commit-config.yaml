@@ -1,29 +1,21 @@
+# Two stages. `pre-commit` hooks look only at the files a commit touches and take seconds:
+# `.githooks/pre-commit` runs them on every commit made in the dev shell, in any worktree.
+# `pre-push` hooks build crates, need `node_modules` or read the whole tree. CI runs both stages
+# over every file; clippy has a CI job of its own.
+default_stages: [pre-commit]
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+  - repo: builtin
     hooks:
       - id: check-added-large-files
-        exclude: gh_action/dist/.*.js
+      - id: check-case-conflict
       - id: check-executables-have-shebangs
       - id: check-merge-conflict
-      # - id: end-of-file-fixer
-      #   # exclude all generated files
-      #   exclude: |
-      #     (?x)^(
-      #         Cargo.lock|
-      #         gh_action/.*.js
-      #     )$
-  - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.36.2
-    hooks:
-      - id: check-dependabot
-      - id: check-github-workflows
-  - repo: https://github.com/commitizen-tools/commitizen
-    rev: v3.13.0
-    hooks:
-      - id: commitizen
-        stages:
-          - commit-msg
+      - id: check-json
+        # These may have comments.
+        exclude: ^\.vscode/|^deno\.json$|\.graph\.json$|^src/daybook_
+      - id: check-toml
+      - id: check-yaml
+        args: [--allow-multiple-documents]
   - repo: local
     hooks:
       - id: zizmor 
@@ -42,16 +34,19 @@ repos:
         language: system
         entry: pnpm syncpack format
         pass_filenames: false
+        stages: [pre-push]
       - id: syncpack-lint
         name: syncpack lint
         language: system
         entry: pnpm syncpack lint
         pass_filenames: false
+        stages: [pre-push]
       - id: pnpm-install
         name: pnpm install
         language: system
         entry: pnpm install --frozen-lockfile
         pass_filenames: false
+        stages: [pre-push]
       - id: kit-bundle
         name: check the kit's token CSS and Tailwind bundle are regenerated
         language: system
@@ -65,51 +60,75 @@ repos:
         language: system
         entry: deno run -A ./x/check-tsc.ts
         pass_filenames: false
-  - repo: https://github.com/doublify/pre-commit-rust
-    rev: v1.0
-    hooks:
-      - id: clippy
-        args:
-          - "--locked"
-          - "--all-features"
-          - "--all-targets"
-          - "--"
-          - "--deny"
-          - "warnings"
+        stages: [pre-push]
   - repo: local
     hooks:
+      - id: treefmt
+        name: format (treefmt.toml)
+        language: system
+        entry: treefmt --no-cache --fail-on-change
+        require_serial: true
+      - id: statix
+        name: lint Nix
+        language: system
+        entry: bash -c 'statix check flake.nix && statix check src/nix'
+        pass_filenames: false
+        files: \.nix$
+      - id: deno-lint
+        name: lint the Deno scripts
+        language: system
+        entry: deno lint
+        files: ^x/.*\.ts$
+      - id: deno-check
+        name: type check the Deno scripts
+        language: system
+        entry: deno check --frozen ./x/
+        pass_filenames: false
+        files: ^x/|^deno\.(json|lock)$
+        stages: [pre-push]
+      - id: github-workflows
+        name: check the workflows against GitHub's schema
+        language: system
+        entry: check-jsonschema --builtin-schema vendor.github-workflows
+        files: ^\.github/workflows/[^/]+\.ya?ml$
       - id: sqlite-gen
         name: check generated SQLite queries and embedded migrations
         language: system
         entry: cargo x sql gen --check --all
         pass_filenames: false
+        files: \.sql$|/sqlite/gen\.rs$
       - id: guardrails-lint
         name: check AST, architecture, migration-identity, and doc guardrails
         language: system
         entry: cargo x guardrails lint
-        pass_filenames: false
+        require_serial: true
       - id: guardrails-debt
         name: check that the branch adds no legacy-debt exemption
         language: system
         entry: cargo x guardrails debt
         pass_filenames: false
+        files: guardrails\.toml$
       - id: guardrails-api
         name: check boundary crate public API snapshots
         language: system
-        entry: cargo x guardrails api --all --check
-        pass_filenames: false
+        entry: cargo x guardrails api --check
+        require_serial: true
+        files: \.rs$|(^|/)(public\.md|guardrails\.toml|Cargo\.toml)$
       - id: guardrails-wire
         name: check the wire-surface snapshot (published Lexicons and sidecars) and how each evolved
         language: system
         entry: cargo x guardrails wire
         pass_filenames: false
+        stages: [pre-push]
       - id: cli-docs
         name: check the day CLI's Markdown reference against its clap definitions
         language: system
         entry: cargo x cli docs
         pass_filenames: false
+        stages: [pre-push]
       - id: guardrails-doctor
         name: check build flags and toolchain configuration
         language: system
         entry: cargo x guardrails doctor
         pass_filenames: false
+        stages: [pre-push]
