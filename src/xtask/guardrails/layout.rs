@@ -116,10 +116,21 @@ fn scan_items(path: &str, module: &str, items: &[syn::Item], findings: &mut Vec<
     }
 }
 
-/// `use` comes first, so that a file says what it needs before what it holds. The exception is
-/// `pub(crate) use name;` for a `macro_rules! name` of the same module, which Rust only resolves
-/// below the macro.
+/// Imports come first, so that a file says what it needs before what it holds. A `use` of a child
+/// module is not an import: it goes directly below the `mod` that declares the child, so that a
+/// module and what its parent takes from it read together. It also keeps `rustfmt` from sorting
+/// children among the external crates.
+///
+/// The exception is `pub(crate) use name;` for a `macro_rules! name` of the same module, which Rust
+/// only resolves below the macro.
 fn use_order(path: &str, module: &str, items: &[syn::Item], findings: &mut Vec<Finding>) {
+    let children: BTreeSet<&syn::Ident> = items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(item) => Some(&item.ident),
+            _ => None,
+        })
+        .collect();
     let macros: BTreeSet<&syn::Ident> = items
         .iter()
         .filter_map(|item| match item {
@@ -127,29 +138,58 @@ fn use_order(path: &str, module: &str, items: &[syn::Item], findings: &mut Vec<F
             _ => None,
         })
         .collect();
-    let exports_macro = |item: &syn::ItemUse| match &item.tree {
-        syn::UseTree::Name(name) => macros.contains(&name.ident),
-        syn::UseTree::Rename(name) => macros.contains(&name.ident),
-        _ => false,
-    };
-    let late: Vec<&syn::ItemUse> = items
-        .iter()
-        .skip_while(|item| matches!(item, syn::Item::Use(_) | syn::Item::ExternCrate(_)))
-        .filter_map(|item| match item {
-            syn::Item::Use(item) if !exports_macro(item) => Some(item),
-            _ => None,
-        })
-        .collect();
-    if let Some(first) = late.first() {
+    let mut misplaced: Vec<&syn::ItemUse> = Vec::new();
+    let mut importing = true;
+    // The child whose `mod`, or a `use` of it below that, is the item above this one.
+    let mut above = None;
+    for item in items {
+        match item {
+            syn::Item::Use(item) => {
+                let start = item
+                    .leading_colon
+                    .is_none()
+                    .then(|| first_name(&item.tree))
+                    .flatten();
+                let in_place = match start.filter(|name| children.contains(name)) {
+                    Some(child) => above == Some(child),
+                    None => importing || start.is_some_and(|name| macros.contains(name)),
+                };
+                if !in_place {
+                    misplaced.push(item);
+                }
+            }
+            syn::Item::ExternCrate(_) => {}
+            syn::Item::Mod(item) => {
+                importing = false;
+                above = Some(&item.ident);
+            }
+            _ => {
+                importing = false;
+                above = None;
+            }
+        }
+    }
+    if let Some(first) = misplaced.first() {
         let mut finding = Finding::new(
             "ERROR_USE_ORDER",
             path,
             module,
             first.span().start().line,
-            "every `use` of a module, re-exports too, comes before its first `mod` or other item",
+            "imports, re-exports too, come before the first `mod` or other item of a module; a `use` of a child module goes directly below the `mod` that declares it",
         );
-        finding.actual = late.len();
+        finding.actual = misplaced.len();
         findings.push(finding);
+    }
+}
+
+/// The name a `use` starts at, after `self::` if it has one.
+fn first_name(tree: &syn::UseTree) -> Option<&syn::Ident> {
+    match tree {
+        syn::UseTree::Path(path) if path.ident == "self" => first_name(&path.tree),
+        syn::UseTree::Path(path) => Some(&path.ident),
+        syn::UseTree::Name(name) => Some(&name.ident),
+        syn::UseTree::Rename(name) => Some(&name.ident),
+        syn::UseTree::Glob(_) | syn::UseTree::Group(_) => None,
     }
 }
 
@@ -282,25 +322,42 @@ mod tests {
     }
 
     #[test]
-    fn every_use_comes_before_the_other_items() {
-        assert_eq!(
-            scan(
-                "src/krate/foo.rs",
-                "extern crate std;\nuse a::B;\nmod child;\nuse c::D;\npub use child::E;\nmod inner {\n    fn f() { use g::H; }\n    use i::J;\n}\n",
+    fn imports_come_first_and_a_use_of_a_child_directly_below_it() {
+        let allowed = [
+            "extern crate std;\nuse a::B;\npub use c::D;\nmod child;\npub use child::E;\n#[cfg(test)]\nuse self::child::F;\nmod other;\nuse other::*;\nfn f() { use g::H; }\n",
+            // A `cfg` picks one of them.
+            "#[cfg(unix)]\nmod sys;\n#[cfg(windows)]\nmod sys;\nuse sys::Pipe;\n",
+            // A crate, although a child has its name.
+            "use ::child::A;\nmod child;\n",
+            // Rust resolves the name of a `macro_rules!` only below it.
+            "use a::B;\nmacro_rules! twice { () => {}; }\npub(crate) use twice;\n",
+            "mod inner {\n    pub fn f() {}\n}\npub use inner::f;\nstruct S;\n",
+        ];
+        for text in allowed {
+            assert_eq!(scan("src/krate/foo.rs", text), [""; 0], "{text}");
+        }
+        let refused = [
+            ("mod child;\nuse a::B;\npub use child::C;\n", "module 2 1"),
+            ("fn f() {}\npub use a::B;\nuse c::D;\n", "module 2 2"),
+            ("use a::B;\npub use child::C;\nmod child;\n", "module 2 1"),
+            ("use self::child::C;\nmod child;\n", "module 1 1"),
+            (
+                "mod child;\nmod other;\nuse child::C;\nuse other::D;\n",
+                "module 3 1",
             ),
-            [
-                "ERROR_USE_ORDER module 4 2",
-                "ERROR_USE_ORDER module::inner 8 1",
-            ]
-        );
-        // Rust resolves the name of a `macro_rules!` only below it.
-        assert!(
-            scan(
-                "src/krate/foo.rs",
-                "use a::B;\nmacro_rules! twice { () => {}; }\npub(crate) use twice;\n",
-            )
-            .is_empty()
-        );
+            ("mod child;\nfn f() {}\nuse child::C;\n", "module 3 1"),
+            (
+                "mod inner {\n    fn f() {}\n    use i::J;\n}\n",
+                "module::inner 3 1",
+            ),
+        ];
+        for (text, found) in refused {
+            assert_eq!(
+                scan("src/krate/foo.rs", text),
+                [format!("ERROR_USE_ORDER {found}")],
+                "{text}"
+            );
+        }
     }
 
     #[test]
