@@ -46,3 +46,6 @@ dioxus_storm.workspace = true
 dioxus-core = { workspace = true }
 dioxus-ssr.workspace = true
 serde_urlencoded = "0.7"
+
+[lints]
+workspace = true
