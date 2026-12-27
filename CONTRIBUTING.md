@@ -59,7 +59,6 @@ When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), 
 
 ## Naming and errors
 
-- Don't use single char variable names, they make it harder to use `sed` for replacement.
 - `Res` is `eyre::Result`, for generic errors. `ferr!` is `eyre::format_err!`, for quick messages. Both come from `utils_rs::prelude`.
 - Instead of `unwrap`, or useless messages like "xxx channel was closed" in `expect` and `ferr!`, use the constants in `utils_rs::expect_tags`: `ERROR_CHANNEL`, `ERROR_ACTOR` (the mailbox of a task running an event loop), `ERROR_JSON`, `ERROR_IMPOSSIBLE` (unreachable cases).
 
