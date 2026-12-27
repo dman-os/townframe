@@ -29,6 +29,15 @@ test.use({
   trace: "off",
 });
 
+// The forge service is in the site only when it was built with this set. Without it the panel says
+// "Node unavailable", which reads like a fault of the node.
+test.beforeAll(() => {
+  if (!process.env.DAYTXT_WEB_URL && !process.env.BIG_NDK_TS_RUNTIME)
+    throw new Error(
+      "set BIG_NDK_TS_RUNTIME (x/big-ndk-ts-runtime.ts) to bundle the forge service",
+    );
+});
+
 /// Shows a shell destination the way a reader on a phone gets to one: the sidebar's own button
 /// when the sidebar is on screen, and otherwise the one inside the sidebar drawer. A details pane
 /// offers neither on a phone: leave it with the browser's back first.
