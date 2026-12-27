@@ -21,15 +21,6 @@ reason = "initial guardrail baseline: extract focused helpers so independent cha
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/mltools/lib.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
 code = "ERROR_INLINE_TEST_MOD"
 path = "src/mltools/lib.rs"
 symbol = "module::tests"

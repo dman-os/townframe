@@ -19,12 +19,3 @@ external_crates = ["automerge", "autosurgeon", "camino", "serde"]
 
 # The browser guest path (ADR 018) links this crate on wasm32-unknown-unknown.
 [builds.wasm32-unknown-unknown]
-
-[[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/am_utils_rs/lib.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"

@@ -15,6 +15,10 @@
 //! must judge one namespace differently per reader ([`SqlitePartStore::with_policy_for`]) replaces that
 //! namespace's policy alone.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_automata::kit::Clock;
 use big_automata::kit::Rng;
 use big_automata::long_poll::LongPollHub;
@@ -41,18 +45,24 @@ use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
 use big_automata::rev::RevWatch;
+use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::BuckLevel;
 use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::part::ObjPayload;
 use big_automata_rpc_core::part::PartSummary;
 use big_automata_rpc_core::part::PayloadDigest;
+use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
+use utils_rs::default;
+use utils_rs::prelude::Res;
 
 use crate::buckets;
 use crate::cursors::SqlitePeerCursors;
-use crate::interlude::*;
 use crate::log;
 use crate::okv::Staged;
 use crate::read;
@@ -61,7 +71,6 @@ use crate::serve::Scope;
 use crate::sql;
 use crate::sqlite::queries;
 use crate::write;
-use sqlite_rs::SqliteDb;
 
 /// One namespace of the store, as every clone, handle and transaction shares it.
 pub(crate) struct Space {

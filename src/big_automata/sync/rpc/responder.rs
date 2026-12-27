@@ -4,12 +4,8 @@
 //! It holds no state across calls: every answer is one store call (one snapshot, law 2) for the
 //! principal the embedder authenticated, so there is nothing to forget, sweep or lock.
 
-use crate::interlude::*;
-
-use crate::part_store::LEAF_PAGE_BYTE_BUDGET;
-use crate::part_store::LeafEntry;
-use crate::part_store::LeafPage;
-use crate::part_store::PartStoreServe;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
 use big_automata_rpc_core::sync_rpc::MAX_LEAF_BUCKETS;
 use big_automata_rpc_core::sync_rpc::MAX_LEAF_PAGE;
@@ -26,6 +22,13 @@ use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
+
+use crate::part_store::LEAF_PAGE_BYTE_BUDGET;
+use crate::part_store::LeafEntry;
+use crate::part_store::LeafPage;
+use crate::part_store::PartStoreServe;
 
 #[cfg(test)]
 mod tests;

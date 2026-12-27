@@ -14,11 +14,13 @@ use lexicon_contract::evolution;
 use lexicon_contract::items;
 use lexicon_contract::nsid_of;
 use lexicon_contract::stability::Declared;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 use crate::guardrails::contracts;
 use crate::guardrails::records::git;
 use crate::guardrails::repository::Repository;
-use crate::interlude::*;
 
 /// The unit test of each owner that compares its types with its files.
 const CONTRACT_TEST: &str = "test(/^contract::the_checked_in_contract_is_current$/)";
@@ -182,8 +184,9 @@ fn judge(before: &Contracts, after: &Contracts) -> Verdict {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn contracts(lexicons: &[serde_json::Value]) -> Contracts {
         let found = lexicons.iter().map(|lexicon| Contract {

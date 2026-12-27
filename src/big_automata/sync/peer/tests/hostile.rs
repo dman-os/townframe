@@ -1,5 +1,7 @@
 //! Law 3: what the peer sends is checked at the edge, before anything reaches a sub-machine.
 
+use utils_rs::prelude::serde_json;
+
 use super::*;
 
 /// A page of `events` that resumes every target of `page` at 5, drained.

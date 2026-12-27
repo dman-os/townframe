@@ -8,32 +8,15 @@
 //! nothing: the driver's loop and the waiting side are polled together, so it needs only a
 //! clock and `n0_future`'s sleep, which each runtime has.
 
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use futures::future::Either;
-
-use crate::driver::DriverConfig;
-use crate::driver::Facts;
-use crate::driver::PeerDriver;
-use crate::driver::RouteUpdate;
-use crate::driver::memory::MemoryBackend;
-use crate::driver::memory::MemoryPeerCursors;
-use crate::interlude::*;
-use crate::kit::Clock;
-use crate::kit::Instant;
-use crate::part_store::AccessLevel;
-use crate::part_store::PartStoreRead;
-use crate::part_store::PartStoreWrite;
-use crate::part_store::memory::MemoryAccessRows;
-use crate::part_store::memory::NamespacedMemoryStore;
-use crate::replay::responder::Responder;
-use crate::replay::responder::Timer;
-use crate::replay::server::ReplayServer;
-use crate::sync::rpc::BigSyncRpcClient;
-use crate::sync::rpc::BigSyncRpcResult;
-use crate::sync::rpc::responder::RpcResponder;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::replay::CloseSession;
 use big_automata_rpc_core::replay::PageSession;
 use big_automata_rpc_core::replay::SessionError;
@@ -48,6 +31,31 @@ use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesResponse;
+use futures::future::Either;
+use serde::Serialize;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::serde_json;
+
+use crate::driver::DriverConfig;
+use crate::driver::Facts;
+use crate::driver::PeerDriver;
+use crate::driver::RouteUpdate;
+use crate::driver::memory::MemoryBackend;
+use crate::driver::memory::MemoryPeerCursors;
+use crate::kit::Clock;
+use crate::kit::Instant;
+use crate::part_store::AccessLevel;
+use crate::part_store::PartStoreRead;
+use crate::part_store::PartStoreWrite;
+use crate::part_store::memory::MemoryAccessRows;
+use crate::part_store::memory::NamespacedMemoryStore;
+use crate::replay::responder::Responder;
+use crate::replay::responder::Timer;
+use crate::replay::server::ReplayServer;
+use crate::sync::rpc::BigSyncRpcClient;
+use crate::sync::rpc::BigSyncRpcResult;
+use crate::sync::rpc::responder::RpcResponder;
 
 /// Members per transaction on the serving node, so `n` objects are `n / WRITE_BATCH` revs.
 const WRITE_BATCH: usize = 100;

@@ -1,8 +1,15 @@
 //! The bucket calls: listing a part's changed buckets and paging a bucket's members.
 
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::displaydoc;
 
+use crate::BuckId;
+use crate::BuckLevel;
+use crate::Map;
 use crate::Namespace;
+use crate::ObjKey;
+use crate::PartKey;
 use crate::Rev;
 use crate::bucket_summary::BucketSummary;
 use crate::fingerprint::Fingerprint;

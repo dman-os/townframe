@@ -4,9 +4,13 @@
 //! state is a fold of the log, and a read sorts that state and cuts rows off the front.
 //! It is meant to be small enough to be obviously right, not fast.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use crate::interlude::*;
+use big_automata_rpc_core::Rev;
+use structstruck::strike;
+use utils_rs::default;
+
 use crate::okv::Mutation;
 use crate::okv::Pruned;
 use crate::okv::Selector;
@@ -15,7 +19,6 @@ use crate::rev::Cursor;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use big_automata_rpc_core::Rev;
 
 strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]

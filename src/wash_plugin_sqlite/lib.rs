@@ -1,13 +1,14 @@
-use crate::interlude::*;
+use std::collections::HashSet;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use sqlite_rs::Database;
 use sqlite_rs::ExecuteResult;
 use sqlite_rs::ReadTx;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqlValue;
 use sqlite_rs::Tx;
-use std::collections::HashSet;
-use std::sync::Arc;
+use utils_rs::expect_tags::ERROR_MUTEX;
 use wash_runtime::engine::ctx::SharedCtx as SharedWashCtx;
 use wash_runtime::engine::workload::WorkloadItem;
 use wash_runtime::plugin::HostPlugin;
@@ -17,10 +18,6 @@ use wash_runtime::wit::WitWorld;
 use wasmtime::component::Accessor;
 use wasmtime::component::HasSelf;
 use wasmtime::component::Resource;
-
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
 
 pub mod binds_host {
     wash_runtime::wasmtime::component::bindgen!({

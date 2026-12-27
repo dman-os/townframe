@@ -1,9 +1,15 @@
-use crate::client::NodeClient;
-use crate::interlude::*;
-use crate::out::out;
+use std::io::Write;
+use std::process::ExitCode;
 
 use big_nodule_core::protocol::ListNodules;
 use big_nodule_core::protocol::NoduleRecord;
+use serde_json::json;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+
+use crate::client::NodeClient;
+use crate::lazy;
+use crate::out::out;
 
 /// What the node and this client can say about the node today.
 ///
@@ -131,8 +137,10 @@ fn nodule_line(nodule: &NoduleRecord) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use big_dispatch_core::Readiness;
+    use utils_rs::default;
+
+    use super::*;
 
     fn record(readiness: Readiness) -> NoduleRecord {
         NoduleRecord {

@@ -19,8 +19,6 @@
 //! authenticated — that is what makes random-access serving and windowed
 //! decryption possible at all.
 
-use crate::interlude::*;
-
 use aes_gcm::Aes128Gcm;
 use aes_gcm::Nonce;
 use aes_gcm::aead::AeadInPlace;
@@ -28,6 +26,7 @@ use aes_gcm::aead::KeyInit;
 use hkdf::Hkdf;
 use iroh_blobs::Hash;
 use sha2::Sha256;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::keys::MasterKey;

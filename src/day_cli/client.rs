@@ -17,33 +17,36 @@
 //! fact they can report, not a branch they take. The untyped calls exist for `day exec`, which
 //! takes any NSID and JSON from its caller, and for tests of the wire itself.
 
-use crate::interlude::*;
+use std::sync::Arc;
 
+use big_cabinet_core::authority::Authorization;
+use big_dispatch::Anonymous;
+use big_dispatch::Edge;
+use big_dispatch_core::InvocationContext;
+use big_dispatch_core::Invoke;
 use day_node::Booted;
 use day_node::LockRole;
 use day_node::NodeDir;
 use day_node::Reached;
 use day_node::SocketState;
-
-use big_cabinet_core::authority::Authorization;
-use big_dispatch::Anonymous;
-use big_dispatch_core::InvocationContext;
-use big_dispatch_core::Invoke;
-#[cfg(unix)]
-use service_client_native_rs::DescriptorClient;
-use service_utils_rs::Body;
-use service_utils_rs::xrpc::DOMAIN_ERROR_FIELD;
-
-use big_dispatch::Edge;
 use method_core::HttpMethod;
 use method_core::Unary;
+use serde::Serialize;
 use serde_json::Value;
+use serde_json::json;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
+#[cfg(unix)]
+use service_client_native_rs::DescriptorClient;
+use service_utils_rs::Body;
+use service_utils_rs::xrpc::DOMAIN_ERROR_FIELD;
 use tower::ServiceExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 /// Raw exec takes JSON on argv and prints the entire result, both unsafe for these
 /// methods. Even a schema mismatch diagnostic can quote the offending JSON value.

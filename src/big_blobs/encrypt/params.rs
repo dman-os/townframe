@@ -17,7 +17,11 @@
 //! facet vocabulary and the codec vocabulary are one type and cannot drift.
 //! (ADR 003 §3 records why the facet shape looks like this.)
 
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::expect_tags::ERROR_JSON;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::codec::RECORD_OVERHEAD;

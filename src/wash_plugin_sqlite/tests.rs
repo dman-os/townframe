@@ -1,9 +1,10 @@
-use super::*;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::WitDb;
+
+use super::*;
 
 // The guest's side of the interface, as wit-bindgen generates it for a component: three
 // resources with async methods. Here each is wired straight to the host's tokens, so a

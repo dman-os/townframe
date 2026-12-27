@@ -9,8 +9,11 @@
 
 use std::sync::OnceLock;
 
-use super::*;
+use big_automata_rpc_core::BuckLevel;
 use big_automata_rpc_core::bucket_summary::BucketFingerprint;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+
+use super::*;
 
 /// The keys of the crowd.
 pub const CROWD: u8 = 8;

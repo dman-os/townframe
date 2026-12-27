@@ -1,6 +1,7 @@
 //! The driver's laws end to end: the real loop over a memory table and a scripted backend, on
 //! tokio's paused clock, so every wait is virtual time.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;

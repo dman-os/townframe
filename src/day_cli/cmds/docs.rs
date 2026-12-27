@@ -2,7 +2,12 @@
 //! compiled only with the `docs` feature and hidden from the help, since it is tooling for
 //! `cargo x cli`, which keeps the checked-in Markdown reference current and builds the man pages.
 
-use crate::interlude::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use utils_rs::prelude::Res;
+
 use crate::out::out;
 
 #[derive(Debug, clap::Subcommand)]

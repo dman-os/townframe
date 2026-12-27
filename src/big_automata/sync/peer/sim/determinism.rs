@@ -1,15 +1,15 @@
 //! Law zero of the simulation: a seed replays. Without it a failure the simulation finds cannot
 //! be reproduced.
 
-use super::ops::Op;
-use super::ops::op;
-use super::*;
-
 use proptest::strategy::ValueTree;
 use proptest::test_runner::Config;
 use proptest::test_runner::RngAlgorithm;
 use proptest::test_runner::TestRng;
 use proptest::test_runner::TestRunner;
+
+use super::ops::Op;
+use super::ops::op;
+use super::*;
 
 /// What the driver observes of the machine after a step, as text.
 fn snapshot(sim: &Sim, start: Instant) -> String {

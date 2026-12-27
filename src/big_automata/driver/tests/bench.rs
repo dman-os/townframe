@@ -6,10 +6,11 @@
 //! `BIG_AUTOMATA_BENCH_SIZES=1000,10000,100000` sets the sizes (default: one small size, so
 //! the test stays quick in debug builds). Run with `--no-capture` to see the table.
 
+use std::time::Duration;
+
 use super::rig::clock;
 use crate::bench::SyncReport;
 use crate::bench::sync_once;
-use crate::interlude::*;
 
 fn sizes() -> Vec<usize> {
     std::env::var("BIG_AUTOMATA_BENCH_SIZES")

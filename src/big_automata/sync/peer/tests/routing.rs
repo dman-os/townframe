@@ -1,5 +1,7 @@
 //! Laws 1 and 4-8: routes in, events routed, settlements back, retirement.
 
+use utils_rs::prelude::serde_json;
+
 use super::*;
 
 #[test]

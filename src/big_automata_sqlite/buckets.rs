@@ -1,5 +1,11 @@
 //! The bucket index: each part's summaries at every level, moved by member transitions.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketMemberKind;
 use big_automata_rpc_core::bucket_summary::BucketSummary;
@@ -8,8 +14,9 @@ use big_automata_rpc_core::bucket_summary::BucketSummaryState;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
 
-use crate::interlude::*;
 use crate::keys::BlobKey;
 use crate::sql;
 

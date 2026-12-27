@@ -10,10 +10,11 @@ use proc_macro2::TokenStream;
 use proc_macro2::TokenTree;
 use quote::ToTokens;
 use syn::spanned::Spanned;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
 
 use crate::guardrails::Finding;
 use crate::guardrails::repository::relative;
-use crate::interlude::*;
 
 /// The longest test module that may stay in the file it tests, in lines.
 pub const INLINE_TEST_LINES: usize = 200;

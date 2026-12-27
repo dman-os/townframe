@@ -1,9 +1,9 @@
 //! The name of a part store namespace.
 
-use crate::interlude::*;
-
 use datum_core::InvalidNsid;
 use datum_core::Nsid;
+use serde::Deserialize;
+use serde::Serialize;
 
 /// A hard partition of a part store: every part, object, membership, bucket and grant belongs to
 /// exactly one, and the same key in two namespaces is two things. Named as a Lexicon is, by an
@@ -52,6 +52,8 @@ impl std::str::FromStr for Namespace {
 
 #[cfg(test)]
 mod tests {
+    use utils_rs::prelude::serde_json;
+
     use super::*;
 
     #[test]

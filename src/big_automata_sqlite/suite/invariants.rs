@@ -1,6 +1,7 @@
 //! Properties the laws' fixed universe cannot reach: keys of every length against the oracle,
 //! and the bookkeeping columns against a recount.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use big_automata::part_store::AccessLevel;
@@ -19,13 +20,18 @@ use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
 use big_automata::rev::RevSource;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::Rev;
 use futures::executor::block_on;
 use proptest::prelude::*;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::futures;
 
 use super::Store;
 use super::config;
-use crate::interlude::*;
 
 /// Keys on both sides of the inline/heap boundary and where length order and byte order
 /// disagree (`[1]` sorts before `[0, 0]`).

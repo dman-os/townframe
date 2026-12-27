@@ -5,11 +5,13 @@ use std::time::Instant;
 
 use serde::Deserialize;
 use serde::Serialize;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 use crate::guardrails::repository::files;
 use crate::guardrails::repository::output;
 use crate::guardrails::repository::relative;
-use crate::interlude::*;
 
 #[derive(Deserialize, Serialize)]
 pub struct Receipt {

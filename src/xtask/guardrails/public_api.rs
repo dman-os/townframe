@@ -25,9 +25,12 @@ use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 use crate::guardrails::wire_text;
-use crate::interlude::*;
 
 pub const FILE_NAME: &str = "public.md";
 

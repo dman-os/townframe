@@ -4,9 +4,11 @@
 //! `(job, cursor, done)` and recomputes the part's cursor from scratch on every query: no
 //! watermark book, no incremental state.
 
-use super::*;
-use ByteKey;
+use big_automata_rpc_core::ByteKey;
 use proptest::prelude::*;
+use utils_rs::prelude::serde_json;
+
+use super::*;
 
 const PARTS: u8 = 3;
 const OBJS: u8 = 3;

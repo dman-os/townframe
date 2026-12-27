@@ -6,6 +6,8 @@
 //! verdicts that reads nothing of the store, so that what the store serves can only come from
 //! what the policy said.
 
+use std::time::Duration;
+
 use super::*;
 use crate::long_poll::Linger;
 use crate::long_poll::Outcome;

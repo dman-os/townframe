@@ -1,22 +1,3 @@
-mod interlude {
-    pub use utils_rs::prelude::*;
-
-    pub use big_automata_rpc_core::BuckId;
-    pub use big_automata_rpc_core::BuckLevel;
-    pub use big_automata_rpc_core::ByteKey;
-    pub use big_automata_rpc_core::Map;
-    pub use big_automata_rpc_core::ObjKey;
-    pub use big_automata_rpc_core::PartKey;
-    pub use big_automata_rpc_core::PeerKey;
-    pub use structstruck::strike;
-
-    /// Hash sets with a fixed hasher, as [`Map`] is a hash map with one (see its docs).
-    pub type Set<K> = std::collections::HashSet<
-        K,
-        std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
-    >;
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod bench;
 pub mod driver;
@@ -38,3 +19,10 @@ pub enum AllowedStrat {
     #[default]
     CursorAndBucket,
 }
+
+/// Hash sets with a fixed hasher, as [`Map`](big_automata_rpc_core::Map) is a hash map with one
+/// (see its docs).
+pub(crate) type Set<K> = std::collections::HashSet<
+    K,
+    std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
+>;

@@ -1,4 +1,14 @@
-use crate::interlude::*;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use serde_json::json;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+
+use crate::lazy;
 use crate::out::out;
 
 /// Sets up a new node directory: the directory itself and `node.json` with a fresh identity.

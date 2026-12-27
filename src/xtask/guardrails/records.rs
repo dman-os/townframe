@@ -10,9 +10,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
+use utils_rs::prelude::Res;
+
 use crate::guardrails::Finding;
 use crate::guardrails::repository::output;
-use crate::interlude::*;
 
 const DIRECTORIES: [&str; 2] = ["docs/adrs", "docs/fdrs"];
 const STATUSES: [&str; 6] = [

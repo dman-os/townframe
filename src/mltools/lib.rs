@@ -43,11 +43,14 @@ ML tools support:
 //     });
 // }
 
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -265,6 +268,10 @@ pub async fn llm_chat_multimodal(
 
 /// local execution of ML tools.
 mod local {
+    use utils_rs::prelude::WrapErr;
+    use utils_rs::prelude::jiff;
+    use utils_rs::prelude::warn;
+
     use super::*;
 
     const NOMIC_EMBED_TEXT_V15_MODEL_ID: &str = "nomic-ai/nomic-embed-text-v1.5";
@@ -611,6 +618,10 @@ mod local {
 
 /// client for cloud token providers.
 mod cloud {
+    use utils_rs::prelude::EyreOptExt;
+    use utils_rs::prelude::WrapErr;
+    use utils_rs::prelude::serde_json;
+
     use super::*;
 
     fn normalize_genai_service_url(url: &str) -> Res<String> {

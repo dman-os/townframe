@@ -17,13 +17,15 @@
 //! instead of hand-written plumbing.
 
 use std::num::NonZeroUsize;
-
-use tokio::sync::watch;
-
-use crate::interlude::*;
+use std::sync::Arc;
 
 pub use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::Rev;
+use tokio::sync::watch;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_CHANNEL;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
 
 /// The latest row of one key, written by the batch at `rev`.
 #[derive(Debug, Clone, PartialEq, Eq)]

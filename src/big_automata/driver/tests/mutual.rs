@@ -17,8 +17,17 @@
 //! looks, and the heads are compared after a number of scheduler turns.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
+use utils_rs::prelude::serde_json;
 
 use super::rig::*;
 use crate::driver::DriverConfig;
@@ -31,13 +40,11 @@ use crate::driver::SyncBackend;
 use crate::driver::memory::LwwPayload;
 use crate::driver::memory::MemoryBackend;
 use crate::driver::memory::MemoryPeerCursors;
-use crate::interlude::*;
 use crate::part_store::PartStoreServe;
 use crate::part_store::laws::grant;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 use crate::part_store::memory::NamespacedMemoryStore;
-use big_automata_rpc_core::Rev;
 
 const PARTS: [u8; 2] = [1, 2];
 const MAX_OBJ: u8 = 8;

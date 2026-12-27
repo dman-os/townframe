@@ -6,6 +6,8 @@
 //! instead of skipping it for a narrower one. The cases below walk a bucket page by page under
 //! each of those edges and judge every page against a naive count over the whole listing.
 
+use utils_rs::prelude::eyre;
+
 use super::crowd::live;
 use super::*;
 use crate::part_store::LeafEntry;

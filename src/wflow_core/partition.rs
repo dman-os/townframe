@@ -1,4 +1,5 @@
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
 
 pub mod effects;
 pub mod job_events;

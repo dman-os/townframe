@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use tokio::time::Instant as Clock;
+use utils_rs::default;
 
 use super::driver::clock;
 use super::*;

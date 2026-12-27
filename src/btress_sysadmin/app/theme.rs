@@ -1,6 +1,6 @@
 #![expect(dead_code)]
 
-use crate::interlude::*;
+use leptos::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {

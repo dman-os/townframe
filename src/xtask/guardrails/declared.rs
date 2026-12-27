@@ -15,10 +15,10 @@ use proc_macro2::TokenStream;
 use proc_macro2::TokenTree;
 use quote::ToTokens;
 use syn::spanned::Spanned;
+use utils_rs::prelude::Res;
 
 use crate::guardrails::Finding;
 use crate::guardrails::public_api;
-use crate::interlude::*;
 
 /// Every declaration is spelled with one of these. A crate with none of them is not parsed again.
 const MARKS: [&str; 4] = ["datum(", "methods!", "service_method!", "Method for"];

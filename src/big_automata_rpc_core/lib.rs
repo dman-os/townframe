@@ -7,16 +7,6 @@
 //! The protocols' laws live with their implementation, in `big_automata::replay` and
 //! `big_automata::sync::rpc`; this crate adds no protocol semantics.
 
-mod interlude {
-    pub use utils_rs::prelude::*;
-
-    pub use crate::BuckId;
-    pub use crate::BuckLevel;
-    pub use crate::Map;
-    pub use crate::ObjKey;
-    pub use crate::PartKey;
-}
-
 pub mod bucket_summary;
 
 mod cursor;

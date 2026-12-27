@@ -1,13 +1,17 @@
 //! The driver's peer cursors in the same database as the part store, one set per namespace.
 
+use std::collections::BTreeMap;
+
 use big_automata::driver::PeerCursors;
 use big_automata::sync::PeerCursor;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use sqlite_rs::Sql;
+use sqlite_rs::SqliteDb;
+use utils_rs::prelude::Res;
 
-use crate::interlude::*;
 use crate::keys::BlobKey;
 use crate::sql;
-use sqlite_rs::SqliteDb;
 
 /// [`PeerCursors`] over the `big_automata_peer_cursors` rows of one namespace: the cursors of a
 /// driver that syncs that namespace of its peers, which are positions in the peers' logs of it.

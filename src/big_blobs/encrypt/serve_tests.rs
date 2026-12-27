@@ -1,9 +1,7 @@
 use super::*;
-
+use crate::encrypt::Padding;
 use crate::encrypt::RECORD_SIZE;
 use crate::encrypt::encrypt_with_rs;
-
-use crate::encrypt::Padding;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_pair_keeps_and_roots_ciphertext_downloaded_before_install() -> Res<()> {

@@ -1,8 +1,15 @@
 //! ADR 077. Only the handoff file and stdin carry the bearer. Never render a raw RPC reply.
 
-use crate::client::CallError;
-use crate::client::NodeClient;
-use crate::interlude::*;
+use std::fs::File;
+use std::io::IsTerminal;
+use std::io::Read;
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawersError;
@@ -15,12 +22,15 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use std::fs::File;
-use std::io::IsTerminal;
-use std::io::Read;
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::OpenOptionsExt;
+use utils_rs::default;
+use utils_rs::prelude::Res;
 use utils_rs::prelude::Timestamp;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use crate::client::CallError;
+use crate::client::NodeClient;
+use crate::lazy;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum InviteCommands {
@@ -399,8 +409,11 @@ fn invite_error(error: CallError<DrawersError>) -> eyre::Report {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::fs::symlink;
+
+    use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn invite_links_are_not_cli_arguments() {

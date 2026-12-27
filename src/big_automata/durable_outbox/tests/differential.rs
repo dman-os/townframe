@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
+use utils_rs::default;
 
 use super::*;
 use crate::durable_outbox::oracle::Oracle;

@@ -8,6 +8,9 @@
 //! exactly. The invariants (budget, no duplicate, bounded memory, `walk_done` only after every
 //! delta) are checked after every step, not only at the end.
 
+use std::collections::BTreeSet;
+
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
 use proptest::prelude::*;
 
 use super::harness;
@@ -18,7 +21,6 @@ use super::harness::Scenario;
 use super::*;
 use crate::part_store::PartStoreRead;
 use crate::part_store::memory::NamespacedMemoryStore;
-use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
 
 /// A delta as the oracle names it: the object, and whether it is a removal.
 type Delta = (ObjKey, bool);

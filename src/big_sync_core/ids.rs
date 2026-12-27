@@ -1,7 +1,11 @@
 // FIXME: consdier using u64 or u128 for ObjKeys since they'll
 // be repo scoped
 
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::displaydoc;
+use utils_rs::prelude::eyre;
 
 macro_rules! alias_byte_key {
     ($name:ident) => {
@@ -249,8 +253,9 @@ impl autosurgeon::Hydrate for ByteKey {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde::Deserialize;
+
+    use super::*;
 
     /// One encoding for every key: base58btc under the multibase `z` prefix, whatever the
     /// key's bytes happen to spell. The `o:` scheme and the reserved `/…` names are part of

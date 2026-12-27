@@ -7,15 +7,23 @@
 //! up. Nothing here sleeps or polls: `start --bg` waits for the server's readiness line, `stop` blocks
 //! on the lock.
 
-use crate::interlude::*;
-use crate::out::out;
+use std::future::Future;
+use std::io::Write;
+use std::process::ExitCode;
+
 use day_node::Booted;
 use day_node::LockRole;
 use day_node::NodeDir;
 use day_node::SocketState;
-
-use std::future::Future;
 use tokio::io::AsyncBufReadExt;
+use utils_rs::expect_tags::ERROR_TOKIO;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use crate::lazy;
+use crate::out::out;
 
 /// What the foreground server prints, once, when it is serving. `start --bg` waits for this line.
 const READY_PREFIX: &str = "listening on ";

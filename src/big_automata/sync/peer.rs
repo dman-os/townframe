@@ -37,12 +37,39 @@
 //! never corrupts state; test builds recompute every part at the end of every flush and
 //! assert that the incremental fact agrees.
 
-use crate::interlude::*;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::time::Duration;
+
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Map;
+use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::replay::PageEvent;
+use big_automata_rpc_core::replay::PageSession;
+use big_automata_rpc_core::replay::Route;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionId;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::replay::TargetId;
+use big_automata_rpc_core::replay::TargetVerdict;
+use big_automata_rpc_core::replay::UpdateSession;
+use big_automata_rpc_core::replay::Verdict;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
 
 use crate::AllowedStrat;
+use crate::Set;
 use crate::kit::Instant;
 use crate::replay::client::ReplayClient;
 use crate::replay::client::RoundOutcome;
@@ -77,25 +104,6 @@ use crate::sync::object_jobs::Settlement;
 use crate::sync::object_jobs::Want;
 use crate::sync::strategy::PeerPartStrat;
 use crate::sync::strategy::decide_peer_strat;
-use big_automata_rpc_core::Cursor;
-use big_automata_rpc_core::LogKey;
-use big_automata_rpc_core::Namespace;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::part::Generation;
-use big_automata_rpc_core::part::PartSummary;
-use big_automata_rpc_core::replay::PageEvent;
-use big_automata_rpc_core::replay::PageSession;
-use big_automata_rpc_core::replay::Route;
-use big_automata_rpc_core::replay::SessionError;
-use big_automata_rpc_core::replay::SessionId;
-use big_automata_rpc_core::replay::SessionPage;
-use big_automata_rpc_core::replay::SessionUpdated;
-use big_automata_rpc_core::replay::TargetId;
-use big_automata_rpc_core::replay::TargetVerdict;
-use big_automata_rpc_core::replay::UpdateSession;
-use big_automata_rpc_core::replay::Verdict;
-use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
 
 #[cfg(test)]
 mod sim;

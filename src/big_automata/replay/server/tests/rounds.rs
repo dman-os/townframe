@@ -1,5 +1,7 @@
 //! A round's resolution and mapping over the memory store, run the way the responder runs it.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::part_store::laws;
 use crate::part_store::laws::add;

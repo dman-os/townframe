@@ -38,18 +38,6 @@
 
 use sqlite_rs as sqlite_rs_alias;
 
-mod interlude {
-    pub(crate) use std::collections::BTreeMap;
-    pub(crate) use std::collections::BTreeSet;
-    pub(crate) use std::sync::Arc;
-
-    pub(crate) use big_automata_rpc_core::BuckId;
-    pub(crate) use big_automata_rpc_core::ObjKey;
-    pub(crate) use big_automata_rpc_core::PartKey;
-    pub(crate) use big_automata_rpc_core::PeerKey;
-    pub(crate) use utils_rs::prelude::*;
-}
-
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");

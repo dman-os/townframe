@@ -16,10 +16,13 @@
 //! 6. A read answers in the order asked, for parts unknown and repeated included.
 //! 7. Empty reads and writes are fine and change nothing.
 
-use super::PeerCursors;
-use crate::interlude::*;
-use crate::sync::PeerCursor;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::part::Generation;
+use utils_rs::prelude::Res;
+
+use super::PeerCursors;
+use crate::sync::PeerCursor;
 
 /// Run every law above against `table`, which must be empty.
 pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {

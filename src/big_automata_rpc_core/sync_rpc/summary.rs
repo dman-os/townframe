@@ -1,8 +1,12 @@
 //! The summary call: what a peer decides each part's strategy on.
 
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::displaydoc;
 
+use crate::Map;
 use crate::Namespace;
+use crate::PartKey;
 use crate::Rev;
 use crate::part::PartSummary;
 

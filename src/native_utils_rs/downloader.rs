@@ -1,9 +1,15 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use futures::TryStreamExt;
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::header::HeaderValue;
 use reqwest::header::RANGE;
 use tokio::io::AsyncWriteExt;
-use utils_rs::prelude::*;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::async_trait;
+use utils_rs::prelude::eyre;
 
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {

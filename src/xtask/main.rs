@@ -3,19 +3,12 @@
     reason = "a command line tool, whose findings and reports are its output"
 )]
 
+use std::path::PathBuf;
+
 use clap::builder::styling::AnsiColor;
-
-use crate::interlude::*;
-
-#[expect(unused)]
-mod interlude {
-    pub use std::future::Future;
-    pub use std::path::Path;
-    pub use std::path::PathBuf;
-    pub use std::sync::Arc;
-
-    pub use utils_rs::prelude::*;
-}
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 mod cli;
 mod guardrails;

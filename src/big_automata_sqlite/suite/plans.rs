@@ -5,7 +5,9 @@
 //! A plan line that scans a table or an index (rather than searching one) fails the test,
 //! except scans of the batch's own rows (a `VALUES` list is as big as the batch, not the store).
 
+use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use big_automata::okv::KeyRange;
@@ -33,9 +35,13 @@ use sqlite_rs::SqlResult;
 use sqlite_rs::SqlValue;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::Tx;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_MUTEX;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::async_trait;
+use utils_rs::prelude::futures;
 
 use super::RUNTIME;
-use crate::interlude::*;
 use crate::*;
 
 type Log = Arc<Mutex<BTreeMap<String, Vec<SqlValue>>>>;

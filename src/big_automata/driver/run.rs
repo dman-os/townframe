@@ -1,10 +1,33 @@
 //! The loop: one task per (peer, backend) that owns the machine and runs its commands.
 
-use crate::interlude::*;
-
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
 
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Map;
+use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::replay::CloseSession;
+use big_automata_rpc_core::replay::SessionError;
+use big_automata_rpc_core::replay::SessionId;
+use big_automata_rpc_core::replay::SessionPage;
+use big_automata_rpc_core::replay::SessionUpdated;
+use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use futures::FutureExt;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Uuid;
 
 use super::Fact;
 use super::Facts;
@@ -34,20 +57,6 @@ use crate::sync::peer::PeerSync;
 use crate::sync::peer::Reply;
 use crate::sync::peer::SummaryReply;
 use crate::sync::rpc::BigSyncRpcClient;
-use big_automata_rpc_core::Namespace;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::fingerprint::FingerprintSeed;
-use big_automata_rpc_core::replay::CloseSession;
-use big_automata_rpc_core::replay::SessionError;
-use big_automata_rpc_core::replay::SessionId;
-use big_automata_rpc_core::replay::SessionPage;
-use big_automata_rpc_core::replay::SessionUpdated;
-use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
-use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
-use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
-use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
-use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 
 /// What one driver is: whose parts it pulls, for which backend, and how hard.
 #[derive(Debug, Clone)]

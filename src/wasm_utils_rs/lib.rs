@@ -1,14 +1,8 @@
 pub mod codecs;
 
-mod interlude {
-    pub use utils_rs::prelude::Deserialize;
-    pub use utils_rs::prelude::Serialize;
-    pub use utils_rs::prelude::Timestamp;
-}
-
 pub mod wit {
-    use crate::interlude::*;
     use townframe::api_utils::utils::Datetime;
+    use utils_rs::prelude::Timestamp;
 
     wit_bindgen::generate!({
         additional_derives: [serde::Serialize, serde::Deserialize],

@@ -25,13 +25,11 @@
 //! against a second scratch file; see ADR 003 §12 if the trade ever needs
 //! revisiting).
 
-use crate::interlude::*;
-use crate::pair_roots::PairRoots;
-
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::remote::GetStreamPair;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::codec::HeaderFacts;
@@ -42,6 +40,7 @@ use super::params::Padding;
 use super::serve::CipherBlobProvider;
 use super::store::PROVIDER_NAME;
 use super::store::add_progress_to_tag;
+use crate::pair_roots::PairRoots;
 /// Convert a tokio receiver into a futures stream.
 fn mpsc_into_stream(
     rx: tokio::sync::mpsc::Receiver<std::io::Result<bytes::Bytes>>,

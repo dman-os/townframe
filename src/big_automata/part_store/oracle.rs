@@ -6,9 +6,30 @@
 //! authorization are recomputed from the log on every question. Small enough to be obviously
 //! right, and slow.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
-use crate::interlude::*;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketMemberKind;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartDirtyCount;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
+use structstruck::strike;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
+
 use crate::part_store::AccessLevel;
 use crate::part_store::AuthorizedPage;
 use crate::part_store::LeafEntry;
@@ -24,16 +45,6 @@ use crate::part_store::log_row_bytes;
 use crate::rev::Entry;
 use crate::rev::Limits;
 use crate::rev::Page;
-use big_automata_rpc_core::Cursor;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketMemberKind;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::bucket_summary::BucketSummaryState;
-use big_automata_rpc_core::part::Generation;
-use big_automata_rpc_core::part::ObjPayload;
-use big_automata_rpc_core::part::PartDirtyCount;
-use big_automata_rpc_core::part::PartSummary;
-use big_automata_rpc_core::part::PayloadDigest;
 
 strike! {
     #[structstruck::each[derive(Debug, Clone, PartialEq, Eq)]]

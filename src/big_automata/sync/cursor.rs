@@ -53,13 +53,16 @@
 //! [`CursorSyncMachine::remove_part`]. Work cancelled because newer work covers it is still
 //! reported for each cursor it held; a slot nobody reports stalls its part.
 
-use crate::interlude::*;
-
-use crate::kit::watermark::WatermarkMachine;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
+use big_automata_rpc_core::Map;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::ObjPayload;
+use structstruck::strike;
+
+use crate::kit::watermark::WatermarkMachine;
 
 strike! {
     pub enum CursorEvent {

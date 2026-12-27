@@ -19,7 +19,6 @@ pub use admission::RouteSink;
 pub mod documents;
 mod drawers;
 pub mod encrypt;
-mod interlude;
 mod ownership;
 pub mod pair_roots;
 pub mod parts;

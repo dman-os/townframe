@@ -1,16 +1,14 @@
-use crate::interlude::*;
+use std::sync::Arc;
 
 use automerge::ChangeHash;
-
-mod interlude {
-    pub use utils_rs::prelude::*;
-}
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 pub mod prelude {
-    pub use crate::codecs::ThroughJson;
-
     pub use automerge;
     pub use autosurgeon;
+
+    pub use crate::codecs::ThroughJson;
 }
 
 pub mod codecs;

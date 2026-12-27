@@ -1,11 +1,12 @@
 //! Admission for explicitly hosted inventories. A pair key names the local
 //! caller as well as the remote principal, including in cursors and source rows.
-use super::*;
 use big_cabinet_core::DocId;
 use big_hive::Connection;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use tokio::sync::Semaphore;
+
+use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PinReservation {

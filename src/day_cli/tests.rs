@@ -19,10 +19,8 @@
 //! binary for its own unit tests; it refuses a binary older than the CLI's sources.
 
 mod library {
-    use crate::client::Mode;
-    use crate::client::NodeClient;
-    use crate::client::Reply;
-    use crate::interlude::*;
+    use std::sync::Arc;
+
     use big_blobs_core::protocol::BlobsScope;
     use big_blobs_core::protocol::MintBlobsCapability;
     use big_node_core::peers::Peers;
@@ -32,7 +30,15 @@ mod library {
     use day_node::NodeDir;
     use day_node::SocketState;
     use method_core::Method;
+    use serde_json::json;
     use tokio::sync::oneshot;
+    use utils_rs::default;
+    use utils_rs::prelude::Res;
+    use utils_rs::prelude::eyre;
+
+    use crate::client::Mode;
+    use crate::client::NodeClient;
+    use crate::client::Reply;
 
     mod invite;
 
@@ -294,9 +300,10 @@ mod library {
     /// and the server's socket carry the raw bodies alike.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_file_round_trips_as_raw_bytes_in_process_and_over_the_server() {
-        use crate::client::Raw;
         use method_core::HttpMethod::Get;
         use method_core::HttpMethod::Post;
+
+        use crate::client::Raw;
         const PUT: &str = "org.example.daybook.blobs.put";
         const READ: &str = "org.example.daybook.blobs.read";
         let (tmp, dir) = new_node().await;
@@ -401,10 +408,11 @@ mod library {
     /// the node is found, without its id, over the socket of a server that booted the node again.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_intxt_made_in_process_is_found_over_the_socket() {
-        use crate::client::NodeXrpc;
         use big_cabinet_core::doc::CommandId;
         use intxt_core::generic::Title;
         use intxt_nodule::Native;
+
+        use crate::client::NodeXrpc;
 
         let title = |title: &str| Title {
             title: title.to_owned(),
@@ -951,11 +959,12 @@ mod library {
 }
 
 mod blackbox {
-    use crate::interlude::json;
     use std::path::Path;
     use std::path::PathBuf;
     use std::process::Command;
     use std::sync::OnceLock;
+
+    use serde_json::json;
     use trycmd::TestCases;
 
     /// The built `day` binary. Cargo does not build a package's binary for its own unit tests

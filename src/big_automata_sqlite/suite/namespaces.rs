@@ -1,6 +1,8 @@
 //! The namespace laws over SQLite, and what the database adds: the namespace table across a
 //! reopen, and the peer cursors being a namespace's own.
 
+use std::num::NonZeroUsize;
+
 use big_automata::driver::PeerCursors;
 use big_automata::part_store::AccessLevel;
 use big_automata::part_store::Holding;
@@ -19,15 +21,19 @@ use big_automata::rev::Page;
 use big_automata::rev::RevSource;
 use big_automata::sync::PeerCursor;
 use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
 use sqlite_rs::Database;
-use std::num::NonZeroUsize;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::async_trait;
+use utils_rs::prelude::eyre;
+use utils_rs::prelude::futures;
 
 use super::RUNTIME;
 use super::Store;
-use crate::interlude::*;
 use crate::*;
 
 #[derive(Clone)]

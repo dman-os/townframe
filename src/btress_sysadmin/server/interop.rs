@@ -1,11 +1,13 @@
-use crate::interlude::*;
+use http::Uri;
+use http::uri::Parts;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::ferr;
+
 use crate::wit::wasi::http::types::Fields;
 use crate::wit::wasi::http::types::Method;
 use crate::wit::wasi::http::types::Request;
 use crate::wit::wasi::http::types::Response;
 use crate::wit::wasi::http::types::Scheme;
-use http::Uri;
-use http::uri::Parts;
 
 pub async fn try_from_incoming(
     req: Request,

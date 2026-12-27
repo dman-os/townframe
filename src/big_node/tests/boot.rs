@@ -1,8 +1,9 @@
 //! A node boots on the hive with its blob workers, and they follow the drawers the node's
 //! individual stands in.
 
-use super::*;
 use big_cabinet_core::drawer::node::DocKind;
+
+use super::*;
 
 /// Stops a node the way the e2e suites do not need the component-by-component checks for.
 async fn stop_node(node: BigNode, stop: StopToken) {
@@ -193,6 +194,8 @@ async fn the_blob_workers_follow_drawers_and_inventories_that_appear_after_boot(
 /// poll does not follow is never delivered.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_it() {
+    use std::collections::BTreeMap;
+
     use big_cabinet_core::DatumKey;
     use big_cabinet_core::authority::Authorization;
     use big_cabinet_core::authority::Rights;
@@ -208,7 +211,6 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
     use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::query::DatumSelection;
     use big_cabinet_core::query::Predicate;
-    use utils_rs::prelude::*;
 
     const NOTE: &str = "org.example.note";
     let runtime = Arc::new(SqliteRuntime::new(Default::default()));

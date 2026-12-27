@@ -8,24 +8,6 @@ allowed_dependencies = [
 allowed_dependents = []
 
 [[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/xtask/main.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_LINT_REASON"
-path = "src/xtask/main.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: give the lint expectation a nonempty reason"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
 code = "ERROR_INLINE_SQL"
 path = "src/xtask/sql.rs"
 symbol = "module"
