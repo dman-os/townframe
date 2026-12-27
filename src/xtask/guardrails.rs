@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod contracts;
 pub mod debt;
+mod declared;
 pub mod docs;
 pub mod manifests;
 pub mod matrix;

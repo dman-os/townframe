@@ -16,3 +16,21 @@ allowed_dependents = []
 [builds.native]
 
 [builds.wasm32-wasip3]
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/micro_intxt/protocol.rs"
+symbol = "GetPullRequest"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a Rust reader of a method the TypeScript service src/forges_nodule owns; its Lexicon is in src/forges_nodule/src/lexicons.ts"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/micro_intxt/protocol.rs"
+symbol = "ListPullRequests"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a Rust reader of a method the TypeScript service src/forges_nodule owns; its Lexicon is in src/forges_nodule/src/lexicons.ts"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"

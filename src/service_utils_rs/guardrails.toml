@@ -50,3 +50,39 @@ features = ["iroh-http", "net"]
 # browser node can serve a service to its peers. TCP and Unix serving (`net`) are native extras.
 [builds.wasm32-unknown-unknown]
 features = ["iroh-http"]
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/service_utils_rs/sample/protocol.rs"
+symbol = "GetValue"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the example service, which the tests of the hosts serve; no node publishes it"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/service_utils_rs/sample/protocol.rs"
+symbol = "PutValue"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the example service, which the tests of the hosts serve; no node publishes it"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/service_utils_rs/sample/protocol.rs"
+symbol = "ReadState"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the example service, which the tests of the hosts serve; no node publishes it"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"
+
+[[exemptions]]
+code = "ERROR_WIRE_CONTRACT"
+path = "src/service_utils_rs/sample/protocol.rs"
+symbol = "SubscribeEvents"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the example service, which the tests of the hosts serve; no node publishes it"
+reference = "docs/adrs/2026-12-27-wire-contracts-with-their-owners.md"

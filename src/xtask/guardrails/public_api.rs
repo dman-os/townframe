@@ -109,6 +109,7 @@ pub fn declaration_lines(rendered: &str) -> BTreeSet<String> {
 /// One module as written: its items, and the modules it declares.
 struct Module {
     name: String,
+    file: PathBuf,
     /// `None` for the crate root.
     parent: Option<usize>,
     /// Every module from the root down to this one is `pub`.
@@ -126,6 +127,20 @@ pub(super) fn entry(crate_dir: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// Every item of the crate outside its test-only modules, with the file it is in.
+pub(super) fn own_items(entry: &Path) -> Res<Vec<(PathBuf, syn::Item)>> {
+    let modules = Source::load(entry)?.modules.into_iter();
+    Ok(modules
+        .flat_map(|module| {
+            let file = module.file;
+            module
+                .items
+                .into_iter()
+                .map(move |item| (file.clone(), item))
+        })
+        .collect())
+}
+
 /// The crate's module tree, test-only modules left out. Modules are held by index because a
 /// `use` may lead from any module to any other.
 struct Source {
@@ -140,6 +155,7 @@ impl Source {
         let mut source = Self {
             modules: vec![Module {
                 name: "crate".into(),
+                file: entry.to_path_buf(),
                 parent: None,
                 public: true,
                 cfg: Vec::new(),
@@ -152,6 +168,7 @@ impl Source {
     }
 
     fn load_file(&mut self, module: usize, file: &Path) -> Res<()> {
+        self.modules[module].file = file.to_path_buf();
         let text = std::fs::read_to_string(file)
             .wrap_err_with(|| format!("reading {}", file.display()))?;
         let parsed = syn::parse_file(&text)
@@ -189,6 +206,7 @@ impl Source {
             let child = self.modules.len();
             self.modules.push(Module {
                 name: name.clone(),
+                file: self.modules[module].file.clone(),
                 parent: Some(module),
                 public: self.modules[module].public && is_pub(&item.vis),
                 cfg: item
@@ -661,7 +679,7 @@ fn without_bodies(text: &str, ending: &str) -> String {
 
 /// Whether the attribute declares a datum. It stays in the text because it says that the type is
 /// stored and synced under a public name, so its shape binds more than the crate's callers.
-fn is_datum(attr: &syn::Attribute) -> bool {
+pub(super) fn is_datum(attr: &syn::Attribute) -> bool {
     attr.path()
         .segments
         .last()
