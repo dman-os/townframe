@@ -29,7 +29,9 @@ rustflags = ["--cfg", "tokio_unstable"]
 [profile.dev]
 # No `split-debuginfo = "unpacked"`: mbx refuses to share a native link across
 # checkouts when it is set, which leaves every build script, proc macro and test
-# binary uncached. Line tables alone keep the embedded debuginfo small.
+# binary uncached. Line tables alone keep the embedded debuginfo small. They give a
+# backtrace its lines, but a debugger no variables: for those, build with
+# `CARGO_PROFILE_DEV_DEBUG=full`.
 debug = "line-tables-only"
 
 # Dependencies carry no debug info at all: measured on day_cli, it cuts the link step

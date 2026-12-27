@@ -225,8 +225,7 @@ pub fn doctor(root: &Path, json: bool) -> Res<bool> {
         let cfg_text = std::fs::read_to_string(&cargo_cfg_path)?;
         if !cfg_text.contains("line-tables-only") {
             issues.push(
-                ".cargo/config.toml is missing `[profile.dev.package.\"*\"] debug = \"line-tables-only\"`"
-                    .into(),
+                ".cargo/config.toml is missing `[profile.dev] debug = \"line-tables-only\"`".into(),
             );
         }
         if cfg_text
