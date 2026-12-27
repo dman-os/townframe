@@ -98,6 +98,15 @@ fn scan_items(path: &str, module: &str, items: &[syn::Item], findings: &mut Vec<
         if item.ident == "e2e" {
             findings.push(e2e(path, &symbol, item.span().start().line));
         }
+        if item.ident == "interlude" {
+            findings.push(Finding::new(
+                "ERROR_INTERLUDE_MODULE",
+                path,
+                &symbol,
+                item.span().start().line,
+                "a file names what it imports; import each name from where it lives, not from a module that gathers them for the crate",
+            ));
+        }
         for attr in &item.attrs {
             if attr.path().is_ident("path")
                 && !(module == "module" && is_test_file(path, item, attr))
@@ -381,6 +390,20 @@ mod tests {
         assert_eq!(
             scan("src/krate/e2e/boot.rs", "fn f() {}\n"),
             ["ERROR_E2E_MODULE module 1 1"]
+        );
+    }
+
+    #[test]
+    fn no_module_gathers_the_imports_of_a_crate() {
+        assert_eq!(
+            scan(
+                "src/krate/lib.rs",
+                "mod interlude {\n    pub use a::B;\n}\nmod inner {\n    pub(crate) mod interlude;\n}\npub mod prelude {}\n",
+            ),
+            [
+                "ERROR_INTERLUDE_MODULE module::interlude 1 1",
+                "ERROR_INTERLUDE_MODULE module::inner::interlude 5 1",
+            ]
         );
     }
 

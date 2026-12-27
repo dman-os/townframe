@@ -74,7 +74,7 @@ When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), 
   ```
 
 - One `super` is fine, `super::super` isn't: write the path from `crate`.
-- Import names from where they live. Don't add to an `interlude` module, they're on their way out.
+- Import each name from where it lives, `utils_rs::prelude` included: no `interlude` module that gathers imports for a crate, and no glob import of a prelude of ours.
 
 ## Naming and errors
 
