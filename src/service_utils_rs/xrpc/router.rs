@@ -608,7 +608,7 @@ async fn dispatch_fallback(
         peer: parts.extensions.get::<PeerCredentials>().copied(),
     });
     let call = match context.remaining_budget() {
-        Some(remaining) => match tokio::time::timeout(remaining, call).await {
+        Some(remaining) => match n0_future::time::timeout(remaining, call).await {
             Ok(result) => result,
             Err(_) => {
                 return error_response(
