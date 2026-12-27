@@ -1010,4 +1010,5 @@ const FORMATS: [&str; 11] = [
 ];
 
 #[cfg(test)]
+#[path = "lexicon_tests.rs"]
 mod tests;
