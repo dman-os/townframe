@@ -67,6 +67,7 @@ impl AbortableJoinSet {
     where
         F: std::future::Future<Output = ()> + Send + 'static;
     pub fn abort(&self);
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn stop(
         &self,
         timeout: Duration,
@@ -132,6 +133,7 @@ pub struct TaskHandle { /* private fields */ }
 impl TaskHandle {
     pub fn abort(&self);
     pub fn is_finished(&self) -> bool;
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn join(self, timeout: Duration) -> Result<(), AbortableTaskError>;
 }
 
@@ -151,14 +153,16 @@ pub enum WaitOnHandleError {
     Timeout(tokio::time::error::Elapsed),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn backoff(last_backoff_ms: u64, max_ms: u64) -> u64;
-pub async fn wait_on_handle<T>(
-    join_handle: tokio::task::JoinHandle<T>,
-) -> Result<T, tokio::task::JoinError>;
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn wait_on_handle_with_timeout<T>(
     mut join_handle: tokio::task::JoinHandle<T>,
     timeout: Duration,
 ) -> Result<T, WaitOnHandleError>;
+pub async fn wait_on_handle<T>(
+    join_handle: tokio::task::JoinHandle<T>,
+) -> Result<T, tokio::task::JoinError>;
 pub fn anyhow_to_eyre(err: anyhow::Error) -> eyre::Report;
 pub fn app_startup_elapsed() -> std::time::Duration;
 pub fn app_startup_elapsed_ms() -> u128;

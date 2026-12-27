@@ -14,8 +14,3 @@ default_features = true
 features = []
 required_features = []
 default_features = true
-
-[builds.wasm32-unknown-unknown]
-features = []
-required_features = []
-default_features = true

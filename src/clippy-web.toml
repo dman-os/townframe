@@ -1,0 +1,16 @@
+# What compiles for `wasm32-unknown-unknown` and panics once a page calls it. `cargo x guardrails
+# check-matrix` adds this to `clippy.toml` for that target only: on a machine these calls are right, and
+# `web_time::Instant::now` *is* `std::time::Instant::now`, so a ban there would refuse the replacement.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "the page has no std clock, so it panics; use `web_time` or `n0_future::time`, which are std's and tokio's on a machine" },
+  { path = "std::time::SystemTime::now", reason = "the page has no std clock, so it panics; use `web_time` or `n0_future::time`, which are std's and tokio's on a machine" },
+  { path = "tokio::time::Instant::now", reason = "the page has no std clock, so it panics; use `web_time` or `n0_future::time`, which are std's and tokio's on a machine" },
+  { path = "tokio::time::sleep", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "tokio::time::sleep_until", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "tokio::time::timeout", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "tokio::time::timeout_at", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "tokio::time::interval", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "tokio::time::interval_at", reason = "it needs tokio's timer, which the page doesn't have, so it panics; use `n0_future::time`, which is tokio's on a machine" },
+  { path = "std::thread::spawn", reason = "the page can't start threads, so it fails or panics; await the work in a task from `n0_future::task::spawn`, or give it to a worker" },
+  { path = "tokio::task::spawn_blocking", reason = "the page can't start threads, so it fails or panics; await the work in a task from `n0_future::task::spawn`, or give it to a worker" },
+]
