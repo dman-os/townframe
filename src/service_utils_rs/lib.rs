@@ -11,6 +11,9 @@
 //!     └─ Xrpc ─── HTTP router decodes the request ──────┘
 //! ```
 //!
+//! A stream method (`Client<Proto>::subscribe`) is reached the first two ways only: XRPC is one HTTP
+//! request and one response, so it carries unary methods and [`Route::mount`] leaves the others out.
+//!
 //! * [`Method`](method_core::Method) is implemented on each request type and names its output,
 //!   error, and XRPC identity. The request value *is* the method: there is no
 //!   per-service client type and no generated method list.
@@ -84,7 +87,6 @@ pub use operation::ResponseEnvelope;
 pub use operation::ResponseMetadata;
 pub use operation::TransportContext;
 pub use service_client_core_rs as __client_core;
-pub use service_client_native_rs as __client_native;
 pub use service_core_rs::Protocol;
 pub use service_core_rs::ProtocolMethods;
 pub use service_core_rs::UnaryVisitor;

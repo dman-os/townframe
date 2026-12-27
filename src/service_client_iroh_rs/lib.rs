@@ -13,10 +13,7 @@
 //! side of the wire is `service_utils_rs`'s iroh protocol handler, which serves
 //! [`IrohHttpStream`] too.
 //!
-//! Unary calls only. The server already upgrades an iroh exchange to its websocket
-//! subscription wire, so subscriptions need the client half: hyper's upgrade of the response
-//! and the websocket framing that lives in `service_client_native_rs` today, which would move
-//! here to build for the browser.
+//! Unary calls only, like every remote XRPC transport: `Transport` refuses to subscribe over one.
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -426,7 +423,7 @@ impl HttpTransport for IrohHttp {
 }
 
 /// Unary calls over iroh as a [`Transport::Remote`](service_client_core_rs::transport::Transport::Remote);
-/// subscriptions are not carried.
+/// like every remote transport it carries no event streams.
 impl RemoteXrpc for IrohHttp {
     fn send(
         &self,

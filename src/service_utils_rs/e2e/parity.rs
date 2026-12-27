@@ -203,22 +203,5 @@ async fn subscription_establishment_errors_are_returned_before_the_stream() {
             "{name}"
         );
     }
-
-    // XRPC subscriptions run over WebSockets: establishment errors are
-    // returned before the stream opens, exactly as on the native transports,
-    // and a valid context opens a stream.
-    let result = stack.xrpc.subscribe(invalid, params.clone()).await;
-    assert!(
-        matches!(
-            result,
-            Err(ClientError::Method(SampleError::Context(
-                ContextError::MissingRequestId
-            )))
-        ),
-        "xrpc: {result:?}"
-    );
-    let stream = stack.xrpc.subscribe(RequestContext::root(), params).await;
-    assert!(stream.is_ok(), "xrpc websocket subscription: {stream:?}");
-    drop(stream);
     stack.shutdown().await;
 }

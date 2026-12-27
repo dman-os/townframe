@@ -180,7 +180,6 @@ fn spawn_connection<S, P>(
             let service = TowerToHyperService::new(router.layer(axum::Extension(peer)));
             http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
                 .await
         }
         .with_current_subscriber(),

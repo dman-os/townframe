@@ -2,7 +2,7 @@
 
 Written by `cargo x guardrails api --package service_client_native_rs --bless`.
 
-External crates in signatures: `reqwest`, `serde`, `serde_json`, `tokio`.
+External crates in signatures: `reqwest`, `serde`, `serde_json`.
 
 ## service_client_native_rs
 
@@ -45,6 +45,8 @@ pub enum DescriptorClientError {
 ```
 
 ## service_client_native_rs::xrpc
+
+`#[cfg(feature = "xrpc")]`
 
 ```rust
 #[derive(Clone, Debug)]
@@ -90,27 +92,4 @@ impl XrpcClient {
         E: DeserializeOwned;
 }
 impl RemoteXrpc for XrpcClient;
-```
-
-## service_client_native_rs::xrpc::ws
-
-```rust
-pub struct WsIo<S> { /* private fields */ }
-impl<S: AsyncRead + AsyncWrite + Unpin> WsIo<S> {
-    pub async fn read_message(&mut self) -> io::Result<Option<WsMessage>>;
-}
-impl<S: AsyncWrite + Unpin> WsIo<S> {
-    pub async fn write_text(&mut self, text: &str) -> io::Result<()>;
-    pub async fn write_close(&mut self) -> io::Result<()>;
-}
-impl<S> WsIo<S> {
-    pub fn new(stream: S, client: bool) -> Self;
-}
-
-pub enum WsMessage {
-    Text(String),
-    Close,
-}
-
-pub fn accept_key(key: &str) -> String;
 ```

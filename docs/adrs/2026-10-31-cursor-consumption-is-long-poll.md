@@ -77,6 +77,9 @@ delivery, to every service surface in the repo.
    holds its permit for its whole life; a held poll holds one for up to the hold. Held
    polls therefore need a separate class or cap there, as big_sync caps its in-flight
    handlers (`src/big_sync/rpc.rs:81–88`).
+
+   **Amended 2026-12-26:** the XRPC router no longer serves subscriptions, so only a held poll keeps a
+   permit there, and it draws from a long-poll pool of its own.
 6. **Delivery is at least once.** A consumer applies events idempotently by key and
    continues from `through`. A multi-page read is not a point-in-time snapshot: later
    pages may carry newer cursors. That is the contract, not a defect.

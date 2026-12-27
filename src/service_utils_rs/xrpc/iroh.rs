@@ -80,7 +80,7 @@ async fn serve_iroh_stream(
             // connection whether or not the header is on (`Http1Transaction::update_date`),
             // so a browser needs a hyper that skips that refresh when the header is off.
             .auto_date_header(false)
-            .serve_connection(io, hyper_util::service::TowerToHyperService::new(router)).with_upgrades() => result,
+            .serve_connection(io, hyper_util::service::TowerToHyperService::new(router)) => result,
         _ = stopped => Ok(()),
     }
 }

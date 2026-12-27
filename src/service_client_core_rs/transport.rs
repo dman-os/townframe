@@ -4,11 +4,8 @@ use crate::UnaryTransport;
 use crate::xrpc::HttpTransportError;
 use crate::xrpc::XrpcRequest;
 use crate::xrpc::XrpcResponse;
-use crate::xrpc::decode_event_frames;
-use crate::xrpc::encode_subscription;
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use futures::stream::BoxStream;
 use irpc::Channels;
 use irpc::Service;
 use irpc::WithChannels;
@@ -40,26 +37,12 @@ pub type Client<Proto> = crate::Client<Transport<Proto>>;
 /// them for the one thread of a worker.
 ///
 /// It only moves bytes: [`crate::xrpc`] owns the envelope encoding and decoding on both sides.
+/// It carries unary calls only: nothing streams events over a wire, so [`Transport`] refuses to
+/// subscribe over one.
 pub trait RemoteXrpc: Send + Sync {
     /// One unary exchange, as [`HttpTransport::send`].
     fn send(&self, request: XrpcRequest)
     -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>>;
-
-    /// Opens the event stream of a subscription: the text frames the server sends, in order,
-    /// ending when it closes the stream. `request` is an [`encode_subscription`] request (a
-    /// GET whose path carries the parameters). Transports that carry unary calls only keep the
-    /// default.
-    fn subscribe(
-        &self,
-        request: XrpcRequest,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, String>, HttpTransportError>> {
-        drop(request);
-        Box::pin(async {
-            Err(HttpTransportError {
-                message: "XRPC subscriptions are not carried by this transport".to_owned(),
-            })
-        })
-    }
 }
 
 /// Routes one protocol message into a host in-process, without a wire.
@@ -231,24 +214,13 @@ where
                             .map_err(|error| ClientError::transport(error, true))?;
                         Ok(frames(receiver, scope))
                     }
-                    Self::Remote(remote) => {
-                        let Envelope {
-                            context,
-                            metadata,
-                            params,
-                            ..
-                        } = request;
-                        let encoded = encode_subscription(P::XRPC, &context, &metadata, &params)
-                            .map_err(|message| ClientError::transport(message, false))?;
-                        let texts = remote
-                            .subscribe(encoded)
-                            .await
-                            .map_err(|error| ClientError::transport(error, false))?;
-                        Ok(Subscribed {
-                            frames: decode_event_frames::<P>(texts),
-                            scope: None,
-                        })
-                    }
+                    Self::Remote(_) => Err(ClientError::transport(
+                        format!(
+                            "`{}` streams events, which only an in-process client carries; XRPC serves unary methods only",
+                            P::XRPC.nsid
+                        ),
+                        false,
+                    )),
                 }
             }),
         )

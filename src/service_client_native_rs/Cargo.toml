@@ -11,14 +11,13 @@ path = "lib.rs"
 
 [features]
 default = []
-# `XrpcClient`: HTTP over TCP or a Unix socket through reqwest and tokio's `net`, which have no
-# browser build. Without it the crate is the websocket framing and builds for wasm32.
-xrpc = ["dep:reqwest", "tokio/net"]
+# `XrpcClient`: HTTP over TCP or a Unix socket through reqwest. Without it the crate is the
+# descriptor socket only.
+xrpc = ["dep:reqwest"]
 
 [dependencies]
 #
 # internal
-rand.workspace = true
 method_core.workspace = true
 service_core_rs.workspace = true
 service_client_core_rs.workspace = true
@@ -26,23 +25,15 @@ service_client_core_rs.workspace = true
 #
 # misc
 futures.workspace = true
-# Channels, `select!` and the I/O traits; the runtime is n0-future's. The Unix descriptor socket's
-# `tokio/net` is a target-scoped dependency below, because `mio` has no wasm build.
-tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 http.workspace = true
-uuid = { version = "1", features = ["v7"] }
 reqwest = { workspace = true, optional = true }
-serde_urlencoded = "0.7"
-base64 = "0.22"
-sha1 = "0.10"
 thiserror.workspace = true
 
-# The descriptor socket (`fd`) is a Unix transport and tokio's `net` pulls `mio`, which has no
-# wasm32-unknown-unknown build. `cfg(unix)` is false on the wasm targets, so they never see it.
+# The descriptor socket (`fd`) is a Unix transport.
 [target.'cfg(unix)'.dependencies]
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
 
 [dev-dependencies]
 tracing.workspace = true

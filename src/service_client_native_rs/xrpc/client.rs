@@ -1,8 +1,5 @@
-use super::ws::WsIo;
-use super::ws::WsMessage;
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use futures::stream::BoxStream;
 use method_core::ByteBody;
 use method_core::MethodKind;
 use method_core::XrpcMethod;
@@ -21,23 +18,13 @@ use service_client_core_rs::xrpc::encode_request;
 use service_core_rs::HttpMetadata;
 use service_core_rs::RequestContext;
 use service_core_rs::ResponseEnvelope;
-use service_core_rs::xrpc::AUTHORIZATION_HEADER;
-use service_core_rs::xrpc::REQUEST_ID_HEADER;
 
 #[derive(Clone, Debug)]
 pub struct XrpcClient {
     client: reqwest::Client,
     base_url: Url,
     max_response_bytes: usize,
-    /// Set when every connection, the subscription handshake's included, goes to this Unix
-    /// socket instead of the host in `base_url`.
-    #[cfg(unix)]
-    unix_socket: Option<std::path::PathBuf>,
 }
-
-/// A byte stream a subscription handshake runs over: TCP or a Unix socket.
-trait HandshakeIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> HandshakeIo for T {}
 
 impl XrpcClient {
     pub fn http_client(&self) -> &reqwest::Client {
@@ -54,21 +41,18 @@ impl XrpcClient {
         path: impl Into<std::path::PathBuf>,
         max_response_bytes: usize,
     ) -> Result<Self, XrpcClientError<Value>> {
-        let path = path.into();
         let client = reqwest::Client::builder()
-            .unix_socket(path.as_path())
+            .unix_socket(path.into())
             .build()
             .map_err(|error| XrpcClientError::Transport {
                 message: error.to_string(),
                 outcome_unknown: false,
             })?;
-        let mut this = Self::with_client(
+        Self::with_client(
             client,
             Url::parse("http://localhost/").expect("a constant URL parses"),
             max_response_bytes,
-        )?;
-        this.unix_socket = Some(path);
-        Ok(this)
+        )
     }
 
     pub fn new(base_url: Url, max_response_bytes: usize) -> Result<Self, XrpcClientError<Value>> {
@@ -101,8 +85,6 @@ impl XrpcClient {
             client,
             base_url,
             max_response_bytes,
-            #[cfg(unix)]
-            unix_socket: None,
         })
     }
 
@@ -192,110 +174,6 @@ impl XrpcClient {
             body,
         })
     }
-
-    /// Opens the websocket of a subscription `request` (an `encode_subscription` request) and
-    /// returns the text frames the server sends. The stream ends when the server closes the
-    /// socket or the connection breaks.
-    async fn open_subscription(
-        &self,
-        request: XrpcRequest,
-    ) -> Result<BoxStream<'static, String>, HttpTransportError> {
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        let url = self
-            .base_url
-            .join(&request.path)
-            .map_err(|error| refused(error.to_string()))?;
-        let host = url
-            .host_str()
-            .ok_or_else(|| refused("subscription URL has no host"))?
-            .to_owned();
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| refused("subscription URL has no port"))?;
-        if url.scheme() != "http" {
-            return Err(refused(
-                "websocket subscriptions require an http base URL (wss is not supported)",
-            ));
-        }
-        let connect_failed = |error: std::io::Error| refused(error.to_string());
-        #[cfg(unix)]
-        let unix_socket = self.unix_socket.as_deref();
-        #[cfg(not(unix))]
-        let unix_socket: Option<&std::path::Path> = None;
-        let mut stream: Box<dyn HandshakeIo> = match unix_socket {
-            #[cfg(unix)]
-            Some(path) => Box::new(
-                tokio::net::UnixStream::connect(path)
-                    .await
-                    .map_err(connect_failed)?,
-            ),
-            #[cfg(not(unix))]
-            Some(_) => unreachable!("a Unix socket client exists only on Unix"),
-            None => Box::new(
-                tokio::net::TcpStream::connect((host.as_str(), port))
-                    .await
-                    .map_err(connect_failed)?,
-            ),
-        };
-        let key = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            // RFC 6455 §4.1: a random 16-byte nonce.
-            rand::random::<[u8; 16]>(),
-        );
-        let path = match url.query() {
-            Some(query) => format!("{}?{}", url.path(), query),
-            None => url.path().to_owned(),
-        };
-        let mut handshake = format!(
-            "GET {path} HTTP/1.1\r\nhost: {host}:{port}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\n",
-        );
-        for name in [REQUEST_ID_HEADER, AUTHORIZATION_HEADER] {
-            if let Some(value) = request
-                .headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-            {
-                handshake.push_str(&format!("{name}: {value}\r\n"));
-            }
-        }
-        handshake.push_str("\r\n");
-        stream
-            .write_all(handshake.as_bytes())
-            .await
-            .map_err(connect_failed)?;
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            if stream.read_exact(&mut byte).await.is_err() || head.len() > 16 * 1024 {
-                return Err(refused("websocket handshake failed"));
-            }
-            head.push(byte[0]);
-        }
-        let head = String::from_utf8_lossy(&head).into_owned();
-        if !head.starts_with("HTTP/1.1 101") {
-            return Err(refused(format!(
-                "websocket handshake refused: {}",
-                head.lines().next().unwrap_or_default()
-            )));
-        }
-        Ok(
-            futures::stream::unfold(Some(WsIo::new(stream, true)), |socket| async move {
-                let mut socket = socket?;
-                match socket.read_message().await {
-                    Ok(Some(WsMessage::Text(text))) => Some((text, Some(socket))),
-                    Ok(Some(WsMessage::Close)) | Ok(None) | Err(_) => None,
-                }
-            })
-            .boxed(),
-        )
-    }
-}
-
-fn refused(message: impl Into<String>) -> HttpTransportError {
-    HttpTransportError {
-        message: message.into(),
-    }
 }
 
 impl RemoteXrpc for XrpcClient {
@@ -315,14 +193,6 @@ impl RemoteXrpc for XrpcClient {
                     },
                 })
         })
-    }
-
-    fn subscribe(
-        &self,
-        request: XrpcRequest,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, String>, HttpTransportError>> {
-        let this = self.clone();
-        Box::pin(async move { this.open_subscription(request).await })
     }
 }
 

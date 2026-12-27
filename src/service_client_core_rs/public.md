@@ -112,10 +112,6 @@ pub trait RemoteXrpc: Send + Sync {
         &self,
         request: XrpcRequest,
     ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>>;
-    fn subscribe(
-        &self,
-        request: XrpcRequest,
-    ) -> BoxFuture<'_, Result<BoxStream<'static, String>, HttpTransportError>> { .. }
 }
 
 pub enum Transport<Proto: Service> {
@@ -150,14 +146,6 @@ impl<Proto: Service> std::fmt::Debug for Transport<Proto>;
 ## service_client_core_rs::xrpc
 
 ```rust
-pub type EventFrames<P> = BoxStream<
-    'static,
-    Result<
-        EventFrame<<P as Subscription>::Event>,
-        ClientError<<P as method_core::Method>::Error>,
-    >,
->;
-
 pub trait HttpTransport {
     fn send(
         &self,
@@ -207,9 +195,6 @@ pub struct XrpcResponse {
     pub body: XrpcBody,
 }
 
-pub fn decode_event_frames<P: Subscription>(
-    texts: BoxStream<'static, String>,
-) -> EventFrames<P>;
 pub fn decode_response<O, E>(
     operation: XrpcMethod,
     request_id: uuid::Uuid,
@@ -221,12 +206,6 @@ where
     O: DeserializeOwned,
     E: DeserializeOwned;
 pub fn encode_request<P: Serialize>(
-    operation: XrpcMethod,
-    context: &RequestContext,
-    metadata: &HttpMetadata,
-    params: &P,
-) -> Result<XrpcRequest, String>;
-pub fn encode_subscription<P: Serialize>(
     operation: XrpcMethod,
     context: &RequestContext,
     metadata: &HttpMetadata,

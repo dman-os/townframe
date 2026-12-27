@@ -1,11 +1,12 @@
-//! A caller that goes away cancels its handler on every transport, and a WebSocket subscription
-//! lives no longer than its socket and its host. Each test parks a call in a handler that never
+//! A caller that goes away cancels its handler on every transport, and an in-process subscription
+//! lives no longer than its subscriber and its host. Each test parks a call in a handler that never
 //! finishes and waits for what the handler holds to be dropped; a regression hangs the test until
 //! the runner's timeout.
 
 use super::wait_for_activity;
 use crate::Admission;
 use crate::CallOrigin;
+use crate::ClientError;
 use crate::Envelope;
 use crate::Handler;
 use crate::Host;
@@ -15,6 +16,7 @@ use crate::ResponseEnvelope;
 use crate::Route;
 use crate::StopToken;
 use crate::XrpcRouter;
+use futures::FutureExt as _;
 use method_core::ContextError;
 use method_core::EventStream;
 use method_core::Method;
@@ -24,12 +26,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
-use service_client_native_rs::xrpc::ws::WsIo;
-use service_client_native_rs::xrpc::ws::WsMessage;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Poll;
-use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -148,25 +147,6 @@ async fn send_head(address: SocketAddr, head: &str) -> TcpStream {
     stream
 }
 
-/// Opens a `Watch` socket the way the XRPC client does, and returns it after the 101.
-async fn open_watch(address: SocketAddr) -> TcpStream {
-    let mut stream = send_head(
-        address,
-        &format!(
-            "GET /xrpc/{} HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n",
-            Watch::XRPC.nsid
-        ),
-    )
-    .await;
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.expect("read response head"));
-    }
-    let head = String::from_utf8(head).expect("response head is text");
-    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
-    stream
-}
-
 #[tokio::test]
 async fn dropping_an_irpc_caller_cancels_its_admitted_handler() {
     let (holder, host, stop) = boot();
@@ -214,53 +194,47 @@ async fn a_tcp_disconnect_drops_the_entered_handler_and_its_long_poll_slot() {
 }
 
 #[tokio::test]
-async fn closing_an_idle_websocket_ends_its_pump_and_frees_its_slot() {
+async fn dropping_an_idle_direct_subscription_ends_its_pump() {
     let (holder, host, stop) = boot();
-    let (address, task, shutdown) = serve_tcp(router(&host)).await;
-    for _ in 0..2 {
-        // On the second round, a slot that was not given back refuses the upgrade with a 429.
-        let socket = open_watch(address).await;
-        holder.entered.notified().await;
-        drop(socket);
-        holder.dropped.notified().await;
-    }
-    assert_eq!(host.spawner().live_tasks(), 0);
-    shutdown.send(()).expect("HTTP server is serving");
-    task.await
-        .expect("HTTP server join")
-        .expect("HTTP server exit");
+    let client = Client::new(Transport::<HoldProtocol>::direct(
+        host,
+        CallOrigin::LocalNode,
+    ));
+    let events = client
+        .subscribe(RequestContext::root(), Watch {})
+        .await
+        .expect("open the subscription");
+    holder.entered.notified().await;
+    drop(events);
+    // The stream never yields, so only the pump noticing its closed receiver can end it.
+    holder.dropped.notified().await;
     stop.stop().await;
 }
 
-/// The pump belongs to the host, so stopping the host ends an idle subscription, tells the client
-/// why, and joins the pump; nothing is left running after the server is gone.
+/// The pump belongs to the host, so stopping the host ends an idle subscription, tells the
+/// subscriber why, and joins the pump.
 #[tokio::test]
-async fn stopping_the_host_ends_an_idle_websocket_and_joins_its_pump() {
+async fn stopping_the_host_ends_an_idle_direct_subscription_and_joins_its_pump() {
     let (holder, host, stop) = boot();
-    let (address, task, shutdown) = serve_tcp(router(&host)).await;
-    let mut socket = WsIo::new(open_watch(address).await, true);
-    holder.entered.notified().await;
-    let Some(WsMessage::Text(open)) = socket.read_message().await.expect("open frame") else {
-        panic!("the subscription opens with its metadata");
-    };
-    assert!(open.starts_with(r#"{"open":"#), "{open}");
-    shutdown.send(()).expect("HTTP server is serving");
-    task.await
-        .expect("HTTP server join")
-        .expect("HTTP server exit");
-    stop.stop().await;
-    holder.dropped.notified().await;
-    let Some(WsMessage::Text(error)) = socket.read_message().await.expect("error frame") else {
-        panic!("a stopped subscription ends with its error");
-    };
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&error).expect("error frame is JSON"),
-        serde_json::json!({ "error": "Cancelled" })
-    );
-    assert!(matches!(
-        socket.read_message().await.expect("close frame"),
-        Some(WsMessage::Close) | None
+    let client = Client::new(Transport::<HoldProtocol>::direct(
+        host,
+        CallOrigin::LocalNode,
     ));
+    let mut events = client
+        .subscribe(RequestContext::root(), Watch {})
+        .await
+        .expect("open the subscription");
+    holder.entered.notified().await;
+    stop.stop().await;
+    assert!(
+        holder.dropped.notified().now_or_never().is_some(),
+        "a stopped host has already joined the pump and dropped its stream"
+    );
+    assert_eq!(
+        events.recv().await,
+        Err(ClientError::Method(ContextError::Cancelled))
+    );
+    assert_eq!(events.recv().await, Ok(None));
 }
 
 /// A client cancels an iroh exchange by dropping its streams (STOP_SENDING), which drops the

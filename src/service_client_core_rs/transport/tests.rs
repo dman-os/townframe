@@ -150,3 +150,31 @@ async fn the_transport_enforces_the_deadline_the_client_does_not() {
         ClientError::Method(ContextError::DeadlineExceeded)
     ));
 }
+
+/// A remote that must stay unused.
+struct Unreachable;
+impl RemoteXrpc for Unreachable {
+    fn send(
+        &self,
+        request: XrpcRequest,
+    ) -> BoxFuture<'_, Result<XrpcResponse, HttpTransportError>> {
+        panic!("a refused subscription was sent: {request:?}")
+    }
+}
+
+#[tokio::test]
+async fn subscribing_over_a_remote_transport_is_refused_before_anything_is_sent() {
+    let client = Client::<Protocol>::new(Transport::remote(Unreachable));
+    let error = client
+        .subscribe(RequestContext::root(), SubscribeEvents {})
+        .await
+        .expect_err("a remote transport carries no event stream");
+    assert!(
+        matches!(
+            &error,
+            ClientError::Transport { message, outcome_unknown: false }
+                if message.contains(SubscribeEvents::XRPC.nsid)
+        ),
+        "{error:?}"
+    );
+}
