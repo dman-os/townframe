@@ -53,7 +53,26 @@ When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), 
 
 - One import per line. No nested braces.
 - Three groups with a blank line between: std, then external crates, then `crate` and `super`.
-- `use` comes before `mod`.
+- Imports come first in a module, `pub use` too, before any `mod` or other item. The exception is `pub(crate) use name;` for a `macro_rules! name` of the same module, which Rust finds only below the macro.
+- A `use` of a child module is not an import. It goes directly below the `mod` that declares the child:
+
+  ```rust
+  use std::sync::Arc;
+
+  use tokio::sync::mpsc;
+
+  use crate::Config;
+
+  mod local;
+  use local::Flight;
+  pub use local::Local;
+
+  mod net;
+  use net::*;
+
+  // everything else
+  ```
+
 - One `super` is fine, `super::super` isn't: write the path from `crate`.
 - Import names from where they live. Don't add to an `interlude` module, they're on their way out.
 
@@ -83,7 +102,14 @@ When a merge conflicts in a generated file (`gen.rs`, `public.md`, a lockfile), 
 ## Tests
 
 - No Cargo integration tests (`crate/tests/*.rs`) unless asked for.
-- Unit tests go inline in their module while they're short. Past that, `foo.rs` declares `#[cfg(test)] mod tests;` with the body in `foo/tests.rs`: shared fixtures and the declarations of `foo/tests/<topic>.rs`.
-- End-to-end tests across modules go in a crate-local `e2e` module: `src/my_crate/e2e.rs`, with submodules in `src/my_crate/e2e/`.
+- The test module is called `tests`, whether it covers a function or a whole crate. Where it goes depends on its size:
+
+  | Tests | Where |
+  |---|---|
+  | Up to 200 lines | Inline: `#[cfg(test)] mod tests { … }` |
+  | Longer | `foo_tests.rs` beside `foo.rs`, which declares it with `#[cfg(test)] #[path = "foo_tests.rs"] mod tests;`. A crate root needs no `#[path]` for its `tests.rs` |
+  | About several topics | `foo/tests.rs` for the shared fixtures, and `foo/tests/<topic>.rs` |
+
+- Tests that span modules are topics of the `tests` of the lowest module that contains everything they use. For a whole crate that's `src/my_crate/tests.rs` and `src/my_crate/tests/`, and its `Cargo.toml` says `autotests = false`.
 - Compare entire objects over fields one by one.
 - Don't put timeouts in tests unless the wall clock is part of the contract. It's been proven hard to get values that hold under different CI conditions, and nextest already kills a test that hangs (`.config/nextest.toml`).
