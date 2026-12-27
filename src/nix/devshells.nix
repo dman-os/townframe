@@ -242,7 +242,7 @@ _: {
 
       devTools = with pkgs; [
         mbx
-        # fetches the gitignored wit/deps (x/wit-fetch.ts); see the shell hook
+        # refreshes the checked-in src/wit_deps (x/wit-fetch.ts)
         wash
         rogcat
         opentofu
@@ -483,18 +483,6 @@ _: {
                 # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
                 # cc-rs falls back to `cc` from PATH, which is the same gcc wrapper.
                 unset CC CXX
-                # `wit/deps` is gitignored, so a fresh worktree has none, and every crate that imports
-                # WIT (big_node's guest build through big_ndk, the wasm guests) fails to build. Fetch
-                # them once, with the pinned wash above, when a crate whose lock names packages has
-                # none. A failed fetch (no network) only warns: the shell is still usable.
-                for lock in src/*/wkg.lock; do
-                  if grep -q "^\[\[packages\]\]" "$lock" 2>/dev/null && [ ! -d "$(dirname "$lock")/wit/deps" ]; then
-                    echo "dev shell: $(dirname "$lock")/wit/deps is missing; running x/wit-fetch.ts" >&2
-                    deno run --allow-all x/wit-fetch.ts \
-                      || echo "dev shell: x/wit-fetch.ts failed; run it again once the registries are reachable" >&2
-                    break
-                  fi
-                done
                 # Git resolves a relative hooks path in the worktree that commits, so one shared
                 # setting gives every worktree the hooks of its own checkout.
                 if [ "$(git config core.hooksPath)" != .githooks ]; then

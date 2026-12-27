@@ -15,7 +15,6 @@
   },
   "private": true,
   "scripts": {
-    "fetch:wit": "wash wit fetch",
     "test": "node --test 'src/**/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },

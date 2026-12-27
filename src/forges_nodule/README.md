@@ -60,8 +60,8 @@ commits and of files (concurrently), and the pull request again. `listPullReques
 
 ## Build and install on a native node
 
-In `nix develop` at the repository root, with Node 24, workspace dependencies (`pnpm install
---frozen-lockfile`) and WIT dependencies available:
+In `nix develop` at the repository root, with Node 24 and workspace dependencies (`pnpm install
+--frozen-lockfile`) available:
 
 ```sh
 cargo build --locked -p day_cli --bin day

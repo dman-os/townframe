@@ -5,7 +5,7 @@
 excludes = [
   # Generated, or copied byte for byte from somewhere else.
   "**/sqlite/gen.rs",
-  "**/wit/deps/**",
+  "src/wit_deps/**",
   # The old daybook stack, which nothing validates.
   "src/daybook_*/**",
   "src/plug_*/**",

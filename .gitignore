@@ -57,8 +57,6 @@ build
 generated/**
 *.tgz
 
-**/wit/deps/
-
 specs
 result
 /src/claytxt_showcase/public/

@@ -109,8 +109,7 @@ native, self-contained micro may keep `manifest()` inline (see `micro_sample`).
 
 ## Run
 
-Requires the repository Nix development shell and the Dioxus path dependency. Fetch WIT
-dependencies in a fresh checkout with `wash wit fetch` in `src/api_utils_rs`. From the
+Requires the repository Nix development shell and the Dioxus path dependency. From the
 repository root, prepare the guest fixtures and run the scoped tests plus clippy:
 
 ```sh

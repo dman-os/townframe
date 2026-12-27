@@ -81,10 +81,6 @@ jobs:
           workspaces: |
             . -> target
             src/wasm_utils_rs -> target
-      - uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-      - run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
       # Guardrail lint and formatting (all three workspaces) run once, in the
       # lint job; this matrix only compiles the per-target build contracts.
       # `ci-desktop`, not `ci-rust`: the native contract includes `daytxt_desktop`, which
@@ -114,14 +110,8 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v16
 
       - uses: DeterminateSystems/flakehub-cache-action@v3
-      - name: Setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
       - name: install JavaScript dependencies
         run: nix develop .#ci-desktop --command pnpm install --frozen-lockfile
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-desktop --command deno run -A ./x/wit-fetch.ts --clean --generate-auth-types
       - name: pre-commit hooks
         run: |
           nix develop .#ci-desktop --command bash -ec '
@@ -143,12 +133,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-desktop --command deno run -A ./x/wit-fetch.ts --clean --generate-auth-types
       - run: nix develop .#ci-desktop --command cargo clippy --locked --all-features --all-targets -- --deny warnings
   e2e-cli:
     name: E2E (CLI)
@@ -174,14 +158,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
 
       - name: build day_cli
         run: nix develop .#ci-rust --command cargo --color=always build -p day_cli
@@ -286,12 +262,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
       - name: builds
         run: |
           nix develop .#ci-rust --command cargo --color=always build --locked --manifest-path src/wasm_utils_rs/Cargo.toml -p test_wflows --target wasm32-wasip3 --release
@@ -377,12 +347,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
-      - name: Setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-desktop --command deno run -A ./x/wit-fetch.ts --clean
       - name: Install dependencies
         run: nix develop .#ci-desktop --command pnpm install --frozen-lockfile --filter @townframe/daytxt_web --filter @townframe/forges_nodule...
       # The site bundles the forge service only when the runtime that its TypeScript is compiled
@@ -458,14 +422,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-
-      - name: setup wash CLI
-        uses: wasmCloud/setup-wash-action@v2.1.0
-        with:
-          wash-version: v2.6.1
-
-      - name: fetch WIT dependencies
-        run: nix develop .#ci-rust --command deno run -A ./x/wit-fetch.ts --clean
 
       - name: prepare wasm guests and Dayframe fixtures
         if: inputs.prepare_guests
