@@ -4,6 +4,57 @@ Written by `cargo x guardrails api --package big_dispatch_core --bless`.
 
 External crates in signatures: `serde_json`.
 
+## Methods
+
+```rust
+// Errors: Denied, UnknownOperation, Authority, AuthorityUnavailable, NotReady, InvalidInput, BodyMismatch, LocalOnly, TooLarge, InvalidOutput, Provider
+procedure org.example.daybook.dispatch.invoke(Invoke) -> InvokeOutput; // unstable
+procedure org.example.daybook.dispatch.mintCapability(MintDispatchCapability) -> Capability; // unstable
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct DispatchScope {
+    authorities?: Vec<String>,
+    operations?: Vec<String>,
+    privileged?: Vec<String>,
+}
+
+struct HttpForm {
+    method: "post" | "get",
+    query?: String,
+}
+
+struct InvocationContext {
+    http?: Option<HttpForm>,
+    idempotencyKey?: Option<String>,
+}
+
+struct Invoke {
+    body: unknown,
+    context?: InvocationContext,
+    operation: String,
+}
+
+struct InvokeOutput {
+    body: unknown,
+}
+
+struct MintDispatchCapability {
+    capability?: Option<String>,
+    rights: Rights,
+    scope: DispatchScope,
+    subject?: Option<String>,
+}
+
+type Rights = Vec<String>;
+```
+
 ## big_dispatch_core
 
 ```rust

@@ -4,6 +4,528 @@ Written by `cargo x guardrails api --package big_cartridges_core --bless`.
 
 External crates in signatures: `indexmap`, `semver`, `serde_json`.
 
+## Methods
+
+```rust
+// Errors: Denied, Authority, AuthorityUnavailable, Storage, Rejected, AlreadyPublished, PinnedDatumUnreadable, PinnedDocumentMismatch, PinnedDatumInvalid, PinnedEnvelopeUnreadable, PinnedRevisionMismatch, VersionExists, Signature, UnsignedForeignNamespace, Downgrade, NamespaceNotPermitted, Unverified, ArtifactUnavailable, UnknownCartridge, UnknownVersion, CoreCartridge
+procedure org.example.daybook.cartridges.answerCartridgeGrantRequest(AnswerCartridgeGrantRequest) -> GrantRequestAnswer; // unstable
+procedure org.example.daybook.cartridges.awaitCartridgeGrantRequest(AwaitCartridgeGrantRequest) -> GrantRequestAnswer; // unstable
+procedure org.example.daybook.cartridges.awaitCartridgeGrants(AwaitCartridgeGrants) -> CartridgeGrantsAt; // unstable
+procedure org.example.daybook.cartridges.clearCartridgeConfig(ClearCartridgeConfig) -> (); // unstable
+query org.example.daybook.cartridges.getCartridge(id: String) -> CartridgeRecord; // unstable
+query org.example.daybook.cartridges.getCartridgeVersion(id: String, version: String) -> CartridgeVersionRecord; // unstable
+query org.example.daybook.cartridges.getPublisher() -> CartridgePublisher; // unstable
+procedure org.example.daybook.cartridges.importCartridgeDocument(ImportCartridgeDocument) -> CartridgeRecord; // unstable
+procedure org.example.daybook.cartridges.installCartridge(InstallCartridge) -> CartridgeInstallRecord; // unstable
+query org.example.daybook.cartridges.listCartridgeGrantRequests() -> GrantRequests; // unstable
+query org.example.daybook.cartridges.listCartridgeGrants(cartridgeId?: String) -> CartridgeGrants; // unstable
+query org.example.daybook.cartridges.listCartridgeInstalls() -> CartridgeInstalls; // unstable
+query org.example.daybook.cartridges.listCartridges() -> CartridgeList; // unstable
+procedure org.example.daybook.cartridges.mintCartridgesCapability(MintCartridgesCapability) -> Capability; // unstable
+subscription org.example.daybook.cartridges.observeCartridgeInstalls() -> stream CartridgeInstalls; // unstable
+procedure org.example.daybook.cartridges.publishCartridgeVersion(PublishCartridgeVersion) -> PublishedCartridgeVersion; // unstable
+procedure org.example.daybook.cartridges.removeCartridge(RemoveCartridge) -> (); // unstable
+procedure org.example.daybook.cartridges.removeCartridgeVersion(RemoveCartridgeVersion) -> (); // unstable
+procedure org.example.daybook.cartridges.requestCartridgeGrant(RequestCartridgeGrant) -> FiledGrantRequest; // unstable
+procedure org.example.daybook.cartridges.resolveCartridgePin(ResolveCartridgePin) -> ResolvedCartridge; // unstable
+query org.example.daybook.cartridges.resolveCartridgeVersion(id: String, version: String) -> ResolvedCartridge; // unstable
+procedure org.example.daybook.cartridges.setCartridgeEnabled(SetCartridgeEnabled) -> CartridgeInstallRecord; // unstable
+procedure org.example.daybook.cartridges.setCartridgeGrant(SetCartridgeGrant) -> (); // unstable
+procedure org.example.daybook.cartridges.stageCartridgeVersion(StageCartridgeVersion) -> Cartridge; // unstable
+procedure org.example.daybook.cartridges.uninstallCartridge(UninstallCartridge) -> (); // unstable
+procedure org.example.daybook.cartridges.watchCartridges(WatchCartridges) -> CartridgeChanges; // unstable
+
+struct AnswerCartridgeGrantRequest {
+    answer: GrantAnswer,
+    drawer?: Option<String>,
+    request: String,
+}
+
+struct AwaitCartridgeGrantRequest {
+    holdMs?: u32,
+    request: String,
+}
+
+struct AwaitCartridgeGrants {
+    cartridgeId: String,
+    holdMs?: u32,
+    since?: Option<String>,
+}
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct Cartridge {
+    authority?: Option<String>,
+    categories?: Vec<String>,
+    components?: unknown,
+    dependencies?: unknown,
+    description?: Option<String>,
+    icons?: Vec<ImageResource>,
+    id: String,
+    lexicons?: unknown,
+    micro?: Option<MicroContribution>,
+    name?: Option<String>,
+    nodule?: Option<Nodule>,
+    permbinds?: unknown,
+    screenshots?: Vec<ImageResource>,
+    settings?: Vec<String>,
+    shortName?: Option<String>,
+    sidecars?: unknown,
+    signature?: Option<CartridgeSignature>,
+    themeColor?: Option<String>,
+    version: String,
+}
+
+struct CartridgeChange {
+    cartridgeId: String,
+    removed: bool,
+    seq: u64,
+}
+
+struct CartridgeChanges {
+    caughtUp: bool,
+    changes: Vec<CartridgeChange>,
+    reset: bool,
+    through: CartridgesCursor,
+}
+
+struct CartridgeGrantRecord {
+    cartridgeId: String,
+    grant: String,
+    thisBoot?: bool,
+    value: GrantBody,
+}
+
+struct CartridgeGrants {
+    grants: Vec<CartridgeGrantRecord>,
+}
+
+struct CartridgeGrantsAt {
+    grants: Vec<CartridgeGrantRecord>,
+    revision: String,
+}
+
+struct CartridgeInstallRecord {
+    cartridgeId: String,
+    install: CartridgeInstall,
+}
+
+struct CartridgeInstalls {
+    installs: Vec<CartridgeInstallRecord>,
+}
+
+struct CartridgeList {
+    cartridges: Vec<CartridgeRecord>,
+}
+
+struct CartridgePublisher {
+    publisher: String,
+}
+
+struct CartridgeRecord {
+    docId: String,
+    duplicateDocs?: Vec<String>,
+    id: String,
+    unreadable?: unknown,
+    versions: Vec<CartridgeVersionSummary>,
+}
+
+struct CartridgeSignature {
+    alg: String,
+    value: String,
+}
+
+struct CartridgeVersionRecord {
+    conflict?: Option<String>,
+    envelope: Cartridge,
+    id: String,
+    revision: String,
+    version: String,
+}
+
+struct CartridgeVersionSummary {
+    conflict?: Option<String>,
+    revision: String,
+    unverified?: Option<String>,
+    version: String,
+}
+
+struct CartridgesCursor {
+    epoch: String,
+    seq: u64,
+}
+
+struct CartridgesScope {
+    namespaces?: Option<Vec<String>>,
+    publish?: bool,
+}
+
+struct ClearCartridgeConfig {
+    cartridgeId: String,
+}
+
+struct ComponentInstall {
+    enabled: bool,
+}
+
+struct FiledGrantRequest {
+    request?: Option<String>,
+    state: GrantRequestState,
+}
+
+type GrantAnswer = "allow" | "onlyThisBoot" | "decline";
+
+struct GrantBody {
+    access?: Option<"Relay" | "Read" | "Write" | "Admin" | String>,
+    privileged?: bool,
+}
+
+struct GrantRequestAnswer {
+    state: GrantRequestState,
+}
+
+struct GrantRequestRecord {
+    access: RequestedAccess,
+    cartridgeId: String,
+    description: String,
+    filedAtMs: u64,
+    id: String,
+    permbind: String,
+}
+
+type GrantRequestState = "pending" | "allowed" | "onlyThisBoot" | "declined";
+
+struct GrantRequests {
+    requests: Vec<GrantRequestRecord>,
+}
+
+struct ImageResource {
+    label?: Option<String>,
+    purpose?: Option<String>,
+    sizes?: Option<String>,
+    src: org.example.daybook.defs#datumPin,
+    type: String,
+}
+
+struct ImportCartridgeDocument {
+    docId: String,
+    read: String,
+}
+
+struct Initializer {
+    key: String,
+    mode: "once" | "everyStart" | String,
+    target: String,
+}
+
+struct InstallCartridge {
+    cartridge: org.example.daybook.defs#datumPin,
+}
+
+struct MicroContribution {
+    component: String,
+    description: unknown,
+    schema: String,
+    uses?: unknown,
+}
+
+struct MintCartridgesCapability {
+    rights: Rights,
+    scope: CartridgesScope,
+    subject?: Option<String>,
+}
+
+struct Nodule {
+    bindings?: unknown,
+    initialization?: Vec<Initializer>,
+    localState?: unknown,
+    revisionedStores?: unknown,
+    routines?: unknown,
+}
+
+struct PublishCartridgeVersion {
+    envelope: Cartridge,
+}
+
+struct PublishedCartridgeVersion {
+    record: CartridgeVersionRecord,
+    unchanged: bool,
+}
+
+struct RemoveCartridge {
+    id: String,
+}
+
+struct RemoveCartridgeVersion {
+    id: String,
+    version: String,
+}
+
+struct RequestCartridgeGrant {
+    drawer?: Option<String>,
+    permbind: String,
+}
+
+struct RequestedAccess {
+    access?: "Relay" | "Read" | "Write" | "Admin",
+    drawer?: Option<String>,
+    host?: String,
+    kind: "drawers" | "method" | "net",
+    nsid?: String,
+    port?: Option<u16>,
+}
+
+struct ResolveCartridgePin {
+    pin: org.example.daybook.defs#datumPin,
+}
+
+struct ResolvedCartridge {
+    cartridge: Cartridge,
+    components: unknown,
+    lexicons: unknown,
+    sidecars: unknown,
+}
+
+type Rights = Vec<String>;
+
+struct SetCartridgeEnabled {
+    cartridgeId: String,
+    component: "nodule" | "micro",
+    enabled: bool,
+}
+
+struct SetCartridgeGrant {
+    cartridgeId: String,
+    grant: String,
+    value?: Option<GrantBody>,
+}
+
+struct StageCartridgeVersion {
+    components: unknown,
+    id: String,
+    lexicons: unknown,
+    sidecars: unknown,
+    version: String,
+}
+
+struct UninstallCartridge {
+    cartridgeId: String,
+}
+
+struct WatchCartridges {
+    after?: Option<CartridgesCursor>,
+    holdMs?: u32,
+    limit?: u32,
+}
+```
+
+## Datums
+
+```rust
+// org.example.daybook.cartridge.datum, unstable
+struct PermbindDatum {
+    create?: Option<"required" | "optional" | String>,
+    delete?: Option<"required" | "optional" | String>,
+    description: String,
+    nsid: Nsid,
+    read?: Option<"required" | "optional" | String>,
+    write?: Option<"required" | "optional" | String>,
+}
+
+// org.example.daybook.cartridge.drawers, unstable
+struct PermbindDrawers {
+    create?: Option<"required" | "optional" | String>,
+    delete?: Option<"required" | "optional" | String>,
+    description: String,
+    read?: Option<"required" | "optional" | String>,
+    resolution?: "configured" | "atRuntime" | String,
+    write?: Option<"required" | "optional" | String>,
+}
+
+// org.example.daybook.cartridge.identity, unstable
+struct CartridgeIdentity {
+    id: String,
+}
+
+// org.example.daybook.cartridge, unstable
+struct Cartridge {
+    authority?: Option<String>,
+    categories?: Vec<String>,
+    components?: Map<String, org.example.daybook.defs#datumPin>,
+    dependencies?: Map<String, VersionReq>,
+    description?: Option<String>,
+    icons?: Vec<ImageResource>,
+    id: String,
+    lexicons?: Map<String, org.example.daybook.defs#datumPin>,
+    micro?: Option<MicroContribution>,
+    name?: Option<String>,
+    nodule?: Option<Nodule>,
+    permbinds?: Map<String, org.example.daybook.cartridge.datum | org.example.daybook.cartridge.method | org.example.daybook.cartridge.drawers | org.example.daybook.cartridge.unstableDrawerSteward | org.example.daybook.cartridge.net | unknown>,
+    screenshots?: Vec<ImageResource>,
+    settings?: Vec<Nsid>,
+    shortName?: Option<String>,
+    sidecars?: Map<String, org.example.daybook.defs#datumPin>,
+    signature?: Option<CartridgeSignature>,
+    themeColor?: Option<String>,
+    version: String,
+}
+
+// org.example.daybook.cartridge.method, unstable
+struct PermbindMethod {
+    description: String,
+    minRevision?: Option<u32>,
+    necessity?: "required" | "optional" | String,
+    nsid: Nsid,
+}
+
+// org.example.daybook.cartridge.micro, unstable
+struct MicroContribution {
+    component: String,
+    description: Map<String, unknown>,
+    schema: String,
+    uses?: Map<String, RoutineUse>,
+}
+
+// org.example.daybook.cartridge.net, unstable
+struct PermbindNet {
+    browser?: bool,
+    description: String,
+    host: String,
+    methods?: Option<Vec<String>>,
+    port?: Option<u16>,
+}
+
+// org.example.daybook.cartridge.unstableDrawerSteward, unstable
+struct PermbindUnstableDrawerSteward {
+    description: String,
+}
+
+// org.example.daybook.cartridge.wasm, unstable
+struct WasmComponent {
+    bytes: org.example.daybook.defs#datumPin,
+    digest: Digest,
+    mediaType: String,
+    size: u64,
+}
+
+// org.example.daybook.cartridges.config, unstable
+struct CartridgeConfigIdentity {
+    cartridge: String,
+}
+
+// org.example.daybook.cartridges.grant.authority, unstable
+struct AuthorityGrant {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.cartridges.grant.cartridge, unstable
+struct CartridgeGrant {
+    access: "Relay" | "Read" | "Write" | "Admin" | String,
+}
+
+// org.example.daybook.cartridges.grant.drawer, unstable
+struct DrawerGrant {
+    access: "Relay" | "Read" | "Write" | "Admin" | String,
+}
+
+// org.example.daybook.cartridges.grant.method, unstable
+struct MethodGrant {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.cartridges.grant.net, unstable
+struct NetGrant {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.cartridges.grant.unstableDrawerSteward, unstable
+struct UnstableDrawerStewardGrant {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.cartridges.install, unstable
+struct CartridgeInstall {
+    cartridge: org.example.daybook.defs#datumPin,
+    configDoc: String,
+    micro?: Option<ComponentInstall>,
+    nodule?: Option<ComponentInstall>,
+}
+
+// org.example.daybook.componentExport, unstable
+struct ComponentExport {
+    component: String,
+    export: String,
+}
+
+// org.example.daybook.nodule, unstable
+struct Nodule {
+    bindings?: Map<String, unknown>,
+    initialization?: Vec<Initializer>,
+    localState?: Map<String, LocalState>,
+    revisionedStores?: Map<String, RevisionedStore>,
+    routines?: Map<String, Routine>,
+}
+
+struct CartridgeSignature {
+    alg: String,
+    value: String,
+}
+
+struct ComponentInstall {
+    enabled: bool,
+}
+
+type Digest = String;
+
+struct ImageResource {
+    label?: Option<String>,
+    purpose?: Option<String>,
+    sizes?: Option<String>,
+    src: org.example.daybook.defs#datumPin,
+    type: String,
+}
+
+struct Initializer {
+    key: String,
+    mode: "once" | "everyStart" | String,
+    target: Nsid,
+}
+
+struct LocalState {
+    kind: "sqlite" | String,
+}
+
+type Nsid = String;
+
+struct RevisionedStore {
+    entry: Nsid,
+    mode: "frontier" | "log" | String,
+    selector: Nsid,
+    source?: Option<Nsid>,
+}
+
+struct Routine {
+    impl: org.example.daybook.componentExport | unknown,
+    implements: Nsid,
+    uses?: Map<String, RoutineUse>,
+}
+
+struct RoutineUse {
+    create?: bool,
+    delete?: bool,
+    read?: bool,
+    write?: bool,
+}
+
+type VersionReq = String;
+```
+
 ## big_cartridges_core
 
 ```rust

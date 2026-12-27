@@ -4,6 +4,120 @@ Written by `cargo x guardrails api --package big_nodule_core --bless`.
 
 External crates in signatures: `indexmap`, `serde_json`.
 
+## Methods
+
+```rust
+// Errors: Denied, Authority, AuthorityUnavailable, Storage, Rejected, UnknownCartridge, CoreCartridge
+procedure org.example.daybook.nodules.confirmNoduleResolution(ConfirmNoduleResolution) -> NoduleRecord; // unstable
+query org.example.daybook.nodules.getNodule(cartridgeId: String) -> NoduleRecord; // unstable
+query org.example.daybook.nodules.listNodules() -> NoduleList; // unstable
+procedure org.example.daybook.nodules.mintNoduleCapability(MintNoduleCapability) -> Capability; // unstable
+procedure org.example.daybook.nodules.setMethodRoute(SetMethodRoute) -> (); // unstable
+procedure org.example.daybook.nodules.setNoduleDevTakeover(SetNoduleDevTakeover) -> NoduleRecord; // unstable
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct ConfirmNoduleResolution {
+    binding: String,
+    cartridgeId: String,
+}
+
+struct DispatchScope {
+    authorities?: Vec<String>,
+    operations?: Vec<String>,
+    privileged?: Vec<String>,
+}
+
+struct FilledBy {
+    cartridgeId: String,
+    version: String,
+}
+
+struct MintNoduleCapability {
+    rights: Rights,
+    scope: NoduleScope,
+}
+
+struct NoduleActor {
+    actorId: String,
+    publicKey: String,
+    url: String,
+}
+
+struct NoduleInitStatus {
+    attempts: u32,
+    error?: Option<String>,
+}
+
+struct NoduleList {
+    nodules: Vec<NoduleRecord>,
+}
+
+struct NoduleMethodGrantStatus {
+    desired: DispatchScope,
+    error?: Option<String>,
+    granted: bool,
+    unrequested?: DispatchScope,
+}
+
+struct NoduleRecord {
+    actor?: Option<NoduleActor>,
+    appliedHeads?: Option<Vec<String>>,
+    artifacts?: unknown,
+    cartridgeId: String,
+    drawers?: unknown,
+    enabled: bool,
+    error?: Option<String>,
+    filledBy?: Option<FilledBy>,
+    init?: Option<NoduleInitStatus>,
+    methods?: Option<NoduleMethodGrantStatus>,
+    observedHeads?: Vec<String>,
+    readiness: Readiness,
+    requests?: unknown,
+    revision?: Option<String>,
+    version?: Option<String>,
+}
+
+struct NoduleScope {
+    admit?: bool,
+    cartridges?: Vec<String>,
+}
+
+type Readiness = "ready" | "refused" | "disabled" | "artifactsUnavailable" | "executorUnavailable" | "needsConfiguration" | "providerMissing" | "initializing" | "initFailed";
+
+type Rights = Vec<String>;
+
+struct SetMethodRoute {
+    pattern: String,
+    provider?: Option<String>,
+}
+
+struct SetNoduleDevTakeover {
+    by?: Option<String>,
+    cartridgeId: String,
+}
+```
+
+## Datums
+
+```rust
+// org.example.daybook.dispatch.route, unstable
+struct MethodRoute {
+    provider: String,
+}
+
+// org.example.daybook.nodule.devTakeover, unstable
+struct NoduleDevTakeover {
+    by: String,
+}
+```
+
 ## big_nodule_core
 
 ```rust

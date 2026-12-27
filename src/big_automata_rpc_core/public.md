@@ -4,6 +4,153 @@ Written by `cargo x guardrails api --package big_automata_rpc_core --bless`.
 
 External crates in signatures: `serde_json`, `siphasher`.
 
+## Methods
+
+```rust
+// Errors: TooManyParts
+procedure org.townframe.bigsync.rpc.partSummaries(PartSummariesRequest) -> PartSummariesResponse; // unstable
+
+// Errors: UnknownPart, TooManyBuckets, Invalid
+procedure org.townframe.bigsync.rpc.changedBuckets(GetChangedBucketsRequest) -> GetChangedBucketsResponse; // unstable
+procedure org.townframe.bigsync.rpc.leafBuckets(LeafBucketsRequest) -> LeafBucketsResponse; // unstable
+
+// Errors: UnknownSession, UnknownTarget, Limit, Invalid
+procedure org.townframe.bigsync.replay.closeSession(CloseSession) -> (); // unstable
+procedure org.townframe.bigsync.replay.pageSession(PageSession) -> SessionPage; // unstable
+procedure org.townframe.bigsync.replay.updateSession(UpdateSession) -> SessionUpdated; // unstable
+
+struct BucketSummary {
+    changed_at: u64,
+    dead_fp: u64,
+    id: u32,
+    len: u32,
+    live_count: u32,
+    live_fp: u64,
+}
+
+struct CloseSession {
+    namespace: Namespace,
+    session_id: String,
+}
+
+struct Cursor {
+    key?: Option<LogKey>,
+    rev: u64,
+}
+
+type FingerprintSeed = [u8; 16];
+
+struct GetChangedBucketsRequest {
+    limit_hint: u32,
+    namespace: Namespace,
+    offset: u32,
+    part_key: String,
+    since: u64,
+    to_level: u8,
+}
+
+struct GetChangedBucketsResponse {
+    buckets: Vec<BucketSummary>,
+}
+
+struct LeafBucketRequest {
+    after?: Option<String>,
+    buck_id: u32,
+}
+
+struct LeafBucketsRequest {
+    buckets: Vec<LeafBucketRequest>,
+    limit_hint?: Option<u32>,
+    namespace: Namespace,
+    part_key: String,
+    seed: FingerprintSeed,
+    since: u64,
+}
+
+struct LeafBucketsResponse {
+    pages: unknown,
+}
+
+struct LogKey {
+    Member?: { obj: String, part: String },
+}
+
+type Namespace = String;
+
+struct PageEvent {
+    Changed?: { obj_key: String, payload: unknown, rev: u64, targets: Vec<u32> },
+    Removed?: { obj_key: String, rev: u64, target: u32 },
+}
+
+struct PageSession {
+    hold_ms: u32,
+    limit: u32,
+    linger_ms?: Option<u32>,
+    namespace: Namespace,
+    session_id: String,
+    targets: Vec<TargetCursor>,
+}
+
+struct PartSummariesRequest {
+    namespace: Namespace,
+    parts: unknown,
+}
+
+struct PartSummariesResponse {
+    summaries: unknown,
+}
+
+struct Route {
+    Object?: { obj_key: String },
+    Part?: { part_key: String },
+}
+
+struct SessionPage {
+    events: Vec<PageEvent>,
+    verdicts: Vec<TargetVerdict>,
+}
+
+struct SessionUpdated {
+    refused: Vec<u32>,
+    seq: u64,
+}
+
+struct TargetAddition {
+    route: Route,
+    target: u32,
+}
+
+struct TargetCursor {
+    cursor: Cursor,
+    target: u32,
+}
+
+struct TargetGeneration {
+    generation: String,
+    target: u32,
+}
+
+struct TargetVerdict {
+    target: u32,
+    verdict: Verdict,
+}
+
+struct UpdateSession {
+    additions: Vec<TargetAddition>,
+    generations: Vec<TargetGeneration>,
+    namespace: Namespace,
+    removals: Vec<u32>,
+    seq: u64,
+    session_id: String,
+}
+
+struct Verdict {
+    drained?: bool,
+    kind: "events" | "refused" | "generationChanged",
+    resume?: Cursor,
+}
+```
+
 ## big_automata_rpc_core
 
 ```rust

@@ -4,6 +4,887 @@ Written by `cargo x guardrails api --package big_cabinet_core --bless`.
 
 External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `serde`, `serde_json`, `uuid`.
 
+## Methods
+
+```rust
+// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, Failed
+procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
+procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
+procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
+procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
+procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerRef; // unstable
+procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerRef; // unstable
+procedure org.example.daybook.drawers.describeDrawer(DescribeDrawer) -> DrawerMetadata; // unstable
+procedure org.example.daybook.drawers.dismissDrawer(DismissDrawer) -> (); // unstable
+procedure org.example.daybook.drawers.issueInvite(IssueInvite) -> IssuedInvite; // unstable
+query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerViews; // unstable
+query org.example.daybook.drawers.listInvites(capability?: String, descriptor: String, drawer: String) -> DrawerInvites; // unstable
+procedure org.example.daybook.drawers.listMembers(ListMembers) -> DrawerMembers; // unstable
+procedure org.example.daybook.drawers.manageInvite(ManageInvite) -> (); // unstable
+procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
+procedure org.example.daybook.drawers.openInvite(OpenInvite) -> OpenedInvite; // unstable
+procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
+procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
+procedure org.example.daybook.drawers.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
+
+// Errors: Denied, InvalidCommand, UnrelatedHistory, Authority, AuthorityUnavailable, Access, Repository, DocNotFound, UnknownHeads, InvalidDocId, CommandInFlight, CommandReused, UnknownSchema, SystemDatum, SetAndRemoved, InvalidValue, InvalidSlot, ValueTooLarge, Conflict, BaseNotAccepted, Pending, ResourceRefused, Unsupported, MalformedEvidence
+procedure org.example.daybook.docs.branchDoc(BranchDoc) -> WriteReceipt; // unstable
+procedure org.example.daybook.docs.createDoc(CreateDoc) -> WriteReceipt; // unstable
+query org.example.daybook.docs.getDocAvailability(capability: String, docId: String) -> DocAvailability; // unstable
+procedure org.example.daybook.docs.inspectDatumClaims(InspectDatumClaims) -> DatumClaimsInspection; // unstable
+procedure org.example.daybook.docs.listDatums(ListDatums) -> DatumListing; // unstable
+procedure org.example.daybook.docs.mergeDoc(MergeDoc) -> WriteReceipt; // unstable
+procedure org.example.daybook.docs.mintDocCapability(MintDocCapability) -> Capability; // unstable
+subscription org.example.daybook.docs.observeDocAvailability(capability: String, docId: String) -> stream DocAvailability; // unstable
+procedure org.example.daybook.docs.pollDatums(PollDatums) -> DatumPage; // unstable
+procedure org.example.daybook.docs.queryDatumRefs(QueryDatumRefs) -> QueriedDatumRefs; // unstable
+procedure org.example.daybook.docs.readDatums(ReadDatums) -> DatumsRead; // unstable
+procedure org.example.daybook.docs.unsafeInspectDatum(UnsafeInspectDatum) -> UnsafeDatumInspection; // unstable
+procedure org.example.daybook.docs.writeDatums(WriteDatums) -> WriteReceipt; // unstable
+
+// Errors: InvalidCapability, Unauthorized, Escalation, UnrecognizedActor, InvalidActorPath, ActorNotFound, StateCorrupt, Storage, Claim
+procedure org.example.daybook.authority.attenuateCapability(AttenuateCapability) -> Capability; // unstable
+query org.example.daybook.authority.inspectCapability(capability: String) -> Capability; // unstable
+procedure org.example.daybook.authority.mintCapability(MintCapability) -> Capability; // unstable
+subscription org.example.daybook.authority.observeCapability(capability: String) -> stream CapabilityChange; // unstable
+procedure org.example.daybook.authority.openActor(OpenActor) -> OpenedActor; // unstable
+query org.example.daybook.authority.resolveActor(actorId: String) -> Actor; // unstable
+query org.example.daybook.authority.resolveAuthority(capability: String) -> ResolvedAuthority; // unstable
+procedure org.example.daybook.authority.retractCapability(RetractCapability) -> (); // unstable
+procedure org.example.daybook.authority.signDatumClaim(SignDatumClaim) -> SignedDatumClaim; // unstable
+
+struct Actor {
+    actorId: String,
+    certificate: Bytes,
+    parentActorId?: Option<String>,
+    publicKey: String,
+    url: String,
+}
+
+struct AddInventory {
+    capability: String,
+    drawer: DrawerRef,
+    name: String,
+}
+
+struct AddedDoc {
+    doc: String,
+    kind: EntryKind,
+}
+
+struct AddedInventory {
+    doc: String,
+}
+
+struct At {
+    at: "current" | "heads",
+    heads?: Vec<String>,
+}
+
+struct AttenuateCapability {
+    capability: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct BranchDoc {
+    at: At,
+    capability: String,
+    command: String,
+    docId: String,
+    path: String,
+    placement: String,
+    stealth?: bool,
+}
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct CapabilityChange {
+    status: "live" | "retracted",
+}
+
+struct ChangeLinks {
+    capability: String,
+    change: "enableManagedLinks" | "include" | "cut",
+    drawer: DrawerRef,
+    level?: "read" | "edit",
+    mode?: LinkMode,
+    parent?: String,
+}
+
+struct ChangeListing {
+    capability: String,
+    change: "delist" | "dismissLapsed",
+    doc?: String,
+    drawer: DrawerRef,
+}
+
+struct ChangeMembers {
+    capability: String,
+    change: "addMember" | "inviteProvisionally" | "removeMember" | "setLevel" | "addCurator" | "removeCurator" | "addMemberManager" | "removeMemberManager" | "addRelay" | "removeRelay",
+    drawer: DrawerRef,
+    level?: "read" | "edit",
+    who?: String,
+}
+
+type Cid = Vec<u8>;
+
+struct CreateDoc {
+    capability: String,
+    command: String,
+    datums: unknown,
+    placement: String,
+}
+
+struct CreateDrawer {
+    accepts?: Option<Vec<"owned" | "shared" | "reshared" | "included" | String>>,
+    capability?: Option<String>,
+    command: String,
+}
+
+struct DatumClaim {
+    actorUuid: String,
+    chosenUuid: String,
+    datumKey: String,
+    operation: "Set" | "Remove",
+    originDocument: String,
+    predecessors?: Vec<Cid>,
+    valueCid?: Option<Cid>,
+}
+
+struct DatumClaimEvidence {
+    marker: String,
+    result: SignatureEvidence,
+}
+
+struct DatumClaimsInspection {
+    datumKey: String,
+    docId: String,
+    evidence: Vec<DatumClaimEvidence>,
+    heads: Vec<String>,
+    scope: "unsafeUnattributedSignatureEvidence",
+}
+
+struct DatumEvent {
+    datum?: ObservedDatum,
+    datumKey?: String,
+    docId?: String,
+    kind: "datum" | "leave",
+    revision?: u64,
+}
+
+struct DatumListing {
+    authors?: unknown,
+    datums: unknown,
+    heads: Vec<String>,
+}
+
+struct DatumPage {
+    caughtUp: bool,
+    events: Vec<DatumEvent>,
+    through: u64,
+}
+
+struct DatumRefSelector {
+    by: "origin" | "target",
+    datumKey?: Option<String>,
+    docId?: String,
+}
+
+struct DatumSelection {
+    keys?: Vec<String>,
+    selection: "all" | "of",
+    tags?: Vec<String>,
+}
+
+struct DatumVersion {
+    clock: u64,
+    heads: Vec<String>,
+}
+
+struct DatumsRead {
+    datums: unknown,
+    heads: Vec<String>,
+}
+
+struct DefaultDrawer {
+    capability?: Option<String>,
+}
+
+struct DescribeDrawer {
+    capability?: Option<String>,
+    drawer: DrawerRef,
+}
+
+struct DismissDrawer {
+    capability: String,
+    drawer: String,
+}
+
+struct DocAvailability {
+    docId: String,
+    localUsability: "notObserved" | "noLocalContent" | "pendingMaterialization" | "usable",
+    syncDemand: bool,
+}
+
+struct DocScope {
+    create: Vec<String>,
+    drawerSteward?: bool,
+    drawers: unknown,
+    read: unknown,
+    write: unknown,
+}
+
+struct DrawerInvites {
+    invites: Vec<InviteView>,
+}
+
+struct DrawerMembers {
+    drawer: String,
+    members: Vec<MemberEntry>,
+}
+
+struct DrawerMetadata {
+    accepts: Vec<"owned" | "shared" | "reshared" | "included" | String>,
+    drawer: String,
+    inventories: Vec<InventoryMetadata>,
+    managedLinks: bool,
+    realmDefault: bool,
+}
+
+struct DrawerRef {
+    descriptor: String,
+    drawer: String,
+}
+
+struct DrawerView {
+    docs: Vec<ListedDoc>,
+    drawer: DrawerRef,
+    level?: "read" | "edit",
+    realmDefault: bool,
+    standing: "owner" | "member" | "relay" | "lapsed",
+}
+
+struct DrawerViews {
+    drawers: Vec<DrawerView>,
+}
+
+type EntryKind = "owned" | "shared";
+
+struct EntryState {
+    state: "listed" | "delisted" | "lapsed",
+}
+
+struct HostScope {
+    create: bool,
+    drawerSteward?: bool,
+    drawers: unknown,
+}
+
+struct InspectDatumClaims {
+    capability: String,
+    datumKey: String,
+    docId: String,
+    heads: Vec<String>,
+}
+
+struct InventoryMetadata {
+    doc: String,
+    name: String,
+}
+
+struct InviteAdmissionView {
+    bidDoc: String,
+    decidedAt?: Option<String>, // format datetime
+    decidedBy?: Option<String>,
+    displayName?: Option<String>,
+    inviteRealm: DrawerRef,
+    offeredGroup: String,
+    profileDoc?: Option<String>,
+    status: "pending" | "admitted" | "rejected" | String,
+}
+
+struct InviteBidView {
+    bidDoc: String,
+    displayName?: Option<String>,
+    identity?: Option<Identity>,
+    inviteRealm: DrawerRef,
+    offeredGroup: String,
+}
+
+struct InviteNotice {
+    summary?: Option<String>,
+    tier: "minimal" | "titled" | "detailed" | String,
+    title?: Option<String>,
+}
+
+struct InviteView {
+    admissions: Vec<InviteAdmissionView>,
+    admittedCount: u64,
+    createdAt: String, // format datetime
+    createdBy: String,
+    expiresAt?: Option<String>, // format datetime
+    grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay" | String,
+    inviteDoc: String,
+    inviteDrawer: DrawerRef,
+    kind: "drawerInvite" | "pairingInvite" | String,
+    pendingBids: Vec<InviteBidView>,
+    status: "open" | "closed" | "expired" | String,
+}
+
+struct IssueInvite {
+    baseUrl?: Option<String>,
+    capability?: Option<String>,
+    drawer: DrawerRef,
+    expiresAt?: Option<String>, // format datetime
+    grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay",
+    host?: Option<NodeAddress>,
+    notice: InviteNotice,
+}
+
+struct IssuedInvite {
+    inviteDoc: String,
+    inviteDrawer: DrawerRef,
+    inviteLink: String,
+    inviteUrl?: Option<String>,
+}
+
+type LinkMode = "personal" | "managed";
+
+struct ListDatums {
+    at: At,
+    capability: String,
+    docId: String,
+    withAuthors?: bool,
+}
+
+struct ListMembers {
+    capability?: Option<String>,
+    drawer: DrawerRef,
+}
+
+struct ListedDoc {
+    doc: String,
+    kind: EntryKind,
+    state: EntryState,
+}
+
+struct ManageInvite {
+    action: "admitBid" | "rejectBid" | "close",
+    capability?: Option<String>,
+    drawer: DrawerRef,
+    grantRole?: Option<"memberRead" | "memberEdit" | "curator" | "memberManager" | "relay">,
+    inviteDrawer?: String,
+    inviteRealm?: String,
+}
+
+struct MemberEntry {
+    displayName?: Option<String>,
+    identityDid?: Option<String>,
+    identityRef?: Option<String>,
+    profileRef?: Option<String>,
+    proxy: String,
+    removedAt?: Option<String>, // format datetime
+    role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
+    standing: "owner" | "memberManager" | "curator" | "memberEdit" | "memberRead" | "relay" | "none",
+}
+
+struct MergeDoc {
+    at: At,
+    capability: String,
+    command?: Option<String>,
+    drawer: String,
+    sourceId: String,
+    targetId: String,
+}
+
+struct MintCapability {
+    dependencies: Vec<String>,
+    issuer: String,
+    object: String,
+    parent?: Option<String>,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct MintDocCapability {
+    capability?: Option<String>,
+    rights: Rights,
+    scope: DocScope,
+    subject?: Option<String>,
+}
+
+struct MintHostCapability {
+    capability?: Option<String>,
+    rights: Rights,
+    scope: HostScope,
+    subject?: Option<String>,
+}
+
+struct ObservedDatum {
+    docHeads?: Option<Vec<String>>,
+    state: "present" | "removed",
+    version?: DatumVersion,
+}
+
+struct OpenActor {
+    parent: String,
+    path: String,
+    rights: Rights,
+}
+
+struct OpenInvite {
+    capability?: Option<String>,
+    inviteLink: String,
+}
+
+struct OpenedActor {
+    actorId: String,
+    capability: String,
+    certificate: Bytes,
+    parentActorId?: Option<String>,
+    publicKey: String,
+    url: String,
+}
+
+struct OpenedInvite {
+    invite: Invite,
+    inviteDoc: String,
+    inviteDrawer: DrawerRef,
+}
+
+struct PollDatums {
+    after?: u64,
+    capability: String,
+    datums: DatumSelection,
+    holdMs?: u32,
+    limit?: u32,
+    predicate: Predicate,
+}
+
+struct Predicate {
+    atLeast?: "Relay" | "Read" | "Write" | "Admin",
+    clause: "hasTag" | "hasKey" | "isDoc" | "inDrawer" | "hasReferenceTo" | "and" | "or" | "not",
+    clauses?: Vec<Predicate>,
+    docId?: String,
+    drawerId?: String,
+    inner?: Predicate,
+    key?: String,
+    tag?: String,
+    targetDoc?: Option<String>,
+    targetTag?: String,
+    transitive?: bool,
+}
+
+struct PrepareAdmission {
+    capability?: Option<String>,
+    drawer: DrawerRef,
+}
+
+struct PreparedAdmission {
+    card: String,
+    group: String,
+    proof: Vec<String>,
+}
+
+struct PutDoc {
+    capability: String,
+    doc: String,
+    drawer: DrawerRef,
+}
+
+struct QueriedDatumRef {
+    originDatumKey: String,
+    originDocId: String,
+    path: String,
+    refHeads: Vec<String>,
+    targetDatumKey: String,
+    targetDocId: String,
+}
+
+struct QueriedDatumRefs {
+    refs: Vec<QueriedDatumRef>,
+}
+
+struct QueryDatumRefs {
+    capability: String,
+    drawerId?: Option<String>,
+    selector: DatumRefSelector,
+}
+
+struct ReadDatums {
+    at: At,
+    capability: String,
+    datums?: Option<Vec<String>>,
+    docId: String,
+    optimistic?: bool,
+}
+
+struct ResolvedAuthority {
+    actor?: Option<Actor>,
+    capability: Capability,
+}
+
+struct RetractCapability {
+    capability: String,
+    via: String,
+}
+
+type Rights = Vec<String>;
+
+struct SignDatumClaim {
+    claim: DatumClaim,
+    via: String,
+}
+
+struct SignatureEvidence {
+    evidence?: VerifiedSignatureEvidence,
+    reason?: String,
+    status: "verifiedSignature" | "pending" | "resourceRefused" | "unsupported" | "provenForgery",
+}
+
+struct SignedDatumClaim {
+    actorPublicKey: String,
+    claim: DatumClaim,
+    signature: Bytes,
+}
+
+struct SubmitInviteBid {
+    capability?: Option<String>,
+    displayName?: Option<String>,
+    identity?: Option<Identity>,
+    inviteLink: String,
+}
+
+struct SubmittedInviteBid {
+    bidDoc: String,
+    inviteDrawer: DrawerRef,
+    inviteRealm: DrawerRef,
+    offeredGroup: String,
+}
+
+struct UnsafeDatumInspection {
+    claims: DatumClaimsInspection,
+    nativeValue?: Option<Bytes>,
+    schemaKnown: bool,
+}
+
+struct UnsafeInspectDatum {
+    capability: String,
+    datumKey: String,
+    docId: String,
+    heads: Vec<String>,
+}
+
+struct VerifiedSignatureEvidence {
+    actorPublicKey: String,
+    automergeActor: Bytes,
+    claim: DatumClaim,
+    introductionHash: String,
+    introductionMarker: String,
+    parents: Vec<String>,
+    resultingHeads: Vec<String>,
+    signature: Bytes,
+}
+
+struct WriteDatums {
+    capability: String,
+    command?: Option<String>,
+    docId: String,
+    drawer: String,
+    mode: WriteMode,
+    remove?: Vec<String>,
+    set?: unknown,
+}
+
+struct WriteMode {
+    datums?: unknown,
+    heads?: Vec<String>,
+    mode: "ifDocUnchanged" | "ifDatumsUnchanged" | "atHeads" | "atCurrent",
+}
+
+struct WriteReceipt {
+    docId: String,
+    heads: Vec<String>,
+}
+```
+
+## Datums
+
+```rust
+// org.example.daybook.anchorOffer, unstable
+struct AnchorOffer {
+    accepts: "anyone" | String,
+    contact: Option<org.example.daybook.defs#datumRef>,
+    limits: { bytes: u64, concurrent: u32, objects: u32 },
+    nodes: Vec<org.example.daybook.defs#datumRef>,
+}
+
+// org.example.daybook.anchorship, unstable
+struct Anchorship {
+    contact: Option<org.example.daybook.defs#datumRef>,
+    counterparty: GroupKey,
+    deviceCard?: Option<String>,
+    drawer: DrawerRef,
+    expiresAt: String, // format datetime
+    introducer: GroupKey,
+    limits: { bytes: u64, concurrent: u32, objects: u32 },
+    member?: Option<GroupKey>,
+    nodes: Vec<org.example.daybook.defs#datumRef>,
+    requestedAt: String, // format datetime
+    side: "requester" | "host" | String,
+    status: "requested" | "active" | "ended" | String,
+}
+
+// org.example.daybook.branch, unstable
+struct BranchPath {
+    from?: org.example.daybook.defs#datumPin,
+    path: String,
+}
+
+// org.example.daybook.contact, unstable
+struct Contact {
+    identities: Vec<org.example.daybook.defs#datumRef>,
+    nodes: Vec<org.example.daybook.defs#datumRef>,
+    petname: String,
+}
+
+// org.example.daybook.defs, unstable
+type datumLocation = String; // format uri
+struct datumPin {
+    heads?: Vec<String>, // minLength 1
+    ref: datumLocation,
+}
+type datumRef = String; // format uri
+
+// org.example.daybook.dmeta, unstable
+struct Dmeta {
+    actors?: Map<String, ActorMetadata>, // key ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+    createdAt: String, // format datetime
+    datums?: Map<String, DatumMetadata>,
+    docUuids?: Map<String, String>, // key ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+}
+
+// org.example.daybook.dpath, unstable
+struct DpathClaim {
+    targets?: Option<Vec<org.example.daybook.defs#datumPin>>,
+}
+
+// org.example.daybook.drawer.anchor, unstable
+struct DrawerAnchor {
+    drawer: GroupKey,
+    expiresAt: String, // format datetime
+    member: GroupKey,
+    nodes: Vec<org.example.daybook.defs#datumRef>,
+}
+
+// org.example.daybook.drawer.childEntry, unstable
+struct DrawerChildEntry {
+    access: "Relay" | "Read" | "Write" | "Admin" | String,
+}
+
+// org.example.daybook.drawer.descriptor, unstable
+struct DrawerDescriptor {
+    accepts: Vec<"owned" | "shared" | "reshared" | "included" | String>,
+    drawer: String,
+    inventories?: Vec<InventoryEntry>,
+    managerMeta: String,
+    memberList: String,
+    realmDefault?: bool,
+    roles: Vec<RoleEntry>,
+}
+
+// org.example.daybook.drawer.docEntry, unstable
+struct DrawerDocEntry {
+    access: "Relay" | "Read" | "Write" | "Admin" | String,
+}
+
+// org.example.daybook.drawer, unstable
+struct Drawer {
+    layout: org.example.daybook.drawer.selfDoc | org.example.daybook.drawer.singleGroup | unknown,
+}
+
+// org.example.daybook.drawer.knownEntry, unstable
+struct KnownDrawerEntry {
+    mirror?: Option<bool>,
+}
+
+// org.example.daybook.drawer.member, unstable
+struct DrawerMember {
+    identity: Option<org.example.daybook.defs#datumRef>,
+    profile: Option<org.example.daybook.defs#datumRef>,
+    removedAt?: Option<String>, // format datetime
+    role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
+}
+
+// org.example.daybook.drawer.metaDoc, unstable
+struct DrawerMetaDoc {
+    docId: String,
+}
+
+// org.example.daybook.drawer.roster, unstable
+struct DrawerRoster {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.drawer.selfDoc, unstable
+struct SelfDocLayout {
+    empty?: bool,
+}
+
+// org.example.daybook.drawer.singleGroup, unstable
+struct SingleGroupLayout {
+    docsGroup: String,
+    metaGroup: String,
+    sensitiveGroup: String,
+    sensitiveRoot: String,
+}
+
+// org.example.daybook.drawer.successor, unstable
+struct DrawerSuccessor {
+    drawerId: String,
+}
+
+// org.example.daybook.identity.did, unstable
+struct Did {
+    did: String,
+    proof?: Option<String>,
+}
+
+// org.example.daybook.identity, unstable
+struct Identity {
+    alsoKnownAs: Vec<String>,
+    method: org.example.daybook.identity.did | unknown,
+}
+
+// org.example.daybook.invite.admission, unstable
+struct InviteAdmission {
+    bidDoc: String,
+    decidedAt?: Option<String>, // format datetime
+    decidedBy?: Option<String>,
+    deviceCard: String,
+    displayName?: Option<String>,
+    inviteDrawer: String,
+    inviteRealm: String,
+    inviteRealmDescriptor: String,
+    offeredGroup: String,
+    profileDoc?: Option<String>,
+    proof: Vec<String>,
+    status: "pending" | "admitted" | "rejected" | String,
+}
+
+// org.example.daybook.invite.bid, unstable
+struct InviteBid {
+    expiresAt?: Option<String>, // format datetime
+    identity: Option<org.example.daybook.defs#datumRef>,
+    kind: "drawerInvite" | "pairingInvite" | String,
+    node: org.example.daybook.defs#datumRef,
+    offeredGroup: String,
+    profile: Option<org.example.daybook.defs#datumRef>,
+    proof: Vec<String>,
+}
+
+// org.example.daybook.invite, unstable
+struct Invite {
+    bidAt: Vec<org.example.daybook.defs#datumRef>,
+    collectAt: Vec<org.example.daybook.defs#datumRef>,
+    expiresAt?: Option<String>, // format datetime
+    inboxGroup?: Option<String>,
+    kind: "drawerInvite" | "pairingInvite" | String,
+    nonce: String,
+    notice: InviteNotice,
+    status: "open" | "closed" | String,
+    targetCommitment: String,
+    usher: org.example.daybook.defs#datumRef,
+}
+
+// org.example.daybook.invite.record, unstable
+struct InviteRecord {
+    bootstrap?: Option<InviteBootstrap>,
+    createdAt: String, // format datetime
+    createdBy: String,
+    expiresAt?: Option<String>, // format datetime
+    grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay" | String,
+    inviteDescriptor: String,
+    inviteDoc: String,
+    inviteDrawer: String,
+    kind: "drawerInvite" | "pairingInvite" | String,
+    nonce: String,
+    ownerDeviceBundle: String,
+    ownerGroup: String,
+    ownerStewardBundle: String,
+    readerId: String,
+    status: "open" | "closed" | "expired" | String,
+    targetCommitment: String,
+    usherBundle: String,
+}
+
+// org.example.daybook.nodeAddress, unstable
+struct NodeAddress {
+    addresses: Vec<String>,
+    contactCard: String,
+}
+
+// org.example.daybook.profile, unstable
+struct Profile {
+    displayName?: Option<String>,
+}
+
+struct ActorMetadata {
+    actorUrl: String,
+    createdAt?: Vec<String>, // each format date-time
+    delegation?: Option<{ $bytes: String }>, // $bytes contentEncoding base64; x-automerge bytes; x-automerge "bytes"
+    pubkey: MultibaseKey,
+}
+
+struct DatumMetadata {
+    deletedAt: Vec<String>, // each format date-time
+    signatures?: Vec<{ $bytes: String }>, // each $bytes contentEncoding base64; each x-automerge bytes
+    updatedAt?: Vec<String>, // each format date-time
+    uuids?: Map<String, bool>, // key ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+}
+
+type DrawerId = String;
+
+struct DrawerRef {
+    descriptor: ObjKey,
+    drawer: DrawerId,
+}
+
+type GroupKey = String;
+
+struct InventoryEntry {
+    doc: ObjKey,
+    name: String,
+}
+
+struct InviteBootstrap {
+    contactCard: String,
+    via: org.example.daybook.defs#datumRef,
+}
+
+struct InviteNotice {
+    summary?: Option<String>,
+    tier: "minimal" | "titled" | "detailed" | String,
+    title?: Option<String>,
+}
+
+type MultibaseKey = String;
+
+type ObjKey = String;
+
+struct RoleEntry {
+    node: String,
+    role: "owners" | "memberManagers" | "members" | "curators" | "relays" | "shared" | "meta" | "managerMeta" | "sensitive" | "links" | "delisted" | String,
+}
+```
+
 ## big_cabinet_core
 
 ```rust

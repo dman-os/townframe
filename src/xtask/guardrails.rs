@@ -10,6 +10,7 @@ pub mod records;
 pub mod repository;
 pub mod validation;
 pub mod wire;
+mod wire_text;
 
 use serde::Serialize;
 

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use lexicon_contract::Contract;
 use serde::Serialize;
 
 use crate::guardrails::analysis::changed_symbols;
@@ -195,10 +196,7 @@ fn read_public_api(repo: &Repository, package: &Package) -> Res<PublicApi> {
         .manifest_path
         .parent()
         .ok_or_eyre("manifest parent")?;
-    let entry = ["lib.rs", "src/lib.rs", "main.rs"]
-        .iter()
-        .map(|name| crate_dir.join(name))
-        .find(|path| path.is_file())
+    let entry = public_api::entry(crate_dir)
         .ok_or_else(|| eyre::eyre!("`{}` has no lib.rs or main.rs", package.name))?;
     let external_crates = package
         .dependencies
@@ -212,7 +210,10 @@ fn read_public_api(repo: &Repository, package: &Package) -> Res<PublicApi> {
                 .replace('-', "_")
         })
         .collect();
-    PublicApi::read(&package.name, &entry, &external_crates)
+    let mut api = PublicApi::read(&package.name, &entry, &external_crates)?;
+    api.contracts = Contract::read(crate_dir)
+        .wrap_err_with(|| format!("reading the contracts of {}", crate_dir.display()))?;
+    Ok(api)
 }
 
 pub fn overlap(

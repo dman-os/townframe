@@ -4,6 +4,112 @@ Written by `cargo x guardrails api --package big_blobs_core --bless`.
 
 External crates in signatures: none.
 
+## Methods
+
+```rust
+// Errors: Denied, NotFound, Lost, TooLarge, Unreadable, RangeNotSatisfiable, InvalidInput, Storage
+procedure org.example.daybook.blobs.importFile(capability: String, Bytes<application/x-descriptors>) -> ImportFileOutput; // unstable
+procedure org.example.daybook.blobs.mintCapability(MintBlobsCapability) -> Capability; // unstable
+procedure org.example.daybook.blobs.put(capability: String, Bytes<*/*>) -> BlobInfo; // unstable
+query org.example.daybook.blobs.read(blobId: String, capability: String) -> Bytes<*/*>; // unstable
+procedure org.example.daybook.blobs.stat(StatBlob) -> BlobStat; // unstable
+
+struct BlobInfo {
+    blobId: String,
+    lengthOctets: u64,
+}
+
+struct BlobStat {
+    info?: Option<BlobInfo>,
+}
+
+struct BlobsScope {
+    drawers?: unknown,
+    put?: bool,
+    read?: Vec<String>,
+}
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct ImportFileOutput {
+    results: Vec<ImportFileResult>,
+}
+
+struct ImportFileRefusal {
+    code: "tooLarge" | "unreadable" | "invalidInput" | "storage",
+    limitOctets?: u64,
+    reason?: String,
+}
+
+struct ImportFileResult {
+    error?: ImportFileRefusal,
+    info?: BlobInfo,
+    kind: "imported" | "refused",
+}
+
+struct MintBlobsCapability {
+    capability?: Option<String>,
+    rights: Rights,
+    scope: BlobsScope,
+    subject?: Option<String>,
+}
+
+type Rights = Vec<String>;
+
+struct StatBlob {
+    blobId: String,
+    capability: String,
+}
+```
+
+## Datums
+
+```rust
+// org.example.daybook.blob, unstable
+struct Blob {
+    digest: String,
+    inline?: Option<Vec<u8>>, // x-automerge "list"
+    lengthOctets: u64,
+    mime: String,
+    urls?: Option<Vec<String>>,
+}
+
+// org.example.daybook.blobPin, unstable
+struct BlobPin {
+    lengthOctets: u64,
+}
+
+// org.example.daybook.cipherBlob, unstable
+struct CipherBlob {
+    contentEncoding: String,
+    encodingParameters: Rfc8188EncodingParameters,
+    keyRef: String,
+    keyRefHeads: Vec<String>,
+    representation: Representation,
+}
+
+// org.example.daybook.jwk, unstable
+struct Jwk {
+    kty: String,
+}
+
+struct Representation {
+    digest: String,
+    lengthOctets: u64,
+}
+
+struct Rfc8188EncodingParameters {
+    padding: String,
+    recordSize: u64,
+}
+```
+
 ## big_blobs_core
 
 ```rust

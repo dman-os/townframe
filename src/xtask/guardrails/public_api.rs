@@ -4,7 +4,8 @@
 //! The file is for a reviewer: it shows what a change does to the crate's contract without the
 //! rest of the diff. So it reads as Rust, one field, variant or method per line, grouped by the
 //! module a caller would name. Doc comments, bodies and serde attributes stay out: the first two
-//! are in the diff already, and the wire surface has its own snapshot.
+//! are in the diff already, and serde attributes shape the wire contract, which the file states
+//! first, from the crate's Lexicons (see `wire_text`).
 //!
 //! It is read with `syn`, not from rustdoc's JSON, which would compile every crate with all of
 //! its dependencies before a check could pass. The price: what a macro expands to is not listed,
@@ -19,11 +20,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use lexicon_contract::Contract;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 
+use crate::guardrails::wire_text;
 use crate::interlude::*;
 
 pub const FILE_NAME: &str = "public.md";
@@ -38,6 +41,8 @@ pub struct PublicApi {
     modules: BTreeMap<String, ModuleApi>,
     /// Crates from outside the repository whose types appear in a public signature.
     pub external_crates: BTreeSet<String>,
+    /// The methods and datums the crate declares.
+    pub contracts: Vec<Contract>,
 }
 
 #[derive(Default)]
@@ -71,6 +76,7 @@ impl PublicApi {
              External crates in signatures: {external}.\n",
             package = self.package,
         );
+        text.push_str(&wire_text::sections(&self.contracts));
         for (path, module) in &self.modules {
             text.push_str(&format!("\n## {path}\n\n"));
             for cfg in &module.cfg {
@@ -110,6 +116,14 @@ struct Module {
     cfg: Vec<String>,
     items: Vec<syn::Item>,
     children: Vec<usize>,
+}
+
+/// The file of the crate's root module.
+pub(super) fn entry(crate_dir: &Path) -> Option<PathBuf> {
+    ["lib.rs", "src/lib.rs", "main.rs"]
+        .iter()
+        .map(|name| crate_dir.join(name))
+        .find(|path| path.is_file())
 }
 
 /// The crate's module tree, test-only modules left out. Modules are held by index because a
@@ -262,6 +276,7 @@ impl Source {
             package: package.to_owned(),
             modules,
             external_crates: external,
+            contracts: Vec::new(),
         }
     }
 
@@ -902,11 +917,19 @@ fn is_pub(vis: &syn::Visibility) -> bool {
     matches!(vis, syn::Visibility::Public(_))
 }
 
+/// `cfg(test)`, alone or as a condition of `cfg(all(…))`.
 fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
-            && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string() == "test")
-    })
+    let is_test = |meta: &syn::Meta| meta.path().is_ident("test");
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg"))
+        .filter_map(|attr| attr.parse_args::<syn::Meta>().ok())
+        .any(|condition| match &condition {
+            syn::Meta::List(all) if all.path.is_ident("all") => all
+                .parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                .is_ok_and(|conditions| conditions.iter().any(is_test)),
+            condition => is_test(condition),
+        })
 }
 
 fn is_doc_hidden(attrs: &[syn::Attribute]) -> bool {
