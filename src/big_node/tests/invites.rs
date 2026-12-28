@@ -287,6 +287,22 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
 /// the spot. Both nodes then restart, and the only contact between them is the address the invite
 /// named: the bidder's Dialer resubmits the same bid, the issuer admits it, and the bidder's
 /// delivery demand is met by its own collection. No test links the nodes.
+/// A link is posted where several people see it, so they open it at the same moment. All of them read
+/// it as the one reader it names, and the issuer keeps one connection per individual.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_nodes_open_one_invite_link_at_once() {
+    let mut cluster = Cluster::boot(&["alice", "bob", "carol", "dave"]).await;
+    let drawer = cluster.share_drawer(0, &[]).await;
+    let issued = issue(cluster.node(0), &drawer, "Field Notes").await;
+    let link = issued.invite_link.as_str();
+    let opened =
+        futures::future::join_all([1, 2, 3].map(|node| open(cluster.node(node), link))).await;
+    for preview in opened {
+        assert_eq!(preview.invite_doc, issued.invite_doc);
+    }
+    cluster.stop_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bid_made_while_the_issuer_is_offline_is_delivered_after_both_nodes_restart() {
     let mut cluster = Cluster::boot(&["alice", "bob"]).await;

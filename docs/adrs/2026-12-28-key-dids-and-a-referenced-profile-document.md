@@ -318,8 +318,10 @@ same three facts.
    connect to the first of `via` that answers, and wait until both have arrived. Dialing and syncing
    share one deadline (`HOST_WAIT`).
 5. **Stop serving the reader, whatever happened**: arrival, error, timeout, or a caller that went
-   away. A node answers one session per individual, so a reader left running keeps the next holder of
-   the same bundle out. The reader's keys stay in the keyring, so what was fetched stays readable.
+   away. A node keeps one connection per individual, the newest, so every holder of the same bundle that
+   arrives puts out the one before it. One that is put out before its document arrived dials again
+   after a random pause, and a reader left running would do that to every later holder. The reader's
+   keys stay in the keyring, so what was fetched stays readable.
 6. **Verify locally (§7).**
 
 A profile that is held is not fetched again, so an edit reaches a node only while something else syncs
