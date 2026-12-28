@@ -480,7 +480,7 @@ impl State {
     /// The open drawer's invites, which the node lists only for its owner.
     fn list_invites(&self) -> Option<Effect> {
         let open = self.open.as_ref()?;
-        (self.standing(open.drawer) == Some(Standing::Owner)).then(|| Effect::ListInvites {
+        (self.standing(open.drawer) == Some(Standing::Owner)).then_some(Effect::ListInvites {
             visit: open.visit,
             drawer: open.drawer,
         })

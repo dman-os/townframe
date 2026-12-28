@@ -298,7 +298,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     node.caller()
         .call(ChangeListing {
             capability: host,
-            drawer: root.clone(),
+            drawer: root,
             change: ListingChange::Delist {
                 doc: projection.clone(),
             },

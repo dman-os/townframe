@@ -603,7 +603,7 @@ impl Library {
     /// Founds a drawer for the theme and stores it there.
     async fn save_new(&self, request: SaveRequest) -> Result<StoredTheme, Error> {
         let rejected = |error: BrowseError| Error::Rejected(error.to_string());
-        let founded = self.kept.founded.borrow().clone();
+        let founded = *self.kept.founded.borrow();
         let drawer = match founded {
             Some(drawer) => drawer,
             None => {

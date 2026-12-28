@@ -604,7 +604,7 @@ async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() 
         screen.shows("Shareable link").await;
         screen.shows("0 admitted").await;
 
-        let invites = rig.operator.list_invites(a.clone()).await.unwrap();
+        let invites = rig.operator.list_invites(a).await.unwrap();
         assert_eq!(invites.invites.len(), 1);
         let invite_drawer = invites.invites[0].invite_drawer;
         screen

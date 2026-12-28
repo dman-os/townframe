@@ -304,7 +304,7 @@ impl Rig {
             .operator
             .call(ListMembers {
                 capability: None,
-                drawer: to.clone(),
+                drawer: to,
             })
             .await
             .unwrap()
@@ -317,7 +317,7 @@ impl Rig {
         self.operator
             .call(ChangeMembers {
                 capability,
-                drawer: from.clone(),
+                drawer: from,
                 change: MemberChange::AddMember {
                     who: to_proxy,
                     level: MemberLevel::Edit,

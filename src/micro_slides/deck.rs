@@ -271,15 +271,8 @@ async fn save(node: &Node, source: String, home: Option<Home>) -> Result<Home, S
                 .drawers
                 .first()
                 .ok_or_else(|| "no drawer to keep a deck in".to_owned())?
-                .drawer
-                .clone();
-            let founded = call(
-                node,
-                PutDoc {
-                    drawer: first.clone(),
-                },
-            )
-            .await?;
+                .drawer;
+            let founded = call(node, PutDoc { drawer: first }).await?;
             (first, founded.doc)
         }
     };

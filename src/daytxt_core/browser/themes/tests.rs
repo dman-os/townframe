@@ -105,7 +105,7 @@ async fn the_library_follows_the_themes_of_every_drawer_and_counts_those_it_cann
                 None => Shelf::default(),
             };
             shelves
-                .wait_for(|now| titles(&shelf(now, &first)) == ["Ink"].into())
+                .wait_for(|now| titles(&shelf(now, first)) == ["Ink"].into())
                 .await
                 .unwrap();
             // A theme saved while the library is open appears in it, from another drawer too.
@@ -114,7 +114,7 @@ async fn the_library_follows_the_themes_of_every_drawer_and_counts_those_it_cann
                 .await
                 .unwrap();
             shelves
-                .wait_for(|now| titles(&shelf(now, &second)) == ["Snow"].into())
+                .wait_for(|now| titles(&shelf(now, second)) == ["Snow"].into())
                 .await
                 .unwrap();
             let tomorrow = json!({
@@ -131,11 +131,11 @@ async fn the_library_follows_the_themes_of_every_drawer_and_counts_those_it_cann
             )
             .await;
             let now = shelves
-                .wait_for(|now| shelf(now, &second).unreadable == 1)
+                .wait_for(|now| shelf(now, second).unreadable == 1)
                 .await
                 .unwrap();
-            assert_eq!(titles(&shelf(&now, &second)), ["Snow"].into());
-            assert_eq!(titles(&shelf(&now, &first)), ["Ink"].into());
+            assert_eq!(titles(&shelf(&now, second)), ["Snow"].into());
+            assert_eq!(titles(&shelf(&now, first)), ["Ink"].into());
         }
     })
     .await;

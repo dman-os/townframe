@@ -527,14 +527,14 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
         generation,
         result: Ok(vec![
             DrawerView {
-                drawer: d1.clone(),
+                drawer: d1,
                 title: None,
                 standing: Standing::Owner,
                 realm_default: true,
                 docs: Vec::new(),
             },
             DrawerView {
-                drawer: d2.clone(),
+                drawer: d2,
                 title: None,
                 standing: Standing::Owner,
                 realm_default: false,
@@ -542,7 +542,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
             },
         ]),
     });
-    assert!(effects.contains(&Effect::WatchInvites(vec![d1.clone(), d2.clone()])));
+    assert!(effects.contains(&Effect::WatchInvites(vec![d1, d2])));
 
     let invite = InviteView {
         invite_drawer: drawer(9),
@@ -585,7 +585,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
     ));
 
     let effects = reader.on(Event::ManageInvite {
-        drawer: d2.clone(),
+        drawer: d2,
         action: InviteAction::AdmitBid {
             invite_drawer: drawer(9),
             invite_realm: drawer(11),
@@ -606,7 +606,7 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     let mut reader = Reader::default();
     let d1 = drawer(1);
     let effects = reader.on(Event::CreateInvite {
-        drawer: d1.clone(),
+        drawer: d1,
         title: Some("Team".to_owned()),
     });
     assert!(matches!(
@@ -634,14 +634,14 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     let who = GroupKey([7; 32]);
     reader.on(Event::PeopleOpenMember(who));
     let effects = reader.on(Event::RemoveMember {
-        drawer: d1.clone(),
+        drawer: d1,
         who,
         standing: MemberStanding::Curator,
     });
     assert_eq!(
         effects,
         vec![Effect::RemoveMember {
-            drawer: d1.clone(),
+            drawer: d1,
             who,
             standing: MemberStanding::Curator,
         }]
@@ -650,7 +650,7 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     assert_eq!(reader.state.people.view, PeopleView::Overview);
 
     // Dismissing the currently opened lapsed drawer returns to the drawer list.
-    reader.on(Event::Shown(Opened::At(Destination::Drawer(d1.clone()))));
+    reader.on(Event::Shown(Opened::At(Destination::Drawer(d1))));
     let effects = reader.on(Event::DismissDrawer(d1));
     assert_eq!(effects, vec![Effect::DismissDrawer(d1)]);
     assert_eq!(reader.state.dismissing, Some(d1));
