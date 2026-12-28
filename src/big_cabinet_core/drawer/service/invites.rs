@@ -1,9 +1,11 @@
-//! Requests and views for drawer invites on [`super::DrawersProtocol`] (ADR 077).
+//! Requests and views for drawer invites (ADR 077). The methods have a namespace of their own and
+//! are served by [`super::DrawersProtocol`] with the rest of the drawer service.
 
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
+use super::DrawersError;
 use crate::anchoring::Identity;
 use crate::anchoring::NodeTicket;
 use crate::authority::CapId;
@@ -207,4 +209,13 @@ pub struct SubmittedInviteBid {
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
+}
+
+method_core::methods! {
+    error = DrawersError, nsid_prefix = "org.example.daybook.drawers.invites.";
+    IssueInvite => IssuedInvite, procedure, "issueInvite";
+    ListInvites => DrawerInvites, query, "listInvites";
+    ManageInvite => (), procedure, "manageInvite";
+    OpenInvite => OpenedInvite, procedure, "openInvite";
+    SubmitInviteBid => SubmittedInviteBid, procedure, "submitInviteBid";
 }

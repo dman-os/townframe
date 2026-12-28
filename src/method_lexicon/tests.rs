@@ -322,6 +322,14 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"command": cmd}),
         ),
         (
+            "org.example.daybook.drawers.describeDrawer",
+            json!({"drawer": doc, "descriptor": doc}),
+        ),
+        (
+            "org.example.daybook.drawers.listMembers",
+            json!({"drawer": doc, "descriptor": doc}),
+        ),
+        (
             "org.example.daybook.drawers.putDoc",
             json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "doc": doc}),
         ),
@@ -334,19 +342,19 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "name": "main"}),
         ),
         (
-            "org.example.daybook.drawers.issueInvite",
+            "org.example.daybook.drawers.invites.issueInvite",
             json!({"drawer": {"drawer": doc, "descriptor": doc}, "grantRole": "memberEdit", "notice": {"tier": "titled", "title": "Oak"}}),
         ),
         (
-            "org.example.daybook.drawers.listInvites",
+            "org.example.daybook.drawers.invites.listInvites",
             json!({"drawer": doc, "descriptor": doc}),
         ),
         (
-            "org.example.daybook.drawers.openInvite",
+            "org.example.daybook.drawers.invites.openInvite",
             json!({"inviteLink": "uAAA"}),
         ),
         (
-            "org.example.daybook.drawers.submitInviteBid",
+            "org.example.daybook.drawers.invites.submitInviteBid",
             json!({"inviteLink": "uAAA"}),
         ),
     ]

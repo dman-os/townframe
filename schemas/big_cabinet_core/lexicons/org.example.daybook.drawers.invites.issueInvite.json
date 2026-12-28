@@ -15,74 +15,6 @@
       ],
       "type": "object"
     },
-    "Invite": {
-      "nullable": [
-        "expiresAt",
-        "inboxGroup"
-      ],
-      "properties": {
-        "bidAt": {
-          "items": {
-            "ref": "org.example.daybook.defs#datumRef",
-            "type": "ref"
-          },
-          "type": "array"
-        },
-        "collectAt": {
-          "items": {
-            "ref": "org.example.daybook.defs#datumRef",
-            "type": "ref"
-          },
-          "type": "array"
-        },
-        "expiresAt": {
-          "format": "datetime",
-          "type": "string"
-        },
-        "inboxGroup": {
-          "type": "string"
-        },
-        "kind": {
-          "knownValues": [
-            "drawerInvite",
-            "pairingInvite"
-          ],
-          "type": "string"
-        },
-        "nonce": {
-          "type": "string"
-        },
-        "notice": {
-          "ref": "#InviteNotice",
-          "type": "ref"
-        },
-        "status": {
-          "knownValues": [
-            "open",
-            "closed"
-          ],
-          "type": "string"
-        },
-        "targetCommitment": {
-          "type": "string"
-        },
-        "usher": {
-          "ref": "org.example.daybook.defs#datumRef",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "kind",
-        "status",
-        "notice",
-        "usher",
-        "bidAt",
-        "collectAt",
-        "nonce",
-        "targetCommitment"
-      ],
-      "type": "object"
-    },
     "InviteNotice": {
       "nullable": [
         "summary",
@@ -109,46 +41,100 @@
       ],
       "type": "object"
     },
-    "OpenInvite": {
+    "IssueInvite": {
       "nullable": [
-        "capability"
+        "baseUrl",
+        "capability",
+        "expiresAt",
+        "host"
       ],
       "properties": {
+        "baseUrl": {
+          "type": "string"
+        },
         "capability": {
           "type": "string"
         },
-        "inviteLink": {
+        "drawer": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "expiresAt": {
+          "format": "datetime",
           "type": "string"
+        },
+        "grantRole": {
+          "enum": [
+            "memberRead",
+            "memberEdit",
+            "curator",
+            "memberManager",
+            "relay"
+          ],
+          "type": "string"
+        },
+        "host": {
+          "ref": "#NodeTicket",
+          "type": "ref"
+        },
+        "notice": {
+          "ref": "#InviteNotice",
+          "type": "ref"
         }
       },
       "required": [
-        "inviteLink"
+        "drawer",
+        "grantRole",
+        "notice"
       ],
       "type": "object"
     },
-    "OpenedInvite": {
+    "IssuedInvite": {
+      "nullable": [
+        "inviteUrl"
+      ],
       "properties": {
-        "invite": {
-          "ref": "#Invite",
-          "type": "ref"
-        },
         "inviteDoc": {
           "type": "string"
         },
         "inviteDrawer": {
           "ref": "#DrawerRef",
           "type": "ref"
+        },
+        "inviteLink": {
+          "type": "string"
+        },
+        "inviteUrl": {
+          "type": "string"
         }
       },
       "required": [
         "inviteDrawer",
         "inviteDoc",
-        "invite"
+        "inviteLink"
+      ],
+      "type": "object"
+    },
+    "NodeTicket": {
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "contactCard": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contactCard",
+        "addresses"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Open an invite link as the invite reader, sync its read-only invite document, and return its\npreview notice and metadata before submitting a bid.",
+      "description": "Issue a shareable invite link for `drawer` that its managers can review and close.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -217,20 +203,20 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#OpenInvite",
+          "ref": "#IssueInvite",
           "type": "ref"
         }
       },
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#OpenedInvite",
+          "ref": "#IssuedInvite",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.openInvite",
+  "id": "org.example.daybook.drawers.invites.issueInvite",
   "lexicon": 1
 }

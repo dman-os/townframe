@@ -15,18 +15,18 @@ procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // uns
 procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerRef; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerRef; // unstable
-procedure org.example.daybook.drawers.describeDrawer(DescribeDrawer) -> DrawerMetadata; // unstable
+query org.example.daybook.drawers.describeDrawer(capability?: String, descriptor: String, drawer: String) -> DrawerMetadata; // unstable
 procedure org.example.daybook.drawers.dismissDrawer(DismissDrawer) -> (); // unstable
-procedure org.example.daybook.drawers.issueInvite(IssueInvite) -> IssuedInvite; // unstable
+procedure org.example.daybook.drawers.invites.issueInvite(IssueInvite) -> IssuedInvite; // unstable
+query org.example.daybook.drawers.invites.listInvites(capability?: String, descriptor: String, drawer: String) -> DrawerInvites; // unstable
+procedure org.example.daybook.drawers.invites.manageInvite(ManageInvite) -> (); // unstable
+procedure org.example.daybook.drawers.invites.openInvite(OpenInvite) -> OpenedInvite; // unstable
+procedure org.example.daybook.drawers.invites.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerViews; // unstable
-query org.example.daybook.drawers.listInvites(capability?: String, descriptor: String, drawer: String) -> DrawerInvites; // unstable
-procedure org.example.daybook.drawers.listMembers(ListMembers) -> DrawerMembers; // unstable
-procedure org.example.daybook.drawers.manageInvite(ManageInvite) -> (); // unstable
+query org.example.daybook.drawers.listMembers(capability?: String, descriptor: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
-procedure org.example.daybook.drawers.openInvite(OpenInvite) -> OpenedInvite; // unstable
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
-procedure org.example.daybook.drawers.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
 procedure org.example.daybook.anchoring.completeAnchoring(CompleteAnchoring) -> Outcome; // unstable
@@ -235,11 +235,6 @@ struct DefaultDrawer {
     capability?: Option<String>,
 }
 
-struct DescribeDrawer {
-    capability?: Option<String>,
-    drawer: DrawerRef,
-}
-
 struct DismissDrawer {
     capability: String,
     drawer: String,
@@ -393,11 +388,6 @@ struct ListDatums {
     capability: String,
     docId: String,
     withAuthors?: bool,
-}
-
-struct ListMembers {
-    capability?: Option<String>,
-    drawer: DrawerRef,
 }
 
 struct ListedDoc {

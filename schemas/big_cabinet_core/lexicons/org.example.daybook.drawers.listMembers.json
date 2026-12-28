@@ -19,39 +19,6 @@
       ],
       "type": "object"
     },
-    "DrawerRef": {
-      "properties": {
-        "descriptor": {
-          "type": "string"
-        },
-        "drawer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
-    "ListMembers": {
-      "nullable": [
-        "capability"
-      ],
-      "properties": {
-        "capability": {
-          "type": "string"
-        },
-        "drawer": {
-          "ref": "#DrawerRef",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "drawer"
-      ],
-      "type": "object"
-    },
     "MemberEntry": {
       "nullable": [
         "displayName",
@@ -178,13 +145,6 @@
           "name": "Failed"
         }
       ],
-      "input": {
-        "encoding": "application/json",
-        "schema": {
-          "ref": "#ListMembers",
-          "type": "ref"
-        }
-      },
       "output": {
         "encoding": "application/json",
         "schema": {
@@ -192,7 +152,25 @@
           "type": "ref"
         }
       },
-      "type": "procedure"
+      "parameters": {
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "descriptor": {
+            "type": "string"
+          },
+          "drawer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "drawer",
+          "descriptor"
+        ],
+        "type": "params"
+      },
+      "type": "query"
     }
   },
   "id": "org.example.daybook.drawers.listMembers",
