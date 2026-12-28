@@ -81,7 +81,7 @@ impl Person {
 struct Shared {
     open: OpenDrawer,
     doc: DocId,
-    node: NodeAddress,
+    node: NodeTicket,
 }
 
 impl Shared {
@@ -128,7 +128,7 @@ impl Shared {
                 bundle: encode_b64url(reader.to_bytes().as_slice()),
                 extra: Default::default(),
             }),
-            via: vec![reference::<NodeAddress>("profile-0")],
+            via: vec![reference::<NodeTicket>("profile-0")],
             extra: Default::default(),
         }
     }
@@ -138,7 +138,7 @@ fn drawer_node(open: &OpenDrawer) -> Identifier {
     Identifier::from_bytes(open.reference().drawer.node().0).unwrap()
 }
 
-fn holder(ticket: &DocTicket, node: &NodeAddress) -> Automerge {
+fn holder(ticket: &DocTicket, node: &NodeTicket) -> Automerge {
     let mut doc = Automerge::new();
     let mut tx = doc.transaction();
     write_datum(&mut tx, "main", ticket).unwrap();
@@ -151,7 +151,7 @@ fn holder(ticket: &DocTicket, node: &NodeAddress) -> Automerge {
 async fn read(
     site: &Site,
     ticket: &DocTicket,
-    node: &NodeAddress,
+    node: &NodeTicket,
     identity: Option<&Identity>,
 ) -> ProfileReading {
     let held = hold(site, ticket, node).await;
@@ -169,7 +169,7 @@ async fn read(
         .unwrap()
 }
 
-async fn hold(site: &Site, ticket: &DocTicket, node: &NodeAddress) -> DocId {
+async fn hold(site: &Site, ticket: &DocTicket, node: &NodeTicket) -> DocId {
     let document = Founding::new()
         .with_history(holder(ticket, node))
         .found(&site.test.hive, site.test.people[0].steward)
@@ -179,7 +179,7 @@ async fn hold(site: &Site, ticket: &DocTicket, node: &NodeAddress) -> DocId {
 }
 
 /// Whether `site` serves `reader`: only an individual that is served can dial.
-async fn serves(site: &Site, reader: &PrekeyBundle, node: &NodeAddress) -> bool {
+async fn serves(site: &Site, reader: &PrekeyBundle, node: &NodeTicket) -> bool {
     let contact = contact(node).unwrap();
     let reader = GroupKey(Identifier::from(reader.individual_id()).to_bytes());
     match site
@@ -193,7 +193,7 @@ async fn serves(site: &Site, reader: &PrekeyBundle, node: &NodeAddress) -> bool 
     }
 }
 
-async fn assert_put_away(site: &Site, reader: &PrekeyBundle, node: &NodeAddress) {
+async fn assert_put_away(site: &Site, reader: &PrekeyBundle, node: &NodeTicket) {
     assert!(!serves(site, reader, node).await);
     let kept = site.drawers.realms().invite_individuals().await.unwrap();
     let kept = kept
@@ -404,11 +404,11 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
             bundle: encode_b64url(reader.to_bytes().as_slice()),
             extra: Default::default(),
         }),
-        via: vec![reference::<NodeAddress>("profile-0")],
+        via: vec![reference::<NodeTicket>("profile-0")],
         extra: Default::default(),
     };
     let refusal =
-        |ticket: &DocTicket, node: &NodeAddress| Ticket::read(&holder(ticket, node), "main").err();
+        |ticket: &DocTicket, node: &NodeTicket| Ticket::read(&holder(ticket, node), "main").err();
     let altered = |alter: &dyn Fn(&mut DocTicket)| {
         let mut ticket = ticket.clone();
         alter(&mut ticket);
@@ -428,9 +428,9 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
     // The same slot in a concrete document, which Bob may well hold.
     let foreign = DatumReference::new(
         ReferenceDocId::Concrete(key(4).1),
-        DatumKey::from_text(NodeAddress::ID, "profile-0").unwrap(),
+        DatumKey::from_text(NodeTicket::ID, "profile-0").unwrap(),
     );
-    let local = "expected a local org.example.daybook.nodeAddress reference";
+    let local = "expected a local org.example.daybook.nodeTicket reference";
     let oversized = "oversized ticket";
     for (alter, why) in [
         (
@@ -439,8 +439,8 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
         ),
         (&|t| t.via = vec![reference::<DocTicket>("main")], local),
         (
-            &|t| t.via = vec![reference::<NodeAddress>("absent")],
-            "missing org.example.daybook.nodeAddress/absent",
+            &|t| t.via = vec![reference::<NodeTicket>("absent")],
+            "missing org.example.daybook.nodeTicket/absent",
         ),
         (&|t| t.via = vec![t.via[0].clone(); MAX_VIA + 1], oversized),
         (
@@ -470,7 +470,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
 
     let address = || node.addresses[0].clone();
     for addresses in [vec![address(); 9], vec!["x".repeat(8193)]] {
-        let node = NodeAddress {
+        let node = NodeTicket {
             addresses,
             ..node.clone()
         };
@@ -479,7 +479,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
             Some("oversized invite contact")
         );
     }
-    let node = NodeAddress {
+    let node = NodeTicket {
         contact_card: "A".repeat(65537),
         ..node.clone()
     };

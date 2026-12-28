@@ -90,7 +90,7 @@ async fn delivery(
             let Some(bid) = read_datum::<InviteBid>(doc, "main").ok().flatten() else {
                 return Ok(None);
             };
-            let Ok(node) = document::resolve::<NodeAddress>(doc, &bid.node) else {
+            let Ok(node) = document::resolve::<NodeTicket>(doc, &bid.node) else {
                 return Ok(None);
             };
             if bid.offered_group != admission.offered_group
@@ -160,7 +160,7 @@ pub(in crate::keyline_drawers) async fn invite_demands(
             }
             // ManagerMeta carries custody but no addresses. A co-hosted invite
             // can be fetched as the isolated owner via the target's verified
-            // nodeAddress, authenticating the invite device, not the target one.
+            // nodeTicket, authenticating the invite device, not the target one.
             if record.created_by != open.acting().group
                 && let Some(bootstrap) = &record.bootstrap
                 && let Some(contact) = drawers.collection.resolve(open.acting().drawer, bootstrap)

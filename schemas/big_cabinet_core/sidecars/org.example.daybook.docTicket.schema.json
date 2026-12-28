@@ -60,7 +60,7 @@
           "type": "string"
         },
         "via": {
-          "description": "The `nodeAddress` datums of the nodes that serve the drawer, in preference order. They are in\nthe document that holds the ticket. A ticket with none only reads what is already held.",
+          "description": "The `nodeTicket` datums of the nodes that serve the drawer, in preference order. They are in\nthe document that holds the ticket. A ticket with none only reads what is already held.",
           "items": {
             "x-lexicon-ref": "org.example.daybook.defs#datumRef"
           },

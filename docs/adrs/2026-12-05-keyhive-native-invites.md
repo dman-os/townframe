@@ -81,7 +81,7 @@ There must be **zero Keyline authority edges** between the target drawer's graph
 - Add a non-rotating drawer metadata role **`ManagerMeta`** to `RoleKind`, rooted in `Owners` at `Edit`, with `MemberManagers` granted `Edit` (never `Admin`). Plain `Members`, `Curators`, and `Relays` have no access to `ManagerMeta`.
 - When `MemberManagers` rotates (`OpenDrawer::rotate`), `Owners` grants `Edit` on `ManagerMeta` to the new `MemberManagers` generation and revokes the old generation in the same plan. No document root edges move. Rotation must refuse descriptors containing an unknown role before issuing any certificate: carrying unknown roles is safe for readers, but a writer cannot know which authority edges it must retire. This cannot protect against already-built writers that silently skip unknown roles; upgrade all drawer owners that can rotate before using this layout. Pre-077 drawers are not migrated by this ADR.
 - Each drawer has one descriptor-named document rooted in `ManagerMeta` and `Owners`. The invite methods read and edit this document directly through BigHive, which enforces Keyline standing. It is neither listed as general drawer content nor registered as a blob inventory. It stores:
-  - **Invite records:** invite ID (= invite drawer ID), kind, status (`open | closed | expired`), `createdBy`, `createdAt`, `expiresAt`, `nonce`, `targetCommitment`, and the key bundles for the **invite usher** `U_ind` and the **throwaway invite owner**. Retaining the invite owner lets any manager later update the invite document (for example, marking it closed) or revoke the invite reader. A record holds no addresses: they are in the invite document. For a co-hosted invitation, optional `bootstrap` pairs an explicit `via` reference to a verified target anchor's `nodeAddress` with the separate invite-device `contactCard`. A manager who received custody but not the invite can then fetch it as the throwaway owner. Only the transport addresses are reused; no target key is used for invite sync. Without that common route a second manager can open the ordinary link to seed the bulletin.
+  - **Invite records:** invite ID (= invite drawer ID), kind, status (`open | closed | expired`), `createdBy`, `createdAt`, `expiresAt`, `nonce`, `targetCommitment`, and the key bundles for the **invite usher** `U_ind` and the **throwaway invite owner**. Retaining the invite owner lets any manager later update the invite document (for example, marking it closed) or revoke the invite reader. A record holds no addresses: they are in the invite document. For a co-hosted invitation, optional `bootstrap` pairs an explicit `via` reference to a verified target anchor's `nodeTicket` with the separate invite-device `contactCard`. A manager who received custody but not the invite can then fetch it as the throwaway owner. Only the transport addresses are reused; no target key is used for invite sync. Without that common route a second manager can open the ordinary link to seed the bulletin.
   - **Invite admissions:** invite ID, invite realm and bid document IDs, offered `G''`, its device card and establishment proof, the bid's display name, status (`pending | admitted | rejected`), `decidedBy`, `decidedAt`, and `profileDoc` for a placeholder minted at admission. The name is a copy so that a rejected bid stays readable after its drawer expires. An admission holds no addresses and no DID claim. The lasting public record of an admitted person is their [`drawer.member`](2026-12-21-participant-identity-and-drawer-association.md#2-the-member-list-is-a-datum-per-member-keyed-by-realm-proxy) entry, not this one.
 - Expiry and duplicate detection are enforced **solely at admission** against these records, never at the invite drawer. Admission caps and single-use are **not** part of this version: no cap field is carried, and every reviewed bid is admitted. Distributed counting belongs with big tasks.
 
@@ -90,8 +90,8 @@ There must be **zero Keyline authority edges** between the target drawer's graph
 - Define **`dnode:`** as the node-address scheme across the system (not invite-only). This version models one transport, the only one the node can dial:
   - `dnode:iroh:<iroh-endpoint-ticket>`
   The scheme keeps a transport tag so a future transport is a variant rather than a new scheme. HTTPS and WSS were sketched before any such sync transport existed and are removed: nothing dials them, and they may never ship. Unknown transport tags are refused at parse. Keyhive contact cards stay separate from `dnode:` addresses because transport endpoints and keyhive identities are distinct keys.
-- In datums, addresses appear only in [`nodeAddress`](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes) datums, which pair them with the contact card of the node that answers there. Everything else refers to those datums by reference.
-- An address list is an **ordered preference list**, not a set: a dialer tries it first-success and does not retry the list after the chosen connection ends. A drawer, including an invite drawer, may have several anchors, each with its own `nodeAddress`; the link names one of them. Relay federation of drawers via cross-relay signatures is deferred (see Deferred).
+- In datums, addresses appear only in [`nodeTicket`](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes) datums, which pair them with the contact card of the node that answers there. Everything else refers to those datums by reference.
+- An address list is an **ordered preference list**, not a set: a dialer tries it first-success and does not retry the list after the chosen connection ends. A drawer, including an invite drawer, may have several anchors, each with its own `nodeTicket`; the link names one of them. Relay federation of drawers via cross-relay signatures is deferred (see Deferred).
 - The **invite link** is a versioned postcard envelope encoded as unpadded multibase base64url (`u…`); base32 is only used inside Iroh's own endpoint ticket. For web delivery, the envelope travels in the URL fragment (`https://<app>/invite#<envelope>`) so it is never sent to HTTP servers. Bare tokens work for paste and QR.
 - Envelope v1 contains:
   - `kind` (`drawer-invite`, `pairing-invite`, open),
@@ -110,9 +110,9 @@ The **invite document** is the single content document that the invite owner wri
   "kind": "drawerInvite",
   "status": "open",
   "notice": { "tier": "titled", "title": "…" },
-  "usher": "dtxt:datum:self/org.example.daybook.nodeAddress/usher",
+  "usher": "dtxt:datum:self/org.example.daybook.nodeTicket/usher",
   "bidAt": ["dtxt:datum:self/org.example.daybook.anchorOffer/bids"],
-  "collectAt": ["dtxt:datum:self/org.example.daybook.nodeAddress/collect"],
+  "collectAt": ["dtxt:datum:self/org.example.daybook.nodeTicket/collect"],
   "expiresAt": "2026-12-31T00:00:00Z",
   "nonce": "…",
   "targetCommitment": "…"
@@ -122,7 +122,7 @@ The **invite document** is the single content document that the invite owner wri
 The document holds the datums it refers to, in the [shared shapes](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes). References are explicit all the same.
 
 - **`notice`** is the human-readable preview at the exposure tier the issuer chose; it may omit the drawer's title. It is also the place to say who is inviting. (An optional `inboxGroup` ID is unchanged.)
-- **`usher`** is a `nodeAddress` with the usher's contact card, to which the bidder grants `Read`. Its `addresses` are filled when the issuer's own node answers as the usher, and empty when bids go through a host. **The usher has no identity datum.** It is a throwaway key, and tying it to a person would expose the inviter to everyone holding the link.
+- **`usher`** is a `nodeTicket` with the usher's contact card, to which the bidder grants `Read`. Its `addresses` are filled when the issuer's own node answers as the usher, and empty when bids go through a host. **The usher has no identity datum.** It is a throwaway key, and tying it to a person would expose the inviter to everyone holding the link.
 - **`bidAt`** lists hosts where the usher watches for bids and which accept anchoring requests, as [`anchorOffer`](2026-12-21-anchor-enrollment-and-sponsorship.md#6-the-private-records) datums with a null `contact`. It is empty when the issuer's node takes bids directly.
 - **`collectAt`** lists where to collect an admission. Each is a copy of the contact card and addresses of an anchor of the **target** drawer, since only a node holding the target can serve the grant ([ADR 085 §4](2026-12-21-invitations-across-disconnected-lifetimes.md)). It is a copy because the bidder cannot yet read the target drawer, where the original is. The issuer refreshes it through the invite owner if the anchor's address changes.
 - **`targetCommitment`** lets the bidder check which drawer it was let into without the invite naming it:
@@ -150,7 +150,7 @@ These replace `usherCard`, `bidNodeCard`, `bidAddresses` and `collectCard`.
      "kind": "drawerInvite",
      "offeredGroup": "<G''>",
      "proof": ["<G'' establishment events, for welcome_group>"],
-     "node": "dtxt:datum:self/org.example.daybook.nodeAddress/main",
+     "node": "dtxt:datum:self/org.example.daybook.nodeTicket/main",
      "profile": "dtxt:datum:self/org.example.daybook.profile/main",
      "identity": null,
      "expiresAt": "2026-12-31T00:00:00Z"

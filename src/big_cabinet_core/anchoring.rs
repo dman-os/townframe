@@ -142,12 +142,12 @@ pub struct DrawerAnchor {
     pub extra: Extra,
 }
 
-/// The key a node answers as here and its addresses in preference order.
+/// A node's ticket: the contact card it answers as here and its `dnode:` addresses in preference order.
 #[macros::datum(authority = "org.example.daybook")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NodeAddress {
+pub struct NodeTicket {
     pub contact_card: String,
     pub addresses: Vec<String>,
     #[serde(flatten)]

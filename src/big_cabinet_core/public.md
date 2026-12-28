@@ -369,7 +369,7 @@ struct IssueInvite {
     drawer: DrawerRef,
     expiresAt?: Option<String>, // format datetime
     grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay",
-    host?: Option<NodeAddress>,
+    host?: Option<NodeTicket>,
     notice: InviteNotice,
 }
 
@@ -889,8 +889,8 @@ struct InviteRecord {
     usherBundle: String,
 }
 
-// org.example.daybook.nodeAddress, unstable
-struct NodeAddress {
+// org.example.daybook.nodeTicket, unstable
+struct NodeTicket {
     addresses: Vec<String>,
     contactCard: String,
 }
@@ -1122,7 +1122,7 @@ pub enum MemberRole {
 
 #[macros::datum(authority = "org.example.daybook")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NodeAddress {
+pub struct NodeTicket {
     pub contact_card: String,
     pub addresses: Vec<String>,
     pub extra: Extra,
@@ -3211,7 +3211,7 @@ pub struct IssueInvite {
     pub notice: InviteNotice,
     pub expires_at: Option<Timestamp>,
     pub base_url: Option<String>,
-    pub host: Option<NodeAddress>,
+    pub host: Option<NodeTicket>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

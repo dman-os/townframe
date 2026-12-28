@@ -30,7 +30,7 @@
           "type": "string"
         },
         "node": {
-          "description": "The `nodeAddress` carrying the offered group's device card.",
+          "description": "The `nodeTicket` carrying the offered group's device card.",
           "x-lexicon-ref": "org.example.daybook.defs#datumRef"
         },
         "offeredGroup": {

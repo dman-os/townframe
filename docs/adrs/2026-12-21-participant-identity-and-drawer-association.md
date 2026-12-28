@@ -22,7 +22,7 @@ still the provisional placeholder of §4; the independently rooted document of �
 defines the anchor datum, [ADR 087](2026-12-21-anchor-enrollment-and-sponsorship.md) the private anchorship
 records, and [ADR 077](2026-12-05-keyhive-native-invites.md) and
 [ADR 085](2026-12-21-invitations-across-disconnected-lifetimes.md) the invite datums. All of them use the
-node address, identity, profile and contact datums defined here. This ADR does not change the general
+node ticket, identity, profile and contact datums defined here. This ADR does not change the general
 content listing rules or Keyhive certificate selection.
 
 ## Context
@@ -80,7 +80,7 @@ drawer and never reused in another. It is an ordinary document. In the durable m
 - A relay or other anchor uses the same arrangement. It can read its own document, since its proxy
   edits it, but not the documents of other participants.
 
-The document is a container, not a meaning. Identity, profile, node addresses and the anchor
+The document is a container, not a meaning. Identity, profile, node tickets and the anchor
 announcement are separate datums, and each names the others it needs by reference (§5). They may
 sit in one document or several.
 
@@ -176,7 +176,7 @@ an [ADR 035](2026-11-10-references-and-urls.md) datum reference,
 datums share a document. Every shape is open: unknown members and union variants are carried, never
 refused.
 
-**`nodeAddress/<name>`** — one datum per reachable node, wherever a node must be named: in a
+**`nodeTicket/<name>`** — one datum per reachable node, wherever a node must be named: in a
 participant's document, an invite, a bid or a private contact.
 
 ```json
@@ -191,7 +191,7 @@ participant's document, an invite, a bid or a private contact.
 - `addresses` is an ordered preference list in the
   [`dnode:` scheme](2026-12-05-keyhive-native-invites.md#4-node-addressing-dnode-and-the-invite-link), whose
   transport tag need not be Iroh. It may be empty: only nodes that serve others publish addresses.
-- Each address is named so that several services can point at the ones they use. Anchoring is only
+- Each ticket is named so that several services can point at the ones they use. Anchoring is only
   the first such service.
 
 **`identity/<name>`** — who this is, by one method. The method is an open union so that each can carry
@@ -242,7 +242,7 @@ twins when that drawer does.
 {
   "petname": "Sam's server",
   "identities": [],
-  "nodes": ["dtxt:datum:self/org.example.daybook.nodeAddress/server-1"]
+  "nodes": ["dtxt:datum:self/org.example.daybook.nodeTicket/server-1"]
 }
 ```
 

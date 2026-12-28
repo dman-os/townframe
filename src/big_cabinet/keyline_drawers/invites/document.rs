@@ -7,7 +7,7 @@ use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::anchoring::Accepts;
 use big_cabinet_core::anchoring::AnchorOffer;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::profile::Profile;
 use serde::de::DeserializeOwned;
@@ -35,15 +35,15 @@ pub(in crate::keyline_drawers) fn resolve<T: DatumMember + DeserializeOwned>(
     read_datum(doc, slot)?.ok_or_else(|| format!("missing {}", r.key()))
 }
 
-pub(in crate::keyline_drawers) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeAddress {
-    NodeAddress {
+pub(in crate::keyline_drawers) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeTicket {
+    NodeTicket {
         contact_card: encode_b64url(card),
         addresses: addresses.iter().map(ToString::to_string).collect(),
         extra: Default::default(),
     }
 }
 
-pub(in crate::keyline_drawers) fn contact(node: &NodeAddress) -> Result<Contact, String> {
+pub(in crate::keyline_drawers) fn contact(node: &NodeTicket) -> Result<Contact, String> {
     if node.addresses.len() > 8
         || node.addresses.iter().any(|s| s.len() > 8192)
         || node.contact_card.len() > 65536
@@ -107,9 +107,9 @@ impl Routes {
     }
 }
 
-pub(super) fn collection_refs(nodes: &[NodeAddress]) -> Vec<DatumReference> {
+pub(super) fn collection_refs(nodes: &[NodeTicket]) -> Vec<DatumReference> {
     (0..nodes.len())
-        .map(|i| reference::<NodeAddress>(&format!("collect-{i}")))
+        .map(|i| reference::<NodeTicket>(&format!("collect-{i}")))
         .collect()
 }
 
@@ -119,7 +119,7 @@ pub(super) fn collection_refs(nodes: &[NodeAddress]) -> Vec<DatumReference> {
 pub(super) async fn refresh_collection(
     drawers: &KeylineDrawers,
     record: &InviteRecord,
-    selected: Vec<NodeAddress>,
+    selected: Vec<NodeTicket>,
 ) -> Result<(), HostError> {
     use big_hive::DocEdit;
     use big_hive::OpenOptions;
@@ -177,9 +177,9 @@ pub(super) async fn refresh_collection(
 
 pub(super) fn bulletin(
     invite: &Invite,
-    usher: NodeAddress,
+    usher: NodeTicket,
     host: Option<&Contact>,
-    nodes: &[NodeAddress],
+    nodes: &[NodeTicket],
 ) -> Result<Automerge, String> {
     let mut doc = stage_datum("main", invite)?;
     let mut tx = doc.transaction();
@@ -191,7 +191,7 @@ pub(super) fn bulletin(
             "bids",
             &AnchorOffer {
                 contact: None,
-                nodes: vec![reference::<NodeAddress>("host")],
+                nodes: vec![reference::<NodeTicket>("host")],
                 accepts: Accepts::Anyone,
                 limits: hosting::LIMITS,
                 extra: Default::default(),
@@ -219,7 +219,7 @@ pub(super) fn bid(
             kind: InviteKind::DrawerInvite,
             offered_group,
             proof,
-            node: reference::<NodeAddress>("device"),
+            node: reference::<NodeTicket>("device"),
             profile: params
                 .display_name
                 .as_ref()

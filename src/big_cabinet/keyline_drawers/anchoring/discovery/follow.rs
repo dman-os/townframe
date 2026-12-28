@@ -291,7 +291,7 @@ impl Discovery {
             .map_err(repository)?
         {
             if edge.origin.datum_key.tag().as_str() == DrawerAnchor::ID
-                && edge.target.datum_key.tag().as_str() == NodeAddress::ID
+                && edge.target.datum_key.tag().as_str() == NodeTicket::ID
             {
                 for &id in self.docs.get(&edge.origin.doc_id).into_iter().flatten() {
                     dirty.entry(id).or_default().insert(edge.origin.clone());
@@ -330,7 +330,7 @@ impl Discovery {
                         changed.entry(id).or_default().insert(route.doc_id.clone());
                     }
                 }
-                NodeAddress::ID => {
+                NodeTicket::ID => {
                     // Foreign and private address changes cannot repair a
                     // reference until the target itself is a valid supply.
                     if self.docs.contains_key(&route.doc_id) {
@@ -423,7 +423,7 @@ pub async fn discover(
         .latest_revision()
         .await
         .map_err(repository)?;
-    let tags = [DrawerDescriptor::ID, DrawerAnchor::ID, NodeAddress::ID]
+    let tags = [DrawerDescriptor::ID, DrawerAnchor::ID, NodeTicket::ID]
         .map(|tag| (DatumTag::new(tag).unwrap(), after));
     let mut reader = drawers
         .listing()

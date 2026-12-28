@@ -268,10 +268,10 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
             "title": "Team Wiki",
             "futureNoticeField": {"theme": "warm"}
         },
-        "usher": "dtxt:datum:self/org.example.daybook.nodeAddress/usher",
+        "usher": "dtxt:datum:self/org.example.daybook.nodeTicket/usher",
         "inboxGroup": group(7).to_string(),
         "bidAt": ["dtxt:datum:self/org.example.daybook.anchorOffer/bids"],
-        "collectAt": ["dtxt:datum:self/org.example.daybook.nodeAddress/collect"],
+        "collectAt": ["dtxt:datum:self/org.example.daybook.nodeTicket/collect"],
         "expiresAt": "2026-12-06T12:00:00Z",
         "nonce": encode_b64url(&[0x11; 32]),
         "targetCommitment": encode_b64url(&[0x22; 32]),
@@ -287,7 +287,7 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
         "kind": "futureHandshake",
         "offeredGroup": group(8).to_string(),
         "proof": [encode_b64url(b"op-1"), encode_b64url(b"op-2")],
-        "node": "dtxt:datum:self/org.example.daybook.nodeAddress/main",
+        "node": "dtxt:datum:self/org.example.daybook.nodeTicket/main",
         "profile": "dtxt:datum:self/org.example.daybook.profile/main",
         "identity": null,
         "expiresAt": "2026-12-06T12:00:00Z",
@@ -540,7 +540,7 @@ mod declaration {
                 summary: Some("Shared research drawer".into()),
                 extra: Default::default(),
             },
-            usher: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeAddress/usher")
+            usher: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeTicket/usher")
                 .unwrap(),
             inbox_group: Some(group(1)),
             bid_at: vec![
@@ -548,7 +548,7 @@ mod declaration {
                     .unwrap(),
             ],
             collect_at: vec![
-                DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeAddress/collect")
+                DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeTicket/collect")
                     .unwrap(),
             ],
             expires_at: Some(timestamp("2026-12-06T00:00:00Z")),
@@ -596,7 +596,7 @@ mod declaration {
             kind: InviteKind::Unknown("pairingV2".into()),
             offered_group: group(2),
             proof: vec![encode_b64url(b"p1")],
-            node: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeAddress/main")
+            node: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeTicket/main")
                 .unwrap(),
             profile: Some(
                 DatumReference::parse("dtxt:datum:self/org.example.daybook.profile/main").unwrap(),
@@ -642,7 +642,7 @@ mod declaration {
             reader_id: group(8),
             bootstrap: Some(crate::invite::InviteBootstrap {
                 via: DatumReference::parse(&format!(
-                    "dtxt:datum:{}/org.example.daybook.nodeAddress/main",
+                    "dtxt:datum:{}/org.example.daybook.nodeTicket/main",
                     doc(9)
                 ))
                 .unwrap(),

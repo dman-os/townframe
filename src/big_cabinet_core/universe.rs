@@ -69,8 +69,8 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("prekey bundle access is a well-formed member declaration"),
         Declaration::of::<anchoring::DrawerAnchor>()
             .expect("drawer anchor is a well-formed datum declaration"),
-        Declaration::of::<anchoring::NodeAddress>()
-            .expect("node address is a well-formed datum declaration"),
+        Declaration::of::<anchoring::NodeTicket>()
+            .expect("node ticket is a well-formed datum declaration"),
         Declaration::of::<anchoring::Identity>()
             .expect("identity is a well-formed datum declaration"),
         Declaration::of::<anchoring::Did>().expect("DID is a well-formed member declaration"),

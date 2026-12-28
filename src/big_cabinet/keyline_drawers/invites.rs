@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::anchoring::AnchorOffer;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
@@ -357,7 +357,7 @@ impl KeylineDrawers {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
             notice,
-            usher: document::reference::<NodeAddress>("usher"),
+            usher: document::reference::<NodeTicket>("usher"),
             inbox_group: None,
             bid_at: host
                 .iter()

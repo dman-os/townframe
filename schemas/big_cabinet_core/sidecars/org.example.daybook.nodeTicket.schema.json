@@ -1,9 +1,9 @@
 {
   "$defs": {
-    "NodeAddress": {
+    "NodeTicket": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "The key a node answers as here and its addresses in preference order.",
+      "description": "A node's ticket: the contact card it answers as here and its `dnode:` addresses in preference order.",
       "properties": {
         "addresses": {
           "items": {
@@ -19,11 +19,11 @@
         "contactCard",
         "addresses"
       ],
-      "title": "NodeAddress",
+      "title": "NodeTicket",
       "type": "object",
-      "x-lexicon-id": "org.example.daybook.nodeAddress"
+      "x-lexicon-id": "org.example.daybook.nodeTicket"
     }
   },
-  "$ref": "#/$defs/NodeAddress",
+  "$ref": "#/$defs/NodeTicket",
   "$schema": "https://json-schema.org/draft/2020-12/schema"
 }

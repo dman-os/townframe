@@ -35,7 +35,7 @@ pub struct DocTicket {
     pub descriptor: Option<DocId>,
     pub doc: DocId,
     pub access: DocAccess,
-    /// The `nodeAddress` datums of the nodes that serve the drawer, in preference order. They are in
+    /// The `nodeTicket` datums of the nodes that serve the drawer, in preference order. They are in
     /// the document that holds the ticket. A ticket with none only reads what is already held.
     pub via: Vec<DatumReference>,
     #[serde(flatten)]
@@ -84,7 +84,7 @@ mod tests {
     use crate::datum::DatumMember;
     use crate::drawer::GroupKey;
 
-    const NODE: &str = "dtxt:datum:self/org.example.daybook.nodeAddress/profile-0";
+    const NODE: &str = "dtxt:datum:self/org.example.daybook.nodeTicket/profile-0";
 
     #[test]
     fn a_ticket_carries_access_it_does_not_know_and_indexes_only_its_routes() {

@@ -20,7 +20,7 @@ use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Contact;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::datum::DatumMember;
 use big_sync_core::revisioned_store::RevisionRead;
@@ -94,7 +94,7 @@ async fn observe(
 ) -> Result<(), Error> {
     let store = Store::for_drawers(&drawers);
     let mut private = None;
-    let tags = [Anchorship::ID, Contact::ID, NodeAddress::ID];
+    let tags = [Anchorship::ID, Contact::ID, NodeTicket::ID];
     let mut reader = drawers
         .listing()
         .datum_set()

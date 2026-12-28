@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use automerge::Automerge;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Identity;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -69,7 +69,7 @@ impl ResolvedBid {
         if bid.kind != InviteKind::DrawerInvite {
             return Err("unsupported bid kind".into());
         }
-        let node = resolve::<NodeAddress>(doc, &bid.node)?;
+        let node = resolve::<NodeTicket>(doc, &bid.node)?;
         // Validate the peer's contact before offering it for review. Only the card,
         // not its temporary delivery routes, belongs in a decision.
         contact(&node)?;
@@ -543,7 +543,7 @@ mod tests {
             kind: InviteKind::DrawerInvite,
             offered_group: GroupKey([1; 32]),
             proof: Vec::new(),
-            node: reference::<NodeAddress>("selected"),
+            node: reference::<NodeTicket>("selected"),
             profile: None,
             identity: None,
             expires_at: Some(early),
