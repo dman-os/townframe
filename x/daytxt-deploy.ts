@@ -751,7 +751,9 @@ async function verify(origin: string, { release, relayHost }: Expected) {
   expect(
     "fixture.json",
     settings.body.toString(),
-    relayHost === "" ? "{}" : `{"relay_url":"${webRelayUrl(`https://${relayHost}`)}"}`,
+    relayHost === ""
+      ? "{}"
+      : `{"relay_url":"${webRelayUrl(`https://${relayHost}`)}"}`,
   );
   const live = await deployedRelease(origin);
   expect("release", live.version, release.version);
