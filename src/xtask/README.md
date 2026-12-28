@@ -85,7 +85,7 @@ When a merge conflicts, resolve the sources and manifests first, then regenerate
 | `public.md` | `cargo x guardrails api --all --bless` | `cargo x guardrails api --all --check` |
 | `Cargo.lock`, three of them | Cargo, from the manifests, in each workspace | review each resolution |
 | `docs/cli/day.md` | `cargo x cli docs --bless` | `cargo x cli docs` |
-| `lexicons/*.json`, `sidecars/*.json` | `cargo x guardrails wire --bless` | the crate's own `contract` test, and [`cargo x guardrails wire`](#wire-contracts) |
+| `schemas/<crate>/` | `cargo x guardrails wire --bless` | the crate's own `contract` test, and [`cargo x guardrails wire`](#wire-contracts) |
 
 `public.md` is for reviewers: its diff is what a change does to a crate's contract, so read it before you bless it. Every
 crate that another can link has one. A crate nobody builds against, such as a test fixture, opts out with a reason:
@@ -93,9 +93,9 @@ crate that another can link has one. A crate nobody builds against, such as a te
 
 ### Wire contracts
 
-A method, or a datum with an NSID, keeps its Lexicon in the crate that declares it: `lexicons/<nsid>.json`, and
-`sidecars/<nsid>.schema.json` for what a Lexicon can't state. `public.md` renders both under "Methods" and "Datums". Four
-checks keep them true:
+The crate `src/<crate>` that declares a method, or a datum with an NSID, keeps its Lexicon in `schemas/<crate>` at the
+root of the repository: `lexicons/<nsid>.json`, and `sidecars/<nsid>.schema.json` for what a Lexicon can't state.
+`public.md` renders both under "Methods" and "Datums". Four checks keep them true:
 
 - The crate's `contract` test fails when the files are not what the types say. `cargo x guardrails wire --bless` writes
   them, and `public.md` after them. Add `--package <crate>` for one crate.
@@ -106,4 +106,4 @@ checks keep them true:
 
 The first is a test, so the commit hook doesn't run it and CI does. A new crate with methods or datums needs a `contract.rs`
 like [that of `intxt_core`](../intxt_core/contract.rs), or [that of `micros_nodule`](../micros_nodule/contract.rs) for
-methods. The two Lexicons in [`clay_mdk`](../clay_mdk/lexicons) are written by hand.
+methods. The two Lexicons in [`clay_mdk`](../../schemas/clay_mdk/lexicons) are written by hand.

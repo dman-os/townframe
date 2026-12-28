@@ -213,8 +213,8 @@ Per `lexicon-authoring`, `TextDatum` must pass all four gates:
 
 1. **Declaration:** `Declaration::of::<TextDatum>()` succeeds.
 2. **Publication:** registered in `big_cabinet_core::UNIVERSE` and emitted to
-   `src/big_cabinet_core/lexicons/org.example.daybook.text.json` and
-   `src/big_cabinet_core/sidecars/org.example.daybook.text.schema.json` (with
+   `schemas/big_cabinet_core/lexicons/org.example.daybook.text.json` and
+   `schemas/big_cabinet_core/sidecars/org.example.daybook.text.schema.json` (with
    `"x-automerge": "text"` on `value`).
 3. **Admission:** `Bundle::validate_lexicon` accepts it with all other node lexicons carried.
 4. **Codec round-trip:** unknown fields and unknown `mime` strings decode, survive Automerge

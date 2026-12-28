@@ -13,8 +13,8 @@
       craneLib = (inputs.crane.mkLib pkgs).overrideToolchain (_: tools.rustRust);
 
       # Sources the build actually needs: manifests, the workspace cargo config,
-      # and compilable/embedded inputs under src/. Other languages are excluded by
-      # extension. Symlinks are the entries of each src/<crate>/wit/deps: they have no
+      # compilable/embedded inputs under src/, and schemas/, whose Lexicons clay_mdk
+      # embeds. Other languages under src/ are excluded by extension. Symlinks are the entries of each src/<crate>/wit/deps: they have no
       # extension and point into src/wit_deps, whose .wit files the filter keeps.
       srcDir = repoRoot + "/src";
       srcFiles = lib.fileset.fileFilter (
@@ -39,6 +39,7 @@
           (repoRoot + "/Cargo.toml")
           (repoRoot + "/Cargo.lock")
           (repoRoot + "/.cargo")
+          (repoRoot + "/schemas")
           srcFiles
         ];
       };

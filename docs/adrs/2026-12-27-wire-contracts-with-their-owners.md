@@ -4,7 +4,7 @@ date: 2026-12-27
 related: [datum-schema-language-and-automerge-codecs, writing-adrs]
 ---
 
-# A wire contract is checked in beside the crate that declares it
+# A wire contract is checked in by the crate that declares it
 
 **Status:** Proposed (2026-12-27).
 
@@ -34,8 +34,9 @@ commit hook, so it cannot compile the services.
 
 ## Decision
 
-1. **The owner is the crate that declares the type.** Its contracts are `lexicons/<nsid>.json` and, for a datum,
-   `sidecars/<nsid>.schema.json`, beside its `Cargo.toml`. One NSID has one file in the repository. The owners are
+1. **The owner is the crate that declares the type.** The contracts of `src/<crate>` are in `schemas/<crate>` at the root
+   of the repository: `lexicons/<nsid>.json` and, for a datum, `sidecars/<nsid>.schema.json`. Each crate has a directory
+   of its own there, so the path says who owns a contract. One NSID has one file in the repository. The owners are
    `big_automata_rpc_core`, `big_blobs_core`, `big_cabinet_core`, `big_cartridges_core`, `big_cartridges` (three payload
    tags built by hand), `big_dispatch_core`, `big_hive`, `big_nodule_core`, `daytxt_views`, `intxt_core`,
    `micros_nodule`, and `clay_mdk`, whose two files are written by hand.
