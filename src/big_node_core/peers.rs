@@ -1225,6 +1225,35 @@ impl Actor {
 mod tests {
     use super::*;
 
+    // Iroh's own relays are spelled with a final dot (`euc1-1.relay.n0.iroh.link.`), and the
+    // undotted spelling does not reach them, so a relay URL is kept exactly as spelled: dropping
+    // the dot to suit a browser's policy parser breaks the connection itself. The policy, not the
+    // relay identity, carries both spellings (`x/daytxt-csp.ts`).
+    #[test]
+    fn a_relay_url_is_kept_as_spelled() {
+        for given in [
+            "https://relay.example./",
+            "https://relay.example/",
+            "https://euc1-1.relay.n0.iroh.link./",
+            "http://relay.example.:7411/",
+            "http://127.0.0.1:7411/",
+        ] {
+            assert_eq!(parse_relay_url(given).unwrap().as_str(), given);
+        }
+    }
+
+    #[test]
+    fn irohs_own_relays_are_kept_as_spelled() {
+        for relay in iroh::RelayMode::Default.relay_map().relays::<Vec<_>>() {
+            let spelled = relay.url.as_str();
+            assert_eq!(
+                parse_relay_url(spelled).unwrap().as_str(),
+                spelled,
+                "{spelled}"
+            );
+        }
+    }
+
     #[test]
     fn failed_one_shot_dial_does_not_create_redial_state() {
         let ours = Identifier::from(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]));

@@ -1,6 +1,12 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# nextest takes the first override that matches, so this one comes before `long_test`. Booting
+# twenty nodes twice takes 160 s on a good CI machine and over 240 s on a slow one.
+[[profile.default.overrides]]
+filter = 'package(big_node) and test(/many_nodes::/)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 [[profile.default.overrides]]
 filter = 'test(/long_test/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
@@ -26,6 +32,13 @@ max-threads = 2
 filter = 'package(big_node) and test(/blob_discovery::/)'
 test-group = 'big-node-blob-discovery'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# The other big_node tests boot two to four nodes each and compile their nodules. The longest take
+# 80-100 s on a good CI machine, and CI machines differ by 1.7 times, which the default 120 s kill
+# doesn't allow for.
+[[profile.default.overrides]]
+filter = 'package(big_node)'
+slow-timeout = { period = "60s", terminate-after = 4 }
 
 # The big_hive stress canaries each run several hives with many writers. Alone the offline-transfer
 # run takes about 70 s; beside the rest of a full parallel suite it took over 240 s and hit its kill.

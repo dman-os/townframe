@@ -12,7 +12,11 @@
 //   node x/daytxt-web.ts --serve-only  serve an already-built site on HOST:PORT
 
 import { rm } from "node:fs/promises";
-import { contentSecurityPolicy, relaySources } from "./daytxt-csp.ts";
+import {
+  contentSecurityPolicy,
+  relaySources,
+  webRelayUrl,
+} from "./daytxt-csp.ts";
 import { prepareDaytxtPackages } from "./daytxt-packages.ts";
 import { serve, siteFile, startFixture } from "./serve.ts";
 import { $, output, root, run } from "./utils.ts";
@@ -113,7 +117,7 @@ if (uiOnly) {
 if (!buildOnly && !uiOnly) {
   const relay = process.env.RELAY_URL;
   const fixture = relay
-    ? JSON.stringify({ relay_url: relay })
+    ? JSON.stringify({ relay_url: webRelayUrl(relay) })
     : (await startFixture(`${target}/debug/examples/web_fixture`)).ready;
   const headers = {
     "content-security-policy": contentSecurityPolicy(

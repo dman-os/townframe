@@ -356,13 +356,14 @@ if (isMain(import.meta)) {
       break;
     case "serve": {
       const { directory } = await findRelease(release);
+      const relayHost = process.env.DAYTXT_RELAY_HOST ?? "";
       const address = `${process.env.HOST ?? "127.0.0.1"}:${process.env.PORT ?? "4519"}`;
       console.log(`${basename(directory)} on http://${address}`);
       const server = serveRelease(["caddy"], {
         configuration: `${directory}/Caddyfile`,
         root: `${directory}/site`,
         address,
-        relayHost: process.env.DAYTXT_RELAY_HOST ?? "",
+        relayHost,
       });
       process.exitCode = await exited(server);
       break;

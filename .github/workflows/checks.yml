@@ -226,9 +226,9 @@ jobs:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
     runs-on: ubuntu-latest
-    # Preparing the Dayframe Wasm guest fixtures takes about 35 minutes on a cold runner before
-    # nextest starts, and the suite itself about 40; 90 cut the run off at the last test.
-    timeout-minutes: 120
+    # Preparing the guest fixtures and building the tests takes about 45 minutes on a cold runner,
+    # and the suite itself 27 on a good one and about 47 on a slow one.
+    timeout-minutes: 130
     steps:
       - name: Setup tmate session
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.tmate_enabled }}
@@ -288,7 +288,7 @@ jobs:
           # and a per-PR coverage delta tells nothing about a stack whose layers CI never runs.
           # Listing the Callgrind benches spawns gungraun-runner; those run in the benchmark job.
           # Interrupt nextest before the job deadline so it can write JUnit and leave time to upload it.
-          nix develop .#ci-desktop --command timeout --signal=INT --kill-after=90s 85m \
+          nix develop .#ci-desktop --command timeout --signal=INT --kill-after=90s 100m \
             cargo nextest run --color=always --workspace --lib --bins --tests --examples --profile "$NEXTEST_PROFILE" \
             --exclude day_cli --exclude big_automata --exclude big_automata_sqlite --exclude big_hive --exclude sim_rs
           # nextest cannot run doctests, so they go through `cargo test --doc`.
@@ -324,12 +324,14 @@ jobs:
           paths: |
             **/nextest/ci/results.xml
 
-  e2e-daytxt-web-chromium:
-    name: E2E (daytxt web / chromium)
+  e2e-daytxt-web:
+    name: E2E (daytxt web)
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 90, not 60: a slow runner spends about 46 minutes building and 25 minutes in the specs
+    # and Bombadil, so at 60 the job is cancelled mid-run with no test failures to show for it.
+    timeout-minutes: 90
     env:
       CI: "true"
     steps:

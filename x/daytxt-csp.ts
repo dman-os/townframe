@@ -2,9 +2,22 @@
 // (`x/daytxt-web.ts`) and a packed release (`x/daytxt-release.ts`). `relaySources` is what follows
 // `'self'` in `connect-src`: the transport relay's origins, each with a space before it, or nothing.
 //
+// Iroh spells its default relays with a final dot (`euc1-1.relay.n0.iroh.link.`); that is the
+// identity spelling inside iroh (tickets, discovery records), and native nodes keep it. The web
+// node dials the undotted spelling instead: transport to the same relay server is identical
+// either way, but a dotted dial cannot be permitted in Firefox — its parser drops a dotted
+// source, and its matcher does not match a dotted host against the undotted twin (measured:
+// Chromium permits both spellings, Firefox only the undotted dial under an undotted source).
+// So the web fixture's `relay_url` and this policy both use the undotted host.
+export function webRelayUrl(relay: string): string {
+  const url = new URL(relay);
+  url.host = url.host.replace(/\.(?=:|$)/, "");
+  return url.toString();
+}
+
 export function relaySources(relay?: string): string {
   if (!relay) return "";
-  const { protocol, host } = new URL(relay);
+  const { protocol, host } = new URL(webRelayUrl(relay));
   if (protocol === "https:") return ` https://${host} wss://${host}`;
   if (protocol === "http:") return ` http://${host} ws://${host}`;
   throw new Error("Expected an HTTP or HTTPS Iroh relay");

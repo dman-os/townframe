@@ -234,10 +234,20 @@ impl Harness {
                 "only the Live round in flight is abandoned"
             );
             self.finish(call);
+            // `Bulk` may linger, back off or have a round out when the route it waited for is
+            // freed, so an abandoned round need not have a successor. It must have served nobody.
+            let live_goes_out = out
+                .iter()
+                .any(|cmd| matches!(cmd, LanesCommand::Round { lane, .. } if *lane == Lane::Live));
+            let bulk = self.outstanding[1].as_ref();
             assert!(
-                out.iter()
-                    .any(|cmd| matches!(cmd, LanesCommand::Round { .. })),
-                "a round is abandoned only for one that goes out"
+                live_goes_out
+                    || (0..ROUTES).map(route).all(|route| {
+                        self.lanes.lane_of(&route) != Some(Lane::Live)
+                            || cursor_of(&route).is_none()
+                            || bulk.is_some_and(|(_, named)| named.contains(&route))
+                    }),
+                "a round was abandoned without another for the routes it could still serve"
             );
         }
         let rounds: Vec<ORound> = out
