@@ -75,6 +75,14 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
         "method": {"$type": "org.example.daybook.identity.did", "did": "did:plc:alice", "proof": "unverified"},
         "alsoKnownAs": ["alice.example"], "future": "extension"
     })).unwrap();
+    let bid = ResolvedBid {
+        offered_group: first.offered_group,
+        device_card: String::new(),
+        proof: Vec::new(),
+        profile: OfferedProfile::Stated(details.clone()),
+        identity: Some(identity.clone()),
+        expires_at: None,
+    };
     // An expiry discovered at commit rolls back even the freshly founded
     // placeholder, the public entry and the membership certificate.
     assert!(matches!(
@@ -84,32 +92,23 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
             heads.clone(),
             Some(Timestamp::now()),
             second.clone(),
-            &details,
-            Some(&identity),
+            &bid,
         )
         .await,
         Err(HostError::Invite(InviteHostError::Expired))
     ));
     assert_eq!(hive.agent_access_on(second_group, members).await, None);
-    commit_admission(
-        &as_manager,
-        role,
-        heads.clone(),
-        None,
-        first.clone(),
-        &details,
-        Some(&identity),
-    )
-    .await
-    .unwrap();
+    commit_admission(&as_manager, role, heads.clone(), None, first.clone(), &bid)
+        .await
+        .unwrap();
     let mut rejected = first.clone();
     rejected.status = InviteAdmissionStatus::Rejected;
     assert!(matches!(
-        commit_decision(&as_manager, Plan::new(&hive), manager.device, heads.clone(), None, rejected).await,
+        commit_decision(&as_manager, Plan::new(&hive), manager.device, heads.clone(), None, rejected, Vec::new()).await,
         Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
     ));
     assert!(matches!(
-        commit_admission(&as_manager, role, heads, None, second, &details, None).await,
+        commit_admission(&as_manager, role, heads, None, second, &bid).await,
         Err(HostError::Invite(InviteHostError::Failed(message))) if message.contains("retry")
     ));
     let mut recorded = read_hydrated(&hive, open.manager_meta_doc(), |doc| {

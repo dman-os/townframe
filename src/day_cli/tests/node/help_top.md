@@ -12,6 +12,7 @@ Commands:
   peers        Manage the peers the node's server dials at start [alias: peer]
   drawers      The drawers this node holds a realm in [alias: drawer]
   invite       Issue, preview and manage drawer invites and bids
+  profile      The profile this node joins drawers with
   grants       What cartridges may reach, and the requests they make for more [alias: grant]
   intxt        Make intxts on this node and find them again
   dump         Raw debug view of what the node holds, as JSON

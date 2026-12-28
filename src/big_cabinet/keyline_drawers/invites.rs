@@ -41,6 +41,7 @@ use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::invite::decode_b64url_32;
 use big_cabinet_core::invite::drawer_invite_commitment;
 use big_cabinet_core::invite::encode_b64url;
+use big_cabinet_core::profile::IdentityScope;
 use big_hive::PrekeyBundle;
 use big_hive::Principal;
 use jiff::Timestamp;
@@ -512,6 +513,25 @@ impl KeylineDrawers {
         .await?
         .ok_or_else(|| failed("missing invitation"))?;
         let usher_card = ContactCard::from_bytes(&routes.usher.card).map_err(failed)?;
+        let proxy_reservation = self.hive().reserve_group();
+        let offered_group = key(proxy_reservation.id());
+        // Before anything is minted for the bid: it can fail, and a retry starts over.
+        let presented = if params.present_profile {
+            if params.display_name.is_some() || params.identity.is_some() {
+                return Err(failed("a bid that presents a profile states no other name").into());
+            }
+            let scope = IdentityScope::Bid {
+                target_commitment: commitment,
+                offered_group,
+            };
+            let host = routes
+                .hosts
+                .first()
+                .map(|host| (host, expires_at.expect("validated hosted invite")));
+            Some(self.present_own_profile(scope, host).await?)
+        } else {
+            None
+        };
 
         let bid_steward = self
             .realms()
@@ -526,8 +546,6 @@ impl KeylineDrawers {
             .await?;
         let bid_founder = *bid_open.acting();
         let reference = bid_open.reference();
-        let proxy_reservation = self.hive().reserve_group();
-        let offered_group = key(proxy_reservation.id());
         let bid_doc_reservation = self.hive().reserve_doc();
         let bid_doc = crate::hive::doc_id(bid_doc_reservation.id());
 
@@ -578,6 +596,7 @@ impl KeylineDrawers {
         };
         let bid_history = document::bid(
             params,
+            presented,
             offered_group,
             device_card,
             proof.iter().map(|ev| encode_b64url(ev)).collect(),

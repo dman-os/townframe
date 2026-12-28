@@ -429,6 +429,7 @@ impl Session {
         let submitted = self
             .operator()
             .call(SubmitInviteBid {
+                present_profile: false,
                 capability: None,
                 invite_link,
                 display_name,

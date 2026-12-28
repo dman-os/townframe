@@ -905,6 +905,12 @@ pub struct ProfileReading {
     pub status: VerificationStatus,
     pub display_name: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Held,
+    Fetch,
+}
 ```
 
 ## big_cabinet::keyline_drawers::follow
@@ -1009,6 +1015,7 @@ impl KeylineDrawers {
         holder: &DocId,
         slot: &str,
         proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
     ) -> Result<ProfileReading, HostError>;
     pub async fn follow_admitted(&self) -> Result<(), HostError>;
     pub async fn open(
@@ -1075,11 +1082,25 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
     ) -> Result<DrawerInvites, HostError>;
+    pub async fn fetch_profile(
+        &self,
+        drawer: DrawerId,
+        proxy: GroupKey,
+    ) -> Result<(), HostError>;
+    pub async fn list_members(
+        &self,
+        drawer: DrawerId,
+    ) -> Result<Vec<MemberEntry>, HostError>;
     pub async fn manage_invite(
         &self,
         drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), HostError>;
+    pub async fn own_profile(&self) -> Result<Option<service::OwnProfile>, HostError>;
+    pub async fn change_own_profile(
+        &self,
+        change: DrawerText,
+    ) -> Result<service::OwnProfile, HostError>;
     pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError>;
     pub async fn change_text(
         &self,

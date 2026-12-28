@@ -163,6 +163,7 @@ async fn read(
                 identity,
                 scope: SCOPE,
             }),
+            Reach::Fetch,
             Duration::from_secs(20),
         )
         .await
@@ -279,14 +280,20 @@ async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
 
     let timed_out = bob
         .drawers
-        .read_profile_ticket_within(&held, "main", None, Duration::from_millis(500))
+        .read_profile_ticket_within(
+            &held,
+            "main",
+            None,
+            Reach::Fetch,
+            Duration::from_millis(500),
+        )
         .await
         .unwrap();
     assert_eq!(timed_out, ProfileReading::UNAVAILABLE);
     assert_put_away(&bob, &reader, &shared.node).await;
 
     tokio::select! {
-        read = bob.drawers.read_profile_ticket(&held, "main", None) => panic!("{read:?}"),
+        read = bob.drawers.read_profile_ticket(&held, "main", None, Reach::Fetch) => panic!("{read:?}"),
         () = until("the reader is served", || serves(&bob, &reader, &shared.node)) => (),
     }
     until("the reader of a cancelled read is stopped", || async {

@@ -19,6 +19,7 @@ use crate::invite::InviteKind;
 use crate::invite::InviteNotice;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
+use crate::profile::VerificationStatus;
 
 /// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -64,6 +65,10 @@ pub struct InviteBidView {
     pub offered_group: GroupKey,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// How far `display_name` is proven to be the bidder's, or `unavailable` if the profile it
+    /// presents is not held here: `fetchProfile` brings it. Absent if the bid presents none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Identity>,
 }
@@ -192,6 +197,11 @@ pub struct SubmitInviteBid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
     pub invite_link: String,
+    /// Present this node's own profile, which must exist, and sign that the bid's proxy is its
+    /// person's. The managers can then prove the name. `displayName` and `identity` are for a bid
+    /// without it, and are refused beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub present_profile: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -95,6 +95,7 @@ async fn bid(invitee: &BigNode, link: &str, name: &str) -> SubmittedInviteBid {
     call!(
         invitee,
         SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: link.into(),
             display_name: Some(name.into()),

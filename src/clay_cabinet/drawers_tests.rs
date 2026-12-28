@@ -58,6 +58,7 @@ fn member_entry(byte: u8, standing: MemberStanding, name: Option<&str>) -> Membe
         removed_at: None,
         profile_ref: None,
         display_name: name.map(str::to_owned),
+        verification: None,
         identity_ref: None,
         identity_did: None,
     }

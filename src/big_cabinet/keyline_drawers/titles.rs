@@ -27,7 +27,7 @@ use super::invites::doc_ops::read_datum;
 use super::invites::doc_ops::read_hydrated;
 use super::invites::doc_ops::write_datum;
 
-/// How a drawer names itself. A field is `None` when the owners set none, and when it can't be read
+/// How a drawer, or another document, names itself. A field is `None` when the owners set none, and when it can't be read
 /// here: a drawer is still listed when its title is missing or malformed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrawerText {
@@ -99,6 +99,34 @@ fn write_text(tx: &mut Transaction<'_>, slot: &str, value: String) -> Result<(),
     write_datum(tx, slot, &text)
 }
 
+impl DrawerText {
+    /// The texts that name `doc` itself. A malformed one is somebody's bad write and reads as none.
+    pub(super) fn read(doc: &impl ReadDoc) -> Self {
+        let text = |slot| match read_datum::<TextDatum>(doc, slot) {
+            Ok(text) => text.map(|text| text.value).filter(|text| !text.is_empty()),
+            Err(error) => {
+                tracing::warn!(slot, error, "ignoring a malformed title or description");
+                None
+            }
+        };
+        Self {
+            title: text(TITLE),
+            description: text(DESCRIPTION),
+        }
+    }
+
+    /// Change the texts of the document `tx` edits: `None` leaves one as it is, and an empty one
+    /// removes it.
+    pub(super) fn write(self, tx: &mut Transaction<'_>) -> Result<(), String> {
+        for (slot, value) in [(TITLE, self.title), (DESCRIPTION, self.description)] {
+            if let Some(value) = value {
+                write_text(tx, slot, value)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl KeylineDrawers {
     /// What `drawer` calls itself, as far as this node can read, which is nothing without a realm
     /// in it.
@@ -116,20 +144,7 @@ impl KeylineDrawers {
         if let Some(text) = self.texts.at(descriptor, state.tree_rev) {
             return Ok(text);
         }
-        let read = read_hydrated(self.hive(), descriptor, move |doc| {
-            let text = |slot| match read_datum::<TextDatum>(doc, slot) {
-                Ok(text) => text.map(|text| text.value).filter(|text| !text.is_empty()),
-                Err(error) => {
-                    tracing::warn!(?drawer, slot, error, "ignoring a malformed drawer text");
-                    None
-                }
-            };
-            Ok(DrawerText {
-                title: text(TITLE),
-                description: text(DESCRIPTION),
-            })
-        })
-        .await?;
+        let read = read_hydrated(self.hive(), descriptor, |doc| Ok(DrawerText::read(doc))).await?;
         // An unreadable descriptor can become readable with no change to the document, when its key
         // arrives, so only a text that was read is kept.
         let Some(text) = read else {
@@ -156,14 +171,7 @@ impl KeylineDrawers {
             self.hive(),
             &open.reference().descriptor,
             open.acting().steward,
-            move |tx| {
-                for (slot, value) in [(TITLE, change.title), (DESCRIPTION, change.description)] {
-                    if let Some(value) = value {
-                        write_text(tx, slot, value)?;
-                    }
-                }
-                Ok(())
-            },
+            move |tx| change.write(tx),
         )
         .await
     }

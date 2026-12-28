@@ -26,6 +26,7 @@ use crate::authority::Capability;
 use crate::authority::Rights;
 use crate::dmeta::DocId;
 use crate::dmeta::Uuid7;
+use crate::profile::VerificationStatus;
 
 pub mod invites;
 pub use invites::DrawerInvites;
@@ -41,6 +42,13 @@ pub use invites::OpenInvite;
 pub use invites::OpenedInvite;
 pub use invites::SubmitInviteBid;
 pub use invites::SubmittedInviteBid;
+
+pub mod profiles;
+pub use profiles::ChangeProfile;
+pub use profiles::DescribeProfile;
+pub use profiles::DescribedProfile;
+pub use profiles::FetchProfile;
+pub use profiles::OwnProfile;
 
 /// A key of an individual or group a request names: 32 bytes, in the text form of a [`GroupKey`].
 pub type PrincipalKey = GroupKey;
@@ -240,6 +248,10 @@ pub struct MemberEntry {
     pub profile_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// How far `display_name` is proven to be the member's, or `unavailable` if a manager can still
+    /// fetch the profile. Absent if the member presented none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -541,7 +553,10 @@ declare_service_protocol! {
             ListInvites(ListInvites),
             ManageInvite(ManageInvite),
             OpenInvite(OpenInvite),
-            SubmitInviteBid(SubmitInviteBid)
+            SubmitInviteBid(SubmitInviteBid),
+            DescribeProfile(DescribeProfile),
+            ChangeProfile(ChangeProfile),
+            FetchProfile(FetchProfile)
         }
         stream {}
     }

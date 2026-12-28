@@ -1247,6 +1247,7 @@ impl PageClient {
             .call(
                 RequestContext::root(),
                 SubmitInviteBid {
+                    present_profile: false,
                     capability: None,
                     invite_link,
                     display_name: Some(display_name),

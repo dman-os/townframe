@@ -14,4 +14,6 @@ VALUES (
   , :group_id
   , :steward
   , :device
-);
+)
+    -- A profile's drawer is hosted again for each invite it is presented to.
+    ON CONFLICT (drawer) DO NOTHING;

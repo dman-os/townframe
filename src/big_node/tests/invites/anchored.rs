@@ -1,7 +1,10 @@
 use big_cabinet::hive::document_id;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::NodeTicket;
+use big_cabinet_core::drawer::service::ChangeProfile;
+use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::invite::encode_b64url;
+use big_cabinet_core::profile::VerificationStatus;
 use keyhive_crypto::identifier::Identifier;
 use utils_rs::prelude::Timestamp;
 
@@ -36,6 +39,37 @@ async fn placed(cluster: &Cluster, writer: usize, doc: &DocId) {
             .values()
             .all(|(d, _)| *d == big_node_core::peers::Direction::Incoming)
     );
+}
+
+/// Have the host keep `drawer`. Answers it as an invite names it, how long an invite there may last,
+/// and the device that keeps the drawer.
+async fn anchored(
+    cluster: &Cluster,
+    drawer: &SharedDrawer,
+    request: u8,
+) -> (NodeTicket, Timestamp, Identifier) {
+    let ticket = cluster.node(2).core.peers.as_ref().unwrap().node_ticket();
+    let address = big_cabinet_core::dnode::DnodeAddress::iroh(
+        iroh_tickets::endpoint::EndpointTicket::from(ticket.addr.clone()).to_string(),
+    )
+    .unwrap();
+    let host = NodeTicket {
+        contact_card: encode_b64url(&ticket.card.to_bytes()),
+        addresses: vec![address.to_string()],
+        extra: Default::default(),
+    };
+    let key = ticket.card.id().to_bytes();
+    let req = crate::tests::anchoring::request(cluster.node(0), drawer, request).await;
+    let expires = Timestamp::from_millisecond(req.expires_at_ms - 30_000).unwrap();
+    let alice = &cluster.node(0).core;
+    alice.request_anchoring(ticket, req.clone()).await.unwrap();
+    let active = alice.wait_anchored(key, req.request).await.unwrap();
+    let card =
+        big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap()).unwrap();
+    let device = keyhive_core::contact_card::ContactCard::from_bytes(&card)
+        .unwrap()
+        .id();
+    (host, expires, Identifier::from(device))
 }
 
 enum Review {
@@ -102,30 +136,8 @@ async fn disconnected_admission(review: Review) {
     let note = cluster
         .create_note(0, &drawer, "before first contact")
         .await;
-    let ticket = cluster.node(2).core.peers.as_ref().unwrap().node_ticket();
-    let address = big_cabinet_core::dnode::DnodeAddress::iroh(
-        iroh_tickets::endpoint::EndpointTicket::from(ticket.addr.clone()).to_string(),
-    )
-    .unwrap();
-    let host = NodeTicket {
-        contact_card: encode_b64url(&ticket.card.to_bytes()),
-        addresses: vec![address.to_string()],
-        extra: Default::default(),
-    };
-    let key = ticket.card.id().to_bytes();
-    let req = crate::tests::anchoring::request(cluster.node(0), &drawer, 91).await;
-    let expires = Timestamp::from_millisecond(req.expires_at_ms - 30_000).unwrap();
-    let alice = &cluster.node(0).core;
-    alice.request_anchoring(ticket, req.clone()).await.unwrap();
-    let active = alice.wait_anchored(key, req.request).await.unwrap();
-    // Only the test observes this oracle. Bob must get the device from collectAt.
-    let card =
-        big_cabinet_core::invite::decode_b64url(active.device_card.as_deref().unwrap()).unwrap();
-    let collection_device = Identifier::from(
-        keyhive_core::contact_card::ContactCard::from_bytes(&card)
-            .unwrap()
-            .id(),
-    );
+    // Only the test observes the device. Bob must get it from collectAt.
+    let (host, expires, collection_device) = anchored(&cluster, &drawer, 91).await;
     placed(&cluster, 0, &note).await;
     tracing::info!("STEP issue hosted invitation");
     let issued = call!(
@@ -309,5 +321,80 @@ async fn disconnected_admission(review: Review) {
     cluster
         .note_is(1, &note, "main", "before first contact")
         .await;
+    cluster.stop_all().await;
+}
+
+/// A bidder that leaves after bidding at two hosted invites is still named to the manager: the host
+/// keeps the one profile for both.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_af_test_a_hosted_profile_is_read_after_its_node_has_left() {
+    let mut cluster = Cluster::boot_with_host(&["alice", "bob", "cipher"], Some(2)).await;
+    let profile = call!(
+        cluster.node(1),
+        ChangeProfile {
+            capability: None,
+            display_name: Some("Bob".into()),
+            description: None,
+        }
+    );
+    let mut bids = Vec::new();
+    for request in [92, 93] {
+        let drawer = cluster.share_drawer(0, &[]).await;
+        let (host, expires, _) = anchored(&cluster, &drawer, request).await;
+        let issued = call!(
+            cluster.node(0),
+            IssueInvite {
+                capability: None,
+                drawer: drawer.id(),
+                host: Some(host),
+                grant_role: KnownInviteGrantRole::MemberEdit,
+                notice: InviteNotice {
+                    tier: KnownInviteNoticeTier::Minimal.into(),
+                    title: None,
+                    summary: None,
+                    extra: Default::default()
+                },
+                expires_at: Some(expires),
+                base_url: None,
+            }
+        );
+        let submitted = call!(
+            cluster.node(1),
+            SubmitInviteBid {
+                present_profile: true,
+                capability: None,
+                invite_link: issued.invite_link,
+                display_name: None,
+                identity: None,
+            }
+        );
+        placed(&cluster, 1, &submitted.bid_doc).await;
+        bids.push((drawer, submitted.offered_group));
+    }
+    placed(&cluster, 1, &profile.doc).await;
+    cluster.stop(1).await;
+
+    for (drawer, proxy) in bids {
+        let bid = async |cluster: &Cluster| {
+            listed(cluster.node(0), &drawer)
+                .await
+                .invites
+                .into_iter()
+                .flat_map(|invite| invite.pending_bids)
+                .find(|bid| bid.offered_group == proxy)
+        };
+        cluster.until(async |c| bid(c).await.is_some()).await;
+        call!(
+            cluster.node(0),
+            FetchProfile {
+                capability: None,
+                drawer: drawer.id(),
+                proxy,
+            }
+        );
+        let bid = bid(&cluster).await.unwrap();
+        assert_eq!(bid.display_name.as_deref(), Some("Bob"));
+        assert_eq!(bid.verification, Some(VerificationStatus::Verified));
+    }
     cluster.stop_all().await;
 }

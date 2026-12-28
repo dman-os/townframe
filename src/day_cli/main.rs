@@ -234,6 +234,7 @@ async fn static_cli(cli: Cli) -> Res<ExitCode> {
         StaticCommands::Peers { command } => cmds::peers::run(command).await,
         StaticCommands::Drawers { command } => cmds::drawers::run(command).await,
         StaticCommands::Invite { command } => cmds::invite::run(command).await,
+        StaticCommands::Profile { command } => cmds::profile::run(command).await,
         StaticCommands::Grants { command } => cmds::grants::run(command).await,
         StaticCommands::Intxt { command } => cmds::intxt::run(command).await,
         StaticCommands::Dump { command } => cmds::dump::run(command).await,
@@ -327,6 +328,14 @@ enum StaticCommands {
     Invite {
         #[clap(subcommand)]
         command: cmds::invite::InviteCommands,
+    },
+    /// The profile this node joins drawers with
+    ///
+    /// It has its own key, which signs for each drawer it is presented to. A manager that has
+    /// fetched it sees whether the key is really the bidder's.
+    Profile {
+        #[clap(subcommand)]
+        command: cmds::profile::ProfileCommands,
     },
     /// What cartridges may reach, and the requests they make for more
     #[clap(visible_alias = "grant")]

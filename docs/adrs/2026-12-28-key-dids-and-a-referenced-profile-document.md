@@ -11,6 +11,8 @@ related: [participant-identity-and-drawer-association, keyhive-native-invites, i
 (ADR 086). ADR 086's `nodeTicket`, `identity`, `identity.did`, `profile` and `drawer.member`
 datums are built, but profiles are still provisional drawer-owned placeholders (§4 of ADR 086) and
 `identity.did.proof` is unchecked.
+A node founds and presents its own profile, and a manager fetches and checks it (§1, §5). A
+`drawer.member` proof outside an invite (§3) is defined and not yet made by anything.
 
 For the **reader mechanism without point reads**, this ADR intentionally reuses the existing
 invite-drawer setup (`found_temporary`, frozen `PrekeyBundle` reader, `open_invite` fetch flow) so
@@ -73,6 +75,12 @@ A person's profile lives in its own small read-only drawer, founded with the sam
   drawer — the exact mechanism `issue_invite` uses today.
 - Anchor hosting/serving: the owner (or an enrolled anchor/mother) holds and serves the profile
   drawer under its `NodeTicket` (`contactCard` + `dnode:iroh:...` `addresses`).
+
+A node has one profile, founded by the first `profiles.changeProfile`
+(`src/big_cabinet/keyline_drawers/own_profile.rs`). The `did:key` is the key of a separate individual
+that signs claims and has no standing anywhere, so the drawer's founder can be replaced without
+changing who the person is. The profile's own ticket is kept in the profile drawer's `ManagerMeta`,
+which the reader cannot read; the node's database holds only ids.
 
 `profile_doc` carries:
 
@@ -194,7 +202,7 @@ drawer: **which drawer/doc**, **which reader credential**, and **where to dial**
     "bundle": "<unpadded base64url PrekeyBundle bytes>"
   },
   "via": [
-    "dtxt:datum:self/org.example.daybook.nodeTicket/profile-anchor-0"
+    "dtxt:datum:self/org.example.daybook.nodeTicket/profile:0"
   ]
 }
 ```
@@ -232,24 +240,31 @@ Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters o
 **`org.example.daybook.invite.bid`** (existing fields kept; semantics clarified):
 
 - `profile: Option<DatumReference>` — now points at a self-doc `docTicket` slot
-  (`dtxt:datum:self/org.example.daybook.docTicket/profile`) instead of a self-doc copied
+  (`dtxt:datum:self/org.example.daybook.docTicket/profile`) in place of a self-doc copied
   `Profile { displayName }`. Legacy bids pointing at `org.example.daybook.profile/<slot>` may
   still be accepted during migration and rendered as `Claimed`.
 - `identity: Option<DatumReference>` — continues to point at
   `dtxt:datum:self/org.example.daybook.identity/claim`, now carrying `did:key:…` and `proof`
   binding `(did, target_commitment, offered_group)` (§3).
-- The bid document also stores the `org.example.daybook.nodeTicket/profile-anchor-0` (etc.)
-  datum(s) referenced by `docTicket.via`.
+- The bid document also stores the `org.example.daybook.nodeTicket/profile:0` (etc.)
+  datum(s) referenced by `docTicket.via`. The bidder's own node is named for a direct invite. For a
+  hosted one it is the invite's host, which keeps the profile's drawer until the bid expires, so the
+  profile can be read after the bidder has left.
 
 **`SubmitInviteBid` / `InviteBidView` / `InviteAdmissionView`:**
 
-- `SubmitInviteBid` gains an optional `profile_ticket` (replacing the hand-typed `display_name`
-  for referenced profiles; `display_name` stays optional only as a migration fallback and produces
-  a `Claimed` profile).
-- `InviteBidView` and `InviteAdmissionView` gain a `verification` status enum (§7) alongside the
-  resolved `display_name` (read from `profile_doc`'s `org.example.daybook.text/title`).
-  `InviteAdmission` may continue snapshotting `display_name` for rejected-bid history after the
-  bid drawer expires.
+- `SubmitInviteBid` gains `presentProfile`. The node makes the ticket and the proof itself: the proof
+  covers `offeredGroup`, which exists only once the bid is being made, so a caller could not supply
+  it. `displayName` stays for a bidder without a profile and produces a `Claimed` one; the two are
+  not accepted together.
+- `InviteBidView` and `MemberEntry` gain `verification` (§7) alongside `displayName`, which is read
+  from `profile_doc`'s `org.example.daybook.text/title`. `InviteAdmission` keeps the name as it was at
+  the decision, for the history after the bid drawer expires.
+- `listInvites` and `listMembers` answer from what is held and never wait for the network, so a profile
+  is `Unavailable` until `profiles.fetchProfile` has brought it here. Admission does not wait for it
+  either.
+- Showing or changing the node's own profile, or presenting it, needs a caller that is not limited to
+  some drawers, or one that may administer them all.
 
 **Where a member's ticket is kept:**
 
@@ -263,18 +278,19 @@ holder out (§6). `member_list` is rooted in `Meta`, which `Relays` read, and a 
 read by every member. Neither is a set of people the profile's owner handed that key to.
 
 **The consequence is that ordinary members cannot resolve each other's profiles through the ticket.**
-Only owners and member managers can. To an ordinary member another member's referenced profile is
-`Unavailable`. This lasts until an `access` member that carries no signing key exists; a ticket with
+Only owners and member managers can. An ordinary member sees the name the profile had for the manager
+who admitted them, as `Claimed`, and not a later one. This lasts until an `access` member that carries no signing key exists; a ticket with
 only such an access may then be kept where members read it.
 
 `drawer.member.profile` in `member_list` may still hold the concrete `DatumReference`
 `dtxt:datum:<profileDocId>/org.example.daybook.profile/main` (ADR 086 §2). It names the document and
 gives no way to read it.
 
-On admission, the manager no longer mints a placeholder drawer-owned document when the bid
-supplies a verified `docTicket`; it copies the ticket and its `nodeTicket` datums into the
-`ManagerMeta` document, and the `identity` reference/datum into the member's record, in the same plan
-as the role grant and admission decision.
+On admission the manager copies the ticket, its `nodeTicket` datums and the `identity` into the
+`ManagerMeta` document at the member's proxy, in the same plan as the role grant and the decision. The
+identity is there because the copy in the member's own placeholder is the member's to edit. The
+manager still mints the placeholder of ADR 086 §4, with the name and without an attestation: it is
+what ordinary members read. It goes when they can read the ticket.
 
 ### 6. Reader fetch flow (without point reads, reusing `open_invite`)
 
@@ -389,10 +405,10 @@ Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `DocTicket` a
 
 ## Consequences
 
-- One profile edit in one document updates every referencing drawer on sync — no thousand-update
-  fan-out and no stale per-drawer copies.
-- Managers stop minting provisional placeholder profile docs for bids that bring a verified
-  `docTicket`; identity verification is a local Ed25519 check.
+- One profile edit in one document is the only write, however many drawers refer to it. A manager who
+  already holds the profile does not see the edit until refreshing is built (§6).
+- Identity verification is a local Ed25519 check. Managers still mint a placeholder with a copy of the
+  name for every member, because ordinary members cannot read the ticket.
 - `OpenDrawer::read_reference` gains a sibling, `KeylineDrawers::read_profile_ticket`, that reads as
   the ticket's own reader.
 - Owners and member managers resolve a member's referenced profile, and ordinary members do not

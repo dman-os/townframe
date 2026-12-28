@@ -279,6 +279,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     let bob_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: url.to_owned(),
             display_name: Some("Bob".into()),
@@ -289,6 +290,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     let carol_bid = carol
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Carol".into()),
@@ -487,6 +489,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     let bob_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: url.to_owned(),
             display_name: Some("Bob".into()),
@@ -652,6 +655,7 @@ async fn admitted(
     let bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Bob".into()),
@@ -878,6 +882,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     let expired_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: expired.invite_link.clone(),
             display_name: None,
@@ -923,6 +928,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     let spoofed_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: valid.invite_link.clone(),
             display_name: Some("Bob".into()),
@@ -1311,6 +1317,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     let bob_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Bob".into()),
@@ -1574,6 +1581,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let bob_bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: Some("Bob".into()),
@@ -1838,6 +1846,7 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
     let bid = bob
         .drawers
         .submit_invite_bid(SubmitInviteBid {
+            present_profile: false,
             capability: None,
             invite_link: issued.invite_link.clone(),
             display_name: None,

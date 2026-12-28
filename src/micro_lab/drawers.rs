@@ -207,6 +207,7 @@ async fn run(node: &Node, effect: Effect) -> Event {
             call(
                 node,
                 SubmitInviteBid {
+                    present_profile: false,
                     capability: None,
                     invite_link: link,
                     display_name: name,
