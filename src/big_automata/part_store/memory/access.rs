@@ -5,11 +5,28 @@
 //! to read, so a verdict and the page it guards are one snapshot. A policy answers without
 //! suspending (see [`AccessPolicy`]); the future of its verdict is polled once.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartDirtyCount;
+use big_automata_rpc_core::part::PartSummary;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
+
 use super::MemoryPartTx;
 use super::MemoryRead;
 use super::Staged;
 use super::State;
-use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::AccessPolicy;
 use crate::part_store::AuthorizedPage;
@@ -22,13 +39,6 @@ use crate::part_store::ReadVerdict;
 use crate::part_store::Verdict;
 use crate::part_store::log_row_bytes;
 use crate::rev::Limits;
-use big_automata_rpc_core::Cursor;
-use big_automata_rpc_core::Namespace;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::part::Generation;
-use big_automata_rpc_core::part::ObjPayload;
-use big_automata_rpc_core::part::PartDirtyCount;
-use big_automata_rpc_core::part::PartSummary;
 
 /// The stock access policy of one namespace: grants as rows of a table of its own, written in the
 /// store's write transactions ([`grant`](Self::grant), [`revoke`](Self::revoke)) and applied when

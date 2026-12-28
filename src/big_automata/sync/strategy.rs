@@ -2,13 +2,17 @@
 //! the peer summarized. Pure: the bucket walk's RPC loop stays with the task, which may still
 //! settle a [`PeerPartStrat::BucketWalk`] on cursor replay when the walk finds nothing dirty.
 
-use crate::AllowedStrat;
-use crate::interlude::*;
-use crate::sync::bucket::BucketMachine;
-use crate::sync::bucket::calc_working_level;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Map;
+use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::part::Generation;
 use big_automata_rpc_core::part::PartSummary;
+
+use crate::AllowedStrat;
+use crate::Set;
+use crate::sync::bucket::BucketMachine;
+use crate::sync::bucket::calc_working_level;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerPartStrat {

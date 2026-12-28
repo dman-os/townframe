@@ -3,14 +3,6 @@
 //! revision), and the keys they name. The machinery that once synced parts and objects over them
 //! (walkers, scheduler, bucket diff, rpc) is gone with `big_sync`: syncing is `big_hive`'s.
 
-mod interlude {
-    pub use utils_rs::prelude::Deserialize;
-    pub use utils_rs::prelude::Res;
-    pub use utils_rs::prelude::Serialize;
-    pub use utils_rs::prelude::displaydoc;
-    pub use utils_rs::prelude::eyre;
-}
-
 mod ids;
 pub use ids::ByteKey;
 pub use ids::ObjKey;

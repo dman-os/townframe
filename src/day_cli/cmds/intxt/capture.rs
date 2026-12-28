@@ -10,10 +10,11 @@
 //! Hook output goes to stderr only, and only under `--verbose` or for a finding the operator should see:
 //! a harness may add a hook's stdout to the model's context, and capture never feeds the agent.
 
-use crate::client::NodeClient;
-use crate::client::NodeXrpc;
-use crate::interlude::*;
-use crate::out::out;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
 
 use big_cabinet_core::ActorUrl;
 use big_cabinet_core::DocId;
@@ -32,6 +33,16 @@ use intxt_core::capture::RecordedIds;
 use intxt_core::client::Activity;
 use intxt_core::client::Recorder;
 use intxt_nodule::Native;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use crate::client::NodeClient;
+use crate::client::NodeXrpc;
+use crate::lazy;
+use crate::out::out;
 
 /// The id of the node's capture drawer and the machine it records for, in
 /// `<node dir>/intxt/capture.json`. Written once the drawer exists.

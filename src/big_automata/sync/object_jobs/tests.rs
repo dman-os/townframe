@@ -1,7 +1,8 @@
 //! Law tests, ported regressions and the differential proptest of [`ObjectJobs`].
 
-use super::*;
+use utils_rs::prelude::serde_json;
 
+use super::*;
 use crate::sync::cursor::JobKey::RemoveFromPart;
 use crate::sync::cursor::JobKey::Sync;
 
@@ -897,10 +898,11 @@ fn a_fetch_that_raced_its_cancel_and_succeeded_settles_only_what_it_covered() {
 }
 
 mod prop {
-    use super::*;
     use proptest::prelude::*;
     use sim::Op;
     use sim::Sim;
+
+    use super::*;
 
     proptest! {
         #[test]

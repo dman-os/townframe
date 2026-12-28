@@ -1,9 +1,13 @@
-use crate::interlude::*;
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::Res;
 
 use crate::partition::effects::EffectId;
 use crate::partition::effects::PartitionEffect;
 use crate::partition::state::PartitionJobsState;
-use std::collections::HashMap;
 
 /// Snapshot data including both jobs state and effects state
 #[derive(Debug, Clone, Deserialize)]
@@ -21,11 +25,13 @@ pub struct PartitionSnapshotRef<'a, 'b> {
 }
 
 mod effect_map_serde {
-    use super::*;
+    use std::collections::HashMap;
+
     use serde::Deserializer;
     use serde::Serializer;
     use serde::ser::SerializeMap;
-    use std::collections::HashMap;
+
+    use super::*;
 
     pub fn serialize<S>(
         map: &HashMap<EffectId, PartitionEffect>,

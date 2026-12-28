@@ -17,15 +17,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_GLOB_EXPORT"
-path = "src/wflow_core/lib.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_GLOB_EXPORT"
 path = "src/wflow_core/metastore.rs"
 symbol = "module"
 ceiling = 1

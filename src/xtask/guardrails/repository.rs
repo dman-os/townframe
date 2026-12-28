@@ -8,6 +8,10 @@ use std::sync::atomic::Ordering;
 
 use serde::Deserialize;
 use serde::Serialize;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 use walkdir::WalkDir;
 
 use crate::guardrails::Finding;
@@ -20,7 +24,6 @@ use crate::guardrails::policy::Exemption;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::policy::Reason;
 use crate::guardrails::public_api;
-use crate::interlude::*;
 
 pub struct Repository {
     pub root: PathBuf,
@@ -772,6 +775,7 @@ pub fn output(command: &mut Command) -> Res<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// A repository whose crates have the `allowed_dependents` line given and the edges

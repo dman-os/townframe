@@ -6,8 +6,13 @@
 //! the log rows it stamped; the transaction collects them, and the store's long-poll hub is told
 //! them after the commit.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_automata::kit::Rng;
 use big_automata::part_store::LogKey;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketMemberKind;
 use big_automata_rpc_core::part::Generation;
@@ -16,10 +21,12 @@ use big_automata_rpc_core::part::PayloadDigest;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Sql;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
 
 use crate::buckets::Transition;
 use crate::buckets::deepest_index;
-use crate::interlude::*;
 use crate::keys::BlobKey;
 use crate::sql;
 

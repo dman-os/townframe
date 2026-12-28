@@ -1,4 +1,5 @@
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
 
 use super::effects;
 use super::job_events;

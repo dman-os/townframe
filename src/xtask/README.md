@@ -39,7 +39,7 @@ put an `#[expect]` on it with the reason.
 | `ERROR_ALLOW_ATTRIBUTE`, `ERROR_LINT_REASON` | Suppress a lint with `#[expect(…, reason = "…")]`. Unlike `#[allow]`, it warns once the lint no longer fires |
 | `ERROR_PATH_ATTRIBUTE` | `#[path]` is only for `foo.rs` to declare its `foo_tests.rs`. Any other file that seems to need it wants to be a module of its parent directory |
 | `ERROR_LONE_TESTS_FILE`, `ERROR_E2E_MODULE` | [Where tests go](../../CONTRIBUTING.md#tests) |
-| `ERROR_USE_ORDER`, `ERROR_SUPER_SUPER` | [How imports are written](../../CONTRIBUTING.md#imports). `ERROR_SUPER_SUPER` is about every path, not only imports |
+| `ERROR_USE_ORDER`, `ERROR_SUPER_SUPER`, `ERROR_INTERLUDE_MODULE` | [How imports are written](../../CONTRIBUTING.md#imports). `ERROR_SUPER_SUPER` is about every path, not only imports |
 | `ERROR_SHARED_ASYNC_STATE` | No `DHashMap` or async lock shared between tasks. They deadlock easily. Give the state one owner and send it messages |
 | `ERROR_SEND_DISCARDED` | Don't drop a send error with `.ok()`. The [rule and its exceptions](../../AGENTS.md#error-handling) are wider than the lint |
 | `ERROR_IGNORED_TEST` | Don't `#[ignore]` a test. The lint accepts a reason, the operator doesn't unless they asked |

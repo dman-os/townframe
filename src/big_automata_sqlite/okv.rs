@@ -19,8 +19,10 @@
 //!   for a statement or two, so none may be called while holding an open [`SqlitePartTx`].
 //!   `prune` is one `DELETE` bounded by the lowest registered cursor.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use big_automata::okv::KeyRange;
 use big_automata::okv::Mutation;
@@ -37,14 +39,15 @@ use big_automata::rev::RevSource;
 use big_automata::rev::RevWatch;
 use big_automata_rpc_core::Rev;
 use sqlite_rs::Sql;
+use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
 
-use crate::interlude::*;
 use crate::sql;
 use crate::sqlite::queries;
 use crate::store::SqlitePartStore;
 use crate::store::SqlitePartTx;
-use sqlite_rs::SqliteDb;
 
 /// Rows a read statement fetches at most, whatever the page's limit: a page that wants more
 /// than this continues from the last row it saw.

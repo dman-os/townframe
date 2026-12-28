@@ -2,6 +2,7 @@
 //! the real [`LongPollHub`] and [`Waiting`], with the runtime's own timer.
 
 use std::pin::pin;
+use std::sync::Arc;
 
 use super::*;
 use crate::kit::Clock;

@@ -19,22 +19,22 @@
 //! - The pair holds no bytes, only a reader into the store; if `P` is later
 //!   collected, reads fail rather than serve stale bytes.
 
-use crate::interlude::*;
-use crate::pair_roots::PairRoots;
-use crate::pair_roots::VirtualPair;
+use std::collections::HashMap;
+use std::io;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
 use bao_tree::io::mixed::ReadBytesAt as _;
 use bytes::Bytes;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::virtual_blob::SyncReader;
-use std::io;
-use std::sync::Mutex;
-
-#[cfg(test)]
-use std::sync::atomic::AtomicU64;
-#[cfg(test)]
-use std::sync::atomic::Ordering;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::codec::Cipher;
@@ -46,11 +46,12 @@ use super::codec::header;
 use super::codec::payload_size;
 use super::keys::MasterKey;
 use super::params::EncodingParams;
-
 use super::store::PROVIDER_NAME;
 use super::store::PreparedCiphertext;
 use super::store::prepare_virtual_encrypted;
 use super::store::set_pair_tags;
+use crate::pair_roots::PairRoots;
+use crate::pair_roots::VirtualPair;
 /// Serves virtual ciphertext entries by encrypting stored plaintext on demand.
 ///
 /// `reader_for(C)` looks up a pair `(key, plaintext reader)` registered via

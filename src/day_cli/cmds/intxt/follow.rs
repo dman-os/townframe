@@ -1,17 +1,23 @@
 //! Private per-destination continuation. Capture commits first; failure to publish never rolls
 //! private capture back. A restarted publisher replays only the unacknowledged recorded slots.
 
-use super::*;
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+
 use intxt_capture::host::follow::BranchCursor;
 use intxt_capture::host::follow::Lease;
 use intxt_core::client::IntxtError;
 use intxt_core::work::GitCommitEntry;
 use intxt_core::work::OpKind;
 use intxt_nodule::Association;
+use serde::Deserialize;
+use serde::Serialize;
 use service_utils_rs::ClientError;
-use std::fs::File;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+
+use super::*;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Binding {

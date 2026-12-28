@@ -4,11 +4,14 @@ use big_automata::driver::PeerCursors;
 use big_automata::driver::table_laws::peer_cursor_table_laws;
 use big_automata::part_store::laws::NAMESPACE;
 use big_automata::sync::PeerCursor;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use big_automata_rpc_core::part::Generation;
 use futures::executor::block_on;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::futures;
 
 use super::RUNTIME;
-use crate::interlude::*;
 use crate::*;
 
 #[test]

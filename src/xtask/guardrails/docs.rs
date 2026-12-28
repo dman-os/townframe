@@ -5,12 +5,12 @@ use pulldown_cmark::Event;
 use pulldown_cmark::LinkType;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
+use utils_rs::prelude::Res;
 
 use crate::guardrails::Finding;
 use crate::guardrails::records::git;
 use crate::guardrails::repository::files;
 use crate::guardrails::repository::relative;
-use crate::interlude::*;
 
 pub fn scan(root: &Path) -> Res<Vec<Finding>> {
     let mut findings = Vec::new();
@@ -174,6 +174,7 @@ pub fn links(root: &Path, path: &Path, text: &str) -> Res<Vec<Finding>> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]

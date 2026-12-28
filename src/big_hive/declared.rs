@@ -41,7 +41,7 @@ use big_automata_sqlite::SqlitePartStore;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
-use utils_rs::prelude::*;
+use utils_rs::prelude::Res;
 
 use crate::executor::frontier_part;
 use crate::scope::group_part;

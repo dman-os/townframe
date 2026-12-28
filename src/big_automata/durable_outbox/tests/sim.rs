@@ -28,6 +28,8 @@
 //! once the outbox's cursor reaches the latest rev; and a fresh driver over the drained
 //! table fetches nothing.
 
+use std::sync::Arc;
+
 use proptest::prelude::*;
 
 use super::driver::Run;

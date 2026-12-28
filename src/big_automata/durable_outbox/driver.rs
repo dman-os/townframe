@@ -21,21 +21,16 @@
 //! logged by [`OutboxBackend`]'s caller side and becomes a failed call.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
 use futures::FutureExt;
 use futures::future::Either;
-
-use crate::interlude::*;
-use crate::kit::Clock;
-use crate::kit::calls::Aborts;
-use crate::kit::calls::Event;
-use crate::kit::calls::Pool;
-use crate::okv::OkvStore;
-use crate::okv::Selector;
-use crate::rev::Limits;
-use crate::rev::Page;
-use crate::rev::RevStream;
-use big_automata_rpc_core::Rev;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
 
 use super::CallId;
 use super::Command;
@@ -46,6 +41,15 @@ use super::Job;
 use super::Outbox;
 use super::Version;
 use super::Want;
+use crate::kit::Clock;
+use crate::kit::calls::Aborts;
+use crate::kit::calls::Event;
+use crate::kit::calls::Pool;
+use crate::okv::OkvStore;
+use crate::okv::Selector;
+use crate::rev::Limits;
+use crate::rev::Page;
+use crate::rev::RevStream;
 
 /// What the outbox fetches with. No `Send` bound on the futures, as for
 /// [`SyncBackend`](crate::driver::SyncBackend).

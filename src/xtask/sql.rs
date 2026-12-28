@@ -59,9 +59,13 @@
 //!   and vice versa. Types: i64, f64, String, Vec<u8>, bool, and
 //!   Option<...> of those.
 
-use crate::interlude::*;
+use std::path::Path;
+use std::path::PathBuf;
 
 use rusqlite::Connection as RusqliteConnection;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum SqlCmd {

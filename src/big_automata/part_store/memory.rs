@@ -14,9 +14,31 @@
 //! writes ride the transaction as [staged policy changes](MemoryPartTx::stage_policy): applied
 //! when it commits, after the state, and told to parked polls once in place.
 
-use tokio::sync::watch;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use crate::interlude::*;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Cursor;
+use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::bucket_summary::BucketSummaryState;
+use big_automata_rpc_core::part::Generation;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PartSummary;
+use big_automata_rpc_core::part::PayloadDigest;
+use structstruck::strike;
+use tokio::sync::watch;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::Uuid;
+
 use crate::kit::Clock;
 use crate::long_poll::LongPollHub;
 use crate::okv::memory::OkvTable;
@@ -42,15 +64,6 @@ use crate::rev::Limits;
 use crate::rev::Page;
 use crate::rev::RevSource;
 use crate::rev::RevWatch;
-use big_automata_rpc_core::Cursor;
-use big_automata_rpc_core::Namespace;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::bucket_summary::BucketSummaryState;
-use big_automata_rpc_core::part::Generation;
-use big_automata_rpc_core::part::ObjPayload;
-use big_automata_rpc_core::part::PartSummary;
-use big_automata_rpc_core::part::PayloadDigest;
 
 mod access;
 pub use access::MemoryAccessRows;

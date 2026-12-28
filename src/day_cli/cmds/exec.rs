@@ -1,7 +1,15 @@
-use crate::client::Raw;
-use crate::interlude::*;
-use crate::out::out;
+use std::io::Write;
+use std::process::ExitCode;
+
 use method_core::HttpMethod;
+use serde_json::json;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use crate::client::Raw;
+use crate::lazy;
+use crate::out::out;
 
 /// Executes one operation through the node's dispatch router and prints the JSON answer. The
 /// input is the JSON body of a procedure, or with `get` the query string of a query (the node

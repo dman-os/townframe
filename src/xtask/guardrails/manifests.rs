@@ -23,10 +23,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
 use crate::guardrails::Finding;
 use crate::guardrails::repository::Repository;
 use crate::guardrails::repository::relative;
-use crate::interlude::*;
 
 const DEPENDENCY_TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
 

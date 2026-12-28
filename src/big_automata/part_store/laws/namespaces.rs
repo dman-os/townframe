@@ -16,6 +16,11 @@
 //! | a local-only namespace refuses every remote read, with grants in place | [`a_local_only_namespace_refuses_every_remote_read`] |
 //! | a name the store does not hold is refused exactly like a part it does not know | [`an_unknown_namespace_is_refused_like_an_unknown_part`] |
 
+use std::time::Duration;
+
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::Namespace;
+
 use super::*;
 use crate::long_poll::Linger;
 use crate::long_poll::Outcome;
@@ -23,8 +28,6 @@ use crate::part_store::AuthorizedPage;
 use crate::part_store::LogRoutes;
 use crate::part_store::PartStoreHost;
 use crate::part_store::PolicyChange;
-use big_automata_rpc_core::BuckId;
-use big_automata_rpc_core::Namespace;
 
 /// What a backend supplies to run the namespace laws.
 #[async_trait]

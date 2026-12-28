@@ -1,4 +1,11 @@
-use crate::interlude::*;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use utils_rs::DHashMap;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::dashmap;
+use utils_rs::prelude::eyre;
+use utils_rs::prelude::ferr;
 
 pub mod log;
 pub mod metastore;
@@ -208,6 +215,8 @@ impl KvStore for Arc<utils_rs::DHashMap<Arc<[u8]>, Arc<[u8]>>> {
 
 #[cfg(any(test, feature = "test-harness"))]
 pub mod tests {
+    use utils_rs::prelude::tokio;
+
     use super::*;
 
     pub async fn test_kv_store_impl(store: Arc<dyn KvStore + Send + Sync>) -> Res<()> {

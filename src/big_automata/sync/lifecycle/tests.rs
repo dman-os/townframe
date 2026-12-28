@@ -1,5 +1,7 @@
 //! Law tests and the differential proptest of [`PartLifecycle`].
 
+use utils_rs::prelude::Uuid;
+
 use super::*;
 
 mod sim;
@@ -1116,10 +1118,11 @@ fn law_9_a_new_connection_starts_empty_and_resumes_from_the_persisted_cursor() {
 }
 
 mod prop {
-    use super::*;
     use proptest::prelude::*;
     use sim::Op;
     use sim::Sim;
+
+    use super::*;
 
     proptest! {
         #[test]

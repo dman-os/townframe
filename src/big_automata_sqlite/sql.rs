@@ -7,8 +7,8 @@ use big_automata_rpc_core::part::Generation;
 use sqlite_rs::BindTuple;
 use sqlite_rs::Executor;
 use sqlite_rs::Sql;
-
-use crate::interlude::*;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::Uuid;
 
 /// Headroom under SQLite's default `SQLITE_MAX_VARIABLE_NUMBER` of 32766.
 const MAX_PARAMS: usize = 30_000;

@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 use lexicon_contract::Contract;
 use serde::Serialize;
+use utils_rs::prelude::EyreOptExt;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
 
 use crate::guardrails::analysis::changed_symbols;
 use crate::guardrails::public_api;
@@ -13,7 +17,6 @@ use crate::guardrails::repository::Package;
 use crate::guardrails::repository::Repository;
 use crate::guardrails::repository::files;
 use crate::guardrails::repository::relative;
-use crate::interlude::*;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiImpactReport {

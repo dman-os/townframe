@@ -1,9 +1,10 @@
 //! The CLI's view of the node it works on: its configuration and the node directory, which is
 //! [`day_node::NodeDir`].
 
-use crate::interlude::*;
+use std::sync::Arc;
 
 use day_node::NodeDir;
+use utils_rs::prelude::Res;
 
 pub struct Config {
     pub cli_config: Arc<crate::config::CliConfig>,

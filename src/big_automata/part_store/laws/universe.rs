@@ -1,7 +1,16 @@
 //! The small universe the laws draw from, and its writes by index, for the laws and the
 //! crate's other tests over a part store.
 
-use crate::interlude::*;
+use std::sync::Arc;
+
+use big_automata_rpc_core::Namespace;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::part::ObjPayload;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::serde_json;
+
 use crate::part_store::AccessLevel;
 use crate::part_store::Holding;
 use crate::part_store::PartStoreWrite;
@@ -11,8 +20,6 @@ use crate::part_store::memory::MemoryPartTx;
 use crate::part_store::memory::MemoryPolicy;
 use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
-use big_automata_rpc_core::Namespace;
-use big_automata_rpc_core::part::ObjPayload;
 
 /// A store whose access policy is stored grants (`AccessRows`), which a law writes in the
 /// store's transactions as the embedder would. The policy's writes are no part of

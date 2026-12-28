@@ -1,10 +1,6 @@
 #[cfg(feature = "ssr")]
-use crate::interlude::*;
-
-mod interlude {
-    pub use leptos::prelude::*;
-    pub use utils_rs::prelude::*;
-}
+#[cfg(feature = "ssr")]
+use utils_rs::expect_tags::ERROR_TOKIO;
 
 mod app;
 #[cfg(feature = "ssr")]

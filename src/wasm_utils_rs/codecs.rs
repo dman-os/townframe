@@ -1,6 +1,9 @@
 /// Serde codec for `Datetime` via `Timestamp`.
 pub mod datetime {
-    use crate::interlude::*;
+    use serde::Deserialize;
+    use serde::Serialize;
+    use utils_rs::prelude::Timestamp;
+
     use crate::wit::townframe::api_utils::utils::Datetime;
 
     pub fn serialize<S: serde::Serializer>(
@@ -22,6 +25,8 @@ pub mod datetime {
     }
 
     pub mod option {
+        use serde::Deserialize;
+
         use super::*;
 
         pub fn serialize<S: serde::Serializer>(

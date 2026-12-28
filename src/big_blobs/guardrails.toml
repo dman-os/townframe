@@ -44,15 +44,6 @@ external_crates = [
 ]
 
 [[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/big_blobs/interlude.rs"
-symbol = "module"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: crate-private prelude module carried over with the encrypt files from daybook_core's interlude; export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
 code = "ERROR_FN_LENGTH"
 path = "src/big_blobs/encrypt/download.rs"
 symbol = "module::download_encrypted"

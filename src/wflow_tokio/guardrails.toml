@@ -10,15 +10,6 @@ allowed_dependents = ["wash_plugin_wflow", "wflow"]
 external_crates = ["async_channel", "tokio", "tokio_util"]
 
 [[exemptions]]
-code = "ERROR_GLOB_EXPORT"
-path = "src/wflow_tokio/lib.rs"
-symbol = "module::interlude"
-ceiling = 1
-class = "LEGACY_DEBT"
-reason = "initial guardrail baseline: export named items so interface changes have an explicit source"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
 code = "ERROR_LINT_REASON"
 path = "src/wflow_tokio/partition/effect_worker.rs"
 symbol = "module::start_tokio_effect_worker"

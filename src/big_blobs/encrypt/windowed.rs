@@ -15,13 +15,12 @@
 //! what actually decrypts against it in both directions — a wrong length
 //! otherwise shows up as a silently truncated file.
 
-use crate::interlude::*;
-
 use bao_tree::io::mixed::ReadBytesAt as _;
 use bytes::Bytes;
 use iroh_blobs::Hash;
 use iroh_blobs::api::Store;
 use iroh_blobs::store::virtual_blob::SyncReader;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::codec::Cipher;

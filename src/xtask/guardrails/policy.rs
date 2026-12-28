@@ -3,10 +3,11 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde::Serialize;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 use crate::guardrails::Finding;
 use crate::guardrails::analysis::is_test_path;
-use crate::interlude::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

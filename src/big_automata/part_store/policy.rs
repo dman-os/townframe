@@ -46,11 +46,18 @@
 //! store's write transactions. An embedder with another source of truth (certificates, say)
 //! implements [`AccessPolicy`] over the store's snapshot type and never writes a row.
 
-use crate::interlude::*;
+use std::collections::BTreeMap;
+
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use futures::future::BoxFuture;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+
 use crate::part_store::AccessLevel;
 use crate::part_store::LogInterest;
 use crate::part_store::ReadVerdict;
-use futures::future::BoxFuture;
 
 /// What a policy says of one principal and one part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

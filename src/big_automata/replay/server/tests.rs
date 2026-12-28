@@ -1,6 +1,9 @@
 //! The server machine's laws, one test per law, and the round's mapping over the memory store.
 
+use std::collections::BTreeMap;
+
 use futures::executor::block_on;
+use utils_rs::prelude::Uuid;
 
 use super::*;
 use crate::part_store::PartStoreServe;

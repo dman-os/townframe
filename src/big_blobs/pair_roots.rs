@@ -29,13 +29,15 @@
 //! Releasing never deletes bytes: dropping the two tags hands the pair back to
 //! the store's own GC, which reclaims exactly what nothing else roots.
 
+use big_blobs_core::BlobId;
+use iroh_blobs::Hash;
+use sqlite_rs::Database;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
+
 use crate::encrypt::EncodingParams;
 use crate::encrypt::MasterKey;
 use crate::encrypt::Padding;
-use crate::interlude::*;
-use big_blobs_core::BlobId;
-
-use iroh_blobs::Hash;
 
 pub(crate) mod sqlite;
 
@@ -263,6 +265,8 @@ impl PairRoots {
 
 #[cfg(test)]
 mod tests {
+    use utils_rs::default;
+
     use super::*;
 
     #[tokio::test]

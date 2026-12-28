@@ -1,6 +1,6 @@
-use crate::client::NodeClient;
-use crate::interlude::*;
-use crate::out::out;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::ExitCode;
 
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
@@ -18,7 +18,15 @@ use big_cabinet_core::reference::DatumKey;
 use big_cartridges_core::protocol::ListCartridgeGrants;
 use big_cartridges_core::protocol::ListCartridgeInstalls;
 use big_nodule_core::protocol::ListNodules;
-use std::collections::BTreeSet;
+use serde_json::json;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use crate::client::NodeClient;
+use crate::lazy;
+use crate::out::out;
 
 /// A raw debug view of what the node holds: pretty JSON on stdout, unpolished on purpose.
 ///

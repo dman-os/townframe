@@ -9,6 +9,9 @@
 //! unauthorized [`RevSource`]: the feed against the log it describes.
 
 use std::num::NonZeroUsize;
+use std::time::Duration;
+
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
 
 use super::*;
 use crate::long_poll::Linger;

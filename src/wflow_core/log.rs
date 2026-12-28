@@ -1,6 +1,8 @@
-use crate::interlude::*;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use futures::stream::BoxStream;
+use utils_rs::prelude::Res;
 
 pub struct TailLogEntry {
     pub idx: u64,

@@ -1,5 +1,6 @@
 //! The part store laws against the memory store, and the rev stream laws over its log.
 
+use async_trait::async_trait;
 use futures::executor::block_on;
 use proptest::prelude::*;
 

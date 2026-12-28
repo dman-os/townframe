@@ -1,37 +1,19 @@
 #![recursion_limit = "256"]
 
-use crate::interlude::*;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::builder::styling::AnsiColor;
 use clap::*;
+use tracing::warn;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 #[cfg(not(unix))]
 compile_error!(
     "day_cli needs Unix domain sockets and file locks; there is no Windows transport yet"
 );
-
-mod interlude {
-    pub use utils_rs::prelude::Arc;
-    pub use utils_rs::prelude::Deserialize;
-    pub use utils_rs::prelude::ERROR_MUTEX;
-    pub use utils_rs::prelude::ERROR_TOKIO;
-    pub use utils_rs::prelude::EyreOptExt;
-    pub use utils_rs::prelude::Path;
-    pub use utils_rs::prelude::PathBuf;
-    pub use utils_rs::prelude::Res;
-    pub use utils_rs::prelude::Serialize;
-    pub use utils_rs::prelude::WrapErr;
-    pub use utils_rs::prelude::debug;
-    pub use utils_rs::prelude::default;
-    pub use utils_rs::prelude::eyre;
-    pub use utils_rs::prelude::json;
-    pub use utils_rs::prelude::warn;
-
-    pub use std::io::Write;
-    pub use std::process::ExitCode;
-
-    pub(crate) use crate::lazy;
-}
 
 mod client;
 mod cmds;

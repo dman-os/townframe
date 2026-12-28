@@ -51,11 +51,26 @@
 //! | the rev stream laws over the log | [`LogStreams`] with [`crate::rev::laws`] |
 //! | a namespace is a hard partition: blind to its neighbour, its own GC, re-mint, wake-ups and rev commits; a local-only or unknown namespace refuses every remote read | the [`NamespaceBackend`] laws |
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::pin::pin;
+use std::sync::Arc;
 
+use async_trait::async_trait;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
 use proptest::prelude::*;
+use structstruck::strike;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::serde_json;
 
-use crate::interlude::*;
 use crate::okv::Mutation;
 use crate::okv::Selector;
 use crate::okv::laws::Bytes;
@@ -84,10 +99,6 @@ use crate::rev::laws::StreamBackend;
 use crate::rev::laws::WakeCount;
 use crate::rev::laws::any_limits;
 use crate::rev::laws::limits;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::part::ObjPayload;
-use big_automata_rpc_core::part::PayloadDigest;
 
 mod budget;
 pub use budget::leaf_pages_are_the_longest_prefix_within_the_byte_budget;

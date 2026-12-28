@@ -1,5 +1,3 @@
-use super::tests::Harness;
-use super::*;
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use bytes::Bytes;
 use iroh::protocol::AcceptError;
@@ -9,6 +7,9 @@ use iroh_blobs::Hash;
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::protocol::Request;
 use tokio::sync::Notify;
+
+use super::tests::Harness;
+use super::*;
 
 /// A source serving one blob over the iroh-blobs protocol. It answers the ranges it is asked for,
 /// as a real provider does: a node resuming an interrupted transfer asks only for the chunks it

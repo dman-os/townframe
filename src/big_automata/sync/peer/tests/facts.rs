@@ -1,9 +1,11 @@
 //! Laws 12-14 and the machine's own call lanes: bounded work, derived sync facts, disconnect.
 
-use super::*;
-use big_automata_rpc_core::replay::TargetGeneration;
-
 use std::collections::BTreeSet;
+
+use big_automata_rpc_core::replay::TargetGeneration;
+use utils_rs::prelude::Uuid;
+
+use super::*;
 
 #[test]
 fn law_12_a_round_asks_for_no_more_than_the_room_the_window_has_left() {

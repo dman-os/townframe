@@ -7,6 +7,9 @@ use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::part::PartSummary;
 use futures::task::ArcWake;
 
 use super::*;
@@ -15,8 +18,6 @@ use crate::part_store::LeafPage;
 use crate::part_store::LogInterest;
 use crate::part_store::ObjState;
 use crate::rev::RevWatch;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::part::PartSummary;
 
 /// A memory store that counts the authorized reads served from it.
 #[derive(Clone)]

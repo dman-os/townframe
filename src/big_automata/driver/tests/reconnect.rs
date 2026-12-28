@@ -1,5 +1,7 @@
 //! Laws 6 to 9: connections, incremental routes, facts out and errors.
 
+use std::time::Duration;
+
 use futures::FutureExt;
 
 use super::rig::*;
@@ -7,7 +9,6 @@ use crate::driver::Fact;
 use crate::driver::FactEvent;
 use crate::driver::Facts;
 use crate::driver::memory::LwwPayload;
-use crate::interlude::*;
 use crate::part_store::laws::obj;
 use crate::part_store::laws::part;
 

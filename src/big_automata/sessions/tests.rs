@@ -2,6 +2,7 @@
 //! `big_blobs` (blob hashes as objects). The simulation in [`super::sim`] drives both together.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::Grace;
 use super::interest::Command as IC;
@@ -12,7 +13,6 @@ use super::session::Command as SC;
 use super::session::Config;
 use super::session::Phase;
 use super::session::Sessions;
-use crate::interlude::*;
 use crate::kit::Instant;
 
 const GRACE: Duration = Duration::from_secs(30);

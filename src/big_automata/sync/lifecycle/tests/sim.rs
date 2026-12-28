@@ -2,10 +2,11 @@
 //! parent's part of the protocol played by the sim: it persists what the machine asks for, adds
 //! a part with the persisted cursor, and upgrades only parts that are walking.
 
-use super::*;
-
-use crate::sync::lifecycle::oracle::Oracle;
 use proptest::prelude::*;
+
+use super::*;
+use crate::Set;
+use crate::sync::lifecycle::oracle::Oracle;
 
 const PARTS: u8 = 4;
 

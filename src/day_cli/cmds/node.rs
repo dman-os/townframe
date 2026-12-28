@@ -1,4 +1,10 @@
-use crate::interlude::*;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use utils_rs::prelude::Res;
+
+#[cfg(target_os = "linux")]
+use crate::lazy;
 
 /// The node itself: its directory and its background server.
 #[derive(Debug, clap::Subcommand)]

@@ -1,12 +1,15 @@
 //! The layer above: `wait_for_full_sync` over the facts of several drivers.
 
+use std::time::Duration;
+
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use futures::FutureExt;
 
 use super::rig::*;
 use crate::driver::Fact;
 use crate::driver::Facts;
 use crate::driver::Removed;
-use crate::interlude::*;
 use crate::part_store::laws::part;
 use crate::part_store::laws::principal;
 

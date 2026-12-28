@@ -1,9 +1,10 @@
 //! The keyed scheduler at 10k and 100k keys: start, replace a running task, and retry.
 
+use std::time::Duration;
+
 use utils_rs::testing::alloc_count::measure;
 
 use super::assert_linear;
-use crate::interlude::*;
 use crate::kit::Instant;
 use crate::kit::scheduler::TaskId;
 use crate::kit::scheduler::keyed::KeyedScheduler;

@@ -53,7 +53,7 @@
 //! The complete design — why the facets, pins, and worker are shaped the way
 //! they are — lives in `docs/adrs/2026-08-22-cipherblob-format.md`.
 
-use crate::interlude::*;
+use utils_rs::prelude::eyre;
 
 pub type Res<T> = eyre::Result<T>;
 
@@ -96,7 +96,6 @@ pub use store::drop_pair_tags;
 pub use store::ensure_stored;
 pub use store::get_decrypted;
 pub use store::has_pair_tags;
-
 #[cfg(test)]
 pub(crate) use store::tests::import_prefix;
 

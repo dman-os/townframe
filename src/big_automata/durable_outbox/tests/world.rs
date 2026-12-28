@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use futures::executor::block_on;
+use utils_rs::default;
+use utils_rs::prelude::eyre;
 
 use super::table::Table;
 use super::*;

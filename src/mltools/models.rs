@@ -1,3 +1,21 @@
+use std::fs::OpenOptions;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
+use fs4::fs_std::FileExt;
+use hf_hub::Cache;
+use hf_hub::Repo;
+use hf_hub::api::tokio::ApiBuilder;
+use native_utils_rs::downloader::Downloader;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::ResultExt;
+use utils_rs::prelude::WrapErr;
+#[cfg(any(test, feature = "tests"))]
+use utils_rs::prelude::warn;
+
 use crate::Config;
 use crate::EmbedBackendConfig;
 use crate::EmbedConfig;
@@ -7,18 +25,6 @@ use crate::LlmBackendConfig;
 use crate::LlmConfig;
 use crate::OcrBackendConfig;
 use crate::OcrConfig;
-use fs4::fs_std::FileExt;
-use hf_hub::Cache;
-use hf_hub::Repo;
-use hf_hub::api::tokio::ApiBuilder;
-use native_utils_rs::downloader::Downloader;
-use std::fs::OpenOptions;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
-use utils_rs::prelude::*;
 
 pub(crate) const OLLAMA_URL_DEFAULT: &str = env!("OLLAMA_URL");
 pub(crate) const OLLAMA_USERNAME: &str = env!("OLLAMA_USERNAME");

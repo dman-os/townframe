@@ -1,11 +1,15 @@
 //! The edges of bucket order (what a listing does at the last bucket of a level) and of page size
 //! (a revision bigger than a page).
 
+use big_automata_rpc_core::BuckLevel;
+use utils_rs::prelude::eyre;
+
 use super::*;
 
 /// Law: bucket order is by level, then index, and the id after a level's last bucket
-/// ([`BuckId::increment`]) lists nothing at its own level and nothing before the next one, so a
-/// listing that reaches the last bucket of a level neither repeats it nor skips what follows.
+/// ([`BuckId::increment`](big_automata_rpc_core::BuckId::increment)) lists nothing at its own
+/// level and nothing before the next one, so a listing that reaches the last bucket of a level
+/// neither repeats it nor skips what follows.
 ///
 /// The last bucket of level 1 covers the top sixteenth of the deepest indices, including the
 /// deepest bucket `u16::MAX`, which is also the last bucket of level 4: a member there is under

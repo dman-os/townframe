@@ -3,7 +3,11 @@
 //! reference is checked in and checked like the wire snapshot (`check`, or `--bless` to rewrite
 //! it); the man pages are build output.
 
-use crate::interlude::*;
+use std::path::Path;
+use std::path::PathBuf;
+
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
 
 /// Where the checked-in Markdown reference lives, relative to the workspace root.
 const REFERENCE: &str = "docs/cli/day.md";

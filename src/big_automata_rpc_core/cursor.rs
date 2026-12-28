@@ -4,8 +4,12 @@
 //! has to be able to name a row inside a revision, and that position is what a replay client
 //! sends back to resume it.
 
+use serde::Deserialize;
+use serde::Serialize;
+
+use crate::ObjKey;
+use crate::PartKey;
 use crate::Rev;
-use crate::interlude::*;
 
 /// A position in a source's `(rev, key)` order: the rows at or before it have been consumed.
 ///

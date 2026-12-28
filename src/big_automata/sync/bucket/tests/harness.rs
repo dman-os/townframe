@@ -8,11 +8,33 @@
 //! wire and the machine. An object sync copies the object's payload and its membership in
 //! the walked part from responder to requester.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::BuckLevel;
+use big_automata_rpc_core::Map;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::Rev;
+use big_automata_rpc_core::bucket_summary::BucketSummary;
+use big_automata_rpc_core::fingerprint::FingerprintSeed;
+use big_automata_rpc_core::part::ObjPayload;
+use big_automata_rpc_core::part::PayloadDigest;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 use proptest::prelude::*;
+use utils_rs::default;
+use utils_rs::expect_tags::ERROR_IMPOSSIBLE;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::serde_json;
 
-use crate::interlude::*;
 use crate::part_store::AccessLevel;
 use crate::part_store::LEAF_PAGE_BYTE_BUDGET;
 use crate::part_store::LeafEntry;
@@ -31,17 +53,6 @@ use crate::sync::bucket::filter_buckets;
 use crate::sync::bucket::filter_objects;
 use crate::sync::bucket::summaries_agree;
 use crate::sync::rpc::responder::RpcResponder;
-use big_automata_rpc_core::Rev;
-use big_automata_rpc_core::bucket_summary::BucketSummary;
-use big_automata_rpc_core::fingerprint::FingerprintSeed;
-use big_automata_rpc_core::part::ObjPayload;
-use big_automata_rpc_core::part::PayloadDigest;
-use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
-use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
-use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsResponse;
-use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
-use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsResponse;
-use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
 
 /// Each side's store as the harness reaches it: through the part store traits, plus the memory
 /// store's own `begin`.

@@ -7,7 +7,7 @@
 //! `SIGPIPE`, which the server needs, so the write reports the broken pipe instead of killing the
 //! process. Any other write error is a real error.
 
-use crate::interlude::*;
+use utils_rs::prelude::eyre;
 
 pub struct Out(std::io::Stdout);
 

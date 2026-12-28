@@ -20,19 +20,20 @@
 //! time in the order they were teed, so a window's ops reach the node before the turn-end ops that
 //! follow it.
 
-use super::capture;
-use crate::client::NodeClient;
-use crate::interlude::*;
-use crate::out::out;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::pin::pin;
+use std::process::ExitCode;
+use std::process::ExitStatus;
+use std::process::Stdio;
+use std::sync::Arc;
 
 use intxt_capture::acp::Direction;
 use intxt_capture::acp::Emit;
 use intxt_capture::acp::Recorder;
 use intxt_capture::host;
-use std::collections::BTreeSet;
-use std::pin::pin;
-use std::process::ExitStatus;
-use std::process::Stdio;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWrite;
@@ -41,7 +42,15 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::channel;
 use tokio::sync::mpsc::error::TrySendError;
+use utils_rs::prelude::Res;
 use utils_rs::prelude::Timestamp;
+use utils_rs::prelude::WrapErr;
+use utils_rs::prelude::eyre;
+
+use super::capture;
+use crate::client::NodeClient;
+use crate::lazy;
+use crate::out::out;
 
 /// The largest chunk a pump reads, so the bytes pending in the tee never exceed its chunk capacity
 /// times this.
@@ -385,10 +394,13 @@ async fn resume() -> Res<ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Mutex;
+
+    use serde_json::json;
     use tokio::io::AsyncBufReadExt;
     use tokio::io::BufReader;
+
+    use super::*;
 
     /// A fake ACP agent: answers each request it reads, in order, and exits when its stdin ends.
     const AGENT: &str = r#"while IFS= read -r line; do

@@ -3,6 +3,9 @@
 use super::*;
 
 pub mod metastore {
+    use serde::Deserialize;
+    use serde::Serialize;
+
     use super::*;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

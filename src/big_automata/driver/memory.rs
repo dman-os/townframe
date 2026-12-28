@@ -1,13 +1,23 @@
 //! In-memory implementations of the driver's two embedder traits, for tests (here and in the
 //! bindings' end-to-end tests).
 
-use crate::interlude::*;
-
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering as AtomicOrdering;
+
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use big_automata_rpc_core::part::ObjPayload;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::expect_tags::ERROR_JSON;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::eyre;
+use utils_rs::prelude::serde_json;
 
 use super::ObjJob;
 use super::PeerCursors;
@@ -18,7 +28,6 @@ use crate::part_store::laws;
 use crate::part_store::memory::NamespacedMemoryStore;
 use crate::part_store::oracle::PartWrite;
 use crate::sync::PeerCursor;
-use big_automata_rpc_core::part::ObjPayload;
 
 #[derive(Default)]
 struct Table {

@@ -4,22 +4,24 @@
 //! This module implements an in-memory keyvalue plugin for the wasmCloud runtime,
 //! providing the `wasi:keyvalue@0.2.0-draft` interfaces for development and testing scenarios.
 
-use crate::interlude::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use async_trait::async_trait;
+use futures::FutureExt;
+use futures::StreamExt;
 use tokio::sync::RwLock;
-use wash_runtime::engine::workload::WorkloadItem;
-use wash_runtime::plugin::WitInterfaces;
-use wasmtime::component::HasSelf;
-use wasmtime::component::Resource;
-
 use wash_runtime::engine::ctx::Ctx as WashCtx;
 use wash_runtime::engine::ctx::SharedCtx as SharedWashCtx;
 use wash_runtime::engine::workload::WorkloadComponent;
+use wash_runtime::engine::workload::WorkloadItem;
 use wash_runtime::plugin::HostPlugin;
+use wash_runtime::plugin::WitInterfaces;
 use wash_runtime::wit::WitInterface;
 use wash_runtime::wit::WitWorld;
+use wasmtime::component::HasSelf;
+use wasmtime::component::Resource;
 
 const WASI_KEYVALUE_ID: &str = "wasi-keyvalue";
 

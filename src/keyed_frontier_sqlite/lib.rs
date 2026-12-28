@@ -4,12 +4,6 @@
 
 use sqlite_rs as sqlite_rs_alias;
 
-mod interlude {
-    pub use utils_rs::prelude::Arc;
-    pub use utils_rs::prelude::async_trait;
-    pub use utils_rs::prelude::tracing;
-}
-
 mod db;
 
 mod memory;

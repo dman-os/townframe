@@ -1,7 +1,8 @@
-use super::*;
+use std::sync::LazyLock;
 
 use proptest::prelude::*;
-use std::sync::LazyLock;
+
+use super::*;
 
 static T0: LazyLock<Instant> = LazyLock::new(Instant::now);
 

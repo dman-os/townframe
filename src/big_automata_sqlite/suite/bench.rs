@@ -3,6 +3,7 @@
 //! what it measured answered. `AUTOMATA_SQLITE_BENCH_SIZES` (comma separated object counts)
 //! sets the sizes; the default stays small enough for an ordinary test run.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 use std::time::Instant;
@@ -14,11 +15,17 @@ use big_automata::part_store::PartStoreServe;
 use big_automata::part_store::PartStoreWrite;
 use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
+use big_automata_rpc_core::BuckId;
+use big_automata_rpc_core::ObjKey;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
 use futures::executor::block_on;
+use utils_rs::default;
+use utils_rs::prelude::Res;
+use utils_rs::prelude::futures;
 
 use super::Store;
 use crate::SqliteAccessRows;
-use crate::interlude::*;
 
 const BATCH: usize = 100;
 const ROUNDS: usize = 50;

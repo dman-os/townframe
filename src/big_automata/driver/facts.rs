@@ -1,11 +1,14 @@
 //! The facts hub: where every driver publishes its `Synced`/`Unsynced` edges, and where the
 //! layer above reads them. See the parent module's law 8 and its full-sync section.
 
-use crate::interlude::*;
-
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::Mutex;
+
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use utils_rs::default;
 
 /// What is known of one (peer, part) pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

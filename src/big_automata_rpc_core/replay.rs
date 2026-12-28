@@ -4,11 +4,16 @@
 //! These types are the protocol's compatibility surface: a field's meaning never changes once
 //! shipped, and new behaviour arrives as new optional fields or new messages.
 
-use crate::interlude::*;
+use serde::Deserialize;
+use serde::Serialize;
+use utils_rs::prelude::Uuid;
+use utils_rs::prelude::displaydoc;
 
 use crate::Cursor;
 use crate::LogKey;
 use crate::Namespace;
+use crate::ObjKey;
+use crate::PartKey;
 use crate::Rev;
 use crate::part::Generation;
 use crate::part::ObjPayload;

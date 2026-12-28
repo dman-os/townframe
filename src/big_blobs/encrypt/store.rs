@@ -26,14 +26,13 @@
 //! (see [`super::keys::CipherKeySource`]), and the salt is re-derived from
 //! the plaintext digest when encrypting (see [`MasterKey::salt_for`]).
 
-use crate::interlude::*;
-use crate::pair_roots::PairRoots;
-
+use futures::StreamExt;
 use iroh_blobs::BlobFormat;
 use iroh_blobs::Hash;
 use iroh_blobs::HashAndFormat;
 use iroh_blobs::api::Store;
 use iroh_blobs::api::TempTag;
+use utils_rs::prelude::eyre;
 
 use super::Res;
 use super::codec::RecordEncryptor;
@@ -43,6 +42,7 @@ use super::keys::CipherKeySource;
 use super::keys::MasterKey;
 use super::params::EncodingParams;
 use super::serve::CipherBlobProvider;
+use crate::pair_roots::PairRoots;
 
 pub const PROVIDER_NAME: &str = "daybook-cipherblob-v1";
 pub const TAG_CT_PREFIX: &str = "ct:";

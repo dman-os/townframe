@@ -91,12 +91,13 @@
 //! report removal), and an end-to-end run over `big_hive_iroh` natively. A browser run
 //! is not part of this crate's tests: see `big_hive_iroh`.
 
-use crate::interlude::*;
-
-pub use crate::sync::object_jobs::ObjJob;
-pub use crate::sync::object_jobs::Settle;
+use big_automata_rpc_core::PartKey;
+use big_automata_rpc_core::PeerKey;
+use utils_rs::prelude::Res;
 
 use crate::sync::PeerCursor;
+pub use crate::sync::object_jobs::ObjJob;
+pub use crate::sync::object_jobs::Settle;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod backend_laws;

@@ -1,5 +1,4 @@
-use crate::interlude::*;
-
+use leptos::prelude::*;
 #[cfg(feature = "ssr")]
 use leptos_meta::MetaTags;
 use leptos_meta::Stylesheet;
