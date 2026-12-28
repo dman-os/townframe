@@ -570,13 +570,18 @@ impl Browser {
                     Event::InviteOpened { generation, result }
                 }));
             }
-            Effect::SubmitInviteBid { link, display_name } => {
+            Effect::LoadProfile => running.push(self.answer(|browser| async move {
+                Event::ProfileLoaded(browser.0.session.own_profile().await)
+            })),
+            Effect::FetchProfile { drawer, proxy } => {
                 running.push(self.answer(|browser| async move {
-                    let result = browser
-                        .0
-                        .session
-                        .submit_invite_bid(link, display_name)
-                        .await;
+                    let result = browser.0.session.fetch_profile(drawer, proxy).await;
+                    Event::ProfileFetched { proxy, result }
+                }));
+            }
+            Effect::SubmitInviteBid { link, bidder } => {
+                running.push(self.answer(|browser| async move {
+                    let result = browser.0.session.submit_invite_bid(link, bidder).await;
                     Event::JoinBidSubmitted(result)
                 }));
             }

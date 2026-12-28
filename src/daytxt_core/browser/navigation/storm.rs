@@ -231,6 +231,19 @@ impl Held {
                     invite_url: Some("daytxt-unstable://invite#u-storm-link".to_owned()),
                 })
             }
+            // sometimes a node that has made none yet
+            "describeProfile" => {
+                serde_json::to_value(big_cabinet_core::drawer::service::DescribedProfile {
+                    profile: (!count.is_multiple_of(2)).then(|| {
+                        big_cabinet_core::drawer::service::OwnProfile {
+                            did: "did:key:z6MkStorm".to_owned(),
+                            doc: DocId::new([8; 32]),
+                            display_name: Some("Storm Owner".to_owned()),
+                            description: None,
+                        }
+                    }),
+                })
+            }
             "openInvite" | "submitInviteBid" => return None,
             "manageInvite" | "changeMembers" | "dismissDrawer" => return Some(json!({})),
             other => panic!("the browser called {other}"),

@@ -16,6 +16,7 @@ use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
@@ -27,6 +28,7 @@ use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::profile::VerificationStatus;
 
 use crate::browser::BrowseError;
 use crate::browser::Coverage;
@@ -35,11 +37,13 @@ use crate::browser::document::main_note;
 use crate::browser::document::note_value;
 use crate::browser::route::Destination;
 use crate::browser::route::Routes;
+use crate::browser::state::Bidder;
 use crate::browser::state::Board;
 use crate::browser::state::DraftId;
 use crate::browser::state::Effect;
 use crate::browser::state::Event;
 use crate::browser::state::InvitesLoad;
+use crate::browser::state::JoinAs;
 use crate::browser::state::Load;
 use crate::browser::state::NoteRow;
 use crate::browser::state::Opened;
@@ -495,7 +499,9 @@ fn initial_invite_previews_without_auto_submitting_a_bid() {
         effects,
         vec![Effect::SubmitInviteBid {
             link: "u-test-token".to_owned(),
-            display_name: Some("Bob".to_owned()),
+            bidder: Bidder::Profile {
+                name: Some("Bob".to_owned())
+            },
         }]
     );
     reader.on(Event::JoinBidSubmitted(Ok(SubmittedInviteBid {
@@ -510,6 +516,68 @@ fn initial_invite_previews_without_auto_submitting_a_bid() {
     reader.on(Event::ResetJoin);
     assert!(reader.state.join.link.is_empty());
     assert!(reader.state.join.submitted.is_none());
+}
+
+/// A request goes out with this node's profile, named the first time, unless a name for the one
+/// drawer was asked for. Leaving the name out makes no profile.
+#[test]
+fn a_join_request_is_from_the_nodes_own_profile_unless_a_name_is_stated() {
+    let profile = |name: Option<&str>| OwnProfile {
+        did: "did:key:zBob".to_owned(),
+        doc: doc(3),
+        display_name: name.map(str::to_owned),
+        description: None,
+    };
+    let some = |name: &str| Some(name.to_owned());
+    for (held, join_as, typed, bidder) in [
+        (None, JoinAs::Profile, "", Bidder::Stated { name: None }),
+        (
+            None,
+            JoinAs::Profile,
+            " Bob ",
+            Bidder::Profile { name: some("Bob") },
+        ),
+        (
+            None,
+            JoinAs::Stated,
+            "Bob",
+            Bidder::Stated { name: some("Bob") },
+        ),
+        (
+            Some(profile(None)),
+            JoinAs::Profile,
+            "",
+            Bidder::Profile { name: None },
+        ),
+        // What was typed before the profile arrived does not rename it.
+        (
+            Some(profile(Some("Robert"))),
+            JoinAs::Profile,
+            "Bob",
+            Bidder::Profile { name: None },
+        ),
+        (
+            Some(profile(Some("Robert"))),
+            JoinAs::Stated,
+            "Bob",
+            Bidder::Stated { name: some("Bob") },
+        ),
+    ] {
+        let mut reader = Reader::default();
+        reader.on(Event::JoinLinkTyped("u-test-token".to_owned()));
+        let effects = reader.on(Event::PreviewInvite);
+        assert!(effects.contains(&Effect::LoadProfile), "{effects:?}");
+        reader.on(Event::ProfileLoaded(Ok(held)));
+        reader.on(Event::JoinAs(join_as));
+        reader.on(Event::JoinNameTyped(typed.to_owned()));
+        assert_eq!(
+            reader.on(Event::SubmitJoinBid),
+            vec![Effect::SubmitInviteBid {
+                link: "u-test-token".to_owned(),
+                bidder,
+            }]
+        );
+    }
 }
 
 /// Pending join requests across every managed drawer are watched and aggregated, and admitting or
@@ -559,7 +627,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
             bid_doc: doc(11),
             offered_group: GroupKey([11; 32]),
             display_name: Some("Alice".to_owned()),
-            verification: None,
+            verification: Some(VerificationStatus::Unavailable),
             identity: None,
         }],
         admissions: Vec::new(),
@@ -576,14 +644,25 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
         InvitesLoad::Ready(_)
     ));
 
-    reader.on(Event::PeopleOpenBid {
+    // Looking at a request is what fetches its profile, once at a time.
+    let look = Event::PeopleOpenBid {
         invite_drawer: drawer(9),
         invite_realm: drawer(11),
-    });
+    };
+    let proxy = GroupKey([11; 32]);
+    let fetch = Effect::FetchProfile { drawer: d2, proxy };
+    assert_eq!(reader.on(look.clone()), vec![fetch.clone()]);
+    assert_eq!(reader.on(look), vec![]);
     assert!(matches!(
         reader.state.people.view,
         PeopleView::BidDetail { .. }
     ));
+    reader.on(Event::ProfileFetched {
+        proxy,
+        result: Ok(()),
+    });
+    let again = Event::FetchProfile { drawer: d2, proxy };
+    assert_eq!(reader.on(again), vec![fetch]);
 
     let effects = reader.on(Event::ManageInvite {
         drawer: d2,
