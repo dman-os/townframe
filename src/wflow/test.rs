@@ -52,8 +52,7 @@ impl Default for WflowTestContextBuilder {
 impl WflowTestContextBuilder {
     pub fn new() -> Self {
         Self {
-            temp_dir: tokio::task::block_in_place(tempfile::tempdir)
-                .expect("failed to create temp dir"),
+            temp_dir: tempfile::tempdir().expect("failed to create temp dir"),
             metastore: None,
             logstore: None,
             snap_store: None,

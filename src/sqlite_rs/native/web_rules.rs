@@ -180,6 +180,10 @@ impl WebRules {
                 // or simulated clock does not shorten it.
                 let (tell, late) = oneshot::channel();
                 std::thread::spawn(move || {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a thread of its own, so that a simulated clock can't shorten the grace"
+                    )]
                     std::thread::sleep(GRACE);
                     // The receiver is gone when the acquisition won inside the grace (the other call let
                     // go in time, so there was no deadlock): nobody is left to tell, and that is the

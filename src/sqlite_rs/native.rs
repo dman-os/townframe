@@ -497,6 +497,10 @@ impl ConnSlot {
                             rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
                         ) =>
                 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "opening is synchronous, and SQLite reports this conflict at once instead of waiting in its busy handler"
+                    )]
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 Err(err) => return Err(err.into()),
@@ -992,6 +996,10 @@ impl SqliteRuntime {
                                     match job {
                                         Ok(job) => {
                                             if !delay.is_zero() {
+                                                #[expect(
+                                                    clippy::disallowed_methods,
+                                                    reason = "this is the worker's own thread, and the stall stands in for a slow disk"
+                                                )]
                                                 std::thread::sleep(delay);
                                             }
                                             job()

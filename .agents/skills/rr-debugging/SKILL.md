@@ -71,6 +71,10 @@ Use `/tmp/rr-master-build/bin/rr`; it needs its adjacent `/tmp/rr-master-build/l
 
 ## Get a Rust test executable
 
+Dev builds carry line tables for our crates and nothing for dependencies, so GDB stops on lines but shows no variables.
+Put `CARGO_PROFILE_DEV_DEBUG=full` before the Cargo command for those of our crates, and add
+`--config 'profile.dev.package.<name>.debug="full"'` for those of a dependency (`"*"` for all of them).
+
 Build without running tests and capture the executable path from Cargo's JSON output:
 
 ```bash

@@ -11,6 +11,11 @@
 //! - `holds <doc_id>`: answers `yes` if the host holds non-empty ciphertext history for `<doc_id>`
 //!   with zero local readers and only inbound peer connections, `no` if not yet held, or `err ...`.
 
+#![expect(
+    clippy::print_stdout,
+    reason = "the parent reads the ticket and the answers from stdout"
+)]
+
 use std::io::BufRead as _;
 use std::num::NonZeroUsize;
 use std::sync::Arc;

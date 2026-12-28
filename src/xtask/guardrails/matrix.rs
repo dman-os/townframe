@@ -11,7 +11,8 @@ use crate::guardrails::repository::Repository;
 use crate::guardrails::repository::relative;
 use crate::interlude::*;
 
-const TARGETS: [&str; 3] = ["native", "wasm32-wasip3", "wasm32-unknown-unknown"];
+const TARGETS: [&str; 3] = ["native", "wasm32-wasip3", WEB];
+const WEB: &str = "wasm32-unknown-unknown";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -208,6 +209,7 @@ pub fn run(
             "unsupported target {name}; expected one of {TARGETS:?}"
         );
     }
+    let web_config = write_web_config(&repo.root)?;
     let mut commands = 0;
     for (name, policy) in policies(repo)? {
         if package.is_some_and(|filter| filter != name) {
@@ -256,15 +258,18 @@ pub fn run(
                     ]);
                 }
                 args.extend(["--".into(), "-D".into(), "warnings".into()]);
+                let mut command = Command::new("cargo");
+                command.args(&args).current_dir(&repo.root);
+                if triple == WEB {
+                    print!("CLIPPY_CONF_DIR={} ", web_config.display());
+                    command.env("CLIPPY_CONF_DIR", &web_config);
+                }
                 println!("cargo {}", args.join(" "));
                 commands += 1;
                 if dry_run {
                     continue;
                 }
-                let status = Command::new("cargo")
-                    .args(&args)
-                    .current_dir(&repo.root)
-                    .status()?;
+                let status = command.status()?;
                 eyre::ensure!(
                     status.success(),
                     "matrix check failed for {name} ({triple})"
@@ -281,6 +286,36 @@ pub fn run(
         );
     }
     Ok(())
+}
+
+/// Writes the Clippy configuration of the browser target and returns its directory. Clippy reads one
+/// file and can't include another, so `clippy-web.toml` is added to `clippy.toml` here.
+fn write_web_config(root: &Path) -> Res<PathBuf> {
+    let read = |name: &str| std::fs::read_to_string(root.join("src").join(name));
+    let merged = add_lists(&read("clippy.toml")?, &read("clippy-web.toml")?)?;
+    let dir = root.join("target/clippy-web");
+    let path = dir.join("clippy.toml");
+    // Clippy checks a crate again when this file is newer than its last run.
+    if !std::fs::read_to_string(&path).is_ok_and(|current| current == merged) {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&path, merged)?;
+    }
+    Ok(dir)
+}
+
+/// `base` with the entries of each list in `extra` added to its own.
+fn add_lists(base: &str, extra: &str) -> Res<String> {
+    let mut merged: toml::Table = toml::from_str(base)?;
+    let extra: BTreeMap<String, Vec<toml::Value>> = toml::from_str(extra)?;
+    for (key, entries) in extra {
+        merged
+            .entry(key)
+            .or_insert_with(|| toml::Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_eyre("only a list can be added to")?
+            .extend(entries);
+    }
+    Ok(toml::to_string(&merged)?)
 }
 
 /// Does a cargo metadata dependency `target` cfg apply when compiling `build_target`? Unconditional
@@ -405,6 +440,23 @@ mod tests {
             .builds
             .insert(target.into(), build(&[], required, false, false));
         policy
+    }
+
+    #[test]
+    fn the_browser_config_keeps_every_entry_of_the_common_one() {
+        let merged = add_lists(
+            "allow-print-in-tests = true\ndisallowed-methods = [\"a::b\"]\n",
+            "disallowed-methods = [\"c::d\"]\ndisallowed-types = [\"E\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            toml::from_str::<toml::Table>(&merged).unwrap(),
+            toml::toml! {
+                allow-print-in-tests = true
+                disallowed-methods = ["a::b", "c::d"]
+                disallowed-types = ["E"]
+            }
+        );
     }
 
     #[test]

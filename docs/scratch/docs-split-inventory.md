@@ -192,5 +192,5 @@ These still say what is true or allowed today.
 - **Test layout (T11).** src/AGENTS, `autotests = false`: more crates will have a `tests` directory beside `Cargo.toml`.
 - **Interludes (T8).** CONTRIBUTING, "Naming and errors": `Res` and `ferr!` come from `utils_rs::prelude`, which
   re-exports a private `interlude`. The path changes if the prelude goes too.
-- **Single-letter names (T16)**, **`group_imports` (T9)**, **`use` before `mod` (T10).** CONTRIBUTING, "Imports" and
+- **`group_imports` (T9)**, **`use` before `mod` (T10).** CONTRIBUTING, "Imports" and
   "Naming and errors": each line can go once its tool is on.

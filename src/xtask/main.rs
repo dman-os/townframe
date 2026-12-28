@@ -1,3 +1,8 @@
+#![expect(
+    clippy::print_stdout,
+    reason = "a command line tool, whose findings and reports are its output"
+)]
+
 #[expect(unused)]
 mod interlude {
     pub use std::future::Future;

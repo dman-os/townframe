@@ -62,3 +62,6 @@ micro_theme_lab_manifest = { workspace = true }
 # misc
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

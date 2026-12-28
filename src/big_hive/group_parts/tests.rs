@@ -214,11 +214,13 @@ impl<D: SqliteDb> World<D> {
                 self.join = None;
                 self.crashed = true;
             }
-            Err(_) => panic!(
-                "the worker did not quiesce: status {:?}, declared {:?}",
-                *self.handle.status.borrow(),
-                self.declared().await
-            ),
+            Err(_) => {
+                let declared = self.declared().await;
+                panic!(
+                    "the worker did not quiesce: status {:?}, declared {declared:?}",
+                    *self.handle.status.borrow()
+                )
+            }
         }
     }
 

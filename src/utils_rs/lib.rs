@@ -154,15 +154,15 @@ pub type DHashMapMutRef<'a, K, V> = dashmap::mapref::one::RefMut<'a, K, V>;
 
 pub use cheapstr::CHeapStr;
 
-static APP_STARTUP_INSTANT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static APP_STARTUP_INSTANT: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
 
 pub fn init_app_startup_clock() {
-    APP_STARTUP_INSTANT.get_or_init(std::time::Instant::now);
+    APP_STARTUP_INSTANT.get_or_init(web_time::Instant::now);
 }
 
 pub fn app_startup_elapsed() -> std::time::Duration {
     APP_STARTUP_INSTANT
-        .get_or_init(std::time::Instant::now)
+        .get_or_init(web_time::Instant::now)
         .elapsed()
 }
 
@@ -628,6 +628,10 @@ pub fn dotenv_hierarchical() -> Res<Vec<PathBuf>> {
     }
     for (key, val) in found_vars {
         unsafe {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "loading `.env` is this function's job; it runs once at startup, and nextest gives each test a process of its own"
+            )]
             std::env::set_var(key, val);
         }
     }
@@ -635,6 +639,8 @@ pub fn dotenv_hierarchical() -> Res<Vec<PathBuf>> {
     Ok(path_bufs)
 }
 
+// tokio has no timer in a page, where this would panic.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn backoff(last_backoff_ms: u64, max_ms: u64) -> u64 {
     let new_backoff = last_backoff_ms * 2;
     let new_backoff = new_backoff.min(max_ms);
@@ -650,6 +656,8 @@ pub enum WaitOnHandleError {
     Timeout(#[from] tokio::time::error::Elapsed),
 }
 
+// tokio has no timer in a page, where this would panic.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn wait_on_handle_with_timeout<T>(
     mut join_handle: tokio::task::JoinHandle<T>,
     timeout: Duration,
@@ -729,6 +737,10 @@ pub enum AbortableJoinSetStopError {
 #[derive(Debug)]
 pub struct TaskHandle {
     abort: tokio::task::AbortHandle,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "only `join` reads it, which a page doesn't have")
+    )]
     done_rx: tokio::sync::oneshot::Receiver<()>,
 }
 
@@ -741,6 +753,8 @@ impl TaskHandle {
         self.abort.is_finished()
     }
 
+    // tokio has no timer in a page, where this would panic.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn join(self, timeout: Duration) -> Result<(), AbortableTaskError> {
         match tokio::time::timeout(timeout, self.done_rx).await {
             Ok(Ok(_)) => Ok(()),
@@ -829,6 +843,8 @@ impl AbortableJoinSet {
         join_set.abort_all();
     }
 
+    // tokio has no timer in a page, where this would panic.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn stop(&self, timeout: Duration) -> Result<(), AbortableJoinSetStopError> {
         let Some(mut join_set) = self.inner.lock().expect(ERROR_MUTEX).take() else {
             return Err(AbortableJoinSetStopError::Aborted);

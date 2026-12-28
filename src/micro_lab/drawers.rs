@@ -161,7 +161,7 @@ where
     }
     #[cfg(not(target_os = "wasi"))]
     {
-        let _ = (node, request);
+        drop((node, request));
         Err(Notice::NO_TRANSPORT)
     }
 }

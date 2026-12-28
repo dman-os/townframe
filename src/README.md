@@ -119,7 +119,8 @@ features = ["web"]
 
 - `cargo x guardrails check-matrix` compiles each declared configuration on its own: no features, each feature alone,
   all of them, and the crate's defaults on top. `powerset = true` asks for every subset instead. `required_features`
-  names what a target can't build without.
+  names what a target can't build without. For the browser it also refuses the clocks, timers and threads a page
+  doesn't have ([`clippy-web.toml`](clippy-web.toml)), which plain Clippy runs don't check.
 - A new feature must be added to a contract (`ERROR_FEATURE_CONTRACT`).
 - A platform is a target or a separate crate, never a feature (`ERROR_PLATFORM_FEATURE`). Features add up across a
   build, and platforms can't.

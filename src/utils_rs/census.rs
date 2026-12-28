@@ -21,7 +21,6 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use tracing::Id;
 use tracing::Subscriber;
@@ -30,6 +29,7 @@ use tracing::field::Visit;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::LookupSpan;
+use web_time::Instant;
 
 pub struct CensusLayer {
     start: Instant,

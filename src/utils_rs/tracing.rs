@@ -74,7 +74,7 @@ pub fn setup_tracing_at(default_level: &str) -> Res<()> {
     let (eyre_panic_hook, eyre_hook) = eyre_hook_builder().try_into_hooks()?;
     std::panic::set_hook(Box::new(move |panic_info| {
         let report = eyre_panic_hook.panic_report(panic_info);
-        println!("{report}");
+        eprintln!("{report}");
 
         // - Tokio does not exit the process when a task panics, so we define a custom
         //   panic hook to implement this behaviour.

@@ -15,6 +15,10 @@ fn a_connection_that_loses_the_race_to_enter_wal_waits_for_the_winner() {
         let path = path.clone();
         move || ConnSlot::open(&path, &RuntimeConfig::default(), Arc::default(), true).map(drop)
     });
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "nothing tells when the opener has met the lock, and committing early only makes the test easier"
+    )]
     std::thread::sleep(Duration::from_millis(100));
     winner.execute_batch("COMMIT").expect("winner commit");
     opener

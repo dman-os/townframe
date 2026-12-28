@@ -1,3 +1,17 @@
+# Clippy reads only the nearest `clippy.toml` above a crate, so a second one shadows this file.
+# `cargo x guardrails check-matrix` adds `clippy-web.toml` to it for the browser target.
+
+# For the `print_stdout` lint in the root `Cargo.toml`: nextest captures what a test prints.
+allow-print-in-tests = true
+
+# `allow-invalid`: a crate that builds tokio without its threaded runtime doesn't have the function.
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "it blocks the executor's thread, and with it every task there; in async code await `n0_future::time::sleep`, and in a test wait for the event itself. Only code on a thread of its own may sleep" },
+  { path = "std::env::set_var", reason = "it is a data race with any thread that reads the environment, C code included, and leaks into the other tests of the process; pass the value as a parameter, or to a child with `Command::env`" },
+  { path = "std::env::remove_var", reason = "it is a data race with any thread that reads the environment, C code included, and leaks into the other tests of the process; pass the value as a parameter, or to a child with `Command::env_remove`" },
+  { path = "tokio::runtime::Handle::block_on", reason = "it panics when a task calls it and deadlocks when the future needs the thread it blocks; make the caller async, or send the work to a task and await its reply" },
+  { path = "tokio::task::block_in_place", reason = "it panics on a current-thread runtime, which is what `#[tokio::test]` and the browser have; await `tokio::task::spawn_blocking` instead", allow-invalid = true },
+]
 await-holding-invalid-types = [
   "generational_box::GenerationalRef",
   { path = "generational_box::GenerationalRef", reason = "Reads should not be held over an await point. This will cause any writes to fail while the await is pending since the read borrow is still active." },
@@ -16,7 +30,15 @@ await-holding-invalid-types = [
   # itself (`tokio::sync::Mutex`) never fires, because no code holds the lock across an await, only its guard.
   { path = "tokio::sync::MutexGuard", reason = "potential futurelock" },
   { path = "tokio::sync::OwnedMutexGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::MappedMutexGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::RwLockReadGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::RwLockWriteGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::OwnedRwLockReadGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::OwnedRwLockWriteGuard", reason = "potential futurelock" },
+  { path = "tokio::sync::watch::Ref", reason = "it is a read lock on the channel, so the sender's next `send` blocks its thread until the guard drops; clone the value out before awaiting" },
   { path = "async_lock::MutexGuard", reason = "potential futurelock" },
   { path = "async_lock::MutexGuardArc", reason = "potential futurelock" },
+  { path = "async_lock::RwLockReadGuard", reason = "potential futurelock" },
+  { path = "async_lock::RwLockWriteGuard", reason = "potential futurelock" },
   { path = "surelock::mutex::guard::MutexGuard", reason = "potentially deadlocks if held across await" },
 ]

@@ -76,6 +76,10 @@ impl presentation_events::Guest for Sleeper {
         // ready path. Under the component model's may-not-suspend rule this
         // must fail with `CannotBlock` (surfaced as `Err` on the first poll)
         // rather than suspend the export.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the fixture exists to call the import that std's sleep becomes"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(1));
         EventResponse {
             prevent_default: false,

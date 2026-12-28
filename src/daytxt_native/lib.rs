@@ -682,7 +682,7 @@ fn use_host_inputs(insets_source: Option<InsetsSource>) -> HostInputs {
         insets_source.map_or_else(Insets::default, |source| source.call(window.scale_factor()))
     };
     let mut insets = use_signal({
-        let window = window.clone();
+        let window = Arc::clone(&window);
         move || read_insets(&window)
     });
     use_system_back(platform_back, can_back);
@@ -741,7 +741,7 @@ fn use_system_back(platform_back: Signal<u64>, can_back: Signal<bool>) {
         });
     }
     #[cfg(not(target_os = "android"))]
-    let _ = (platform_back, can_back);
+    let _: (Signal<u64>, Signal<bool>) = (platform_back, can_back);
 }
 
 /// What a webview host knows better than its window: the webview's own size in CSS px and the

@@ -53,6 +53,8 @@ To add an operation, drive it through the service clients like a user would, the
 - **Debug** is for the counted claims, which do not depend on the build, and for the default-run test.
 - **Debug wall times are not findings.** Debug is 2–5× slower and the ratio is uneven between Rust,
   SQLite and crypto.
+- **A profiler finds no source lines in a release build**, which carries no debug info. Build it with
+  `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`: it covers dependencies too and changes no code.
 - **Take wall and CPU numbers in release, one release build at a time** (the host has a shared memory
   slice):
 
