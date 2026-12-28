@@ -336,6 +336,17 @@ pub(super) async fn verify_relay(
         Identifier::from(document_id(&drawer.reference().descriptor).map_err(|_| Error::Standing)?);
     let custody =
         Identifier::from(document_id(drawer.manager_meta_doc()).map_err(|_| Error::Standing)?);
+    // Members-only metadata is refused to an anchor exactly as custody is. A drawer founded
+    // before the Sensitive role was minted has neither the node nor its doc to check.
+    let mut withheld = vec![managers, custody];
+    if let Some(node) = drawer.descriptor().role(&RoleKind::Sensitive) {
+        withheld.push(Identifier::from_bytes(node.0).map_err(|_| Error::Standing)?);
+    }
+    if let Some(sensitive) = drawer.sensitive_meta_doc() {
+        withheld.push(Identifier::from(
+            document_id(sensitive).map_err(|_| Error::Standing)?,
+        ));
+    }
     let mut principals = vec![proxy, device];
     principals.extend(steward);
     let direct = hive
@@ -360,9 +371,10 @@ pub(super) async fn verify_relay(
         (root, Some(Power::Relay)),
         (descriptor, Some(Power::Read)),
         (meta, Some(Power::Read)),
-        (managers, None),
-        (custody, None),
-    ] {
+    ]
+    .into_iter()
+    .chain(withheld.into_iter().map(|resource| (resource, None)))
+    {
         if hive
             .standing(resource, &principals)
             .await

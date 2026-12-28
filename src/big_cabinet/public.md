@@ -1272,6 +1272,7 @@ impl OpenDrawer {
     pub fn acting(&self) -> &Realm;
     pub fn hive(&self) -> &Arc<Hive>;
     pub fn manager_meta_doc(&self) -> &big_cabinet_core::DocId;
+    pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId>;
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError>;
     pub async fn require_manager(&self) -> Result<GroupKey, DrawerError>;
     pub async fn add_member(

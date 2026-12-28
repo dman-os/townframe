@@ -153,7 +153,9 @@ pub enum RoleKind {
     /// standing over it (ADR 077 section 3).
     #[serde(rename = "managerMeta")]
     ManagerMeta,
-    /// Reserved for metadata docs relays must not read. Keyline drawers do not mint this role yet.
+    /// Non-rotating node for metadata docs that members read and relays must not: rooted in Owners
+    /// at Edit, with Members and Curators at Read (rewired when they rotate). Relays hold no
+    /// standing over it, not even Relay. A drawer founded before this role was minted has none.
     #[serde(rename = "sensitive")]
     Sensitive,
     /// The role through which other drawers include this one's children (section 6).
@@ -168,10 +170,10 @@ pub enum RoleKind {
 
 impl RoleKind {
     /// The roles a drawer is created with: the ones every drawer needs to be administered, read,
-    /// listed and added to. Sensitive and Links are added when a drawer first uses them (adding a
-    /// role later is minting a key and a few grants, and changes nothing existing, but only an
-    /// owner can write the descriptor that names it).
-    pub const FOUNDING: [RoleKind; 9] = [
+    /// listed and added to. Links is added when a drawer first uses it (adding a role later is
+    /// minting a key and a few grants, and changes nothing existing, but only an owner can write
+    /// the descriptor that names it).
+    pub const FOUNDING: [RoleKind; 10] = [
         Self::Owners,
         Self::MemberManagers,
         Self::Members,
@@ -179,6 +181,7 @@ impl RoleKind {
         Self::Relays,
         Self::Meta,
         Self::ManagerMeta,
+        Self::Sensitive,
         Self::Shared,
         Self::Delisted,
     ];
@@ -275,6 +278,12 @@ pub struct DrawerDescriptor {
     /// Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub member_list: DocId,
+    /// The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and
+    /// Curators read it, and Relays hold nothing over it. `None` in a drawer founded before the
+    /// role was minted.
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive_meta: Option<DocId>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -332,6 +341,7 @@ mod tests {
             realm_default: true,
             manager_meta: DocId::new([6; 32]),
             member_list: DocId::new([8; 32]),
+            sensitive_meta: Some(DocId::new([7; 32])),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -349,9 +359,10 @@ mod tests {
         assert_eq!(descriptor.role(&RoleKind::Relays), None);
         assert!(descriptor.accepts(&DocKind::Owned));
         assert!(!descriptor.accepts(&DocKind::Shared));
-        assert_eq!(RoleKind::FOUNDING.len(), 9);
+        assert_eq!(RoleKind::FOUNDING.len(), 10);
         assert_eq!(RoleKind::FOUNDING[5], RoleKind::Meta);
         assert_eq!(RoleKind::FOUNDING[6], RoleKind::ManagerMeta);
+        assert_eq!(RoleKind::FOUNDING[7], RoleKind::Sensitive);
         assert_eq!(
             serde_json::to_value(RoleKind::ManagerMeta).unwrap(),
             json!("managerMeta")
@@ -360,6 +371,29 @@ mod tests {
             serde_json::from_value::<RoleKind>(json!("managerMeta")).unwrap(),
             RoleKind::ManagerMeta
         );
+    }
+
+    #[test]
+    fn the_sensitive_doc_round_trips_and_is_absent_from_older_descriptors() {
+        let named = descriptor();
+        let mut value = serde_json::to_value(&named).unwrap();
+        assert_eq!(
+            value["sensitiveMeta"],
+            json!(DocId::new([7; 32]).to_string())
+        );
+        assert_eq!(
+            serde_json::from_value::<DrawerDescriptor>(value.clone()).unwrap(),
+            named
+        );
+
+        // A drawer founded before the role was minted: absence is `None`, never an unknown field
+        // and never written back as null.
+        value.as_object_mut().unwrap().remove("sensitiveMeta");
+        let older: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(older.sensitive_meta, None);
+        assert_eq!(older.role(&RoleKind::Sensitive), None);
+        assert!(older.extra.is_empty());
+        assert_eq!(serde_json::to_value(older).unwrap(), value);
     }
 
     #[test]

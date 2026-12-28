@@ -177,7 +177,7 @@ impl OpenDrawer {
         MemberStanding::None
     }
 
-    async fn readable_by_realm(&self, document: DocumentId) -> bool {
+    pub(in crate::keyline_drawers) async fn readable_by_realm(&self, document: DocumentId) -> bool {
         let power = self
             .hive
             .standing(

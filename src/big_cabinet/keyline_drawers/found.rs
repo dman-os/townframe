@@ -7,20 +7,23 @@
 //! Drawer ──edit──▶ Owners (root role, append-only) ◀──admin── the founder
 //!                    │ admin ▶ MemberManagers ──admin──▶ Members, Curators
 //!                    │ admin ▶ Relays
-//!                    └ edit ▶ Meta ◀── Members, Curators, Relays (read)
+//!                    ├ edit ▶ Meta ◀── Members, Curators, Relays (read)
+//!                    └ edit ▶ Sensitive ◀── Members, Curators (read), never Relays
 //! Shared, Delisted: empty nodes rooted in the Drawer (edit, read)
 //! Members, Curators ──edit──▶ Drawer      Relays ──relay──▶ Drawer
 //! Descriptor, Member list ──edit──▶ Meta    Drawer ──relay──▶ Descriptor (discovery edge)
-//! MemberManagers ──edit──▶ Member list (revocable on rotation)
+//! Sensitive metadata ──edit──▶ Sensitive
+//! MemberManagers ──edit──▶ Member list, Sensitive metadata (revocable on rotation)
 //! ```
 //!
 //! Every edge a node holds from the moment it exists is a **root edge**, signed with the node's own
 //! key inside its founding (`Roots::Explicit`), and so cannot be revoked by anyone: Owners is
 //! founded with the founder as its Admin, the Drawer with Owners at Edit, and so on up the table
 //! above. The memberships that are not roots (Members and Curators into the Drawer, Members,
-//! Curators and Relays into Meta) are signed by the founder, an Admin of Owners, in the same batch.
-//! Curators read Meta (unlike the ADR's first drawing, where only Members did) so that a curator
-//! can open the descriptor without also being a member.
+//! Curators and Relays into Meta, Members and Curators into Sensitive) are signed by the founder,
+//! an Admin of Owners, in the same batch. Curators read Meta (unlike the ADR's first drawing, where
+//! only Members did) so that a curator can open the descriptor without also being a member, and
+//! read Sensitive for the same reason.
 //!
 //! The founder's realm proxy group is the Admin member of Owners. Its steward signs the
 //! founding batch; the device signs the first record in the manager-written member list.
@@ -123,10 +126,11 @@ pub fn key(group: GroupId) -> GroupKey {
 pub struct Reserved {
     proxy: GroupReservation,
     drawer: GroupReservation,
-    roles: [GroupReservation; 9],
+    roles: [GroupReservation; 10],
     descriptor: DocReservation,
     manager_meta_doc: DocReservation,
     member_list: DocReservation,
+    sensitive_meta_doc: DocReservation,
     main_inventory: DocReservation,
 }
 
@@ -139,6 +143,7 @@ impl Reserved {
             descriptor: hive.reserve_doc(),
             manager_meta_doc: hive.reserve_doc(),
             member_list: hive.reserve_doc(),
+            sensitive_meta_doc: hive.reserve_doc(),
             main_inventory: hive.reserve_doc(),
         }
     }
@@ -161,6 +166,60 @@ impl Reserved {
     /// The founder's realm proxy group the plan will found.
     pub fn proxy(&self) -> GroupKey {
         key(self.proxy.id())
+    }
+
+    /// The descriptor of the drawer founded under these identities, naming each of them.
+    fn describe(&self, new: NewDrawer) -> DrawerDescriptor {
+        let [
+            owners,
+            meta,
+            manager_meta,
+            sensitive,
+            member_managers,
+            members,
+            curators,
+            relays,
+            shared,
+            delisted,
+        ] = &self.roles;
+        let roles: Vec<RoleEntry> = [
+            (RoleKind::Owners, owners),
+            (RoleKind::MemberManagers, member_managers),
+            (RoleKind::Members, members),
+            (RoleKind::Curators, curators),
+            (RoleKind::Relays, relays),
+            (RoleKind::Meta, meta),
+            (RoleKind::ManagerMeta, manager_meta),
+            (RoleKind::Sensitive, sensitive),
+            (RoleKind::Shared, shared),
+            (RoleKind::Delisted, delisted),
+        ]
+        .into_iter()
+        .map(|(role, reservation)| RoleEntry {
+            role,
+            node: key(reservation.id()),
+            extra: Default::default(),
+        })
+        .collect();
+        debug_assert_eq!(
+            roles.iter().map(|entry| &entry.role).collect::<Vec<_>>(),
+            RoleKind::FOUNDING.iter().collect::<Vec<_>>()
+        );
+        DrawerDescriptor {
+            drawer: self.drawer().node(),
+            roles,
+            accepts: new.accepts,
+            realm_default: new.realm_default,
+            manager_meta: crate::hive::doc_id(self.manager_meta_doc.id()),
+            member_list: crate::hive::doc_id(self.member_list.id()),
+            sensitive_meta: Some(crate::hive::doc_id(self.sensitive_meta_doc.id())),
+            inventories: vec![InventoryEntry {
+                name: MAIN_INVENTORY.into(),
+                doc: crate::hive::doc_id(self.main_inventory.id()),
+                extra: Default::default(),
+            }],
+            extra: Default::default(),
+        }
     }
 }
 
@@ -189,6 +248,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         reserved.proxy(),
         "the founder's realm group is the one reserved"
     );
+    let descriptor = reserved.describe(new);
     let Reserved {
         proxy,
         drawer,
@@ -197,6 +257,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
                 owners,
                 meta,
                 manager_meta,
+                sensitive,
                 member_managers,
                 members,
                 curators,
@@ -207,50 +268,11 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         descriptor: descriptor_doc,
         manager_meta_doc,
         member_list,
+        sensitive_meta_doc,
         main_inventory,
     } = reserved;
     let by = founder.steward;
 
-    let roles: Vec<(RoleKind, GroupKey)> = [
-        (RoleKind::Owners, &owners),
-        (RoleKind::MemberManagers, &member_managers),
-        (RoleKind::Members, &members),
-        (RoleKind::Curators, &curators),
-        (RoleKind::Relays, &relays),
-        (RoleKind::Meta, &meta),
-        (RoleKind::ManagerMeta, &manager_meta),
-        (RoleKind::Shared, &shared),
-        (RoleKind::Delisted, &delisted),
-    ]
-    .into_iter()
-    .map(|(role, reservation)| (role, key(reservation.id())))
-    .collect();
-    debug_assert_eq!(
-        roles.iter().map(|(role, _)| role).collect::<Vec<_>>(),
-        RoleKind::FOUNDING.iter().collect::<Vec<_>>()
-    );
-    let drawer_id = DrawerId::new(key(drawer.id()));
-    let descriptor = DrawerDescriptor {
-        drawer: drawer_id.node(),
-        roles: roles
-            .iter()
-            .map(|(role, node)| RoleEntry {
-                role: role.clone(),
-                node: *node,
-                extra: Default::default(),
-            })
-            .collect(),
-        accepts: new.accepts,
-        realm_default: new.realm_default,
-        manager_meta: crate::hive::doc_id(manager_meta_doc.id()),
-        member_list: crate::hive::doc_id(member_list.id()),
-        inventories: vec![InventoryEntry {
-            name: MAIN_INVENTORY.into(),
-            doc: crate::hive::doc_id(main_inventory.id()),
-            extra: Default::default(),
-        }],
-        extra: Default::default(),
-    };
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
 
     let FoundingBatch {
@@ -258,6 +280,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         owners_ref,
         meta_ref,
         manager_meta_ref,
+        sensitive_ref,
     } = build_founding_batch(
         founder,
         &proxy,
@@ -266,6 +289,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             &owners,
             &meta,
             &manager_meta,
+            &sensitive,
             &member_managers,
             &members,
             &curators,
@@ -275,6 +299,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         ],
         descriptor_doc.id(),
         member_list.id(),
+        sensitive_meta_doc.id(),
     );
     let founder_history = super::signed::stage(
         hive,
@@ -286,19 +311,25 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     .map_err(FoundError::MemberList)?;
     let mut plan = Plan::<_, Infallible>::new(hive);
     plan.memberships(by, batch);
-    // Every metadata reader sees these three docs. The steward administers Owners,
-    // not Meta, so Owners is also a root to let it start their histories. Manager
-    // Edit on the list is revocable, not a root: rotation cuts off the old generation.
-    for (reservation, history) in [
-        (&descriptor_doc, first_history),
-        (&member_list, founder_history),
-        (&main_inventory, crate::hive::seeded_history()),
+    // Every metadata reader sees the three docs rooted in Meta; relays do not see the one in
+    // Sensitive. The steward administers Owners, not Meta or Sensitive, so Owners is also a
+    // root to let it start their histories. Manager Edit on the member list and the sensitive
+    // doc is revocable, not a root: rotation cuts off the old generation.
+    for (reservation, node, history) in [
+        (&descriptor_doc, meta_ref, first_history),
+        (&member_list, meta_ref, founder_history),
+        (&main_inventory, meta_ref, crate::hive::seeded_history()),
+        (
+            &sensitive_meta_doc,
+            sensitive_ref,
+            crate::hive::seeded_history(),
+        ),
     ] {
         plan.found(
             by,
             Founding::new()
                 .rooted(vec![
-                    (Principal::Founded(meta_ref), Power::Edit),
+                    (Principal::Founded(node), Power::Edit),
                     (Principal::Founded(owners_ref), Power::Edit),
                 ])
                 .with_history(history)
@@ -324,10 +355,14 @@ pub async fn found_drawer<E: std::fmt::Debug>(
 
     Ok(FoundedDrawer {
         reference: DrawerRef {
-            drawer: drawer_id,
+            drawer: DrawerId::new(descriptor.drawer),
             descriptor: crate::hive::doc_id(descriptor_doc.id()),
         },
-        roles,
+        roles: descriptor
+            .roles
+            .into_iter()
+            .map(|entry| (entry.role, entry.node))
+            .collect(),
     })
 }
 
@@ -336,6 +371,7 @@ struct FoundingBatch {
     owners_ref: GroupRef,
     meta_ref: GroupRef,
     manager_meta_ref: GroupRef,
+    sensitive_ref: GroupRef,
 }
 
 fn build_founding_batch(
@@ -346,15 +382,17 @@ fn build_founding_batch(
         owners,
         meta,
         manager_meta,
+        sensitive,
         member_managers,
         members,
         curators,
         relays,
         shared,
         delisted,
-    ]: [&GroupReservation; 9],
+    ]: [&GroupReservation; 10],
     descriptor_doc: DocumentId,
     member_list: DocumentId,
+    sensitive_meta: DocumentId,
 ) -> FoundingBatch {
     let mut batch = MembershipBatch::new();
     let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
@@ -374,6 +412,10 @@ fn build_founding_batch(
     let manager_meta_ref = batch.found_group(
         Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
         Some(manager_meta),
+    );
+    let sensitive_ref = batch.found_group(
+        Roots::Explicit(vec![(Principal::Founded(owners_ref), Power::Edit)]),
+        Some(sensitive),
     );
     let managers_ref = batch.found_group(admins(owners_ref), Some(member_managers));
     let members_ref = batch.found_group(admins(managers_ref), Some(members));
@@ -398,10 +440,14 @@ fn build_founding_batch(
     batch
         .add(managers_ref, manager_meta_ref, Power::Edit)
         .add(managers_ref, member_list, Power::Edit)
+        .add(managers_ref, sensitive_meta, Power::Edit)
         .add(curators_ref, drawer_ref, Power::Edit)
         .add(members_ref, drawer_ref, Power::Edit)
         .add(members_ref, meta_ref, Power::Read)
         .add(curators_ref, meta_ref, Power::Read)
+        // Relays get no edge here, so nothing rooted in Sensitive reaches them by any path
+        .add(members_ref, sensitive_ref, Power::Read)
+        .add(curators_ref, sensitive_ref, Power::Read)
         // a relay joins its role at Read: the role's own supply caps content at Relay, and a
         // Relay-level membership would cap the metadata at Relay too
         .add(relays_ref, drawer_ref, Power::Relay)
@@ -413,6 +459,7 @@ fn build_founding_batch(
         owners_ref,
         meta_ref,
         manager_meta_ref,
+        sensitive_ref,
     }
 }
 
@@ -574,6 +621,32 @@ mod tests {
         assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Members])));
         assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Curators])));
         assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Relays])));
+
+        // exactly these: a grant to Relays or MemberManagers on the node would be a leak
+        let sensitive = identifier(roles[&RoleKind::Sensitive]);
+        let sensitive_members = hive.members_of(&[sensitive], Reach::Direct).await;
+        assert_eq!(
+            sensitive_members[&sensitive],
+            BTreeMap::from([
+                (identifier(roles[&RoleKind::Owners]), Power::Edit),
+                (identifier(roles[&RoleKind::Members]), Power::Read),
+                (identifier(roles[&RoleKind::Curators]), Power::Read),
+            ])
+        );
+        let sensitive_doc = descriptor
+            .sensitive_meta
+            .as_ref()
+            .expect("the sensitive doc is named");
+        let sensitive_doc = Identifier::from_bytes(sensitive_doc.to_bytes32().unwrap()).unwrap();
+        let doc_members = hive.members_of(&[sensitive_doc], Reach::Direct).await;
+        assert_eq!(
+            doc_members[&sensitive_doc],
+            BTreeMap::from([
+                (sensitive, Power::Edit),
+                (identifier(roles[&RoleKind::Owners]), Power::Edit),
+                (identifier(roles[&RoleKind::MemberManagers]), Power::Edit),
+            ])
+        );
 
         // the founder's group is an owner: it administers every class below and writes the descriptor
         for role in [

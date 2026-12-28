@@ -47,6 +47,13 @@
             "$ref": "#/$defs/RoleEntry"
           },
           "type": "array"
+        },
+        "sensitiveMeta": {
+          "description": "The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and\nCurators read it, and Relays hold nothing over it. `None` in a drawer founded before the\nrole was minted.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

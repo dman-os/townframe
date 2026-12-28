@@ -152,12 +152,12 @@ be edited and placed independently.
   trips.
 - **Write authority:** `Owners` are the only editors of the descriptor doc (`MemberManagers` write
   `member_list` and `ManagerMeta`), so only an owner can title a drawer.
-- **Visibility limitation today:** `RoleKind::Sensitive` is reserved in `drawer/node.rs` but not
-  minted in `RoleKind::FOUNDING`. Until a `Sensitive` root is minted, anything placed on the
-  descriptor doc is readable by `Relays` (same exposure as the descriptor and member list). When
-  `Sensitive` is minted, a drawer that wants its title or description kept member-only places that
-  item on the sensitive metadata doc instead of the descriptor doc — placement decides visibility;
-  the slot convention does not change.
+- **Visibility:** `Relays` read the descriptor doc, so a title there is not member-only. New drawers
+  have a `Sensitive` root with one document under it (the descriptor's `sensitiveMeta`), which members
+  read and relays cannot. A drawer that wants its title or description kept member-only would place it
+  there instead: placement decides visibility, and the slot convention does not change. Nothing reads
+  or writes one there yet. Older drawers have no `Sensitive` root. Anchors do not hold this document
+  either, so a member who can only reach an anchor does not receive it.
 - **After the descriptor folds into the drawer doc** (when Automerge rosters return): the
   convention is unchanged — `title` and `description` live on the drawer doc itself.
 
@@ -228,6 +228,6 @@ Per `lexicon-authoring`, `TextDatum` must pass all four gates:
   shell notes. Unknown mimes degrade to plain source display.
 - Rich text later is a new `mime` value (or a successor datum); the `description` slot convention is
   unchanged, so existing descriptions upgrade in place.
-- Until `RoleKind::Sensitive` is minted, drawer titles/descriptions on the descriptor doc are
-  relay-readable; callers that need member-only titles must wait for the sensitive root.
+- Drawer titles and descriptions on the descriptor doc are relay-readable. Callers that need
+  member-only ones must wait until they can be placed on the `Sensitive` document.
 - `org.example.note` remains only until its shell/test callers migrate.

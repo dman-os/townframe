@@ -6,6 +6,8 @@ use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
 use crate::keyline_drawers::test_hive::Person;
 use crate::keyline_drawers::test_hive::people;
+use crate::keyline_drawers::test_hive::read_note;
+use crate::keyline_drawers::test_hive::write_note;
 
 /// A drawer `founder` founds: its reference, its realm in it and the drawer opened through it.
 async fn drawer(hive: &Arc<Hive>, founder: Person) -> (DrawerRef, Realm, OpenDrawer) {
@@ -253,6 +255,66 @@ async fn member_list_is_readable_by_relays_but_writable_only_by_managers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sensitive_metadata_is_read_by_members_written_by_managers_and_closed_to_relays() {
+    let (hive, who) = people(5).await;
+    let (reference, _, open) = drawer(&hive, who[0]).await;
+    let node = identifier(open.role_node(RoleKind::Sensitive).unwrap());
+    let named = open.sensitive_meta_doc().expect("a new drawer names it");
+    let doc = Identifier::from(crate::hive::document_id(named).unwrap());
+    let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (manager, manager_group) = invitee(&hive, who[2], reference.drawer).await;
+    let (editor, editor_group) = invitee(&hive, who[3], reference.drawer).await;
+    let (_, curator_group) = invitee(&hive, who[4], reference.drawer).await;
+    open.add_relay(relay_group).await.unwrap();
+    open.add_member_manager(manager_group).await.unwrap();
+    open.add_member(editor_group, Level::Edit).await.unwrap();
+    open.add_curator(curator_group).await.unwrap();
+
+    // An Edit member of the drawer still only reads its metadata.
+    assert_eq!(
+        hive.standing(doc, &[manager_group, editor_group, curator_group])
+            .await,
+        [Some(Power::Edit), Some(Power::Read), Some(Power::Read)]
+    );
+    write_note(&hive, named, manager.device, "by a manager")
+        .await
+        .expect("a member manager writes it");
+    assert!(
+        write_note(&hive, named, editor.device, "by a member")
+            .await
+            .is_err(),
+        "a plain member does not"
+    );
+    assert_eq!(
+        read_note(&hive, named).await.as_deref(),
+        Some("by a manager")
+    );
+
+    // The relay is seated, and reaches neither the node nor the doc by any path, not even at
+    // Relay: its role, its group and both keys of its realm.
+    assert_eq!(
+        power(&hive, &relay, reference.drawer.node()).await,
+        Some(Power::Relay)
+    );
+    let seats = [
+        identifier(open.role_node(RoleKind::Relays).unwrap()),
+        relay_group,
+        relay.device.into(),
+        relay.steward.into(),
+    ];
+    let flattened = hive.members_of(&[node, doc], Reach::Flattened).await;
+    for resource in [node, doc] {
+        assert_eq!(hive.standing(resource, &seats).await, [None; 4]);
+        assert!(flattened[&resource].contains_key(&editor.device.into()));
+        for seat in seats {
+            assert!(!flattened[&resource].contains_key(&seat), "{seat:?}");
+        }
+    }
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it() {
     let (hive, who) = people(3).await;
     let (reference, _, open) = drawer(&hive, who[0]).await;
@@ -392,6 +454,15 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     assert_eq!(power(&hive, &alice, manager_meta).await, Some(Power::Edit));
     assert_eq!(power(&hive, &frank, manager_meta).await, Some(Power::Edit));
     assert_eq!(power(&hive, &bob, manager_meta).await, None);
+    let old_managers = open.role_node(RoleKind::MemberManagers).unwrap();
+    let old_curators = open.role_node(RoleKind::Curators).unwrap();
+    let sensitive = open.role_node(RoleKind::Sensitive).unwrap();
+    let sensitive_doc = open.sensitive_meta_doc().unwrap().clone();
+    let sensitive_id = Identifier::from(crate::hive::document_id(&sensitive_doc).unwrap());
+    assert_eq!(
+        hive.standing(sensitive_id, &[frank_group, bob_group]).await,
+        [Some(Power::Edit), Some(Power::Read)]
+    );
 
     // non-owner manager founds a ManagerMeta doc directly via [(Principal::Id(manager_meta), Edit)]
     let manager_doc = Founding::new()
@@ -502,6 +573,55 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         hive.agent_access_on(alice_group, list).await,
         Some(Power::Edit)
     );
+    // Sensitive stays where it was. Only the live generations reach it and its doc; managers
+    // read the node as Admins of Members, and hold Edit on the doc alone.
+    assert_eq!(rotated.role_node(RoleKind::Sensitive).unwrap(), sensitive);
+    assert_eq!(rotated.sensitive_meta_doc(), Some(&sensitive_doc));
+    let new_curators = rotated.role_node(RoleKind::Curators).unwrap();
+    let seats = [
+        new_managers,
+        new_members,
+        new_curators,
+        old_managers,
+        old_members,
+        old_curators,
+    ]
+    .map(identifier);
+    assert_eq!(
+        hive.standing(identifier(sensitive), &seats).await,
+        [
+            Some(Power::Read),
+            Some(Power::Read),
+            Some(Power::Read),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(
+        hive.standing(sensitive_id, &seats).await,
+        [
+            Some(Power::Edit),
+            Some(Power::Read),
+            Some(Power::Read),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(
+        hive.standing(sensitive_id, &[frank_group, alice_group, bob_group])
+            .await,
+        [None, Some(Power::Edit), Some(Power::Read)]
+    );
+    assert!(
+        write_note(&hive, &sensitive_doc, frank.device, "after removal")
+            .await
+            .is_err()
+    );
+    write_note(&hive, &sensitive_doc, alice.device, "a survivor")
+        .await
+        .expect("a surviving manager still writes it");
     let former = entry(&rotated, frank.group).await;
     assert_eq!(former["role"], "memberManager");
     assert!(!former["removedAt"].is_null());
@@ -527,6 +647,62 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     assert!(hive.write_docs(plan).await.is_err());
     assert!(power(&hive, &bob, reference.drawer.node()).await >= Some(Power::Edit));
     drop((open, as_alice, rotated));
+    hive.shutdown().await;
+}
+
+/// A drawer founded before the Sensitive role was minted: its descriptor names neither the role nor
+/// the doc. The node this build founded is still in the graph, which the descriptor alone decides
+/// the use of.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_from_before_the_sensitive_role_opens_and_rotates_without_gaining_it() {
+    let (hive, who) = people(4).await;
+    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+    let sensitive = open.role_node(RoleKind::Sensitive).unwrap();
+    let mut value = serde_json::to_value(open.descriptor()).unwrap();
+    value.as_object_mut().unwrap().remove("sensitiveMeta");
+    value["roles"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["role"] != "sensitive");
+    let older: DrawerDescriptor = serde_json::from_value(value).expect("it still decodes");
+    open.commit_rewriting(Plan::new(&hive), older.clone())
+        .await
+        .unwrap();
+    drop(open);
+
+    let mut open = OpenDrawer::open(&hive, owner, reference.clone())
+        .await
+        .unwrap();
+    assert_eq!(open.descriptor(), &older);
+    assert_eq!(open.sensitive_meta_doc(), None);
+    let (alice, alice_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (frank, frank_group) = invitee(&hive, who[2], reference.drawer).await;
+    let (bob, bob_group) = invitee(&hive, who[3], reference.drawer).await;
+    open.add_member_manager(alice_group).await.unwrap();
+    open.add_member_manager(frank_group).await.unwrap();
+    open.add_member(bob_group, Level::Edit).await.unwrap();
+    open.rotate(frank_group).await.expect("it still rotates");
+
+    let rotated = OpenDrawer::open(&hive, owner, reference.clone())
+        .await
+        .unwrap();
+    assert_eq!(rotated.descriptor().role(&RoleKind::Sensitive), None);
+    assert_eq!(rotated.sensitive_meta_doc(), None);
+    let members = rotated.role_node(RoleKind::Members).unwrap();
+    assert_ne!(Some(members), older.role(&RoleKind::Members));
+    assert_eq!(power(&hive, &alice, members).await, Some(Power::Admin));
+    assert_eq!(power(&hive, &frank, members).await, None);
+    assert_eq!(
+        power(&hive, &bob, reference.drawer.node()).await,
+        Some(Power::Edit)
+    );
+    assert_eq!(
+        hive.standing(identifier(sensitive), &[identifier(members)])
+            .await,
+        [None],
+        "rotation grants nothing on a node the descriptor does not name"
+    );
+    drop((open, rotated));
     hive.shutdown().await;
 }
 
