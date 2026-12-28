@@ -329,7 +329,9 @@ jobs:
     # Draft PRs skip CI; marking one ready for review runs it.
     if: github.event.pull_request.draft != true && inputs.nextest_filter == '' && inputs.command == ''
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 90, not 60: a slow runner spends about 46 minutes building and 25 minutes in the specs
+    # and Bombadil, so at 60 the job is cancelled mid-run with no test failures to show for it.
+    timeout-minutes: 90
     env:
       CI: "true"
     steps:
