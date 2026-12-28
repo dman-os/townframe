@@ -92,11 +92,16 @@ pub fn items(surface: &Surface) -> BTreeMap<String, Declared> {
         file.since = surface.lexicon["revision"].as_u64();
     }
     if let Some(sidecar) = surface.sidecar {
+        // A checked-in sidecar is a $ref to the datum definition in $defs, so the
+        // datum's own stability keywords sit on that definition, not on the sidecar root
+        // object, which carries none. main_form is the definition as the root, and its
+        // keywords are the file's own.
         let root = declared(sidecar);
-        file.deprecated = file.deprecated.or(root.deprecated);
-        file.unstable = file.unstable.or(root.unstable);
-        file.since = file.since.or(root.since);
         let main = main_form(sidecar);
+        let datum = declared(&main);
+        file.deprecated = file.deprecated.or(datum.deprecated).or(root.deprecated);
+        file.unstable = file.unstable.or(datum.unstable).or(root.unstable);
+        file.since = file.since.or(datum.since).or(root.since);
         let defs = main.get("$defs");
         collect(&main, "", defs, &mut out);
     }

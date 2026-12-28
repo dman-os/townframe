@@ -457,3 +457,143 @@ fn a_file_is_stable_when_it_names_a_revision() {
         "{destabilized:?}"
     );
 }
+
+/// A datum as it is checked in: the sidecar is a $ref to its definition, and the datum's own
+/// x-since sits on that definition, not on the sidecar root object (which carries none).
+fn ref_datum(stable: bool, field_type: &str) -> (Value, Value) {
+    let mut definition = json!({
+        "type": "object",
+        "required": ["a"],
+        "properties": {"a": {"type": field_type}},
+    });
+    if stable {
+        definition["x-since"] = json!(1);
+    }
+    let mut lexicon = record(object(json!({"a": {"type": field_type}}), json!(["a"])));
+    if stable {
+        lexicon["revision"] = json!(1);
+    }
+    let sidecar = json!({"$ref": "#/$defs/Main", "$defs": {"Main": definition}});
+    (lexicon, sidecar)
+}
+
+#[test]
+fn a_datum_stable_on_its_definition_is_under_the_rules() {
+    let stable = ref_datum(true, "string");
+    let items = crate::items::items(&Surface {
+        lexicon: &stable.0,
+        sidecar: Some(&stable.1),
+    });
+    assert!(items[""].is_stable(), "{items:?}");
+    assert_eq!(items[""].since, Some(1));
+    let changed = ref_datum(true, "integer");
+    let found = violations(
+        "x.y.z",
+        Surface {
+            lexicon: &stable.0,
+            sidecar: Some(&stable.1),
+        },
+        Surface {
+            lexicon: &changed.0,
+            sidecar: Some(&changed.1),
+        },
+    );
+    assert!(
+        found.iter().any(|line| line.contains("breaking")),
+        "{found:?}"
+    );
+    let unstable = ref_datum(false, "string");
+    let changed = ref_datum(false, "integer");
+    let found = violations(
+        "x.y.z",
+        Surface {
+            lexicon: &unstable.0,
+            sidecar: Some(&unstable.1),
+        },
+        Surface {
+            lexicon: &changed.0,
+            sidecar: Some(&changed.1),
+        },
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A datum in checked-in form from (name, type, extras) fields, at a file revision
+/// (the highest x-since its extras name).
+fn ref_fields(fields: Vec<(&str, &str, Value)>, revision: u64) -> (Value, Value) {
+    let mut lexicon_properties = Map::new();
+    let mut sidecar_properties = Map::new();
+    for (name, ty, extras) in fields {
+        lexicon_properties.insert(name.to_owned(), json!({"type": ty}));
+        let mut sidecar = json!({"type": ty});
+        sidecar
+            .as_object_mut()
+            .unwrap()
+            .extend(extras.as_object().unwrap().clone());
+        sidecar_properties.insert(name.to_owned(), sidecar);
+    }
+    let mut lexicon = record(object(Value::Object(lexicon_properties), json!([])));
+    if revision > 0 {
+        lexicon["revision"] = json!(revision);
+    }
+    let definition = json!({"type": "object", "properties": Value::Object(sidecar_properties)});
+    let sidecar = json!({"$ref": "#/$defs/Main", "$defs": {"Main": definition}});
+    (lexicon, sidecar)
+}
+
+#[test]
+fn field_stability_in_checked_in_form_governs_each_kind() {
+    let base = vec![
+        ("kept", "string", json!({"x-since": 1})),
+        ("draft", "string", json!({"x-unstable": "blob-draft"})),
+        ("plain", "string", json!({})),
+    ];
+    let viol = |old: &(Value, Value), new: &(Value, Value)| {
+        violations(
+            "x.y.z",
+            Surface {
+                lexicon: &old.0,
+                sidecar: Some(&old.1),
+            },
+            Surface {
+                lexicon: &new.0,
+                sidecar: Some(&new.1),
+            },
+        )
+    };
+    let before = ref_fields(base.clone(), 1);
+    // A stable field was removed: breaking, however the sidecar is spelled.
+    let without_kept = ref_fields(vec![base[1].clone(), base[2].clone()], 1);
+    let found = viol(&before, &without_kept);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("was stable and was removed")),
+        "{found:?}"
+    );
+    // An x-unstable(feature) field, and an unannotated one, may both be removed freely.
+    for removed in [1..2, 2..3] {
+        let fields: Vec<_> = base
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| !removed.contains(at))
+            .map(|(_, field)| field.clone())
+            .collect();
+        let found = viol(&before, &ref_fields(fields, 1));
+        assert!(found.is_empty(), "{found:?}");
+    }
+    // A new stable field at the new revision is fine; below it is refused.
+    let mut fields = base.clone();
+    fields.push(("fresh", "string", json!({"x-since": 2})));
+    let found = viol(&before, &ref_fields(fields, 2));
+    assert!(found.is_empty(), "{found:?}");
+    let mut fields = base;
+    fields.push(("fresh", "string", json!({"x-since": 1})));
+    let found = viol(&before, &ref_fields(fields, 2));
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("must carry `since = 2`")),
+        "{found:?}"
+    );
+}

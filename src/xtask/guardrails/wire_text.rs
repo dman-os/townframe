@@ -510,6 +510,16 @@ struct Only {
     }
 
     #[test]
+    fn a_datum_stable_on_its_sidecar_definition_renders_since() {
+        let inner =
+            json!({"type": "object", "x-since": 1, "properties": {"open": {"type": "boolean"}}});
+        let datum = json!({"lexicon": 1, "id": "x.inner", "revision": 1, "defs": {"main": inner}});
+        let named = json!({"$ref": "#/$defs/Inner", "$defs": {"Inner": inner}});
+        let text = sections(&[contract(datum, Some(named))]);
+        assert!(text.contains("// x.inner, since 1"), "{text}");
+    }
+
+    #[test]
     fn a_keyword_without_a_spelling_is_printed() {
         let mut notes = Vec::new();
         let schema =
