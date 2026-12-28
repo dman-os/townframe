@@ -28,9 +28,9 @@
 //!    round naming it is in flight stays in that round; its answer still applies (the parent
 //!    matches answers to the cursor the round was asked from, replay law 11).
 //! 6. **Backpressure.** The row limits of the rounds in flight never add up to more than the
-//!    parent's receive window (an answer may still overshoot its limit by the rows of one
-//!    revision, which a page never splits): a round goes out only into what the window has left after the
-//!    rounds already in flight, and not at all when nothing is left. `Live` is served first
+//!    parent's receive window: a round goes out only into what the window has left after the
+//!    rounds already in flight, and not at all when nothing is left. An answer never carries more
+//!    rows than its round asked for; a revision that does not fit continues in the next one. `Live` is served first
 //!    and takes at most `Config::live_limit` rows; `Bulk` gets the rest, so a held `Live`
 //!    round never starves the backlog of the window.
 //! 9. **`Bulk` batches, with a linger.** A `Bulk` round goes out once at least
@@ -46,16 +46,23 @@
 //!    route the client dropped) frees its lane at once, with its backoff and gate unchanged.
 //! 8. **A reset session clears both lanes.** Routes re-enter by law 1 once acknowledged
 //!    again.
-//! 10. **A route joining `Live` does not wait out a held round.** The round in flight does not
-//!     name it, and with nothing to report it is held for all of `Config::hold_ms`. So once that
-//!     round has been out for `Config::regroup` it is abandoned and the next one, naming both,
-//!     goes out in the same flush. The routes it named keep their cursors, so an answer lost this
-//!     way is asked for again. Each round abandoned without an answer in between doubles the
-//!     wait, up to the hold: on a link slower than `regroup`, routes that keep joining would
-//!     otherwise abandon every round before its answer arrives. A route dropped and acknowledged
-//!     again has a new target the round does not name either, so it counts as joining, and so does
-//!     a `Bulk` one, which law 2 keeps out of its own lane's round meanwhile. `Bulk` rounds never
-//!     wait, so they are never abandoned.
+//! 10. **A route joining `Live` cancels a held round.** A round's routes are fixed when it is
+//!     sent, and a round with nothing to report is held open for all of `Config::hold_ms`. A
+//!     second round beside it would break law 3, so a route that joins meanwhile would hear
+//!     nothing until the hold ends: 15 seconds in which its changes look lost. So the round is
+//!     cancelled and sent again with the new route in it.
+//!     - **Nothing is lost.** A cursor moves only when an answer is applied, so the new round asks
+//!       again for whatever a cancelled answer carried.
+//!     - **The round first gets `Config::regroup` to answer**, so routes that join together
+//!       cost one cancel, and an answer already on its way is usually still used. Each cancel
+//!       without an answer in between doubles that time, up to the hold: otherwise, on a link
+//!       slower than `regroup`, a steady stream of joining routes would cancel every round before
+//!       its answer arrives.
+//!     - **What counts as joining:** also a route that was dropped and acknowledged again, since
+//!       the server knows it by a new target id, and a `Bulk` route the held round still names,
+//!       which law 2 keeps out of its own lane until that round ends. When the round names nothing
+//!       else, no `Live` round replaces it, and `Bulk` sends its own as laws 7 and 9 allow.
+//!     - `Bulk` rounds are never held, so they are never cancelled.
 //!
 //! # What the simulation checks on top
 //!

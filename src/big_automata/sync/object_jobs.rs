@@ -80,11 +80,11 @@
 //!    round or walk pull admits another object until tracked objects settle or their part is
 //!    retired. Reaching `T` is a stall by design, at a size far above the window: a backend
 //!    that fails everything stops a part with a million objects at `T`, not at a million.
-//!    Both bounds can be overshot by the rows of one revision: a page never splits a
-//!    revision, and one transaction may touch many objects. Object routes and their content
-//!    wants are not admitted through `room`, so they can exceed `T` by the routed objects. At
-//!    most `C` fetches run at once. A long fetch holds one slot of each; the rest keep flowing. Fetches start in
-//!    cursor order, which is what moves the watermark.
+//!    A page is never larger than it was asked to be, so a transaction that touches many objects
+//!    does not overshoot either bound. Object routes and their content wants are not admitted
+//!    through `room`, so they can exceed `T` by the routed objects. At most `C` fetches run at
+//!    once. A long fetch holds one slot of each; the rest keep flowing. Fetches start in cursor
+//!    order, which is what moves the watermark.
 //! 8. **Retry backs off per call.** Failed and stale calls are reissued with a backoff that
 //!    starts at 2s, doubles and is capped (a minute by default). Merging new wants keeps the
 //!    backoff; only a success resets it.
