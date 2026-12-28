@@ -305,12 +305,15 @@ fn reference_tags_select_the_datums_that_declare_references() {
             "org.example.daybook.anchorship",
             "org.example.daybook.branch",
             "org.example.daybook.contact",
+            "org.example.daybook.docTicket",
             "org.example.daybook.dpath",
             "org.example.daybook.drawer.anchor",
             "org.example.daybook.drawer.member",
             "org.example.daybook.invite",
             "org.example.daybook.invite.bid",
             "org.example.daybook.invite.record",
+            "org.example.daybook.profile",
+            "org.example.daybook.profile.didKeyAttestation",
             referencing,
         ]
     );

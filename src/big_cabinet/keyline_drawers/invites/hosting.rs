@@ -25,7 +25,7 @@ pub(super) const LIMITS: Limits = Limits {
 
 /// How long issuing or opening an invite waits for its mother node. A busy one hosts agreements one
 /// at a time, so its answer is late rather than missing: the wait is long, and the same at both ends.
-pub(super) const HOST_WAIT: Duration = Duration::from_secs(60);
+pub(in crate::keyline_drawers) const HOST_WAIT: Duration = Duration::from_secs(60);
 
 /// [`HOST_WAIT`], or what is left of a term that ends sooner.
 fn wait(expires: Timestamp) -> Duration {

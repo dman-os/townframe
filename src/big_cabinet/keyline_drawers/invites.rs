@@ -8,8 +8,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
@@ -42,7 +44,6 @@ use big_cabinet_core::invite::drawer_invite_commitment;
 use big_cabinet_core::invite::encode_b64url;
 use big_hive::PrekeyBundle;
 use big_hive::Principal;
-use big_hive::Subject;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
@@ -62,6 +63,8 @@ use super::host::KeylineDrawers;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::Realm;
+use super::shared_reader::FetchError;
+use super::shared_reader::SharedDoc;
 use crate::hive::Founding;
 
 pub(super) mod doc_ops;
@@ -72,17 +75,17 @@ use self::doc_ops::read_hydrated;
 use self::doc_ops::stage_datum;
 use self::doc_ops::write_datum;
 
-mod document;
+pub(super) mod document;
 use document::Routes;
 
 mod hosting;
 pub(super) use hosting::Collection;
-use hosting::HOST_WAIT;
+pub(super) use hosting::HOST_WAIT;
 use hosting::failed;
 
 mod manage;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod usher;
 
 pub type InviteFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -193,7 +196,7 @@ pub(super) async fn admitted_profile_docs(
 impl KeylineDrawers {
     /// Both temporary drawers have a throwaway founder and one isolated reader.
     /// Neither is a user drawer, even after the host acquires a restricted seat.
-    async fn found_temporary(
+    pub(super) async fn found_temporary(
         &self,
         owner_steward: keyhive_core::principal::individual::id::IndividualId,
         owner_device: keyhive_core::principal::individual::id::IndividualId,
@@ -448,86 +451,43 @@ impl KeylineDrawers {
             InviteLink::parse(raw_link).map_err(|e| InviteHostError::InvalidLink(e.to_string()))?;
         let reader_bundle = PrekeyBundle::from_bytes(v1.reader_bundle.as_slice())
             .map_err(|e| InviteHostError::InvalidLink(e.to_string()))?;
-        let node_card = ContactCard::from_bytes(&v1.node_card)
+        ContactCard::from_bytes(&v1.node_card)
             .map_err(|e| InviteHostError::InvalidLink(e.to_string()))?;
 
-        let reader_id = self
-            .realms()
-            .import_invite_individual(self.hive(), &reader_bundle, true, true)
-            .await?;
-        self.serve_individual(reader_id).await;
-
-        let outcome = async {
-            let desc_doc = crate::hive::document_id(&v1.invite_drawer.descriptor)
-                .map_err(|_| InviteHostError::InvalidLink("invalid descriptor doc id".into()))?;
-            let content_doc = crate::hive::document_id(&v1.invite_doc)
-                .map_err(|_| InviteHostError::InvalidLink("invalid invite doc id".into()))?;
-            let _desc_interest = self
-                .hive()
-                .interest(reader_id, Subject::Document(desc_doc))
-                .await
-                .map_err(|_| InviteHostError::Failed("hive is draining".into()))?;
-            let _doc_interest = self
-                .hive()
-                .interest(reader_id, Subject::Document(content_doc))
-                .await
-                .map_err(|_| InviteHostError::Failed("hive is draining".into()))?;
-
-            let mut moves = self.hive().moves();
-            if read_hydrated(self.hive(), &v1.invite_doc, |doc| {
-                read_datum::<Invite>(doc, "main")
-            })
-            .await?
-            .flatten()
-            .is_none()
-            {
-                self.hive()
-                    .receive_keyhive_contact_card(reader_id, &node_card)
-                    .await
-                    .map_err(|e| InviteHostError::Failed(format!("invite node card: {e}")))?;
-                let local_key = GroupKey(Identifier::from(reader_id).to_bytes());
-                self.invite_net()
-                    .connect_individual(&v1.addresses, local_key, &v1.node_card)
-                    .await
-                    .map_err(InviteHostError::Failed)?;
-            }
-
-            let invite = n0_future::time::timeout(HOST_WAIT, async {
-                loop {
-                    if let Some(Some(invite)) = read_hydrated(self.hive(), &v1.invite_doc, |doc| {
-                        read_datum::<Invite>(doc, "main")
-                    })
-                    .await?
-                    {
-                        return Ok::<Invite, HostError>(invite);
-                    }
-                    moves.changed().await.map_err(|_| {
-                        InviteHostError::Failed("hive stopped while opening invite".into())
-                    })?;
-                }
-            })
-            .await
-            .map_err(|_| {
-                HostError::from(InviteHostError::Failed(
-                    "timed out syncing invite document".into(),
-                ))
-            })??;
-
-            Ok::<OpenedInvite, HostError>(OpenedInvite {
-                invite_drawer: v1.invite_drawer,
-                invite_doc: v1.invite_doc,
-                invite,
-            })
+        for doc in [&v1.invite_drawer.descriptor, &v1.invite_doc] {
+            crate::hive::document_id(doc)
+                .map_err(|_| InviteHostError::InvalidLink("invalid document id".into()))?;
         }
-        .await;
-
-        let unregistered = self
-            .realms()
-            .set_invite_individual_served(reader_id, false)
-            .await;
-        self.unserve_individual(reader_id).await;
-        unregistered?;
-        outcome
+        SharedDoc {
+            reader: &reader_bundle,
+            drawer: v1.invite_drawer.drawer,
+            descriptor: Some(&v1.invite_drawer.descriptor),
+            doc: &v1.invite_doc,
+            main: DatumKey::from_text(Invite::ID, "main").expect("the invite key is valid"),
+            via: &[Contact {
+                card: v1.node_card,
+                addresses: v1.addresses,
+            }],
+            wait: HOST_WAIT,
+        }
+        .fetch(self)
+        .await
+        .map_err(|error| match error {
+            FetchError::Host(error) => error,
+            FetchError::Unreachable(reason) => failed(reason).into(),
+            FetchError::TimedOut => failed("timed out syncing invite document").into(),
+        })?;
+        let invite = read_hydrated(self.hive(), &v1.invite_doc, |doc| {
+            read_datum::<Invite>(doc, "main")
+        })
+        .await?
+        .flatten()
+        .ok_or_else(|| failed("missing invitation"))?;
+        Ok(OpenedInvite {
+            invite_drawer: v1.invite_drawer,
+            invite_doc: v1.invite_doc,
+            invite,
+        })
     }
 
     /// Found an isolated per-invitee bid drawer and fresh unbound target proxy `G''`, grant `Read`

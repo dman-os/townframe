@@ -57,13 +57,13 @@ enum Command {
     },
 }
 
-pub(super) struct Mesh {
+pub(in crate::keyline_drawers) struct Mesh {
     tx: mpsc::Sender<Command>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Mesh {
-    pub(super) fn start() -> Self {
+    pub(in crate::keyline_drawers) fn start() -> Self {
         let (tx, mut rx) = mpsc::channel(16);
         let task = tokio::spawn(async move {
             let mut served = BTreeMap::<Peer, Served>::new();
@@ -145,20 +145,20 @@ impl Mesh {
         }
     }
 
-    pub(super) async fn shutdown(self) {
+    pub(in crate::keyline_drawers) async fn shutdown(self) {
         drop(self.tx);
         self.task.await.expect("mesh shuts down cleanly");
     }
 }
 
-pub(super) struct MeshEndpoint {
-    pub(super) site: usize,
+pub(in crate::keyline_drawers) struct MeshEndpoint {
+    pub(in crate::keyline_drawers) site: usize,
     hive: Weak<Hive>,
     tx: mpsc::Sender<Command>,
 }
 
 impl MeshEndpoint {
-    pub(super) fn addr(site: usize) -> DnodeAddress {
+    pub(in crate::keyline_drawers) fn addr(site: usize) -> DnodeAddress {
         DnodeAddress::iroh(format!("node-{site}.local")).unwrap()
     }
 
@@ -179,7 +179,7 @@ impl MeshEndpoint {
         result.await.expect("mesh handled the command")
     }
 
-    pub(super) async fn serve(&self, individual: IndividualId) {
+    pub(in crate::keyline_drawers) async fn serve(&self, individual: IndividualId) {
         self.start_serving(individual, false).await;
     }
 
@@ -198,7 +198,7 @@ impl MeshEndpoint {
         .await;
     }
 
-    pub(super) async fn unserve(&self, individual: IndividualId) {
+    pub(in crate::keyline_drawers) async fn unserve(&self, individual: IndividualId) {
         self.request(|done| Command::Unserve((self.site, individual), done))
             .await;
     }
