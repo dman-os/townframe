@@ -1,0 +1,226 @@
+---
+status: proposed
+date: 2026-12-28
+related: [participant-identity-and-drawer-association, keyhive-native-invites, places-openings-and-shells]
+---
+
+# A core text datum titles documents and drawers
+
+**Status:** Proposed (2026-12-28). Operator decisions recorded the same day: the datum lives in the core
+cartridge (`big_cabinet_core`, registered in `UNIVERSE`), title and description are separate items,
+and the shell's `org.example.note` datum goes away in favour of it. The datum's name (`text`) is
+provisional.
+
+## Context
+
+A drawer list today shows raw ids. `DrawerDescriptor` carries only `drawer`, `roles`, `accepts`,
+`realmDefault`, `managerMeta`, `inventories` and `memberList` — no title, no description.
+`DrawerView` (`listDrawers`) and `DrawerMetadata` (`describeDrawer`) carry no human name either.
+The same gap applies to documents inside drawers: nothing says what a document is called except its
+id.
+
+Two text-shaped precedents already exist, neither sufficient:
+
+- The shell's `Note` (`org.example.note`, `src/daytxt_views/lib.rs`) holds `{ value: String, extra }`.
+  It lives in shell-tier view datums (the cabinet cannot depend on it) and carries no mime type, so
+  readers cannot distinguish plain text, Markdown and HTML except by sniffing.
+- The legacy facet design (`src/daybook_types/doc.rs` and `wit/doc.wit`) had the right shape: a
+  `Note` facet carrying `{ mime, content }`, paired with `note-editor-config` / `note-mime-option`
+  so conforming editors advertised which mime types they handled. Facets became datums; the mime
+  field was lost in translation.
+
+Titling is not a drawer problem only. Documents, drawers and profiles all need titles and
+descriptions, and a single document can be inhabited by more than one system (an editor, a review
+tool, a slides deck), each of which may need to title itself within that document separately.
+
+## Considered options
+
+- **String fields on `DrawerDescriptor`.** Smallest change, and the descriptor already flattens
+  `Extra`. Loses because it bundles title and description into one record with one visibility,
+  cannot use collaborative text merging, and only solves drawers.
+- **Promote `org.example.note` to core as-is.** Loses because it has no mime field, so conforming
+  editors and renderers cannot interoperate except by convention, and its authority namespace is
+  the shell's.
+- **A new core text datum: Automerge text plus a mime field, semantics by slot convention (chosen).**
+  Editors and renderers target a datum by its mime value, as with the old facet editors. Title-ness
+  and description-ness are slot conventions, not types, so the datum stays generic while every
+  consumer finds what it needs by slot.
+
+## Decision
+
+### 1. The datum shape: `org.example.daybook.text`
+
+Declared in `big_cabinet_core` and registered in `big_cabinet_core::UNIVERSE` before any embedder
+datums (so an embedder cannot shadow it). The name `text` is provisional — it is a mime-identified
+container for textual information, not necessarily plain text.
+
+JSON wire form:
+
+```json
+{
+  "mime": "text/plain",
+  "value": "Kitchen remodel"
+}
+```
+
+Rust declaration shape (following `lexicon-authoring`):
+
+```rust
+#[macros::datum(authority = "org.example.daybook", name = "text")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextDatum {
+    /// Open media type string (e.g. "text/plain", "text/markdown", "text/html").
+    /// Missing or unknown mime values are carried untouched and rendered as plain source.
+    pub mime: String,
+    /// Collaborative Automerge text object (`autosurgeon::Text`), serialized as a JSON string.
+    pub value: crate::datum::codec::Text,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+```
+
+Published Lexicon (`org.example.daybook.text.json`):
+
+```json
+{
+  "lexicon": 1,
+  "id": "org.example.daybook.text",
+  "defs": {
+    "main": {
+      "type": "object",
+      "required": ["mime", "value"],
+      "properties": {
+        "mime": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    }
+  }
+}
+```
+
+Sidecar (`org.example.daybook.text.schema.json`): `value` carries `"x-automerge": "text"` (emitted
+automatically by `big_cabinet_core::datum::codec::Text`'s `JsonSchema` impl via
+`Codec::Text.name()`). Reconciliation therefore diffs edit-by-edit as an Automerge text CRDT and
+rejects stale-head overwrites instead of silently clobbering concurrent edits.
+
+Rules:
+
+- **Open object:** flattens `Extra`; unknown fields survive decode, storage and re-encode.
+- **Open mime:** `mime` is a plain string, not a closed enum. An editor that does not understand a
+  mime displays `value` as plain source text and preserves `mime` verbatim on write (carrying is not
+  operating).
+- **Default mime:** writers creating a plain title or note set `"text/plain"`. Markdown uses
+  `"text/markdown"`; HTML (such as a slides deck) uses `"text/html"`.
+- **Single-line display:** nothing refuses newlines in a `title` slot at write time; list renderers
+  normalize/truncate for display so one bad edit cannot break a drawer list.
+
+### 2. Slot conventions (`dtxt:datum:<doc>/org.example.daybook.text/<slot>`)
+
+Semantics ride on the slot id, not on separate datum types:
+
+| Slot | Meaning | Typical mime |
+| --- | --- | --- |
+| `org.example.daybook.text/title` | The document's own title | `text/plain` |
+| `org.example.daybook.text/description` | The document's own description | `text/plain`, `text/markdown` |
+| `org.example.daybook.text/main` | Primary body text (replaces `org.example.note/main`) | `text/plain`, `text/markdown`, `text/html` |
+| `org.example.daybook.text/<system>.title` | Title owned by a colocating system | `text/plain` |
+| `org.example.daybook.text/<system>.description` | Description owned by a colocating system | `text/plain`, `text/markdown` |
+
+Rules for composition when several systems inhabit one document:
+
+- A bare slot (`title`, `description`) belongs to the document itself. A colocating system must not
+  overwrite it unless it is explicitly editing the document's own title.
+- A colocating system namespaces its own display slots as `<system>.title` and
+  `<system>.description`, where `<system>` is a lowercase segment (or dotted authority/name)
+  documented by the system that owns the document shape.
+- **Resolution order for a list/header:** when a view renders within a specific system's context,
+  prefer `<system>.title`, then fall back to bare `title`, then fall back to the document id. Never
+  infer a title from an unrelated slot such as `main`.
+
+### 3. Drawer titling and placement
+
+Title and description are **separate datum instances**, never bundled into one record, so they can
+be edited and placed independently.
+
+- **Under today's descriptor layout:** `DrawerDescriptor` sits on the descriptor document rooted in
+  `Meta` (relay-readable). Placing `org.example.daybook.text/title` and
+  `org.example.daybook.text/description` on that same descriptor doc means every reader that
+  already syncs `DrawerRef.descriptor` receives them with zero extra documents, pointers or round
+  trips.
+- **Write authority today:** `Meta` holds `Descriptor` and `Member list`; `Owners` writes the
+  descriptor doc (while `MemberManagers` writes `member_list` and `ManagerMeta`). Under the current
+  graph, editing a drawer's descriptor-doc title/description therefore requires `Owners` standing —
+  or a later move to a `MemberManagers`-writable metadata doc if non-owner managers must rename
+  drawers.
+- **Visibility limitation today:** `RoleKind::Sensitive` is reserved in `drawer/node.rs` but not
+  minted in `RoleKind::FOUNDING`. Until a `Sensitive` root is minted, anything placed on the
+  descriptor doc is readable by `Relays` (same exposure as the descriptor and member list). When
+  `Sensitive` is minted, a drawer that wants its title or description kept member-only places that
+  item on the sensitive metadata doc instead of the descriptor doc — placement decides visibility;
+  the slot convention does not change.
+- **After the descriptor folds into the drawer doc** (when Automerge rosters return): the
+  convention is unchanged — `title` and `description` live on the drawer doc itself.
+
+### 4. Profile titling
+
+On a profile document (see [key DIDs and a referenced profile document](2026-12-28-key-dids-and-a-referenced-profile-document.md)),
+`org.example.daybook.text/title` holds the display name and `org.example.daybook.text/description`
+holds an optional bio/about text. No separate profile-specific string fields are introduced.
+
+### 5. Service surfaces (`big_cabinet_core`)
+
+Extend the read views with optional, nullable fields hydrated from the readable slots (returning
+`None` when absent, unreadable or malformed — never an error at list time):
+
+- `DrawerView` (`listDrawers`, `src/big_cabinet_core/drawer/views.rs`): add
+  `title: Option<String>` so a drawer list renders titles without calling `describeDrawer` per row.
+- `DrawerMetadata` (`describeDrawer`, `src/big_cabinet_core/drawer/service.rs`): add
+  `title: Option<String>` and `description: Option<String>`.
+
+### 6. Retiring `org.example.note`
+
+`org.example.note` (`src/daytxt_views/lib.rs`) is superseded by `org.example.daybook.text`:
+
+| Legacy | Replacement |
+| --- | --- |
+| `org.example.note/main { value }` | `org.example.daybook.text/main { mime: "text/plain", value }` |
+| `micro_slides` HTML note (`org.example.note/main`) | `org.example.daybook.text/main { mime: "text/html", value }` |
+
+This ADR does not delete `org.example.note` immediately; it retires once shell notes, slides and
+the `daytxt_web` tests migrate. New code targets `org.example.daybook.text`.
+
+### 7. Invite previews stay embedded
+
+A prospective invitee holds no standing and has not synced the target drawer, so `InviteNotice`
+(`tier`, `title`, `summary` on `org.example.daybook.invite`) stays embedded in the invite document.
+`issueInvite` seeds `notice.title` by default from the invited drawer's
+`org.example.daybook.text/title` slot when present (respecting the chosen `InviteNoticeTier`), so
+link previews (OpenGraph-style) can read it without touching the target drawer. Embedding at a fetch
+boundary is deliberate; everything behind the boundary uses datum references.
+
+## Verification chain (when implemented)
+
+Per `lexicon-authoring`, `TextDatum` must pass all four gates:
+
+1. **Declaration:** `Declaration::of::<TextDatum>()` succeeds.
+2. **Publication:** registered in `big_cabinet_core::UNIVERSE` and emitted to
+   `src/big_cabinet_core/lexicons/org.example.daybook.text.json` and
+   `src/big_cabinet_core/sidecars/org.example.daybook.text.schema.json` (with
+   `"x-automerge": "text"` on `value`).
+3. **Admission:** `Bundle::validate_lexicon` accepts it with all other node lexicons carried.
+4. **Codec round-trip:** unknown fields and unknown `mime` strings decode, survive Automerge
+   reconciliation, and re-encode byte-identically; concurrent text splices merge without loss.
+
+## Consequences
+
+- Drawer lists, document lists and profiles can render human titles and descriptions from one shared
+  datum.
+- Editors target any text item whose `mime` they advertise, across drawers, documents, profiles and
+  shell notes. Unknown mimes degrade to plain source display.
+- Rich text later is a new `mime` value (or a successor datum); the `description` slot convention is
+  unchanged, so existing descriptions upgrade in place.
+- Until `RoleKind::Sensitive` is minted, drawer titles/descriptions on the descriptor doc are
+  relay-readable; callers that need member-only titles must wait for the sensitive root.
+- `org.example.note` remains only until its shell/test callers migrate.
