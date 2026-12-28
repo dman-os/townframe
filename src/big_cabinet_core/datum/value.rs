@@ -807,6 +807,7 @@ values!(
     crate::DatumPin,
     crate::ActorUrl,
     crate::drawer::GroupKey,
+    crate::drawer::node::DrawerId,
 );
 
 #[cfg(feature = "schemars")]

@@ -1,0 +1,46 @@
+{
+  "defs": {
+    "ObjKey": {
+      "type": "string"
+    },
+    "main": {
+      "nullable": [
+        "descriptor"
+      ],
+      "properties": {
+        "access": {
+          "refs": [
+            "org.example.daybook.docTicket.prekeyBundle"
+          ],
+          "type": "union"
+        },
+        "descriptor": {
+          "type": "string"
+        },
+        "doc": {
+          "ref": "#ObjKey",
+          "type": "ref"
+        },
+        "drawer": {
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "doc",
+        "access",
+        "via"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.docTicket",
+  "lexicon": 1
+}

@@ -428,6 +428,7 @@ mod declaration {
     use crate::drawer::SelfDocLayout;
     use crate::drawer::SingleGroupLayout;
     use crate::drawer::node::DrawerDescriptor;
+    use crate::profile::DidKeyAttestation;
     use crate::profile::Profile;
     use crate::reference::node_type_libraries;
     use crate::text::TextDatum;
@@ -453,6 +454,7 @@ mod declaration {
             Declaration::of::<InviteAdmission>().expect("invite admission declaration"),
             Declaration::of::<Profile>().expect("profile declaration"),
             Declaration::of::<TextDatum>().expect("text declaration"),
+            Declaration::of::<DidKeyAttestation>().expect("did:key attestation declaration"),
         ];
         Universe::collect(core.into_iter().chain(anchoring::tests::declarations()))
     }
@@ -679,6 +681,7 @@ mod declaration {
 
         let profile = Profile {
             display_name: Some("Alice".into()),
+            attestation: None,
             extra: [("futureField".into(), json!({"badge": "host"}))].into(),
         };
         let rt_profile = round_trip_through_automerge(&compiled[Profile::ID], &profile, &[]);

@@ -1,0 +1,23 @@
+{
+  "$defs": {
+    "PrekeyBundleAccess": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The whole of a reader individual that may read the drawer, as an invite link carries one.\n\n`bundle` is a secret. It holds the reader's signing key, not only its decryption key, so a holder\ncan also sign as the reader and lock the other holders out.",
+      "properties": {
+        "bundle": {
+          "description": "The bytes of a `PrekeyBundle`, as unpadded base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle"
+      ],
+      "title": "PrekeyBundleAccess",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.docTicket.prekeyBundle"
+    }
+  },
+  "$ref": "#/$defs/PrekeyBundleAccess",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

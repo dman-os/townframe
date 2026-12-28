@@ -828,6 +828,7 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
         "main",
         &Profile {
             display_name: Some("Bob".into()),
+            attestation: None,
             extra: Default::default(),
         },
     )

@@ -78,6 +78,7 @@ impl ResolvedBid {
             // Every admitted proxy gets an editable profile, even an anonymous bidder.
             None => Profile {
                 display_name: None,
+                attestation: None,
                 extra: Default::default(),
             },
         };

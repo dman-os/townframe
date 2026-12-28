@@ -14,14 +14,14 @@ use serde::de::DeserializeOwned;
 
 use super::*;
 
-pub(super) fn reference<T: DatumMember>(slot: &str) -> DatumReference {
+pub(in crate::keyline_drawers) fn reference<T: DatumMember>(slot: &str) -> DatumReference {
     DatumReference::new(
         ReferenceDocId::SelfDoc,
         DatumKey::from_text(T::ID, slot).unwrap(),
     )
 }
 
-pub(super) fn resolve<T: DatumMember + DeserializeOwned>(
+pub(in crate::keyline_drawers) fn resolve<T: DatumMember + DeserializeOwned>(
     doc: &Automerge,
     r: &DatumReference,
 ) -> Result<T, String> {
@@ -35,7 +35,7 @@ pub(super) fn resolve<T: DatumMember + DeserializeOwned>(
     read_datum(doc, slot)?.ok_or_else(|| format!("missing {}", r.key()))
 }
 
-pub(super) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeAddress {
+pub(in crate::keyline_drawers) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeAddress {
     NodeAddress {
         contact_card: encode_b64url(card),
         addresses: addresses.iter().map(ToString::to_string).collect(),
@@ -43,7 +43,7 @@ pub(super) fn node(card: &[u8], addresses: &[DnodeAddress]) -> NodeAddress {
     }
 }
 
-pub(super) fn contact(node: &NodeAddress) -> Result<Contact, String> {
+pub(in crate::keyline_drawers) fn contact(node: &NodeAddress) -> Result<Contact, String> {
     if node.addresses.len() > 8
         || node.addresses.iter().any(|s| s.len() > 8192)
         || node.contact_card.len() > 65536
@@ -240,6 +240,7 @@ pub(super) fn bid(
             "display",
             &Profile {
                 display_name: Some(name),
+                attestation: None,
                 extra: Default::default(),
             },
         )?;

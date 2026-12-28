@@ -3,9 +3,67 @@
     "Profile": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.profile`: display details of one participant within one drawer.",
+      "description": "`org.example.daybook.profile`: display details of one participant.",
       "properties": {
+        "attestation": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "additionalProperties": true,
+                  "description": "The holder of a `did:key` says that a document is its profile.\n\nThe signature covers the document's address and not its contents, so an edit of the name needs no\nnew one: only the owner can edit the document, and a copy in another document is at another\naddress.",
+                  "properties": {
+                    "$type": {
+                      "const": "org.example.daybook.profile.didKeyAttestation"
+                    },
+                    "did": {
+                      "type": "string"
+                    },
+                    "signature": {
+                      "description": "The Ed25519 signature over [`attestation_message`], as unpadded base64url.",
+                      "type": "string"
+                    },
+                    "subject": {
+                      "description": "The `profile/main` this is in, by its concrete document id and never as `self`.",
+                      "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+                    }
+                  },
+                  "required": [
+                    "$type",
+                    "did",
+                    "subject",
+                    "signature"
+                  ],
+                  "type": "object",
+                  "x-lexicon-id": "org.example.daybook.profile.didKeyAttestation"
+                },
+                {
+                  "additionalProperties": true,
+                  "properties": {
+                    "$type": {
+                      "not": {
+                        "enum": [
+                          "org.example.daybook.profile.didKeyAttestation"
+                        ]
+                      },
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The proof of whose profile this document is."
+        },
         "displayName": {
+          "description": "A name written into the profile itself. Nothing signs it.",
           "type": [
             "string",
             "null"
