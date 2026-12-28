@@ -1812,7 +1812,7 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
     };
     alice
         .drawers
-        .change_text(target.drawer, title("Project Oak"))
+        .change_text(target.drawer, title("Project Oak"), false)
         .await
         .unwrap();
 
@@ -1888,14 +1888,14 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
     bob_reads("Project Oak").await;
     alice
         .drawers
-        .change_text(target.drawer, title("Project Elm"))
+        .change_text(target.drawer, title("Project Elm"), false)
         .await
         .unwrap();
     bob_reads("Project Elm").await;
 
     let refused = bob
         .drawers
-        .change_text(target.drawer, title("Project Bob"))
+        .change_text(target.drawer, title("Project Bob"), false)
         .await;
     assert!(
         matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),

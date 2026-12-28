@@ -525,6 +525,10 @@ pub struct ChangeText {
     /// written in is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Put the texts on the member-only root instead of the descriptor: members and curators read
+    /// them, relays and anchors never do. A drawer founded before that root existed refuses this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
 }
 
 /// Add a named blob inventory to a drawer. Requires an owner.

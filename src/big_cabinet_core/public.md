@@ -154,6 +154,7 @@ struct ChangeText {
     capability: String,
     description?: Option<String>,
     drawer: String,
+    sensitive?: bool,
     title?: Option<String>,
 }
 
@@ -3026,6 +3027,7 @@ pub struct ChangeText {
     pub drawer: DrawerId,
     pub title: Option<String>,
     pub description: Option<String>,
+    pub sensitive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -80,6 +80,8 @@ pub enum HostError {
     NotListed(DocId),
     #[error("this node holds no realm in drawer {0:?}")]
     NoRealm(DrawerId),
+    #[error("drawer {0:?} has no member-only metadata root")]
+    NoSensitiveRoot(DrawerId),
 }
 
 /// What a node does about each realm and standalone invite individual it comes to hold: the network

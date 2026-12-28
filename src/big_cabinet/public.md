@@ -1008,6 +1008,7 @@ pub enum HostError {
     NotADoc(DocId),
     NotListed(DocId),
     NoRealm(DrawerId),
+    NoSensitiveRoot(DrawerId),
 }
 
 pub struct KeylineDrawers { /* private fields */ }
@@ -1109,6 +1110,7 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
         change: DrawerText,
+        sensitive: bool,
     ) -> Result<(), HostError>;
 }
 impl crate::hive::DocRealms for KeylineDrawers;

@@ -187,6 +187,7 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
         ) => unknown(drawer, &error),
         HostError::NoRealm(_) => unknown(drawer, &error),
+        HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::NotADoc(doc) => DrawersError::InvalidDoc(doc.clone()),
         HostError::Invite(InviteHostError::InvalidLink(msg)) => {
@@ -666,7 +667,7 @@ impl DrawersService {
             description: params.description,
         };
         self.drawers
-            .change_text(params.drawer, change)
+            .change_text(params.drawer, change, params.sensitive)
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))
     }
