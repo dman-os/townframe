@@ -46,7 +46,11 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { brotliDecompressSync } from "node:zlib";
-import { contentSecurityPolicy, relaySources } from "./daytxt-csp.ts";
+import {
+  contentSecurityPolicy,
+  relaySources,
+  webRelayUrl,
+} from "./daytxt-csp.ts";
 import {
   type Component,
   filesUnder,
@@ -747,7 +751,7 @@ async function verify(origin: string, { release, relayHost }: Expected) {
   expect(
     "fixture.json",
     settings.body.toString(),
-    relayHost === "" ? "{}" : `{"relay_url":"https://${relayHost}"}`,
+    relayHost === "" ? "{}" : `{"relay_url":"${webRelayUrl(`https://${relayHost}`)}"}`,
   );
   const live = await deployedRelease(origin);
   expect("release", live.version, release.version);

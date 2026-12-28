@@ -24,8 +24,8 @@ variable "relay_host" {
   default     = ""
 
   validation {
-    # A final dot is allowed and, for Iroh's own relays, required: the server's policy names a
-    # dotted host both with and without the dot (see `tools/daytxt-web/Caddyfile`).
+    # A final dot is accepted and stripped by the server: the web node dials the undotted
+    # spelling, which Firefox's policy matching requires (see `tools/daytxt-web/Caddyfile`).
     condition     = can(regex("^([a-z0-9.-]+(:[0-9]+)?)?$", var.relay_host))
     error_message = "relay_host is a host, with a port if it is not 443, and no scheme or path."
   }

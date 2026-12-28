@@ -2,24 +2,24 @@
 // (`x/daytxt-web.ts`) and a packed release (`x/daytxt-release.ts`). `relaySources` is what follows
 // `'self'` in `connect-src`: the transport relay's origins, each with a space before it, or nothing.
 //
-// A host may end in a dot, as Iroh spells its own relays, and a node dials that spelling: the
-// undotted host does not reach Iroh's relays, dot or no dot in the policy. So when the relay's host
-// ends in a dot the policy names it both ways. A browser that accepts the dotted source (the CSP
-// grammar allows the final dot, and host matching is exact) matches the dotted dial; Firefox drops
-// a dotted source entirely, and its undotted twin is what remains to permit the connection. A
-// wildcard (`https://*`) would also match, but would let the worker contact every HTTPS origin,
-// not only this relay. An undotted relay needs only its own spelling.
+// Iroh spells its default relays with a final dot (`euc1-1.relay.n0.iroh.link.`); that is the
+// identity spelling inside iroh (tickets, discovery records), and native nodes keep it. The web
+// node dials the undotted spelling instead: transport to the same relay server is identical
+// either way, but a dotted dial cannot be permitted in Firefox — its parser drops a dotted
+// source, and its matcher does not match a dotted host against the undotted twin (measured:
+// Chromium permits both spellings, Firefox only the undotted dial under an undotted source).
+// So the web fixture's `relay_url` and this policy both use the undotted host.
+export function webRelayUrl(relay: string): string {
+  const url = new URL(relay);
+  url.host = url.host.replace(/\.(?=:|$)/, "");
+  return url.toString();
+}
+
 export function relaySources(relay?: string): string {
   if (!relay) return "";
-  const { protocol, host: spelled } = new URL(relay);
-  const plain = spelled.replace(/\.(?=:|$)/, "");
-  const hosts = plain === spelled ? [spelled] : [spelled, plain];
-  if (protocol === "https:") {
-    return hosts.map((host) => ` https://${host} wss://${host}`).join("");
-  }
-  if (protocol === "http:") {
-    return hosts.map((host) => ` http://${host} ws://${host}`).join("");
-  }
+  const { protocol, host } = new URL(webRelayUrl(relay));
+  if (protocol === "https:") return ` https://${host} wss://${host}`;
+  if (protocol === "http:") return ` http://${host} ws://${host}`;
   throw new Error("Expected an HTTP or HTTPS Iroh relay");
 }
 

@@ -114,9 +114,10 @@ is empty every browser keeps to itself: notes work, sharing does not. Set it to 
 `https://`, and run `deploy apply`. The server puts it both in the settings the app reads and in the
 security policy that lets the app connect to it.
 
-`euc1-1.relay.n0.iroh.link.` works (keep Iroh's final dot; the undotted host does not reach
-it): on 24 December 2026 two separate browsers on a packed release
-invited, joined and synced notes both ways through it (`people.spec.ts`). It is a public relay that n0,
+`euc1-1.relay.n0.iroh.link.` works: on 24 December 2026 two separate browsers on a packed
+release invited, joined and synced notes both ways through it (`people.spec.ts`). The server
+strips the final dot for the web node (Firefox cannot permit a dotted dial under its content
+policy; measured directly), so the spelling written here may keep or omit it. It is a public relay that n0,
 who make Iroh, run for [development and hobby use](https://docs.iroh.computer/iroh-services/relays/public):
 free, rate-limited and with no promise of staying up. It sees addresses, times and sizes, and cannot
 read what passes. They sell quieter ones too; daytxt can only name a relay, not send it a key.
