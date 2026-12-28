@@ -4,6 +4,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use automerge::ROOT;
+use automerge::ReadDoc;
+use automerge::transaction::Transactable;
+use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_hive::BigHive;
 use big_hive::Config;
@@ -22,6 +26,9 @@ use sqlite_rs::SqliteRuntime;
 use super::found::Reserved;
 use super::found::found_proxy;
 use super::found::key;
+use super::host::HostError;
+use super::invites::doc_ops::edit_hydrated;
+use super::invites::doc_ops::read_hydrated;
 use super::realm::Realm;
 use super::realm::Realms;
 use crate::hive::Hive;
@@ -222,6 +229,30 @@ async fn open(seeds: &[u8]) -> (Arc<Hive>, Database, Arc<SecretStore>, Vec<Indiv
         }
     }
     (hive, db, secrets, who)
+}
+
+/// Write `text` into `doc` as `by`, where [`read_note`] finds it.
+pub(super) async fn write_note(
+    hive: &Arc<Hive>,
+    doc: &DocId,
+    by: IndividualId,
+    text: &'static str,
+) -> Result<(), HostError> {
+    edit_hydrated(hive, doc, by, move |tx| {
+        tx.put(ROOT, "note", text).map_err(|err| err.to_string())
+    })
+    .await
+}
+
+/// The text [`write_note`] left in `doc`. `None` if this hive cannot read the doc or it has none.
+pub(super) async fn read_note(hive: &Arc<Hive>, doc: &DocId) -> Option<String> {
+    read_hydrated(hive, doc, |doc| {
+        let found = doc.get(ROOT, "note").map_err(|err| err.to_string())?;
+        Ok(found.and_then(|(value, _)| value.as_str().map(str::to_owned)))
+    })
+    .await
+    .expect("the hive answers the read")
+    .flatten()
 }
 
 /// The datum-set index of the node a test runs, which the listing records its moves in.

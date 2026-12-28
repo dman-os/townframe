@@ -35,6 +35,8 @@ use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::index;
 use crate::keyline_drawers::test_hive::node;
+use crate::keyline_drawers::test_hive::read_note;
+use crate::keyline_drawers::test_hive::write_note;
 
 mod mesh;
 pub(in crate::keyline_drawers) use mesh::Mesh;
@@ -624,10 +626,12 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     mesh.shutdown().await;
 }
 
-/// Admitting a bid under a `relay` invite grants the Relays role: the admitted realm stands in
-/// the drawer as `Standing::Relay`, not as a member, so it mirrors without reading.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
+/// Bob at his own site, admitted to Alice's drawer by an invite granting `grant`, once he holds it
+/// at `standing`.
+async fn admitted(
+    grant: KnownInviteGrantRole,
+    standing: Standing,
+) -> (Mesh, Site, Site, DrawerRef) {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
@@ -641,7 +645,7 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
         .issue_invite(IssueInvite {
             capability: None,
             drawer: target.clone(),
-            grant_role: KnownInviteGrantRole::Relay,
+            grant_role: grant,
             notice: InviteNotice {
                 tier: KnownInviteNoticeTier::Minimal.into(),
                 title: None,
@@ -659,12 +663,12 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
         .submit_invite_bid(SubmitInviteBid {
             capability: None,
             invite_link: issued.invite_link.clone(),
-            display_name: Some("Relay".into()),
+            display_name: Some("Bob".into()),
             identity: None,
         })
         .await
         .unwrap();
-    until("alice sees the relay bid", || async {
+    until("alice sees the bid", || async {
         alice
             .drawers
             .list_invites(target.clone())
@@ -685,16 +689,90 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
         )
         .await
         .unwrap();
-    until("bob binds the relay drawer", || async {
+    until("bob binds the drawer", || async {
         bob.drawers
             .list_drawers()
             .await
             .unwrap()
             .iter()
-            .any(|view| view.drawer.drawer == target.drawer && view.standing == Standing::Relay)
+            .any(|view| view.drawer.drawer == target.drawer && view.standing == standing)
     })
     .await;
+    (mesh, alice, bob, target)
+}
 
+/// Alice writes into her drawer's sensitive doc. Answers its id.
+async fn write_sensitive(alice: &Site, target: &DrawerRef) -> big_cabinet_core::DocId {
+    let open = alice.drawers.get(target.clone()).await.unwrap();
+    let doc = open.sensitive_meta_doc().unwrap().clone();
+    write_note(&alice.test.hive, &doc, open.acting().device, "members only")
+        .await
+        .unwrap();
+    doc
+}
+
+/// The docs `site` leases as metadata of the drawers it is in, as its follow driver derives them.
+async fn metadata_docs(site: &Site) -> Vec<big_cabinet_core::DocId> {
+    site.drawers
+        .metadata_interests(&mut Default::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, doc)| doc)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_member_syncs_and_reads_the_sensitive_doc() {
+    let (mesh, alice, bob, target) = admitted(
+        KnownInviteGrantRole::MemberRead,
+        Standing::Member {
+            level: MemberLevel::Read,
+        },
+    )
+    .await;
+    let doc = write_sensitive(&alice, &target).await;
+    until("bob reads the sensitive doc", || async {
+        read_note(&bob.test.hive, &doc).await.as_deref() == Some("members only")
+    })
+    .await;
+    assert!(metadata_docs(&bob).await.contains(&doc));
+    bob.shutdown().await;
+    alice.shutdown().await;
+    mesh.shutdown().await;
+}
+
+/// Admitting a bid under a `relay` invite grants the Relays role: the admitted realm stands in
+/// the drawer as `Standing::Relay`, not as a member, so it mirrors without reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
+    let (mesh, alice, bob, target) = admitted(KnownInviteGrantRole::Relay, Standing::Relay).await;
+    // The relay reads the descriptor that names the sensitive doc and syncs the member list
+    // beside it, but neither asks for nor holds the doc.
+    let doc = write_sensitive(&alice, &target).await;
+    let open = bob.drawers.get(target).await.unwrap();
+    let list = open.descriptor().member_list.clone();
+    assert_eq!(open.sensitive_meta_doc(), Some(&doc));
+    until("the relay holds the member list", || async {
+        read_hydrated(&bob.test.hive, &list, |_| Ok(()))
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    let wanted = metadata_docs(&bob).await;
+    assert!(wanted.contains(&list));
+    assert!(!wanted.contains(&doc));
+    let document = crate::hive::document_id(&doc).unwrap();
+    assert!(
+        bob.test
+            .hive
+            .doc_head_state(&document)
+            .await
+            .is_none_or(|head| head.tree_rev == 0),
+        "no ciphertext of it reached the relay"
+    );
+    drop(open);
     bob.shutdown().await;
     alice.shutdown().await;
     mesh.shutdown().await;

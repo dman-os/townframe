@@ -228,6 +228,12 @@ impl OpenDrawer {
         &self.descriptor.manager_meta
     }
 
+    /// The metadata doc members read and relays do not. `None` in a drawer founded before the
+    /// Sensitive role was minted.
+    pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {
+        self.descriptor.sensitive_meta.as_ref()
+    }
+
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
         self.role(role)
     }
@@ -677,13 +683,14 @@ impl OpenDrawer {
     /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one plan signed by
     /// `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
-    /// still revoke is live afterwards. The member list keeps its Meta root, but the new
-    /// generation replaces the old manager Edit grant and the removed manager's direct
-    /// placeholder grant is revoked.
+    /// still revoke is live afterwards. The member list keeps its Meta root and the
+    /// sensitive doc its Sensitive root, but the new generation replaces the old manager Edit
+    /// grants and the removed manager's direct placeholder grant is revoked.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
-    /// generation is retired from the Drawer node and Meta in the same batch. The new nodes are
-    /// founded under reserved identities, so the descriptor's rewrite is an entry of the same plan.
+    /// generation is retired from the Drawer node, Meta and Sensitive in the same batch. The new
+    /// nodes are founded under reserved identities, so the descriptor's rewrite is an entry of the
+    /// same plan.
     /// Rotation is refused if this build does not understand every role: an unhandled role may
     /// need its grants rewired to cut off the old generation or preserve the survivors' access.
     pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
@@ -734,6 +741,11 @@ impl OpenDrawer {
         let new_curators = batch.found_group(admins(new_managers), Some(&reserved_curators));
         let member_list = crate::hive::document_id(&self.descriptor.member_list)
             .map_err(|_| DrawerError::NotADescriptor)?;
+        let sensitive_meta = self
+            .sensitive_meta_doc()
+            .map(crate::hive::document_id)
+            .transpose()
+            .map_err(|_| DrawerError::NotADescriptor)?;
         batch
             .add(new_members, drawer, Power::Edit)
             .add(new_members, group(meta), Power::Read)
@@ -771,6 +783,21 @@ impl OpenDrawer {
             .revoke(identifier(old_members), group(meta), false)
             .revoke(identifier(old_curators), drawer, false)
             .revoke(identifier(old_curators), group(meta), false);
+        // A drawer founded before the Sensitive role was minted has neither the node nor its doc.
+        if let Some(sensitive) = self.descriptor.role(&RoleKind::Sensitive) {
+            batch
+                .add(new_members, group(sensitive), Power::Read)
+                .add(new_curators, group(sensitive), Power::Read)
+                .revoke(identifier(old_members), group(sensitive), false)
+                .revoke(identifier(old_curators), group(sensitive), false);
+        }
+        if let Some(sensitive_meta) = sensitive_meta {
+            batch.add(new_managers, sensitive_meta, Power::Edit).revoke(
+                identifier(old_managers),
+                sensitive_meta,
+                false,
+            );
+        }
         let mut next = self.descriptor.clone();
         for entry in &mut next.roles {
             match entry.role {

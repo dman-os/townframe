@@ -761,6 +761,7 @@ struct DrawerDescriptor {
     memberList: String,
     realmDefault?: bool,
     roles: Vec<RoleEntry>,
+    sensitiveMeta?: Option<String>,
 }
 
 // org.example.daybook.drawer.docEntry, unstable
@@ -2838,6 +2839,7 @@ pub struct DrawerDescriptor {
     pub manager_meta: DocId,
     pub inventories: Vec<InventoryEntry>,
     pub member_list: DocId,
+    pub sensitive_meta: Option<DocId>,
     pub extra: crate::datum::Extra,
 }
 impl DrawerDescriptor {
@@ -2903,7 +2905,7 @@ pub enum RoleKind {
     Unknown(String),
 }
 impl RoleKind {
-    pub const FOUNDING: [RoleKind; 9] = _;
+    pub const FOUNDING: [RoleKind; 10] = _;
 }
 ```
 

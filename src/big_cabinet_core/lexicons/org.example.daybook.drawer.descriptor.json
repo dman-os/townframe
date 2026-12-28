@@ -48,6 +48,9 @@
       "type": "object"
     },
     "main": {
+      "nullable": [
+        "sensitiveMeta"
+      ],
       "properties": {
         "accepts": {
           "items": {
@@ -87,6 +90,9 @@
             "type": "ref"
           },
           "type": "array"
+        },
+        "sensitiveMeta": {
+          "type": "string"
         }
       },
       "required": [

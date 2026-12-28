@@ -333,6 +333,21 @@ async fn activation_requires_exact_grant_and_service_identity() {
         Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
     owner.remove_member(device).await.unwrap();
+    // So does one that reads only the metadata withheld from relays.
+    let sensitive = crate::hive::document_id(owner.sensitive_meta_doc().unwrap()).unwrap();
+    let signer = owner.acting().device;
+    test.hive
+        .grant_doc_access(signer, sensitive, device, Power::Read)
+        .await
+        .unwrap();
+    assert!(matches!(
+        hosting.reconcile(&row, &routes, now(), expiry).await,
+        Err(crate::keyline_drawers::anchoring::Error::Standing)
+    ));
+    test.hive
+        .revoke_doc_access(signer, sensitive, device)
+        .await
+        .unwrap();
     let mut wrong = row.clone();
     wrong.request.reference.drawer = DrawerId::new(stranger.group);
     assert!(matches!(
@@ -405,6 +420,20 @@ async fn activation_requires_exact_grant_and_service_identity() {
     );
     let custody = Identifier::from(crate::hive::document_id(owner.manager_meta_doc()).unwrap());
     assert_eq!(test.hive.agent_access_on(device, custody).await, None);
+    assert_eq!(
+        test.hive.agent_access_on(device, sensitive.into()).await,
+        None
+    );
+    // What the anchor pulls is what it was granted: the public metadata and never this doc.
+    let (hosted, _) = hosting.history(&active, device, &doc).await.unwrap();
+    assert!(
+        hosted.contains(
+            &crate::hive::document_id(&owner.descriptor().member_list)
+                .unwrap()
+                .to_bytes()
+        )
+    );
+    assert!(!hosted.contains(&sensitive.to_bytes()));
     // A second requester can use the same request ID. It reuses the restricted
     // proxy, not the first caller's reservation or expiry.
     let another = RequestAnchoring {

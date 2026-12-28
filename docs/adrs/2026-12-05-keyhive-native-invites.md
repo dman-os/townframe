@@ -76,7 +76,7 @@ There must be **zero Keyline authority edges** between the target drawer's graph
 
 ### 3. Manager-only drawer storage (`ManagerMeta`) and custody
 
-`Meta` is relay-readable, not manager-only. `RoleKind::Sensitive` is reserved but is not founded or used by Keyline drawers today. The legacy `MetaRoot::Sensitive` used by blob admission is a separate surface and does not provide a Keyline metadata role for invites.
+`Meta` is relay-readable, not manager-only. `RoleKind::Sensitive` is not manager-only either: plain `Members` and `Curators` read it, and only `Relays` do not. The legacy `MetaRoot::Sensitive` used by blob admission is a separate surface and does not provide a Keyline metadata role for invites.
 
 - Add a non-rotating drawer metadata role **`ManagerMeta`** to `RoleKind`, rooted in `Owners` at `Edit`, with `MemberManagers` granted `Edit` (never `Admin`). Plain `Members`, `Curators`, and `Relays` have no access to `ManagerMeta`.
 - When `MemberManagers` rotates (`OpenDrawer::rotate`), `Owners` grants `Edit` on `ManagerMeta` to the new `MemberManagers` generation and revokes the old generation in the same plan. No document root edges move. Rotation must refuse descriptors containing an unknown role before issuing any certificate: carrying unknown roles is safe for readers, but a writer cannot know which authority edges it must retire. This cannot protect against already-built writers that silently skip unknown roles; upgrade all drawer owners that can rotate before using this layout. Pre-077 drawers are not migrated by this ADR.

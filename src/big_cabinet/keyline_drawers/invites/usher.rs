@@ -141,8 +141,9 @@ impl KeylineDrawers {
         Ok((usher, owner_steward, owner_device))
     }
 
-    /// Every participant follows the member list. Only managers also follow
-    /// private invite metadata, active invite drawers and incoming usher bids.
+    /// Every participant follows the member list, and everyone but a relay the
+    /// sensitive metadata doc. Only managers also follow private invite metadata,
+    /// active invite drawers and incoming usher bids.
     pub(in crate::keyline_drawers) async fn metadata_interests(
         &self,
         watches: &mut InviteWatches,
@@ -165,6 +166,15 @@ impl KeylineDrawers {
                 Err(err) => return Err(err),
             };
             wanted.push((open.acting().device, open.descriptor().member_list.clone()));
+            // A relay opens the same descriptor, which names this doc, but holds nothing over it:
+            // an interest of its device could never be served.
+            if let Some(sensitive) = open.sensitive_meta_doc() {
+                let document =
+                    crate::hive::document_id(sensitive).map_err(|_| DrawerError::NotADescriptor)?;
+                if open.readable_by_realm(document).await {
+                    wanted.push((open.acting().device, sensitive.clone()));
+                }
+            }
             match open.require_manager().await {
                 Ok(_) => {}
                 Err(DrawerError::Denied { .. }) => continue,
