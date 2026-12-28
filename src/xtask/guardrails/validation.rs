@@ -35,6 +35,7 @@ pub fn fingerprint(root: &Path) -> Res<String> {
         if !matches!(
             first,
             "src"
+                | "schemas"
                 | "tools"
                 | "x"
                 | "docs"

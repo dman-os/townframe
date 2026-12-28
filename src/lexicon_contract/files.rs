@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -9,9 +10,10 @@ use crate::evolution::Surface;
 
 /// One published Lexicon and, for a datum, the sidecar JSON Schema that says what a Lexicon cannot.
 ///
-/// The crate that declares the type checks them in beside its manifest, as `lexicons/<nsid>.json`
-/// and `sidecars/<nsid>.schema.json`. The directories are apart because
-/// `com.atproto.lexicon.schema` is itself an NSID, so a suffix could not tell the two kinds.
+/// The crate that declares the type, `src/<crate>`, checks them in under `schemas/<crate>` at the
+/// root of the repository, as `lexicons/<nsid>.json` and `sidecars/<nsid>.schema.json`. The
+/// directories are apart because `com.atproto.lexicon.schema` is itself an NSID, so a suffix could
+/// not tell the two kinds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contract {
     pub lexicon: Value,
@@ -30,8 +32,8 @@ impl Contract {
         }
     }
 
-    /// The contracts out of a crate's checked-in files, given as path relative to the crate and
-    /// text. Any other file is left out.
+    /// The contracts out of a crate's checked-in files, given as path relative to the crate's
+    /// contracts and text. Any other file is left out.
     pub fn from_files(files: &BTreeMap<String, String>) -> serde_json::Result<Vec<Self>> {
         files
             .iter()
@@ -49,10 +51,29 @@ impl Contract {
             .collect()
     }
 
-    /// The contracts the crate at `directory` has checked in.
-    pub fn read(directory: &Path) -> io::Result<Vec<Self>> {
-        Ok(Self::from_files(&checked_in(directory)?)?)
+    /// The contracts the crate at `crate_dir` has checked in.
+    ///
+    /// # Panics
+    ///
+    /// When `crate_dir` is not directly in `src/`: such a crate has no place for a contract.
+    pub fn read(crate_dir: &Path) -> io::Result<Vec<Self>> {
+        Ok(Self::from_files(&checked_in(&contracts_of(crate_dir))?)?)
     }
+}
+
+/// Where the crate at `<root>/src/<crate>` keeps its contracts: `<root>/schemas/<crate>`.
+fn contracts_of(crate_dir: &Path) -> PathBuf {
+    let src = crate_dir
+        .parent()
+        .filter(|parent| parent.file_name().is_some_and(|name| name == "src"));
+    let (Some(src), Some(name)) = (src, crate_dir.file_name()) else {
+        panic!(
+            "{} is not `<root>/src/<crate>`, so there is no `<root>/schemas/<crate>` for its \
+             contracts",
+            crate_dir.display()
+        );
+    };
+    src.with_file_name("schemas").join(name)
 }
 
 fn lexicon_path(nsid: &str) -> String {
@@ -114,18 +135,19 @@ fn render(value: &Value) -> String {
     text
 }
 
-/// Compares what the crate at `directory` declares with what it has checked in, for the crate's
+/// Compares what the crate at `crate_dir` declares with what it has checked in, for the crate's
 /// own `contract` test. With `BLESS_CONTRACT` set it writes the files instead.
 ///
 /// # Panics
 ///
-/// When a file is missing, extra or different, naming each.
-pub fn assert_current(directory: &str, declared: impl IntoIterator<Item = Contract>) {
-    let directory = Path::new(directory);
+/// When a file is missing, extra or different, naming each, and when `crate_dir` is not directly
+/// in `src/`.
+pub fn assert_current(crate_dir: &str, declared: impl IntoIterator<Item = Contract>) {
+    let directory = contracts_of(Path::new(crate_dir));
     let current = files(declared);
-    let stale = stale(directory, &current).unwrap();
+    let stale = stale(&directory, &current).unwrap();
     if std::env::var_os("BLESS_CONTRACT").is_some() {
-        write(directory, &current, &stale).unwrap();
+        write(&directory, &current, &stale).unwrap();
     } else {
         assert!(
             stale.is_empty(),
@@ -192,8 +214,9 @@ mod tests {
 
     #[test]
     fn what_was_written_is_current_until_a_file_or_a_declaration_changes() {
-        let crate_dir = tempfile::tempdir().unwrap();
-        let directory = crate_dir.path();
+        let root = tempfile::tempdir().unwrap();
+        let crate_dir = &root.path().join("src/notes");
+        let directory = &root.path().join("schemas/notes");
         // The second NSID ends as a sidecar's file name does.
         let declared = [
             contract("x.note", Some(json!({"title": "Note"}))),
@@ -204,7 +227,7 @@ mod tests {
         assert_eq!(missing.len(), 3);
         write(directory, &current, &missing).unwrap();
         assert!(stale(directory, &current).unwrap().is_empty());
-        let read = Contract::read(directory).unwrap();
+        let read = Contract::read(crate_dir).unwrap();
         assert_eq!(read, [declared[1].clone(), declared[0].clone()]);
 
         std::fs::write(directory.join("lexicons/x.note.json"), "{}").unwrap();
@@ -213,6 +236,12 @@ mod tests {
         let expected = ["lexicons/x.lexicon.schema.json", "lexicons/x.note.json"];
         assert_eq!(stale_files, expected.map(str::to_owned).into());
         write(directory, &undeclared, &stale_files).unwrap();
-        assert_eq!(Contract::read(directory).unwrap(), declared[..1]);
+        assert_eq!(Contract::read(crate_dir).unwrap(), declared[..1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "/repo/src/browser_tests/page is not `<root>/src/<crate>`")]
+    fn a_crate_nested_deeper_has_no_place_for_a_contract() {
+        contracts_of(Path::new("/repo/src/browser_tests/page"));
     }
 }

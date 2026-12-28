@@ -1,6 +1,6 @@
 //! Judges how the checked-in wire contracts changed since the branch left the trunk.
 //!
-//! A crate's own test keeps its `lexicons/` and `sidecars/` equal to its types. What that test
+//! A crate's own test keeps its files in `schemas/<crate>` equal to its types. What that test
 //! cannot tell is whether the new shape may keep the old NSID, so the files are compared with the
 //! commit the branch left the trunk at, by NSID: a contract may move to another crate.
 
@@ -27,6 +27,13 @@ const CONTRACT_TEST: &str = "test(/^contract::the_checked_in_contract_is_current
 
 /// Contracts by NSID. An NSID has one owner, so it is an error for two crates to hold one.
 type Contracts = BTreeMap<String, Contract>;
+
+/// Where contracts are at the base commit. This branch has them only in `schemas/`, but a base from
+/// before they moved there has them in `src/<crate>/`, or in `src/wire_surfaces/snapshot/` before
+/// that. Without `src` such a base has no contracts, every one of today's counts as new, and a
+/// breaking change to a stable one passes. `src` can go once the move is on `main` and no open
+/// branch left `main` before it.
+const AT_BASE: [&str; 2] = ["schemas", "src"];
 
 pub fn check(root: &Path, trunk: &str) -> Res<bool> {
     let base = git(root, &["merge-base", "HEAD", trunk])
@@ -89,14 +96,21 @@ fn insert(contracts: &mut Contracts, found: Vec<Contract>) -> Res<()> {
 
 fn checked_in(root: &Path) -> Res<Contracts> {
     let mut contracts = Contracts::new();
-    for entry in std::fs::read_dir(root.join("src"))? {
+    for entry in std::fs::read_dir(root.join("schemas"))? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let directory = entry.path();
-        let found = Contract::read(&directory)
-            .wrap_err_with(|| format!("reading the contracts of {}", directory.display()))?;
+        let crate_dir = root.join("src").join(entry.file_name());
+        // Deleting a crate leaves its contracts behind, where they would pass for published ones.
+        eyre::ensure!(
+            crate_dir.join("Cargo.toml").is_file(),
+            "{} holds contracts, but there is no crate at {}",
+            entry.path().display(),
+            crate_dir.display()
+        );
+        let found = Contract::read(&crate_dir)
+            .wrap_err_with(|| format!("reading the contracts of {}", crate_dir.display()))?;
         insert(&mut contracts, found)?;
     }
     Ok(contracts)
@@ -106,17 +120,25 @@ fn checked_in(root: &Path) -> Res<Contracts> {
 fn changed_since(root: &Path, base: &str) -> Res<Contracts> {
     let touched: BTreeSet<String> = git(
         root,
-        &["diff", "--name-only", "--no-renames", base, "--", "src"],
+        &[
+            &["diff", "--name-only", "--no-renames", base, "--"],
+            &AT_BASE[..],
+        ]
+        .concat(),
     )?
     .lines()
-    .filter_map(|path| Some(nsid_of(crate_relative(path)?)?.to_owned()))
+    .filter_map(|path| Some(nsid_of(contract_relative(path)?)?.to_owned()))
     .collect();
     if touched.is_empty() {
         return Ok(Contracts::new());
     }
     let mut files = BTreeMap::new();
-    for path in git(root, &["ls-tree", "-r", "--name-only", base, "--", "src"])?.lines() {
-        if let Some(relative) = crate_relative(path)
+    let at_base = git(
+        root,
+        &[&["ls-tree", "-r", "--name-only", base, "--"], &AT_BASE[..]].concat(),
+    )?;
+    for path in at_base.lines() {
+        if let Some(relative) = contract_relative(path)
             && nsid_of(relative).is_some_and(|nsid| touched.contains(nsid))
         {
             let text = git(root, &["show", &format!("{base}:{path}")])?;
@@ -128,8 +150,9 @@ fn changed_since(root: &Path, base: &str) -> Res<Contracts> {
     Ok(before)
 }
 
-/// The part of a contract file's path that is below its crate.
-fn crate_relative(path: &str) -> Option<&str> {
+/// The part of a contract file's path that is below its owner's directory, in any layout of
+/// [`AT_BASE`].
+fn contract_relative(path: &str) -> Option<&str> {
     let start = path
         .rfind("/lexicons/")
         .or_else(|| path.rfind("/sidecars/"))?;
@@ -238,6 +261,91 @@ mod tests {
         assert_eq!(stabilized(&contracts(&[unstable()])), ["x.kept since 1"]);
         assert_eq!(stabilized(&Contracts::new()), ["x.kept since 1"]);
         assert!(stabilized(&contracts(&[stable()])).is_empty());
+    }
+
+    /// Every contract is compared with its old version, wherever the base has it: the two that only
+    /// moved pass, and what the branch did to the others is refused.
+    #[test]
+    fn a_contract_is_judged_against_a_base_from_before_it_moved() {
+        for old in ["src/store", "src/wire_surfaces/snapshot", "schemas/store"] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let write = |path: &str, text: &str| {
+                let path = root.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            let lexicon = |nsid: &str, mut lexicon: serde_json::Value| {
+                lexicon["id"] = json!(nsid);
+                lexicon.to_string()
+            };
+            let sidecar = json!({"$ref": "#/$defs/Moved", "$defs": {"Moved": {
+                "type": "object", "properties": {"a": {"type": "string"}}
+            }}})
+            .to_string();
+            let old = |path: &str| format!("{old}/{path}");
+            write("src/store/Cargo.toml", "");
+            write(&old("lexicons/x.moved.json"), &lexicon("x.moved", stable()));
+            write(&old("sidecars/x.moved.schema.json"), &sidecar);
+            write(&old("lexicons/x.free.json"), &lexicon("x.free", unstable()));
+            write(
+                &old("lexicons/x.broken.json"),
+                &lexicon("x.broken", stable()),
+            );
+            write(
+                &old("lexicons/x.dropped.json"),
+                &lexicon("x.dropped", stable()),
+            );
+            git(root, &["init", "--quiet", "--initial-branch=trunk"]).unwrap();
+            git(root, &["add", "--all"]).unwrap();
+            let identity = ["-c", "user.name=test", "-c", "user.email=test@example.org"];
+            let commit = ["commit", "--quiet", "--no-verify", "--message=test"];
+            git(root, &[&identity[..], &commit[..]].concat()).unwrap();
+
+            std::fs::remove_dir_all(root.join(old("lexicons"))).unwrap();
+            std::fs::remove_dir_all(root.join(old("sidecars"))).unwrap();
+            let mut broken = stable();
+            broken["defs"]["main"]["properties"] = json!({});
+            write(
+                "schemas/store/lexicons/x.moved.json",
+                &lexicon("x.moved", stable()),
+            );
+            write("schemas/store/sidecars/x.moved.schema.json", &sidecar);
+            write(
+                "schemas/store/lexicons/x.free.json",
+                &lexicon("x.free", unstable()),
+            );
+            write(
+                "schemas/store/lexicons/x.broken.json",
+                &lexicon("x.broken", broken),
+            );
+            git(root, &["add", "--all"]).unwrap();
+
+            let before = changed_since(root, "HEAD").unwrap();
+            let after = checked_in(root).unwrap();
+            let verdict = judge(&before, &after);
+            let refused: Vec<_> = verdict
+                .violations
+                .iter()
+                .map(|line| line.split([':', '#']).next().unwrap())
+                .collect();
+            assert_eq!(
+                refused,
+                ["x.broken", "x.dropped"],
+                "{:?}",
+                verdict.violations
+            );
+            // An item with no old version would count as newly stable.
+            assert!(verdict.stabilized.is_empty(), "{:?}", verdict.stabilized);
+        }
+    }
+
+    #[test]
+    fn contracts_without_their_crate_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("schemas/gone/lexicons")).unwrap();
+        let error = checked_in(root.path()).unwrap_err().to_string();
+        assert!(error.contains("no crate at"), "{error}");
     }
 
     #[test]

@@ -125,7 +125,8 @@ ciborium.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 #
 # internal
-# Admits the Lexicon documents this crate ships (`lexicons/`) with the datum Lexicon compiler.
+# Admits the Lexicon documents this crate ships (`schemas/clay_mdk/lexicons/`) with the datum
+# Lexicon compiler.
 big_cabinet_core = { workspace = true, features = ["schemars"] }
 # The counter fixture renders the kit's `Button`; the wire test renders the same one natively.
 clay_dioxus_kit = { workspace = true }

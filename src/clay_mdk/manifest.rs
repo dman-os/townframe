@@ -29,14 +29,18 @@ pub const MANIFEST_NSID: &str = "org.example.clay.micro.manifestV2";
 /// `$link` key, so a manifest passes Cabinet's ATProto data-model validation intact.
 pub const LINK_TYPE: &str = "org.example.clay.micro.manifestV2#link";
 
-/// The Lexicon document of [`MANIFEST_NSID`] (`lexicons/org.example.clay.micro.manifestV2.json`).
-/// It is hand-authored beside the Rust types, which are the wire's other half; the
-/// `manifest_lexicon` test admits it and checks a built manifest against it.
-pub const MANIFEST_LEXICON: &str = include_str!("lexicons/org.example.clay.micro.manifestV2.json");
+/// The Lexicon document of [`MANIFEST_NSID`]
+/// (`schemas/clay_mdk/lexicons/org.example.clay.micro.manifestV2.json`). It is hand-authored, and
+/// the Rust types here are the wire's other half; the `manifest_lexicon` test admits it and checks
+/// a built manifest against it.
+pub const MANIFEST_LEXICON: &str =
+    include_str!("../../schemas/clay_mdk/lexicons/org.example.clay.micro.manifestV2.json");
 
 /// The Lexicon document of the collections the runtime defines for shells
-/// (`lexicons/org.example.clay.shell.json`): the [`SHELL_ROOTS`] token and its key and value defs.
-pub const SHELL_LEXICON: &str = include_str!("lexicons/org.example.clay.shell.json");
+/// (`schemas/clay_mdk/lexicons/org.example.clay.shell.json`): the [`SHELL_ROOTS`] token and its key
+/// and value defs.
+pub const SHELL_LEXICON: &str =
+    include_str!("../../schemas/clay_mdk/lexicons/org.example.clay.shell.json");
 
 /// The declared registration collection a shell reads its roots from, `nsid#def` of the `roots`
 /// token in [`SHELL_LEXICON`] (its row key and value are the sibling `rootKey` and `root` defs):

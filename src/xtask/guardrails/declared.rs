@@ -27,8 +27,8 @@ pub fn may_declare(text: &str) -> bool {
     MARKS.iter().any(|mark| text.contains(mark))
 }
 
-/// One finding for each declaration without a file under `crate_dir`. `entry` is the crate's root
-/// module and `relative` spells a path as findings do.
+/// One finding for each declaration that the crate at `crate_dir` checks in no file for. `entry` is
+/// the crate's root module and `relative` spells a path as findings do.
 pub fn undeclared(
     crate_dir: &Path,
     entry: &Path,
@@ -303,16 +303,18 @@ mod tests {
 
     /// Lints a crate of one file that checks in a Lexicon for each of `published`.
     fn lint(source: &str, published: &[&str]) -> Vec<(String, String)> {
-        let crate_dir = tempfile::tempdir().unwrap();
-        let entry = crate_dir.path().join("lib.rs");
+        let root = tempfile::tempdir().unwrap();
+        let crate_dir = root.path().join("src/krate");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        let entry = crate_dir.join("lib.rs");
         std::fs::write(&entry, source).unwrap();
         for nsid in published {
-            let directory = crate_dir.path().join("lexicons");
+            let directory = root.path().join("schemas/krate/lexicons");
             std::fs::create_dir_all(&directory).unwrap();
             let lexicon = serde_json::json!({"id": nsid}).to_string();
             std::fs::write(directory.join(format!("{nsid}.json")), lexicon).unwrap();
         }
-        undeclared(crate_dir.path(), &entry, |_| Ok("lib.rs".to_owned()))
+        undeclared(&crate_dir, &entry, |_| Ok("lib.rs".to_owned()))
             .unwrap()
             .into_iter()
             .map(|finding| {

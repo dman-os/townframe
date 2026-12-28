@@ -18,10 +18,10 @@ impl Contract {
     pub fn from_files(
         files: &BTreeMap<String, String>,
     ) -> serde_json::Result<Vec<Self>>;
-    pub fn read(directory: &Path) -> io::Result<Vec<Self>>;
+    pub fn read(crate_dir: &Path) -> io::Result<Vec<Self>>;
 }
 
-pub fn assert_current(directory: &str, declared: impl IntoIterator<Item = Contract>);
+pub fn assert_current(crate_dir: &str, declared: impl IntoIterator<Item = Contract>);
 pub fn nsid_of(path: &str) -> Option<&str>;
 ```
 
