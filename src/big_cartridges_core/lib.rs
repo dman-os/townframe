@@ -911,4 +911,6 @@ impl FromStr for VersionReq {
 text_wire!(VersionReq);
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

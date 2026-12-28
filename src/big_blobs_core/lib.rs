@@ -32,4 +32,6 @@ pub use url::BlobUrl;
 pub use url::BlobUrlError;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

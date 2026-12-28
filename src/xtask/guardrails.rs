@@ -9,6 +9,7 @@ pub mod public_api;
 pub mod records;
 pub mod repository;
 pub mod validation;
+pub mod wire;
 
 use serde::Serialize;
 
@@ -79,11 +80,16 @@ pub enum GuardrailsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Check or bless the wire-surface snapshot (every published Lexicon and sidecar) and judge
-    /// how each Lexicon evolved against the checked-in copy.
+    /// Judge how each crate's `lexicons/` and `sidecars/` changed since the branch left `base`.
     Wire {
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        /// First write the files from the types, then each owner's `public.md`.
         #[arg(long)]
         bless: bool,
+        /// Write one crate's files instead of every owner's.
+        #[arg(long, requires = "bless")]
+        package: Option<String>,
     },
     /// List the decision records (ADRs and FDRs), with what amends each.
     Records {
@@ -205,7 +211,16 @@ pub fn dispatch(root: &Path, cmd: GuardrailsCmd) -> Res<()> {
             check: _,
             json,
         } => contracts::api(&root, package, &files, bless, json)?,
-        GuardrailsCmd::Wire { bless } => contracts::wire(&root, bless)?,
+        GuardrailsCmd::Wire {
+            base,
+            bless,
+            package,
+        } => {
+            if bless {
+                wire::bless(&root, package.as_deref())?;
+            }
+            wire::check(&root, &base)?
+        }
         GuardrailsCmd::Records { status, stranded } => {
             if stranded {
                 records::stranded(&root)?;

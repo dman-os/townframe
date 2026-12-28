@@ -31,6 +31,7 @@ allowed_dependents = [
     "micro_slides_manifest",
     "micros_nodule",
 ]
+allowed_dev_dependencies = ["lexicon_contract", "method_lexicon"]
 
 [api]
 external_crates = ["indexmap", "semver", "serde_json"]

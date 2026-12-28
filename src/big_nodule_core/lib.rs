@@ -916,4 +916,6 @@ fn operation_kind(file: &IndexMap<String, Value>) -> Option<OperationKind> {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

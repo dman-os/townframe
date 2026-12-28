@@ -15,7 +15,7 @@
 
 use crate::items;
 use crate::sidecar;
-use big_cabinet_core::datum::lexicon::stability::Declared;
+use crate::stability::Declared;
 use serde_json::Map;
 use serde_json::Value;
 use std::collections::BTreeMap;

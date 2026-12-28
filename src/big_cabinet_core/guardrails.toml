@@ -3,6 +3,7 @@ dependency_reason = "Cabinet datum and service contracts use shared sync identif
 allowed_dependencies = [
     "big_sync_core",
     "datum_core",
+    "lexicon_contract",
     "macros",
     "method_core",
     "service_core_rs",
@@ -47,8 +48,8 @@ allowed_dependents = [
     "micro_slides",
     "micro_slides_manifest",
     "micros_nodule",
-    "wire_surfaces",
 ]
+allowed_dev_dependencies = ["method_lexicon"]
 
 [api]
 external_crates = ["automerge", "autosurgeon", "jiff", "schemars", "serde", "serde_json", "uuid"]

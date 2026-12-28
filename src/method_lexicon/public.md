@@ -52,14 +52,14 @@ pub enum Position {
 }
 
 pub fn body_encodings(file: &Value) -> (DeclaredBody, DeclaredBody);
+pub fn builtin_contracts(owner: &str) -> Vec<Contract>;
 pub fn builtin_method(nsid: &str) -> Option<method_core::XrpcMethod>;
-pub fn builtin_methods() -> impl Iterator<
-    Item = (&'static str, &'static str, Assemble),
->;
+pub fn builtin_methods() -> impl Iterator<Item = (&'static str, Assemble)>;
 pub fn coerce_parameters(
     parameters: &Value,
     query: &[(&str, &str)],
 ) -> Result<Map<String, Value>, Vec<ParameterError>>;
+pub fn contract<M: MethodSchema>() -> Contract;
 pub fn lexicon<M: MethodSchema>() -> Result<Value, MethodLexiconError>;
 pub fn position_validator(
     file: &Value,

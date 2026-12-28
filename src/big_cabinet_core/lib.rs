@@ -15,6 +15,8 @@ pub mod profile;
 pub mod query;
 pub mod reference;
 pub mod schema_compat;
+#[cfg(feature = "schemars")]
+mod universe;
 
 pub use reference::ActorUrl;
 pub use reference::DatumKey;
@@ -27,6 +29,10 @@ pub use reference::REFERENCE_SCHEME;
 pub use reference::ReferenceDocId;
 pub use reference::ReferenceError;
 pub use reference::SELF_DOC;
+#[cfg(feature = "schemars")]
+pub use universe::UNIVERSE;
 
+#[cfg(test)]
+mod contract;
 #[cfg(test)]
 mod protocol_wire;

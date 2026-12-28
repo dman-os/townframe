@@ -32,5 +32,12 @@ irpc = { workspace = true, default-features = false, features = ["derive", "rpc"
 tracing.workspace = true
 
 [dev-dependencies]
+#
+# internal
+lexicon_contract.workspace = true
+method_lexicon.workspace = true
+
+#
+# misc
 automerge.workspace = true
 postcard.workspace = true

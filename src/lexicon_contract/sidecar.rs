@@ -21,7 +21,7 @@
 use crate::evolution::Difference;
 use crate::evolution::Severity;
 use crate::items;
-use big_cabinet_core::datum::lexicon::stability;
+use crate::stability;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

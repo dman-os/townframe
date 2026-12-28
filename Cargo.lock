@@ -1259,7 +1259,9 @@ dependencies = [
  "datum_core",
  "irpc",
  "json-canon",
+ "lexicon_contract",
  "method_core",
+ "method_lexicon",
  "schemars",
  "serde",
  "serde_json",
@@ -1374,8 +1376,10 @@ dependencies = [
  "big_cabinet_core",
  "bs58",
  "irpc",
+ "lexicon_contract",
  "macros",
  "method_core",
+ "method_lexicon",
  "postcard",
  "schemars",
  "serde",
@@ -1492,8 +1496,10 @@ dependencies = [
  "jiff",
  "json-canon",
  "jsonschema",
+ "lexicon_contract",
  "macros",
  "method_core",
+ "method_lexicon",
  "postcard",
  "schemars",
  "serde",
@@ -1521,6 +1527,7 @@ dependencies = [
  "big_cartridges_core",
  "bytes",
  "futures",
+ "lexicon_contract",
  "method_core",
  "n0-future",
  "serde",
@@ -1545,8 +1552,10 @@ dependencies = [
  "indexmap",
  "irpc",
  "json-canon",
+ "lexicon_contract",
  "macros",
  "method_core",
+ "method_lexicon",
  "schemars",
  "semver",
  "serde",
@@ -1593,7 +1602,9 @@ version = "0.1.0"
 dependencies = [
  "big_cabinet_core",
  "irpc",
+ "lexicon_contract",
  "method_core",
+ "method_lexicon",
  "schemars",
  "serde",
  "serde_json",
@@ -2049,8 +2060,10 @@ dependencies = [
  "blake3",
  "indexmap",
  "irpc",
+ "lexicon_contract",
  "macros",
  "method_core",
+ "method_lexicon",
  "schemars",
  "serde",
  "serde_json",
@@ -8820,6 +8833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexicon_contract"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "utils_rs",
+]
+
+[[package]]
 name = "libappindicator"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9274,6 +9296,7 @@ dependencies = [
  "big_dispatch_core",
  "big_nodule_core",
  "insta",
+ "lexicon_contract",
  "method_core",
  "schemars",
  "serde",
@@ -18624,20 +18647,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wire_surfaces"
-version = "0.1.0"
-dependencies = [
- "big_cabinet",
- "big_cabinet_core",
- "big_node_core",
- "clap",
- "method_lexicon",
- "serde_json",
- "tempfile",
- "utils_rs",
-]
-
-[[package]]
 name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19036,6 +19045,7 @@ dependencies = [
  "clap",
  "dotenv-flow",
  "heck 0.5.0",
+ "lexicon_contract",
  "prettyplease 0.2.37",
  "proc-macro2",
  "pulldown-cmark",

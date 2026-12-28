@@ -30,7 +30,6 @@ allowed_dependents = [
     "day_node",
     "daytxt_native",
     "daytxt_views",
-    "wire_surfaces",
 ]
 
 [api]

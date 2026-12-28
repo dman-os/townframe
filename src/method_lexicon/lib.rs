@@ -25,6 +25,7 @@ use big_cabinet_core::datum::lexicon::project_position;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::datum::operation::validate;
 use big_cabinet_core::datum::rust_number_formats_to_bounds;
+use lexicon_contract::Contract;
 use method_core::Method;
 use method_core::MethodKind;
 use method_core::schema::MethodSchema;
@@ -199,12 +200,34 @@ type Assemble = fn() -> Result<Value, MethodLexiconError>;
 /// Every built-in method with the function that assembles its Lexicon. One list, so a method
 /// added to a service is one line here; a router that registers a built-in operation missing from
 /// it refuses to start (`big_dispatch_router::ServiceProvider::register`), so a new method cannot go
-/// unlisted unnoticed. Each is `(nsid, owning crate, assemble)`: the owner is the crate that
-/// defines the method type, which is how the wire-surface snapshot attributes a Lexicon.
-pub fn builtin_methods() -> impl Iterator<Item = (&'static str, &'static str, Assemble)> {
+/// unlisted unnoticed.
+pub fn builtin_methods() -> impl Iterator<Item = (&'static str, Assemble)> {
     builtin_list()
         .iter()
-        .map(|(method, owner, assemble, _)| (method.nsid, *owner, *assemble))
+        .map(|(method, _, assemble, _)| (method.nsid, *assemble))
+}
+
+/// The contracts of the built-in methods whose types the crate `owner` defines, which it checks
+/// in as its own.
+pub fn builtin_contracts(owner: &str) -> Vec<Contract> {
+    builtin_list()
+        .iter()
+        .filter(|(_, crate_name, _, _)| *crate_name == owner)
+        .map(|(_, _, assemble, _)| method_contract(assemble()))
+        .collect()
+}
+
+/// The contract of a method that is not built in.
+pub fn contract<M: MethodSchema>() -> Contract {
+    method_contract(lexicon::<M>())
+}
+
+/// A method's Lexicon says all there is, so it has no sidecar.
+fn method_contract(lexicon: Result<Value, MethodLexiconError>) -> Contract {
+    Contract {
+        lexicon: lexicon.unwrap_or_else(|error| panic!("{error}")),
+        sidecar: None,
+    }
 }
 
 /// The built-in method `nsid` names, as its service declares it: what a runtime reads the
@@ -516,6 +539,8 @@ pub fn lexicon<M: MethodSchema>() -> Result<Value, MethodLexiconError> {
     };
     match kind {
         OperationKind::Procedure => match encoding(M::XRPC.input_encoding) {
+            // A request with no fields and no body, as `()` is for an output.
+            None if request_object.get("type") == Some(&json!("null")) => {}
             None => {
                 let schema = project(nsid, "request", &request, &definitions, &mut carried)?;
                 main.insert(
@@ -566,7 +591,7 @@ pub fn lexicon<M: MethodSchema>() -> Result<Value, MethodLexiconError> {
     admit(nsid, kind, &file)?;
     // The method's own stability (ADR 021): the file's `revision` is the highest revision the
     // method names, and an unstable or deprecated method says so beside it, which is where the
-    // wire-surface check reads it from (a method has no sidecar to carry the keywords).
+    // evolution check reads it from (a method has no sidecar to carry the keywords).
     let stability = M::XRPC.stability;
     if let Some(revision) = stability.revision() {
         file["revision"] = json!(revision);

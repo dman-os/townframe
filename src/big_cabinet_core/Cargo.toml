@@ -24,6 +24,7 @@ test-support = []
 method_core.workspace = true
 big_sync_core = { workspace = true, default-features = false }
 datum_core = { workspace = true, features = ["jiff", "automerge"] }
+lexicon_contract.workspace = true
 utils_rs = { workspace = true, features = ["hash"] }
 service_core_rs.workspace = true
 macros.workspace = true
@@ -59,5 +60,11 @@ zeroize = "1"
 # The `datum` macro joins a member's const authority to its name in a const.
 
 [dev-dependencies]
+#
+# internal
+method_lexicon.workspace = true
+
+#
+# misc
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

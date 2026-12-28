@@ -3,6 +3,7 @@ use big_cabinet_core::datum::DatumDecl;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::Stored;
 use big_cabinet_core::datum::TypeDecl;
+use big_cabinet_core::dmeta::Dmeta;
 use serde_json::json;
 
 fn record(tag: &str, value: Value) -> Value {

@@ -52,3 +52,6 @@ pub type Map<K, V> = std::collections::HashMap<
     V,
     std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
 >;
+
+#[cfg(test)]
+mod contract;

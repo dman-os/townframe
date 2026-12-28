@@ -18,6 +18,8 @@ pub use reference::REFERENCE_SCHEME;
 pub use reference::ReferenceDocId;
 pub use reference::ReferenceError;
 pub use reference::SELF_DOC;
+
+pub static UNIVERSE: LazyLock<Universe> = _;
 ```
 
 ## big_cabinet_core::anchoring
@@ -444,6 +446,7 @@ impl<'a> Bundle<'a> {
     pub fn member_definition(&self, name: &str) -> Option<&Schema>;
     pub fn document(&self, datum_name: &str) -> Option<Schema>;
     pub fn lexicons(&self) -> Result<Vec<Lexicon>, LexiconError>;
+    pub fn contracts(&self) -> Result<Vec<Contract>, LexiconError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -704,32 +707,6 @@ pub fn project_position(
     schema: &Value,
     definitions: &Map<String, Value>,
 ) -> Result<Value, String>;
-```
-
-## big_cabinet_core::datum::lexicon::stability
-
-```rust
-pub const DEPRECATED: &str = "x-deprecated";
-pub const SINCE: &str = "x-since";
-pub const UNSTABLE: &str = "x-unstable";
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Declared {
-    pub since: Option<u64>,
-    pub deprecated: Option<(u64, String)>,
-    pub unstable: Option<String>,
-}
-impl Declared {
-    pub fn read(object: &Map<String, Value>) -> Result<Self, String>;
-    pub fn is_stable(&self) -> bool;
-    pub fn revision(&self) -> Option<u64>;
-}
-
-pub fn object_revision(
-    object: &Map<String, Value>,
-    skip: &[&str],
-) -> Result<Option<u64>, String>;
-pub fn revision(value: &Value) -> Result<Option<u64>, String>;
 ```
 
 ## big_cabinet_core::datum::operation

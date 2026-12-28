@@ -1470,7 +1470,6 @@ impl SchemaHandle {
     pub fn datum_tag(&self) -> &str;
     pub fn lexicon(&self) -> &Value;
     pub fn compiled(&self) -> &CompiledSchema;
-    pub fn sidecar_document(&self) -> Option<Value>;
     pub fn sidecar(&self) -> Option<Bundle<'_>>;
 }
 

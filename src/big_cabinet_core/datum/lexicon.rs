@@ -15,10 +15,9 @@
 //! an error naming the position; it is never quietly turned into an `unknown` that admits more than
 //! the author declared.
 
-pub mod stability;
-
 use super::codec::KEYWORD;
 use super::codec::keyed_map;
+use lexicon_contract::stability;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;

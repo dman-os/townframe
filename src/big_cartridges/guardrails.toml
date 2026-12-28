@@ -13,6 +13,7 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dependents = ["big_node", "big_node_core"]
+allowed_dev_dependencies = ["lexicon_contract"]
 
 [builds.native]
 
