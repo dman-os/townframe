@@ -12,6 +12,7 @@ procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInvento
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
+procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerRef; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerRef; // unstable
 procedure org.example.daybook.drawers.describeDrawer(DescribeDrawer) -> DrawerMetadata; // unstable
@@ -138,6 +139,13 @@ struct ChangeMembers {
     who?: String,
 }
 
+struct ChangeText {
+    capability: String,
+    description?: Option<String>,
+    drawer: DrawerRef,
+    title?: Option<String>,
+}
+
 type Cid = Vec<u8>;
 
 struct CompleteAnchoring {
@@ -262,10 +270,12 @@ struct DrawerMembers {
 
 struct DrawerMetadata {
     accepts: Vec<"owned" | "shared" | "reshared" | "included" | String>,
+    description?: Option<String>,
     drawer: String,
     inventories: Vec<InventoryMetadata>,
     managedLinks: bool,
     realmDefault: bool,
+    title?: Option<String>,
 }
 
 struct DrawerRef {
@@ -279,6 +289,7 @@ struct DrawerView {
     level?: "read" | "edit",
     realmDefault: bool,
     standing: "owner" | "member" | "relay" | "lapsed",
+    title?: Option<String>,
 }
 
 struct DrawerViews {
@@ -872,6 +883,12 @@ struct NodeAddress {
 // org.example.daybook.profile, unstable
 struct Profile {
     displayName?: Option<String>,
+}
+
+// org.example.daybook.text, unstable
+struct TextDatum {
+    mime: String,
+    value: String, // x-automerge "text"
 }
 
 struct ActorMetadata {
@@ -2888,6 +2905,14 @@ pub struct ChangeMembers {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeText {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    pub title: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateDrawer {
     pub command: crate::doc::CommandId,
     pub capability: Option<CapId>,
@@ -2920,6 +2945,8 @@ pub struct DrawerMembers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerMetadata {
     pub drawer: DrawerId,
+    pub title: Option<String>,
+    pub description: Option<String>,
     pub accepts: Vec<DocKind>,
     pub realm_default: bool,
     pub managed_links: bool,
@@ -3201,6 +3228,7 @@ pub struct AddedDoc {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerView {
     pub drawer: DrawerRef,
+    pub title: Option<String>,
     pub standing: Standing,
     pub realm_default: bool,
     pub docs: Vec<ListedDoc>,
@@ -3943,4 +3971,24 @@ pub fn compare_datum_bundles(
 ) -> Option<CompatibilityReport>;
 pub fn compare(old: &SchemaBundle, new: &SchemaBundle) -> CompatibilityReport;
 pub fn compare_schemas(old: &Value, new: &Value) -> CompatibilityReport;
+```
+
+## big_cabinet_core::text
+
+```rust
+pub const DESCRIPTION: &str = "description";
+pub const MAIN: &str = "main";
+pub const PLAIN: &str = "text/plain";
+pub const TITLE: &str = "title";
+
+#[macros::datum(authority = "org.example.daybook", name = "text")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextDatum {
+    pub mime: String,
+    pub value: String,
+    pub extra: crate::datum::Extra,
+}
+impl TextDatum {
+    pub fn plain(value: impl Into<String>) -> Self;
+}
 ```

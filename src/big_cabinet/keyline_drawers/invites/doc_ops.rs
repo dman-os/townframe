@@ -77,7 +77,7 @@ pub(in crate::keyline_drawers) fn stage_datum<T: DatumMember + Serialize>(
 }
 
 pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
-    doc: &Automerge,
+    doc: &impl ReadDoc,
     slot: &str,
 ) -> Result<Option<T>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =

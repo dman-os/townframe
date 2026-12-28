@@ -20,6 +20,7 @@ use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
@@ -73,6 +74,7 @@ use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
 use super::listing::ListingError;
 use super::members::DrawerError;
+use super::titles::DrawerText;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
@@ -352,6 +354,14 @@ impl DrawersService {
                 scope.drawer_steward || scope.drawers.contains_key(&view.drawer.drawer)
             });
         }
+        for view in &mut drawers {
+            view.title = self
+                .drawers
+                .drawer_text(&view.drawer)
+                .await
+                .map_err(|error| host_error(error, Some(&view.drawer)))?
+                .title;
+        }
         Ok(DrawerViews { drawers })
     }
 
@@ -368,9 +378,16 @@ impl DrawersService {
             .get(params.drawer.clone())
             .await
             .map_err(|error| host_error(error, Some(&params.drawer)))?;
+        let DrawerText { title, description } = self
+            .drawers
+            .drawer_text(&params.drawer)
+            .await
+            .map_err(|error| host_error(error, Some(&params.drawer)))?;
         let descriptor = open.descriptor();
         Ok(DrawerMetadata {
             drawer: descriptor.drawer_id(),
+            title,
+            description,
             accepts: descriptor.accepts.clone(),
             realm_default: descriptor.realm_default,
             managed_links: descriptor.role(&RoleKind::Links).is_some(),
@@ -595,6 +612,26 @@ impl DrawersService {
         outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
     }
 
+    async fn change_text(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ChangeText,
+    ) -> Result<(), DrawersError> {
+        let caller = self
+            .caller(context, metadata, params.capability.into())
+            .await?;
+        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        let change = DrawerText {
+            title: params.title,
+            description: params.description,
+        };
+        self.drawers
+            .change_text(params.drawer.clone(), change)
+            .await
+            .map_err(|error| host_error(error, Some(&params.drawer)))
+    }
+
     async fn issue_invite(
         &self,
         context: &RequestContext,
@@ -696,6 +733,7 @@ handle! {
     ChangeMembers => (), change_members;
     ChangeLinks => (), change_links;
     ChangeListing => (), change_listing;
+    ChangeText => (), change_text;
     AddInventory => AddedInventory, add_inventory;
     IssueInvite => IssuedInvite, issue_invite;
     ListInvites => DrawerInvites, list_invites;
@@ -719,6 +757,7 @@ service_utils_rs::bind_service_protocol! {
             ChangeMembers(ChangeMembers),
             ChangeLinks(ChangeLinks),
             ChangeListing(ChangeListing),
+            ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),

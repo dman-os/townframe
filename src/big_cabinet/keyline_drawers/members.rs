@@ -531,6 +531,8 @@ impl OpenDrawer {
     /// it and cut them alone. Needs Admin over MemberManagers and over the Drawer node's owners.
     /// One plan: the role, its membership and the descriptor's rewrite.
     pub async fn add_links_role(&mut self) -> Result<(), DrawerError> {
+        // The descriptor names the role, and only an owner may write that.
+        self.administered(RoleKind::Owners).await?;
         let managers = self.administered(RoleKind::MemberManagers).await?;
         let reserved = self.hive.reserve_group();
         let mut batch = MembershipBatch::new();

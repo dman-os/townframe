@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "mime": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mime",
+        "value"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.text",
+  "lexicon": 1
+}

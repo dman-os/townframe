@@ -326,6 +326,10 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "doc": doc}),
         ),
         (
+            "org.example.daybook.drawers.changeText",
+            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "title": "Oak"}),
+        ),
+        (
             "org.example.daybook.drawers.addInventory",
             json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "name": "main"}),
         ),

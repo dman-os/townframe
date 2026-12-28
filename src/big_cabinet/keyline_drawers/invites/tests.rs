@@ -1713,3 +1713,115 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     alice.shutdown().await;
     mesh.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_it() {
+    use crate::keyline_drawers::members::DrawerError;
+    use crate::keyline_drawers::titles::DrawerText;
+
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let target = alice
+        .drawers
+        .create(DocKind::everything(), false)
+        .await
+        .unwrap();
+    let title = |title: &str| DrawerText {
+        title: Some(title.into()),
+        description: None,
+    };
+    alice
+        .drawers
+        .change_text(target.clone(), title("Project Oak"))
+        .await
+        .unwrap();
+
+    let invite = async |tier: KnownInviteNoticeTier, stated: Option<&str>| {
+        let issued = alice
+            .drawers
+            .issue_invite(IssueInvite {
+                host: None,
+                capability: None,
+                drawer: target.clone(),
+                grant_role: KnownInviteGrantRole::MemberEdit,
+                notice: InviteNotice {
+                    tier: tier.into(),
+                    title: stated.map(Into::into),
+                    summary: None,
+                    extra: Default::default(),
+                },
+                expires_at: None,
+                base_url: None,
+            })
+            .await
+            .unwrap();
+        let shown = bob.drawers.open_invite(&issued.invite_link).await.unwrap();
+        (issued, shown.invite.notice.title)
+    };
+    let (_, minimal) = invite(KnownInviteNoticeTier::Minimal, None).await;
+    assert_eq!(minimal, None);
+    let (_, stated) = invite(KnownInviteNoticeTier::Titled, Some("Join us")).await;
+    assert_eq!(stated.as_deref(), Some("Join us"));
+    let (issued, titled) = invite(KnownInviteNoticeTier::Titled, None).await;
+    assert_eq!(titled.as_deref(), Some("Project Oak"));
+
+    let bid = bob
+        .drawers
+        .submit_invite_bid(SubmitInviteBid {
+            capability: None,
+            invite_link: issued.invite_link.clone(),
+            display_name: None,
+            identity: None,
+        })
+        .await
+        .unwrap();
+    until("alice sees bob's bid", || async {
+        alice
+            .drawers
+            .list_invites(target.clone())
+            .await
+            .unwrap()
+            .invites
+            .iter()
+            .any(|invite| !invite.pending_bids.is_empty())
+    })
+    .await;
+    alice
+        .drawers
+        .manage_invite(
+            target.clone(),
+            InviteAction::AdmitBid {
+                invite_drawer: issued.invite_drawer.drawer,
+                invite_realm: bid.invite_realm.drawer,
+                grant_role: None,
+            },
+        )
+        .await
+        .unwrap();
+    let bob_reads = async |expected: &str| {
+        until(&format!("bob reads {expected}"), || async {
+            bob.drawers.drawer_text(&target).await.unwrap() == title(expected)
+        })
+        .await;
+    };
+    bob_reads("Project Oak").await;
+    alice
+        .drawers
+        .change_text(target.clone(), title("Project Elm"))
+        .await
+        .unwrap();
+    bob_reads("Project Elm").await;
+
+    let refused = bob
+        .drawers
+        .change_text(target.clone(), title("Project Bob"))
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),
+        "{refused:?}"
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}

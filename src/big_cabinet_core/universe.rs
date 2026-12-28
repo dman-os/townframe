@@ -21,6 +21,7 @@ use crate::invite::InviteAdmission;
 use crate::invite::InviteBid;
 use crate::invite::InviteRecord;
 use crate::profile::Profile;
+use crate::text::TextDatum;
 
 /// The datums Cabinet itself maintains. A schema repository registers them before any embedder's,
 /// so an embedder cannot shadow one.
@@ -57,6 +58,7 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
         Declaration::of::<InviteAdmission>()
             .expect("invite admission is a well-formed datum declaration"),
         Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
+        Declaration::of::<TextDatum>().expect("text is a well-formed datum declaration"),
         Declaration::of::<anchoring::DrawerAnchor>()
             .expect("drawer anchor is a well-formed datum declaration"),
         Declaration::of::<anchoring::NodeAddress>()

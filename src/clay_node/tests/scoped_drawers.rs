@@ -26,6 +26,7 @@ use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
@@ -487,7 +488,7 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
     composition.stop().await.unwrap();
 }
 
-const ALL_DRAWERS_METHODS: [XrpcMethod; 17] = [
+const ALL_DRAWERS_METHODS: [XrpcMethod; 18] = [
     CreateDrawer::XRPC,
     DefaultDrawer::XRPC,
     ListDrawers::XRPC,
@@ -499,6 +500,7 @@ const ALL_DRAWERS_METHODS: [XrpcMethod; 17] = [
     ChangeMembers::XRPC,
     ChangeLinks::XRPC,
     ChangeListing::XRPC,
+    ChangeText::XRPC,
     AddInventory::XRPC,
     IssueInvite::XRPC,
     ListInvites::XRPC,
@@ -688,25 +690,36 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         assert_eq!(status, 200, "{nsid}: {out}");
     }
 
-    // Per-drawer `#drawers` lowers to `DrawerAccess::Write`, so `AddInventory` (which requires
-    // `DrawerAccess::Admin`) is refused by `DrawersService` until `#unstableDrawerSteward` is
-    // granted.
-    let (status, inv_denied) = send_guest(
-        egress.as_ref(),
-        http::Method::POST,
-        &format!("http://dispatch.local/xrpc/{}", AddInventory::XRPC.nsid),
-        Some(&operator_header),
-        Some(&json!({"drawer": drawer_ref, "name": "attachments"})),
-    )
-    .await;
-    assert_eq!(
+    // Per-drawer `#drawers` lowers to `DrawerAccess::Write`, so `AddInventory` and `ChangeText`
+    // (which require `DrawerAccess::Admin`) are refused by `DrawersService` until
+    // `#unstableDrawerSteward` is granted.
+    for (nsid, payload) in [
         (
-            status,
-            serde_json::from_value::<DrawersError>(inv_denied["operationError"].clone()).ok()
+            AddInventory::XRPC.nsid,
+            json!({"drawer": drawer_ref, "name": "attachments"}),
         ),
-        (400, Some(DrawersError::Denied)),
-        "addInventory under #drawers: {inv_denied}"
-    );
+        (
+            ChangeText::XRPC.nsid,
+            json!({"drawer": drawer_ref, "title": "Mine now"}),
+        ),
+    ] {
+        let (status, denied) = send_guest(
+            egress.as_ref(),
+            http::Method::POST,
+            &format!("http://dispatch.local/xrpc/{nsid}"),
+            Some(&operator_header),
+            Some(&payload),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                serde_json::from_value::<DrawersError>(denied["operationError"].clone()).ok()
+            ),
+            (400, Some(DrawersError::Denied)),
+            "{nsid} under #drawers: {denied}"
+        );
+    }
 
     let added_doc = create_note(composition.node(), &granted_drawer, "already here").await;
     let (status, put_out) = send_guest(

@@ -430,6 +430,7 @@ mod declaration {
     use crate::drawer::node::DrawerDescriptor;
     use crate::profile::Profile;
     use crate::reference::node_type_libraries;
+    use crate::text::TextDatum;
 
     fn full_core_universe() -> Universe {
         let core = [
@@ -451,6 +452,7 @@ mod declaration {
             Declaration::of::<InviteRecord>().expect("invite record declaration"),
             Declaration::of::<InviteAdmission>().expect("invite admission declaration"),
             Declaration::of::<Profile>().expect("profile declaration"),
+            Declaration::of::<TextDatum>().expect("text declaration"),
         ];
         Universe::collect(core.into_iter().chain(anchoring::tests::declarations()))
     }

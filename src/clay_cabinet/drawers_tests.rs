@@ -43,6 +43,7 @@ fn drawer_ref(byte: u8) -> DrawerRef {
 fn drawer_view(byte: u8, standing: Standing, doc_bytes: &[u8]) -> DrawerView {
     DrawerView {
         drawer: drawer_ref(byte),
+        title: None,
         standing,
         realm_default: false,
         docs: doc_bytes

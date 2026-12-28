@@ -39,6 +39,7 @@ fn doc(n: u8) -> DocId {
 fn listed(n: u8, standing: Standing) -> DrawerView {
     DrawerView {
         drawer: drawer(n),
+        title: None,
         standing,
         realm_default: false,
         docs: vec![],
