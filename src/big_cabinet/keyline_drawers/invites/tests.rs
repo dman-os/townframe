@@ -37,8 +37,8 @@ use crate::keyline_drawers::test_hive::index;
 use crate::keyline_drawers::test_hive::node;
 
 mod mesh;
-use mesh::Mesh;
-use mesh::MeshEndpoint;
+pub(in crate::keyline_drawers) use mesh::Mesh;
+pub(in crate::keyline_drawers) use mesh::MeshEndpoint;
 
 fn bob_identity() -> big_cabinet_core::anchoring::Identity {
     use big_cabinet_core::anchoring::Did;
@@ -55,15 +55,15 @@ fn bob_identity() -> big_cabinet_core::anchoring::Identity {
     }
 }
 
-struct Site {
-    test: TestNode,
-    drawers: Arc<KeylineDrawers>,
-    endpoint: Arc<MeshEndpoint>,
+pub(in crate::keyline_drawers) struct Site {
+    pub(in crate::keyline_drawers) test: TestNode,
+    pub(in crate::keyline_drawers) drawers: Arc<KeylineDrawers>,
+    pub(in crate::keyline_drawers) endpoint: Arc<MeshEndpoint>,
     follow_stop: std::sync::Mutex<Option<service_utils_rs::StopToken>>,
 }
 
 impl Site {
-    async fn boot(site: usize, mesh: &Mesh) -> Self {
+    pub(in crate::keyline_drawers) async fn boot(site: usize, mesh: &Mesh) -> Self {
         let test = node(1).await;
         let endpoint = Arc::new(mesh.endpoint(site, &test.hive));
         let drawers = Arc::new(
@@ -116,7 +116,7 @@ impl Site {
         }
     }
 
-    async fn shutdown(self) {
+    pub(in crate::keyline_drawers) async fn shutdown(self) {
         self.stop_follow().await;
         self.endpoint.shutdown_all().await;
         drop(self.drawers);
@@ -125,7 +125,7 @@ impl Site {
     }
 }
 
-async fn until<F, Fut>(label: &str, mut pred: F)
+pub(in crate::keyline_drawers) async fn until<F, Fut>(label: &str, mut pred: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,

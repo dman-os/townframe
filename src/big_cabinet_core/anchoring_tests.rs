@@ -53,15 +53,13 @@ fn check_storage(id: &str, mut value: serde_json::Value, paths: &[&str]) {
     use automerge::ROOT;
 
     use crate::datum::Bundle;
-    use crate::datum::Universe;
     use crate::datum::declared_references;
     use crate::datum::hydrate_value;
     use crate::datum::reconcile_json_atomic;
 
     static SCHEMAS: LazyLock<BTreeMap<String, crate::datum::CompiledSchema>> =
         LazyLock::new(|| {
-            let universe = Universe::collect(declarations());
-            let bundle = Bundle::new(&universe, Vec::new());
+            let bundle = Bundle::new(&crate::UNIVERSE, Vec::new());
             let lexicons = bundle.lexicons().unwrap();
             lexicons
                 .iter()
@@ -101,7 +99,10 @@ fn check_storage(id: &str, mut value: serde_json::Value, paths: &[&str]) {
     assert_eq!(found, paths, "{id}");
 }
 
-fn carry<T>(mut wire: serde_json::Value, paths: &[&str]) -> T
+/// Decode and re-encode `wire` with an unknown field, then store it through the schema this crate
+/// publishes for `T`, admitted with every other one carried, and check that nothing was lost and that
+/// the references indexed are those at `paths`.
+pub(crate) fn carry<T>(mut wire: serde_json::Value, paths: &[&str]) -> T
 where
     T: crate::datum::DatumMember + Serialize + serde::de::DeserializeOwned,
 {

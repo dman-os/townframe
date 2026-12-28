@@ -1,0 +1,26 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "did": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "subject": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "did",
+        "subject",
+        "signature"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.profile.didKeyAttestation",
+  "lexicon": 1
+}

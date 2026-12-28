@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "DocTicket": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.docTicket`: which document, the key to read it with, and where to dial.\n\nWhoever reads a ticket can read the document, and with [`PrekeyBundleAccess`] also holds the\nreader's signing key. So a drawer keeps its members' tickets in its `ManagerMeta` document, where\nowners and member managers alone read them, and never in the member list, which relays read too.",
+      "properties": {
+        "access": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The whole of a reader individual that may read the drawer, as an invite link carries one.\n\n`bundle` is a secret. It holds the reader's signing key, not only its decryption key, so a holder\ncan also sign as the reader and lock the other holders out.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.docTicket.prekeyBundle"
+                },
+                "bundle": {
+                  "description": "The bytes of a `PrekeyBundle`, as unpadded base64url.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type",
+                "bundle"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.docTicket.prekeyBundle"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daybook.docTicket.prekeyBundle"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "descriptor": {
+          "description": "The drawer's descriptor document, for a node that has never seen the drawer. It is a hint: a\nreader checks that the descriptor names `drawer`, and finds it from the drawer when it is\nleft out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "doc": {
+          "$ref": "#/$defs/ObjKey"
+        },
+        "drawer": {
+          "description": "The drawer the document is rooted in.",
+          "type": "string"
+        },
+        "via": {
+          "description": "The `nodeAddress` datums of the nodes that serve the drawer, in preference order. They are in\nthe document that holds the ticket. A ticket with none only reads what is already held.",
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "drawer",
+        "doc",
+        "access",
+        "via"
+      ],
+      "title": "DocTicket",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.docTicket"
+    },
+    "ObjKey": {
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/DocTicket",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,32 @@
+{
+  "$defs": {
+    "DidKeyAttestation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The holder of a `did:key` says that a document is its profile.\n\nThe signature covers the document's address and not its contents, so an edit of the name needs no\nnew one: only the owner can edit the document, and a copy in another document is at another\naddress.",
+      "properties": {
+        "did": {
+          "type": "string"
+        },
+        "signature": {
+          "description": "The Ed25519 signature over [`attestation_message`], as unpadded base64url.",
+          "type": "string"
+        },
+        "subject": {
+          "description": "The `profile/main` this is in, by its concrete document id and never as `self`.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "did",
+        "subject",
+        "signature"
+      ],
+      "title": "DidKeyAttestation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.profile.didKeyAttestation"
+    }
+  },
+  "$ref": "#/$defs/DidKeyAttestation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

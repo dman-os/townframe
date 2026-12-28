@@ -76,23 +76,28 @@ pub(in crate::keyline_drawers) fn stage_datum<T: DatumMember + Serialize>(
     }
 }
 
-pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
+/// The `datums` map of `doc`, if it has the datum `key`. The value is not looked at.
+pub(in crate::keyline_drawers) fn datums_holding(
     doc: &impl ReadDoc,
-    slot: &str,
-) -> Result<Option<T>, String> {
+    key: &str,
+) -> Result<Option<ObjId>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =
         doc.get(ROOT, "datums").map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };
+    let held = doc.get(&datums, key).map_err(|e| e.to_string())?.is_some();
+    Ok(held.then_some(datums))
+}
+
+pub(in crate::keyline_drawers) fn read_datum<T: DatumMember + DeserializeOwned>(
+    doc: &impl ReadDoc,
+    slot: &str,
+) -> Result<Option<T>, String> {
     let key = datum_key::<T>(slot);
-    if doc
-        .get(&datums, key.as_str())
-        .map_err(|e| e.to_string())?
-        .is_none()
-    {
+    let Some(datums) = datums_holding(doc, &key)? else {
         return Ok(None);
-    }
+    };
     let value = hydrate_value(
         doc,
         &datums,

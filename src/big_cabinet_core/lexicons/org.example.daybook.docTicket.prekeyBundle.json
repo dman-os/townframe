@@ -1,0 +1,17 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "bundle": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.docTicket.prekeyBundle",
+  "lexicon": 1
+}

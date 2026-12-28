@@ -2,9 +2,16 @@
   "defs": {
     "main": {
       "nullable": [
+        "attestation",
         "displayName"
       ],
       "properties": {
+        "attestation": {
+          "refs": [
+            "org.example.daybook.profile.didKeyAttestation"
+          ],
+          "type": "union"
+        },
         "displayName": {
           "type": "string"
         }

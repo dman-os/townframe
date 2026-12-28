@@ -897,6 +897,16 @@ pub fn write(
 ) -> Result<(), String>;
 ```
 
+## big_cabinet::keyline_drawers::doc_ticket
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileReading {
+    pub status: VerificationStatus,
+    pub display_name: Option<String>,
+}
+```
+
 ## big_cabinet::keyline_drawers::follow
 
 ```rust
@@ -994,6 +1004,12 @@ pub enum HostError {
 
 pub struct KeylineDrawers { /* private fields */ }
 impl KeylineDrawers {
+    pub async fn read_profile_ticket(
+        &self,
+        holder: &DocId,
+        slot: &str,
+        proxy: Option<ProxyClaim<'_>>,
+    ) -> Result<ProfileReading, HostError>;
     pub async fn follow_admitted(&self) -> Result<(), HostError>;
     pub async fn open(
         hive: &Arc<Hive>,

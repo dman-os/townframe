@@ -36,8 +36,8 @@ Three facts force this design:
   an anchor address to fetch it from.
 
 We also do not need general DID resolution (discovering where a DID's documents live): the bid and
-the membership record already carry the profile's pointer. What a reader needs is narrower: given a
-realm proxy, an identity claim, and a profile pointer, fetch the profile document and verify
+the drawer's manager records carry a ticket to the profile. What a reader needs is narrower: given
+a realm proxy, an identity claim, and a profile ticket, fetch the profile document and verify
 locally that **`proxy ↔ did:key ↔ profile_doc`**.
 
 ## Considered options
@@ -45,14 +45,14 @@ locally that **`proxy ↔ did:key ↔ profile_doc`**.
 - **Copy the profile into each drawer at admission.** Rejected: the thousand-updates problem, drift
   across drawers, and provisional custody where drawer editors can overwrite a member's profile.
 - **Resolve DIDs generally.** Rejected for now: invents a discovery network to answer a question
-  the profile pointer already answers.
+  the profile ticket already answers.
 - **Wait for point reads and published-key reader secrets before specifying referenced profiles.**
   Rejected: leaves bids on hand-typed names and placeholder custody indefinitely, when the existing
   invite-drawer reader setup already handles fetching one small read-only document.
 - **`did:key`, one referenced profile document in an invite-style read-only drawer, and an explicit
-  `readerPointer` datum carrying today's interim `PrekeyBundle` behind an open union (chosen).**
+  `docTicket` datum carrying today's interim `PrekeyBundle` behind an open union (chosen).**
   Works immediately on today's `big_hive` / `keyline_drawers` machinery; when published-key reader
-  secrets land alongside offline invites, a new union member drops into `readerPointer.access`
+  secrets land alongside offline invites, a new union member drops into `docTicket.access`
   without changing `invite.bid`, `drawer.member` or `profile`.
 
 ## Decision
@@ -135,8 +135,8 @@ Signing the reference rather than the contents avoids self-reference: write auth
 ### 3. `org.example.daybook.identity` and the proxy binding (closing the spoof gap)
 
 `profile.attestation` alone only proves **`did:key` ↔ `profile_doc`**. Without a second link, a
-malicious bidder who holds Alice's profile pointer could paste Alice's `did:key` and Alice's
-`profile_doc` pointer into their own bid and pass the profile attestation check!
+malicious bidder who holds Alice's profile ticket could paste Alice's `did:key` and Alice's
+`docTicket` into their own bid and pass the profile attestation check!
 
 The second link is the existing `org.example.daybook.identity` + `org.example.daybook.identity.did`
 datum (`src/big_cabinet_core/anchoring.rs`, ADR 086 §5):
@@ -177,22 +177,20 @@ This proves **`did:key` ↔ realm proxy** (`offeredGroup`), completing the chain
   drawers links them only by the participant's choice at each bid/admission. A matching DID or
   name never auto-binds a profile across drawers.
 
-### 4. New datum: `org.example.daybook.readerPointer`
+### 4. New datum: `org.example.daybook.docTicket`
 
 Without point reads, a bare `DatumReference` is not fetchable by a node that holds no standing on
-the profile drawer. A `readerPointer` datum bundles the three separate facts required to fetch and
-read one document from an invite-style read-only drawer: **which drawer/doc**, **which reader
-credential**, and **where to dial**.
+the profile drawer. A `docTicket` datum (`DocTicket` in `src/big_cabinet_core/doc_ticket.rs`) bundles
+the three separate facts required to fetch and read one document from an invite-style read-only
+drawer: **which drawer/doc**, **which reader credential**, and **where to dial**.
 
 ```json
 {
-  "drawer": {
-    "drawer": "<DrawerId GroupKey>",
-    "descriptor": "<DocId>"
-  },
+  "drawer": "<DrawerId GroupKey>",
+  "descriptor": "<DocId>",
   "doc": "<DocId>",
   "access": {
-    "$type": "org.example.daybook.readerPointer.prekeyBundle",
+    "$type": "org.example.daybook.docTicket.prekeyBundle",
     "bundle": "<unpadded base64url PrekeyBundle bytes>"
   },
   "via": [
@@ -203,46 +201,49 @@ credential**, and **where to dial**.
 
 Rust shape (following `lexicon-authoring`):
 
-- `drawer: DrawerRef` — the profile drawer's node key and descriptor doc id (required under today's
-  layout to avoid the expensive `descriptor_by_edge` reverse-closure walk; once `DrawerDescriptor`
-  folds into the drawer doc, `descriptor` collapses into the drawer doc id).
+- `drawer: DrawerId` — the profile drawer's node key.
+- `descriptor: Option<DocId>` — the drawer's descriptor document. It is a hint and proves nothing: a
+  node that has never seen the drawer goes straight to it instead of walking the drawer's reverse
+  closure (`descriptor_by_edge`), and §7 checks that it names `drawer`. It is optional so that the
+  field can simply be left out once `DrawerDescriptor` folds into the drawer document.
 - `doc: DocId` — the document inside `drawer` to fetch and read (`profile_doc`).
-- `access: ReaderAccess` — open union with `#[datum(other)] Unknown(UnknownMember)`:
-  - `org.example.daybook.readerPointer.prekeyBundle` (`{ bundle: String, extra }`, interim):
-    unpadded base64url `PrekeyBundle` bytes for a frozen read-only individual granted `Power::Read`
-    on `drawer` — the same payload as `InviteLinkV1::reader_bundle`.
+- `access: DocAccess` — open union with `#[datum(other)] Unknown(UnknownMember)`:
+  - `org.example.daybook.docTicket.prekeyBundle` (`PrekeyBundleAccess { bundle: String, extra }`,
+    interim): unpadded base64url `PrekeyBundle` bytes for a frozen read-only individual granted
+    `Power::Read` on `drawer` — the same payload as `InviteLinkV1::reader_bundle`.
   - Reserved for the later combined reader-keys + offline-invites ADR: a `publishedKey` variant
-    carrying only the share secret (no signing key). Adding it requires no change to
-    `readerPointer`, `invite.bid` or `drawer.member`.
+    carrying only the share secret (no signing key). Adding it requires no change to `docTicket`,
+    `invite.bid` or `drawer.member`.
 - `via: Vec<DatumReference>` — references to `org.example.daybook.nodeAddress` datums naming the
-  endpoint(s) serving `drawer`. Inside a bid or invite doc, `via` **must** use
+  endpoint(s) serving `drawer`, in the document that holds the ticket. They **must** use
   `ReferenceDocId::SelfDoc` with empty heads and tag `org.example.daybook.nodeAddress` (the
   existing rule in `src/big_cabinet/keyline_drawers/invites/document.rs::resolve`) so a hostile
-  peer cannot turn a foreign reference into a read of unrelated local data. `via` may be empty only
-  for a locator-free hint (not directly dialable).
+  peer cannot turn a foreign reference into a read of unrelated local data. Whoever copies a ticket
+  into another document copies its `nodeAddress` datums with it. A ticket with an empty `via` reads
+  only what is already held.
 - `extra: Extra` — open object.
 
-Bounds matching `invites/document.rs::contact` / `Routes::read`: cap `via` length (e.g. 8),
-`addresses` per `nodeAddress` (8), address string length (8192) and `contactCard` size (65536),
-and `bundle` size.
+Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters of `bundle`, and per
+`nodeAddress` those of `invites/document.rs::contact` (8 `addresses` of at most 8192 characters each,
+65536 characters of `contactCard`). A ticket over a bound is `Unavailable`.
 
 ### 5. Revised `invite.bid`, `SubmitInviteBid` and `drawer.member`
 
 **`org.example.daybook.invite.bid`** (existing fields kept; semantics clarified):
 
-- `profile: Option<DatumReference>` — now points at a self-doc `readerPointer` slot
-  (`dtxt:datum:self/org.example.daybook.readerPointer/profile`) instead of a self-doc copied
+- `profile: Option<DatumReference>` — now points at a self-doc `docTicket` slot
+  (`dtxt:datum:self/org.example.daybook.docTicket/profile`) instead of a self-doc copied
   `Profile { displayName }`. Legacy bids pointing at `org.example.daybook.profile/<slot>` may
   still be accepted during migration and rendered as `Claimed`.
 - `identity: Option<DatumReference>` — continues to point at
   `dtxt:datum:self/org.example.daybook.identity/claim`, now carrying `did:key:…` and `proof`
   binding `(did, target_commitment, offered_group)` (§3).
 - The bid document also stores the `org.example.daybook.nodeAddress/profile-anchor-0` (etc.)
-  datum(s) referenced by `readerPointer.via`.
+  datum(s) referenced by `docTicket.via`.
 
 **`SubmitInviteBid` / `InviteBidView` / `InviteAdmissionView`:**
 
-- `SubmitInviteBid` gains an optional `profile_pointer` (replacing the hand-typed `display_name`
+- `SubmitInviteBid` gains an optional `profile_ticket` (replacing the hand-typed `display_name`
   for referenced profiles; `display_name` stays optional only as a migration fallback and produces
   a `Claimed` profile).
 - `InviteBidView` and `InviteAdmissionView` gain a `verification` status enum (§7) alongside the
@@ -250,34 +251,30 @@ and `bundle` size.
   `InviteAdmission` may continue snapshotting `display_name` for rejected-bid history after the
   bid drawer expires.
 
-**`org.example.daybook.drawer.member` and Relay visibility:**
+**Where a member's ticket is kept:**
 
-`member_list` is rooted in `Meta`, which **`Relays` can read**. Putting a `readerPointer` carrying
-an interim `prekeyBundle` directly inside `member_list` (or on a `Meta`-rooted doc) lets relays:
+A member's `docTicket` is stored in the drawer's **`ManagerMeta`** document, which owners and member
+managers alone read, keyed by the member's proxy, with the `nodeAddress` datums its `via` names beside
+it. It is **not** in the member list, and not in a document rooted in `RoleKind::Sensitive`.
 
-1. read the member's display profile (display-only, low sensitivity), **and**
-2. hold the interim reader **signing key** (higher risk — §6).
+The reason is what the interim ticket carries. `prekeyBundle` is the reader's whole individual,
+**signing key included**, so whoever reads the ticket can sign as the reader and lock every other
+holder out (§6). `member_list` is rooted in `Meta`, which `Relays` read, and a `Sensitive` document is
+read by every member. Neither is a set of people the profile's owner handed that key to.
 
-This ADR makes the placement choice explicit:
+**The consequence is that ordinary members cannot resolve each other's profiles through the ticket.**
+Only owners and member managers can. To an ordinary member another member's referenced profile is
+`Unavailable`. This lasts until an `access` member that carries no signing key exists; a ticket with
+only such an access may then be kept where members read it.
 
-- **Target placement (recommended once `RoleKind::Sensitive` is minted):** `drawer.member.profile`
-  in `member_list` holds the locator-free concrete `DatumReference`
-  `dtxt:datum:<profileDocId>/org.example.daybook.profile/main` (matching ADR 086 §2: relays see
-  only a reference to a document they cannot read). The corresponding `readerPointer` (keyed by
-  member proxy key) lives in a `Sensitive`-rooted document readable by `Members` and above, not
-  `Relays`.
-- **Interim placement (before `RoleKind::Sensitive` is minted):** `drawer.member.profile` points at
-  a `readerPointer` written into `member_list` alongside the member row (or a sibling `Meta` doc)
-  so ordinary members — not just managers — can resolve each other's profiles. Callers must accept
-  that relays then hold the display-only profile's interim `reader_bundle` until either
-  `Sensitive` is minted or published-key reader secrets land. (If a drawer refuses that exposure,
-  it keeps the `readerPointer` in `ManagerMeta` and accepts manager-only resolution until
-  `Sensitive` exists.)
+`drawer.member.profile` in `member_list` may still hold the concrete `DatumReference`
+`dtxt:datum:<profileDocId>/org.example.daybook.profile/main` (ADR 086 §2). It names the document and
+gives no way to read it.
 
 On admission, the manager no longer mints a placeholder drawer-owned document when the bid
-supplies a verified `readerPointer`; it copies the verified `readerPointer` (and `identity`
-reference/datum) into the drawer's member record in the same plan as the role grant and admission
-decision.
+supplies a verified `docTicket`; it copies the ticket and its `nodeAddress` datums into the
+`ManagerMeta` document, and the `identity` reference/datum into the member's record, in the same plan
+as the role grant and admission decision.
 
 ### 6. Reader fetch flow (without point reads, reusing `open_invite`)
 
@@ -285,36 +282,33 @@ decision.
 `self.readable_by_realm(document)` using `self.acting.steward`. That **cannot** read an
 independently rooted profile drawer because the drawer steward holds no standing there.
 
-When `drawer.member.profile` or `invite.bid.profile` resolves to a `readerPointer` (tag
-`org.example.daybook.readerPointer`), the node fetches it with the exact flow
-`KeylineDrawers::open_invite` (`src/big_cabinet/keyline_drawers/invites.rs`) already implements:
+A node that holds a `docTicket`, in a bid document or in `ManagerMeta`, reads the profile with
+`KeylineDrawers::read_profile_ticket` (`src/big_cabinet/keyline_drawers/doc_ticket.rs`). The fetching
+is one flow shared with `KeylineDrawers::open_invite`: `SharedDoc::fetch`
+(`src/big_cabinet/keyline_drawers/shared_reader.rs`), because an invite link and a ticket carry the
+same three facts.
 
 1. **Resolve `via` within the same snapshot.** Use `invites/document.rs::resolve` semantics:
    every `via` ref must be `ReferenceDocId::SelfDoc`, empty heads, tag
    `org.example.daybook.nodeAddress`. Check size/count bounds.
-2. **Decode `access`.** Today only `org.example.daybook.readerPointer.prekeyBundle` is operated;
+2. **Decode `access`.** Today only `org.example.daybook.docTicket.prekeyBundle` is operated;
    any unknown `access` union variant yields `Unavailable` (carried, never fatal).
-3. **Import and serve the reader individual.**
-   - `realms().import_invite_individual(hive, &reader_bundle, /*frozen*/ true, /*served*/ true)`.
-   - `serve_individual(reader_id).await`.
-   - Register `hive.interest(reader_id, Subject::Document(desc_doc))` and
-     `hive.interest(reader_id, Subject::Document(profile_doc))` (both docs are required: the
-     descriptor verifies the profile drawer, and `profile_doc` holds the profile and text datums).
-4. **Check local cache, then dial.**
-   - If `profile_doc` is already hydrated locally with `org.example.daybook.profile/main`, verify
-     and return it immediately without dialing. (A node that already fetched this profile for
-     another drawer shares the same `IndividualId` locally and hits cache.)
-   - Otherwise, for each `via` contact in preference order:
-     `hive.receive_keyhive_contact_card(reader_id, &node_card)` and
-     `invite_net().connect_individual(&addresses, local_key, &node_card)`.
-   - Wait (bounded timeout, e.g. `HOST_WAIT`) on `hive.moves()` until both descriptor and
-     `profile_doc` hydrate.
-5. **Verify locally (§7).**
-6. **Teardown / refresh.**
-   - One-shot fetch (e.g. reviewing a bid): `set_invite_individual_served(reader_id, false)` and
-     `unserve_individual(reader_id)` immediately after hydration, matching `open_invite`.
-   - Ongoing member display: either keep cached and refresh explicitly / periodically, or keep
-     the reader served while the referencing drawer is open so profile edits sync automatically.
+3. **Import and serve the reader individual**, frozen, with interest in the descriptor document and in
+   `doc` (both are required: the descriptor verifies the profile drawer, and `doc` holds the profile
+   and text datums). The reader is **never recorded as served**, so a node that stops in the middle
+   does not serve it again when it starts. Two calls with the same reader take turns, since both are
+   the same individual to the network and the first to finish would end the other's session.
+4. **Check what is held, then dial.** If both documents are already here nothing is dialed. Otherwise
+   connect to the first of `via` that answers, and wait until both have arrived. Dialing and syncing
+   share one deadline (`HOST_WAIT`).
+5. **Stop serving the reader, whatever happened**: arrival, error, timeout, or a caller that went
+   away. A node answers one session per individual, so a reader left running keeps the next holder of
+   the same bundle out. The reader's keys stay in the keyring, so what was fetched stays readable.
+6. **Verify locally (§7).**
+
+A profile that is held is not fetched again, so an edit reaches a node only while something else syncs
+the profile's document to it. How a cached profile is refreshed is left open: explicitly, periodically,
+or by serving the reader while the drawer that uses the profile is open.
 
 **Known interim limits (accepted until the later ADRs):**
 
@@ -327,19 +321,24 @@ When `drawer.member.profile` or `invite.bid.profile` resolves to a `readerPointe
   bootstrap events and `profile_doc` remain in the local hive's shared store (tracked under C50).
   Acceptable while profiles are few and small.
 - **Online anchor required for first fetch:** if every `via` node is offline and the profile is not
-  cached, resolution returns `Unavailable` rather than blocking admission or `listMembers`.
+  cached, resolution returns `Unavailable` rather than blocking admission or `listMembers`. It
+  takes up to `HOST_WAIT` (60 s) to say so, and as long again behind another read with the same
+  reader, so a list must not wait for it row by row.
 
 ### 7. Verification algorithm and rendering status
 
 All checks are local, offline and deterministic — zero network calls during verification:
 
-1. **Drawer/descriptor consistency:** `descriptor.drawer == pointer.drawer.drawer`, and
-   `pointer.doc` is rooted in `pointer.drawer.drawer` (prevents a forged descriptor or foreign doc
-   being substituted).
-2. **Profile attestation check:** read `org.example.daybook.profile/main` from `pointer.doc`. If
+1. **Drawer/descriptor consistency:** the descriptor names `ticket.drawer`, and `ticket.doc` is rooted
+   in `ticket.drawer`: a delegation issued by the document's own key grants it to the drawer. A
+   document that a member merely shared into the drawer is not rooted there. This prevents a forged
+   descriptor or a foreign document being substituted. The ticket's own reader must also have `Read`
+   on both documents: a hive reads a document if any of its individuals can, so without this a ticket
+   could name a document the node holds by other means and have it shown as somebody's profile.
+2. **Profile attestation check:** read `org.example.daybook.profile/main` from `ticket.doc`. If
    `attestation` is `didKeyAttestation`:
    - `attestation.subject` must parse to a concrete `DatumReference` equal to
-     `dtxt:datum:<pointer.doc>/org.example.daybook.profile/main`.
+     `dtxt:datum:<ticket.doc>/org.example.daybook.profile/main`.
    - `attestation.did` must decode as a valid Ed25519 `did:key`.
    - `attestation.signature` must verify over
      `b"daybook.profile.attestation.v1\0" || did || b"\0" || subject`.
@@ -349,7 +348,7 @@ All checks are local, offline and deterministic — zero network calls during ve
    - `identity.method.proof` must verify under the same decoded Ed25519 public key over the
      bid-scoped payload (during bid review) or drawer-scoped payload (for a member record).
 4. **Display text read:** read `org.example.daybook.text/title` (display name) and optional
-   `org.example.daybook.text/description` from `pointer.doc`. Fall back to legacy
+   `org.example.daybook.text/description` from `ticket.doc`. Fall back to legacy
    `profile.displayName` only if `text/title` is absent.
 
 Resulting rendering status (computed on read, **never persisted as a trusted flag**):
@@ -357,17 +356,18 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Status | Meaning |
 | --- | --- |
 | `Verified` | Steps 1–3 all pass (`proxy ↔ did:key ↔ profile_doc`). |
-| `ProfileOnly` | Steps 1–2 pass, step 3 missing or unchecked (proves DID owns the profile doc, not yet tied to this proxy). |
-| `Claimed` | Legacy copied profile, missing attestation, non-`did:key` DID, or failed signature check. |
-| `Unavailable` | Anchor unreachable, timed out, unknown `access` union variant, or malformed pointer. |
+| `ProfileOnly` | Steps 1–2 pass, and step 3 has nothing to check: no identity, an identity without a `proof`, or a method this build does not know (proves DID owns the profile doc, not yet tied to this proxy). |
+| `Claimed` | Legacy copied profile, missing or unknown attestation, non-`did:key` DID, or a check of step 2 or 3 that fails: a signature that does not hold, or an identity that names another DID. |
+| `Unavailable` | Anchor unreachable, timed out, unknown `access` union variant, malformed or oversized ticket, or step 1 fails. No name is shown. |
 
 ### 8. Failure cases and invariants
 
 | Attack / failure | What catches it |
 | --- | --- |
-| Mallory copies Alice's `did:key` + `readerPointer` into Mallory's bid | Step 3 fails: Mallory cannot sign `identity.did.proof` for Mallory's `offeredGroup`. |
+| Mallory copies Alice's `did:key` + `docTicket` into Mallory's bid | Step 3 fails: Mallory cannot sign `identity.did.proof` for Mallory's `offeredGroup`. |
 | Mallory copies Alice's `profile/main` datum into Mallory's own doc | Step 2 fails: `attestation.subject` names Alice's `DocId`, not Mallory's. |
 | Attacker swaps a forged descriptor claiming another drawer | Step 1 fails: `descriptor.drawer` mismatch or `doc` not rooted in `drawer`. |
+| A ticket names a document its reader cannot read, which the node holds by other means | Step 1 fails: the ticket's reader has no `Read` on it. |
 | Hostile `via` points at an unrelated local `nodeAddress` datum | Step 1 of §6 refuses non-`SelfDoc` or non-empty-heads `via` references. |
 | Holder rotates interim `prekeyBundle` signing key | Known interim limit (§6); eliminated when `publishedKey` access variant lands. |
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
@@ -375,7 +375,7 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 
 ## Verification chain (when implemented)
 
-Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `ReaderPointer` and
+Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `DocTicket` and
 `PrekeyBundleAccess` must each pass:
 
 1. **Declaration:** `Declaration::of::<T>()` succeeds.
@@ -392,12 +392,13 @@ Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `ReaderPointe
 - One profile edit in one document updates every referencing drawer on sync — no thousand-update
   fan-out and no stale per-drawer copies.
 - Managers stop minting provisional placeholder profile docs for bids that bring a verified
-  `readerPointer`; identity verification is a local Ed25519 check.
-- `OpenDrawer::read_reference` gains a sibling reader-individual fetch path matching `open_invite`;
-  until `RoleKind::Sensitive` is minted, drawers choose explicitly between member-wide resolution
-  (relay-visible interim `reader_bundle`) and manager-only resolution (`ManagerMeta`).
+  `docTicket`; identity verification is a local Ed25519 check.
+- `OpenDrawer::read_reference` gains a sibling, `KeylineDrawers::read_profile_ticket`, that reads as
+  the ticket's own reader.
+- Owners and member managers resolve a member's referenced profile, and ordinary members do not
+  (§5), for as long as a ticket carries a signing key.
 - Upgrading from interim `prekeyBundle` to published-key reader secrets later is one new union
-  member on `readerPointer.access`; `profile`, `identity`, `invite.bid` and `drawer.member` do
+  member on `docTicket.access`; `profile`, `identity`, `invite.bid` and `drawer.member` do
   not change shape.
 - Point reads later replace the `open_invite` set-reconciliation fetch and eliminate the un-GC'd
   bootstrap events in the local hive store.

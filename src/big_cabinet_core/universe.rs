@@ -5,6 +5,8 @@ use crate::datum::Declaration;
 use crate::datum::Universe;
 use crate::dmeta::BranchPath;
 use crate::dmeta::Dmeta;
+use crate::doc_ticket::DocTicket;
+use crate::doc_ticket::PrekeyBundleAccess;
 use crate::dpath::DpathClaim;
 use crate::drawer::Drawer;
 use crate::drawer::DrawerChildEntry;
@@ -20,6 +22,7 @@ use crate::invite::Invite;
 use crate::invite::InviteAdmission;
 use crate::invite::InviteBid;
 use crate::invite::InviteRecord;
+use crate::profile::DidKeyAttestation;
 use crate::profile::Profile;
 use crate::text::TextDatum;
 
@@ -59,6 +62,11 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("invite admission is a well-formed datum declaration"),
         Declaration::of::<Profile>().expect("profile is a well-formed datum declaration"),
         Declaration::of::<TextDatum>().expect("text is a well-formed datum declaration"),
+        Declaration::of::<DidKeyAttestation>()
+            .expect("did:key attestation is a well-formed member declaration"),
+        Declaration::of::<DocTicket>().expect("doc ticket is a well-formed datum declaration"),
+        Declaration::of::<PrekeyBundleAccess>()
+            .expect("prekey bundle access is a well-formed member declaration"),
         Declaration::of::<anchoring::DrawerAnchor>()
             .expect("drawer anchor is a well-formed datum declaration"),
         Declaration::of::<anchoring::NodeAddress>()

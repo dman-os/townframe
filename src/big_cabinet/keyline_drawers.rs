@@ -10,6 +10,7 @@ pub mod access;
 pub mod anchoring;
 pub mod descriptor_doc;
 mod dialer;
+pub mod doc_ticket;
 pub mod follow;
 pub mod found;
 pub mod host;
@@ -19,6 +20,7 @@ pub mod listing;
 pub mod members;
 pub mod placement;
 pub mod realm;
+mod shared_reader;
 pub(crate) mod signed;
 #[cfg(test)]
 mod test_hive;

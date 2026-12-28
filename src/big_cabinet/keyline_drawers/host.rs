@@ -130,7 +130,7 @@ impl Admission {
 
 pub struct KeylineDrawers {
     hive: Arc<Hive>,
-    observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
+    pub(super) observer: std::sync::OnceLock<Arc<dyn RealmObserver>>,
     invite_net: Arc<dyn InviteNetwork>,
     commands: crate::doc::commands::Commands,
     listing: Listing,
@@ -152,6 +152,8 @@ pub struct KeylineDrawers {
     /// The same verified, bounded selections used for dialing, never private offers.
     pub(super) collection: super::invites::Collection,
     pub(super) texts: super::titles::Texts,
+    /// The readers of invites and tickets being served now, each by one call at a time.
+    pub(super) shared_readers: super::shared_reader::SharedReaders,
     realms: Realms,
 }
 
@@ -274,6 +276,7 @@ impl KeylineDrawers {
             agreement_writer: tokio::sync::Semaphore::new(1),
             anchoring_configuration: Default::default(),
             collection: Default::default(),
+            shared_readers: Default::default(),
             anchor_demands: Default::default(),
             realms,
         };

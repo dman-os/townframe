@@ -8,6 +8,7 @@ pub mod datum;
 pub mod dmeta;
 pub mod dnode;
 pub mod doc;
+pub mod doc_ticket;
 pub mod dpath;
 pub mod drawer;
 pub mod invite;

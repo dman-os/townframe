@@ -720,6 +720,20 @@ struct Dmeta {
     docUuids?: Map<String, String>, // key ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
 }
 
+// org.example.daybook.docTicket, unstable
+struct DocTicket {
+    access: org.example.daybook.docTicket.prekeyBundle | unknown,
+    descriptor?: Option<String>,
+    doc: ObjKey,
+    drawer: String,
+    via: Vec<org.example.daybook.defs#datumRef>,
+}
+
+// org.example.daybook.docTicket.prekeyBundle, unstable
+struct PrekeyBundleAccess {
+    bundle: String,
+}
+
 // org.example.daybook.dpath, unstable
 struct DpathClaim {
     targets?: Option<Vec<org.example.daybook.defs#datumPin>>,
@@ -880,8 +894,16 @@ struct NodeAddress {
     contactCard: String,
 }
 
+// org.example.daybook.profile.didKeyAttestation, unstable
+struct DidKeyAttestation {
+    did: String,
+    signature: String,
+    subject: org.example.daybook.defs#datumRef,
+}
+
 // org.example.daybook.profile, unstable
 struct Profile {
+    attestation?: Option<org.example.daybook.profile.didKeyAttestation | unknown>,
     displayName?: Option<String>,
 }
 
@@ -2519,6 +2541,37 @@ pub struct WriteReceipt {
 }
 ```
 
+## big_cabinet_core::doc_ticket
+
+```rust
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocAccess {
+    PrekeyBundle(PrekeyBundleAccess),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+
+#[macros::datum(authority = "org.example.daybook")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocTicket {
+    pub drawer: DrawerId,
+    pub descriptor: Option<DocId>,
+    pub doc: DocId,
+    pub access: DocAccess,
+    pub via: Vec<DatumReference>,
+    pub extra: Extra,
+}
+
+#[macros::datum(authority = DocTicket::ID, name = "prekeyBundle")]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrekeyBundleAccess {
+    pub bundle: String,
+    pub extra: Extra,
+}
+impl fmt::Debug for PrekeyBundleAccess;
+```
+
 ## big_cabinet_core::dpath
 
 ```rust
@@ -3664,12 +3717,81 @@ impl fmt::Debug for SecretBytes;
 ## big_cabinet_core::profile
 
 ```rust
-#[macros::datum(authority = "org.example.daybook", name = "profile")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DidKey(_);
+impl DidKey {
+    pub fn new(public_key: [u8; 32]) -> Result<Self, DidKeyError>;
+    pub fn public_key(&self) -> &[u8; 32];
+}
+impl FromStr for DidKey;
+impl fmt::Display for DidKey;
+
+#[macros::datum(authority = Profile::ID)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Profile {
-    pub display_name: Option<String>,
+pub struct DidKeyAttestation {
+    pub did: String,
+    pub subject: DatumReference,
+    pub signature: String,
     pub extra: crate::datum::Extra,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DidKeyError {
+    Method,
+    Encoding,
+    Multicodec,
+    Length,
+    Point,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityScope {
+    Bid { target_commitment: [u8; 32], offered_group: GroupKey },
+    Member { drawer: DrawerId, proxy: GroupKey },
+}
+impl IdentityScope {
+    pub fn message(&self, did: &DidKey) -> Vec<u8>;
+}
+
+#[macros::datum(authority = "org.example.daybook", name = "profile")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub display_name: Option<String>,
+    pub attestation: Option<ProfileAttestation>,
+    pub extra: crate::datum::Extra,
+}
+impl Profile {
+    pub fn verify(
+        &self,
+        doc: &DocId,
+        proxy: Option<ProxyClaim<'_>>,
+    ) -> VerificationStatus;
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProfileAttestation {
+    DidKey(DidKeyAttestation),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProxyClaim<'a> {
+    pub identity: &'a Identity,
+    pub scope: IdentityScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationStatus {
+    Verified,
+    ProfileOnly,
+    Claimed,
+    Unavailable,
+}
+
+pub fn attestation_message(did: &DidKey, doc: &DocId) -> Vec<u8>;
+pub fn attestation_subject(doc: &DocId) -> DatumReference;
 ```
 
 ## big_cabinet_core::query
