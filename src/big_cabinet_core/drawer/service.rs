@@ -263,6 +263,12 @@ pub struct DescribeDrawer {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerMetadata {
     pub drawer: DrawerId,
+    /// As for [`DrawerView::title`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What the drawer is for, in its owners' words. `None` as for the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub accepts: Vec<DocKind>,
     pub realm_default: bool,
     /// Whether the drawer supports links that its managers can cut.
@@ -451,6 +457,22 @@ pub struct ChangeListing {
     pub change: ListingChange,
 }
 
+/// Change what a drawer is called and how it is described. Requires an owner.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeText {
+    pub capability: CapId,
+    pub drawer: DrawerRef,
+    /// The new title. An absent field leaves the title as it is, an empty string removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The new description, absent or empty as for the title. The media type the description was
+    /// written in is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// Add a named blob inventory to a drawer. Requires an owner.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,6 +505,7 @@ method_core::methods! {
     ChangeMembers => (), procedure, "changeMembers";
     ChangeLinks => (), procedure, "changeLinks";
     ChangeListing => (), procedure, "changeListing";
+    ChangeText => (), procedure, "changeText";
     AddInventory => AddedInventory, procedure, "addInventory";
     IssueInvite => IssuedInvite, procedure, "issueInvite";
     ListInvites => DrawerInvites, query, "listInvites";
@@ -506,6 +529,7 @@ declare_service_protocol! {
             ChangeMembers(ChangeMembers),
             ChangeLinks(ChangeLinks),
             ChangeListing(ChangeListing),
+            ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),
@@ -532,9 +556,30 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_text_tells_leaving_a_field_from_removing_it() {
+        for text in [
+            json!({}),
+            json!({"title": "Oak"}),
+            json!({"description": ""}),
+        ] {
+            let mut wire = json!({
+                "capability": CapId::from_bytes([3; 16]),
+                "drawer": drawer(),
+            });
+            wire.as_object_mut()
+                .unwrap()
+                .extend(text.as_object().unwrap().clone());
+            let change: ChangeText = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(change).unwrap(), wire);
+        }
+    }
+
+    #[test]
     fn describe_drawer_returns_product_metadata_without_role_keys() {
         let wire = json!({
             "drawer": drawer().drawer,
+            "title": "Kitchen remodel",
+            "description": "Quotes and plans",
             "accepts": ["owned", "shared"],
             "realmDefault": true,
             "managedLinks": false,

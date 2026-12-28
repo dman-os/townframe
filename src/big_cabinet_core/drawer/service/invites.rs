@@ -28,6 +28,8 @@ pub struct IssueInvite {
     pub capability: Option<CapId>,
     pub drawer: DrawerRef,
     pub grant_role: KnownInviteGrantRole,
+    /// What an invitee sees before joining. If it states no title, a `titled` or `detailed` notice
+    /// takes the drawer's own.
     pub notice: InviteNotice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,

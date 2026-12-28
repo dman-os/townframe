@@ -69,6 +69,10 @@ pub struct ListedDoc {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerView {
     pub drawer: DrawerRef,
+    /// What the drawer's owners call it. `None` if they gave it no title, or if this node cannot
+    /// read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     #[serde(flatten)]
     pub standing: Standing,
     /// The realm's default drawer, the one loose docs go to.

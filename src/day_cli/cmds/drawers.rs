@@ -20,8 +20,8 @@ pub enum DrawersCommands {
     /// List the drawers this node holds a realm in
     ///
     /// One drawer per line: its id, how this node stands in it (`owner`, `member read`,
-    /// `member edit`, `relay`, or `lapsed` once it lost standing), and `default` for the node's
-    /// default drawer. A drawer whose admission has not arrived yet is not listed.
+    /// `member edit`, `relay`, or `lapsed` once it lost standing), `default` for the node's
+    /// default drawer, and its title if it has one. A drawer whose admission has not arrived yet is not listed.
     Ls {
         /// Print JSON instead of text
         #[arg(long)]
@@ -72,7 +72,16 @@ async fn ls(as_json: bool) -> Res<ExitCode> {
     for view in drawers {
         let id = DocId::new(view.drawer.drawer.node().0);
         let default = if view.realm_default { "  default" } else { "" };
-        writeln!(out, "{id}  {}{default}", standing_text(&view.standing))?;
+        // Anyone who owns a shared drawer writes its title, so it must not break the line or drive
+        // the terminal.
+        let title = view.title.map_or_else(String::new, |title| {
+            format!("  {}", title.replace(char::is_control, " "))
+        });
+        writeln!(
+            out,
+            "{id}  {}{default}{title}",
+            standing_text(&view.standing)
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }

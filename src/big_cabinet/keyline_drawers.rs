@@ -22,3 +22,4 @@ pub mod realm;
 pub(crate) mod signed;
 #[cfg(test)]
 mod test_hive;
+pub mod titles;

@@ -416,6 +416,7 @@ fn a_new_note_is_retried_in_the_document_that_was_made_for_it() {
 fn the_default_drawer_is_listed_first() {
     let view = |name| DrawerView {
         drawer: drawer(name),
+        title: None,
         standing: Standing::Owner,
         realm_default: name == 3,
         docs: Vec::new(),
@@ -531,12 +532,14 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
         result: Ok(vec![
             DrawerView {
                 drawer: d1.clone(),
+                title: None,
                 standing: Standing::Owner,
                 realm_default: true,
                 docs: Vec::new(),
             },
             DrawerView {
                 drawer: d2.clone(),
+                title: None,
                 standing: Standing::Owner,
                 realm_default: false,
                 docs: Vec::new(),

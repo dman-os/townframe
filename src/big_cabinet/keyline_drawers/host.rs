@@ -151,6 +151,7 @@ pub struct KeylineDrawers {
     pub(super) anchor_demands: super::dialer::Updates,
     /// The same verified, bounded selections used for dialing, never private offers.
     pub(super) collection: super::invites::Collection,
+    pub(super) texts: super::titles::Texts,
     realms: Realms,
 }
 
@@ -267,6 +268,7 @@ impl KeylineDrawers {
             listing,
             stewards: Default::default(),
             pending: Default::default(),
+            texts: Default::default(),
             binding: tokio::sync::Semaphore::new(1),
             dialer_wake: Arc::new(tokio::sync::Notify::new()),
             agreement_writer: tokio::sync::Semaphore::new(1),
@@ -591,7 +593,8 @@ impl KeylineDrawers {
         self.create(DocKind::everything(), true).await
     }
 
-    /// The drawers this node's realms know.
+    /// The drawers this node's realms know, without their titles. The node's own passes call this
+    /// often, and a title costs opening the descriptor: [`KeylineDrawers::drawer_text`] reads it.
     pub async fn list_drawers(&self) -> Result<Vec<DrawerView>, HostError> {
         self.listing.catch_up().await?;
         let mut views = Vec::new();
@@ -629,6 +632,7 @@ impl KeylineDrawers {
             };
             views.push(DrawerView {
                 drawer: entry.reference(),
+                title: None,
                 standing,
                 realm_default: entry.realm_default,
                 docs,
@@ -663,6 +667,7 @@ impl KeylineDrawers {
             self.hive.unregister_individual(entry.realm.steward).await;
             self.hive.unregister_individual(entry.realm.device).await;
             self.realms.forget(drawer).await?;
+            self.texts.forget(&entry.descriptor);
             self.pending
                 .lock()
                 .expect("never held across a panic")

@@ -7,6 +7,7 @@ use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
@@ -924,6 +925,226 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
         assert_eq!(entry.profile_ref.is_some(), has_profile, "{entry:?}");
         assert_eq!(entry.display_name.as_deref(), display_name, "{entry:?}");
     }
+
+    drop(open);
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let create = async |command: &str| {
+        client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                CreateDrawer {
+                    command: CommandId::try_from(command.to_owned()).unwrap(),
+                    capability: None,
+                    accepts: None,
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let titled = create("titled").await;
+    let untitled = create("untitled").await;
+    let handle = async |drawers| {
+        client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                MintHostCapability {
+                    capability: None,
+                    scope: HostScope {
+                        drawers,
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap()
+            .capability_id
+    };
+    let admin = handle([(titled.drawer, DrawerAccess::Admin)].into()).await;
+    let writer = handle([(titled.drawer, DrawerAccess::Write)].into()).await;
+    let elsewhere = handle([(untitled.drawer, DrawerAccess::Admin)].into()).await;
+
+    let change = async |capability, title: Option<&str>, description: Option<&str>| {
+        client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(capability).metadata(),
+                ChangeText {
+                    capability,
+                    drawer: titled.clone(),
+                    title: title.map(Into::into),
+                    description: description.map(Into::into),
+                },
+            )
+            .await
+    };
+    let titles = async |capability: big_cabinet_core::authority::CapId| {
+        client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(capability).metadata(),
+                ListDrawers {
+                    capability: Some(capability),
+                },
+            )
+            .await
+            .unwrap()
+            .drawers
+            .into_iter()
+            .map(|view| (view.drawer.drawer, view.title))
+            .collect::<Vec<_>>()
+    };
+    let described = async || {
+        let metadata = client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                super::DescribeDrawer {
+                    capability: None,
+                    drawer: titled.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        (metadata.title, metadata.description)
+    };
+
+    assert_eq!(titles(admin).await, [(titled.drawer, None)]);
+    change(admin, Some("Kitchen"), Some("Quotes"))
+        .await
+        .unwrap();
+    assert_eq!(
+        titles(writer).await,
+        [(titled.drawer, Some("Kitchen".into()))]
+    );
+    assert_eq!(titles(elsewhere).await, [(untitled.drawer, None)]);
+    for refused in [writer, elsewhere] {
+        let refused = change(refused, Some("Mine"), None).await;
+        assert!(
+            matches!(refused, Err(ClientError::Method(DrawersError::Denied))),
+            "{refused:?}"
+        );
+    }
+
+    // Rotating the managers rewrites the descriptor, which is the same document.
+    let manager = people[0].invitee(&hive, titled.drawer).await.group;
+    for change in [
+        MemberChange::AddMemberManager { who: manager },
+        MemberChange::RemoveMemberManager { who: manager },
+    ] {
+        client
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(admin).metadata(),
+                ChangeMembers {
+                    capability: admin,
+                    drawer: titled.clone(),
+                    change,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        described().await,
+        (Some("Kitchen".into()), Some("Quotes".into()))
+    );
+
+    // An absent field is left alone, an empty one is removed, and the list shows the new title.
+    change(admin, Some("Old kitchen"), None).await.unwrap();
+    assert_eq!(
+        titles(admin).await,
+        [(titled.drawer, Some("Old kitchen".into()))]
+    );
+    change(admin, None, Some("")).await.unwrap();
+    assert_eq!(described().await, (Some("Old kitchen".into()), None));
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+/// The descriptor is an ordinary document, so another editor may have written its texts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+    use big_cabinet_core::text::TextDatum;
+
+    use crate::keyline_drawers::invites::doc_ops;
+    use crate::keyline_drawers::titles::DrawerText;
+
+    let TestHost {
+        hive,
+        service,
+        stop,
+        authority_stop,
+        ..
+    } = boot_test_host().await;
+    let drawers = &service.drawers;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let open = drawers.get(drawer.clone()).await.unwrap();
+    doc_ops::edit_hydrated(&hive, &drawer.descriptor, open.acting().steward, |tx| {
+        let markdown = TextDatum {
+            mime: "text/markdown".into(),
+            value: "*Quotes*".into(),
+            extra: [("language".to_owned(), "en".into())].into_iter().collect(),
+        };
+        doc_ops::write_datum(tx, "description", &markdown)?;
+        let (_, datums) = tx.get(automerge::ROOT, "datums").unwrap().unwrap();
+        tx.put(&datums, "org.example.daybook.text/title", 7)
+            .unwrap();
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        drawers.drawer_text(&drawer).await.unwrap(),
+        DrawerText {
+            title: None,
+            description: Some("*Quotes*".into()),
+        }
+    );
+
+    let change = DrawerText {
+        title: Some("Kitchen".into()),
+        description: Some("*Plans*".into()),
+    };
+    drawers
+        .change_text(drawer.clone(), change.clone())
+        .await
+        .unwrap();
+    assert_eq!(drawers.drawer_text(&drawer).await.unwrap(), change);
+    let stored = doc_ops::read_hydrated(&hive, &drawer.descriptor, |doc| {
+        doc_ops::read_datum::<TextDatum>(doc, "description")
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(stored.mime, "text/markdown");
+    assert_eq!(stored.extra["language"], "en");
 
     drop(open);
     drop(service);

@@ -315,6 +315,7 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::ChangeMembers,
             drawers::ChangeLinks,
             drawers::ChangeListing,
+            drawers::ChangeText,
             drawers::AddInventory,
             drawers::IssueInvite,
             drawers::ListInvites,

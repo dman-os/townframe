@@ -1,0 +1,28 @@
+{
+  "$defs": {
+    "TextDatum": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.text`: a text and how to read it.\n\n`value` is stored as a collaborative text, so two people editing one title both keep their\nedits. Here it is only the string: writing it stores the difference from what the document\nholds.",
+      "properties": {
+        "mime": {
+          "description": "The media type, such as `text/plain`, `text/markdown` or `text/html`. A reader that does not\nknow it shows `value` as it is, and an editor leaves it unchanged.",
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "x-automerge": "text"
+        }
+      },
+      "required": [
+        "mime",
+        "value"
+      ],
+      "title": "TextDatum",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.text"
+    }
+  },
+  "$ref": "#/$defs/TextDatum",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

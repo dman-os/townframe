@@ -14,6 +14,7 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
@@ -27,6 +28,8 @@ use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteKind;
 use big_cabinet_core::invite::InviteLink;
 use big_cabinet_core::invite::InviteLinkV1;
+use big_cabinet_core::invite::InviteNotice;
+use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteAdmissionStatus;
@@ -231,6 +234,24 @@ impl KeylineDrawers {
         Ok(invite_open)
     }
 
+    /// `notice` with the drawer's own title, if its issuer stated none and chose to show one. An
+    /// invitee has no access to the drawer yet, so the invite carries a copy.
+    async fn titled(
+        &self,
+        mut notice: InviteNotice,
+        drawer: &DrawerRef,
+    ) -> Result<InviteNotice, HostError> {
+        // An unknown tier may be a more private one, so it shows only what its issuer stated.
+        let shows_title = matches!(
+            notice.tier,
+            InviteNoticeTier::Titled | InviteNoticeTier::Detailed
+        );
+        if shows_title && notice.title.is_none() {
+            notice.title = self.drawer_text(drawer).await?.title;
+        }
+        Ok(notice)
+    }
+
     async fn publish_temporary(
         self: &Arc<Self>,
         open: &OpenDrawer,
@@ -293,6 +314,7 @@ impl KeylineDrawers {
         if host.is_some() && params.expires_at.is_none_or(|t| t <= Timestamp::now()) {
             return Err(failed("a hosted invite needs a future expiry").into());
         }
+        let notice = self.titled(params.notice, &params.drawer).await?;
         let collection = self
             .collection
             .initial(&open, host.as_ref(), &local, params.expires_at)
@@ -331,7 +353,7 @@ impl KeylineDrawers {
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
-            notice: params.notice,
+            notice,
             usher: document::reference::<NodeAddress>("usher"),
             inbox_group: None,
             bid_at: host

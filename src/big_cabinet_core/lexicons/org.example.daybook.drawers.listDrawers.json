@@ -16,6 +16,9 @@
       "type": "object"
     },
     "DrawerView": {
+      "nullable": [
+        "title"
+      ],
       "properties": {
         "docs": {
           "items": {
@@ -45,6 +48,9 @@
             "relay",
             "lapsed"
           ],
+          "type": "string"
+        },
+        "title": {
           "type": "string"
         }
       },

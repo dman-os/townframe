@@ -13,6 +13,7 @@ pub mod drawer;
 pub mod invite;
 pub mod profile;
 pub mod query;
+pub mod text;
 
 pub mod reference;
 pub use reference::ActorUrl;

@@ -68,14 +68,15 @@ Rust declaration shape (following `lexicon-authoring`):
 ```rust
 #[macros::datum(authority = "org.example.daybook", name = "text")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextDatum {
     /// Open media type string (e.g. "text/plain", "text/markdown", "text/html").
     /// Missing or unknown mime values are carried untouched and rendered as plain source.
     pub mime: String,
-    /// Collaborative Automerge text object (`autosurgeon::Text`), serialized as a JSON string.
-    pub value: crate::datum::codec::Text,
+    /// Stored as a collaborative Automerge text, and a plain string in Rust and in JSON.
+    #[cfg_attr(feature = "schemars", schemars(with = "crate::datum::Text"))]
+    pub value: String,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -100,10 +101,10 @@ Published Lexicon (`org.example.daybook.text.json`):
 }
 ```
 
-Sidecar (`org.example.daybook.text.schema.json`): `value` carries `"x-automerge": "text"` (emitted
-automatically by `big_cabinet_core::datum::codec::Text`'s `JsonSchema` impl via
-`Codec::Text.name()`). Reconciliation therefore diffs edit-by-edit as an Automerge text CRDT and
-rejects stale-head overwrites instead of silently clobbering concurrent edits.
+Sidecar (`org.example.daybook.text.schema.json`): `value` carries `"x-automerge": "text"`, from
+the `JsonSchema` of `big_cabinet_core::datum::Text`. Writing a string therefore stores its difference
+from the text the document holds, and two concurrent edits of one title merge. `Text` itself exists
+only with the `schemars` feature, so the Rust field is a `String` and guests can use the datum too.
 
 Rules:
 
@@ -149,11 +150,8 @@ be edited and placed independently.
   `org.example.daybook.text/description` on that same descriptor doc means every reader that
   already syncs `DrawerRef.descriptor` receives them with zero extra documents, pointers or round
   trips.
-- **Write authority today:** `Meta` holds `Descriptor` and `Member list`; `Owners` writes the
-  descriptor doc (while `MemberManagers` writes `member_list` and `ManagerMeta`). Under the current
-  graph, editing a drawer's descriptor-doc title/description therefore requires `Owners` standing —
-  or a later move to a `MemberManagers`-writable metadata doc if non-owner managers must rename
-  drawers.
+- **Write authority:** `Owners` are the only editors of the descriptor doc (`MemberManagers` write
+  `member_list` and `ManagerMeta`), so only an owner can title a drawer.
 - **Visibility limitation today:** `RoleKind::Sensitive` is reserved in `drawer/node.rs` but not
   minted in `RoleKind::FOUNDING`. Until a `Sensitive` root is minted, anything placed on the
   descriptor doc is readable by `Relays` (same exposure as the descriptor and member list). When
@@ -178,6 +176,15 @@ Extend the read views with optional, nullable fields hydrated from the readable 
   `title: Option<String>` so a drawer list renders titles without calling `describeDrawer` per row.
 - `DrawerMetadata` (`describeDrawer`, `src/big_cabinet_core/drawer/service.rs`): add
   `title: Option<String>` and `description: Option<String>`.
+
+`changeText` writes them. It takes an optional `title` and `description`: an absent one is left as it
+is, an empty one is removed, and the stored media type is kept. It needs an owner, and a handle with
+`DrawerAccess::Admin`.
+
+The service fills in titles, not `KeylineDrawers::list_drawers`. Reading a title opens the drawer's
+descriptor, which takes a lease and wakes whoever follows the document. The node's own passes list
+drawers continually and need no titles. The service opens a descriptor again only once it has
+changed.
 
 ### 6. Retiring `org.example.note`
 

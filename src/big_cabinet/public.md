@@ -1063,6 +1063,15 @@ impl KeylineDrawers {
         drawer: DrawerRef,
         action: InviteAction,
     ) -> Result<(), HostError>;
+    pub async fn drawer_text(
+        &self,
+        drawer: &DrawerRef,
+    ) -> Result<DrawerText, HostError>;
+    pub async fn change_text(
+        &self,
+        drawer: DrawerRef,
+        change: DrawerText,
+    ) -> Result<(), HostError>;
 }
 impl crate::hive::DocRealms for KeylineDrawers;
 
@@ -1458,6 +1467,16 @@ pub struct UnboundRealm {
     pub expires_at: Option<Timestamp>,
     pub nonce: [u8; 32],
     pub invite_commitment: [u8; 32],
+}
+```
+
+## big_cabinet::keyline_drawers::titles
+
+```rust
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrawerText {
+    pub title: Option<String>,
+    pub description: Option<String>,
 }
 ```
 

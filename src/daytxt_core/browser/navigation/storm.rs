@@ -103,6 +103,7 @@ impl Held {
             .collect();
         let view = |name, standing| DrawerView {
             drawer: drawer(name),
+            title: None,
             standing,
             realm_default: name == 1,
             docs: docs.clone(),
