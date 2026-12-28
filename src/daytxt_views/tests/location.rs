@@ -15,10 +15,18 @@ use crate::query::FixedDrawer;
 #[test]
 fn canonical_fragments_preserve_address_heads_and_drawer_context() {
     let document = doc(7);
-    let through = FixedDrawer::from(&drawer(3));
-    let pair = format!("{}/{}", through.drawer, through.descriptor);
+    let through = FixedDrawer::from(drawer(3));
+    // Links made while a drawer was named with its descriptor still exist, and keep their spelling.
+    let described = FixedDrawer {
+        descriptor: Some(doc(103)),
+        ..through.clone()
+    };
+    let drawers = [
+        (&through, through.drawer.to_string()),
+        (&described, format!("{}/{}", through.drawer, doc(103))),
+    ];
     let heads = [1, 2].map(|n| head_text(&automerge::ChangeHash([n; 32])));
-    let drawer = json!({"$type": "org.example.daytxt.drawerLocation", "through": through});
+    let located = |through: &FixedDrawer| json!({"$type": "org.example.daytxt.drawerLocation", "through": through});
     let direct = json!({"$type": "org.example.daytxt.documentLocation", "document": document});
     let datum = json!({"$type": "org.example.daytxt.datumLocation", "subject": {
         "ref": format!("dtxt:datum:{document}/org.example.note/a/b#part"), "heads": heads
@@ -28,7 +36,9 @@ fn canonical_fragments_preserve_address_heads_and_drawer_context() {
     }});
     let tool =
         json!({"$type": "org.example.daytxt.toolLocation", "contract": "org.example.search"});
-    codec_round_trip::<DrawerLocation>(&drawer);
+    for (through, _) in &drawers {
+        codec_round_trip::<DrawerLocation>(&located(through));
+    }
     codec_round_trip::<DocumentLocation>(&direct);
     codec_round_trip::<DatumLocation>(&datum);
     codec_round_trip::<ViewLocation>(&view);
@@ -39,7 +49,9 @@ fn canonical_fragments_preserve_address_heads_and_drawer_context() {
         assert_eq!(target.fragment().unwrap(), fragment);
         assert_eq!(Location::from_fragment(&fragment).unwrap(), target);
     };
-    check(drawer, format!("#/drawer/{pair}"));
+    for (through, spelled) in &drawers {
+        check(located(through), format!("#/drawer/{spelled}"));
+    }
     check(tool, "#/tool/org.example.search".into());
     for (mut value, fragment) in [
         (direct, format!("#/doc/{document}")),
@@ -56,15 +68,17 @@ fn canonical_fragments_preserve_address_heads_and_drawer_context() {
         ),
     ] {
         check(value.clone(), fragment.clone());
-        value["through"] = json!(through);
-        check(value, format!("{fragment}/via/{pair}"));
+        for (through, spelled) in &drawers {
+            value["through"] = json!(through);
+            check(value.clone(), format!("{fragment}/via/{spelled}"));
+        }
     }
 }
 
 #[test]
 fn carries_extensions_but_never_discards_them_in_a_fragment() {
     let document = doc(8);
-    let mut through = json!(FixedDrawer::from(&drawer(2)));
+    let mut through = json!(FixedDrawer::from(drawer(2)));
     through["label"] = json!("future");
     let extended = json!({"$type": "org.example.daytxt.datumLocation", "subject": {
         "ref": format!("dtxt:datum:{document}/org.example.note/main"), "future": true
@@ -86,7 +100,7 @@ fn carries_extensions_but_never_discards_them_in_a_fragment() {
 fn refuses_relative_ambiguous_and_malformed_routes() {
     let id = doc(1);
     let datum = format!("dtxt%3Adatum%3A{id}%2Forg.example.note%2Fmain");
-    let via = format!("via/{}/{}", drawer(1).drawer.node(), doc(2));
+    let via = format!("via/{}/{}", drawer(1), doc(2));
     for text in [
         format!("/doc/{id}"),
         // ObjKey accepts short keys, but Cabinet document IDs are 32 bytes.
@@ -98,9 +112,14 @@ fn refuses_relative_ambiguous_and_malformed_routes() {
         ),
         format!("https://host/#/doc/{id}"),
         format!("#/doc/{id}/"),
-        format!("#/doc/{id}/via/{id}"),
+        format!("#/doc/{id}/via"),
+        format!("#/doc/{id}/via/"),
+        format!("#/doc/{id}/via/{id}/"),
         format!("#/doc/{id}/{via}/{via}"),
-        format!("#/drawer/{id}"),
+        "#/drawer".into(),
+        "#/drawer/".into(),
+        format!("#/drawer/{id}/"),
+        format!("#/drawer/{id}/{via}"),
         format!("#/drawer/{id}/{id}/{via}"),
         format!("#/tool/org.example.search/{via}"),
         "#/tool/provider".into(),

@@ -14,7 +14,6 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::service::MemberEntry;
 use big_cabinet_core::drawer::service::PrincipalKey;
@@ -93,7 +92,7 @@ impl DrawerFeeds {
                     Ok(views
                         .drawers
                         .into_iter()
-                        .map(|view| (view.drawer.drawer, view))
+                        .map(|view| (view.drawer, view))
                         .collect())
                 })
             })
@@ -138,15 +137,13 @@ impl MemberFeeds {
     pub async fn acquire(
         &self,
         authority: &DrawerAuthority,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<MemberLease, FeedError> {
-        let scope = drawer.drawer;
         let node = Arc::clone(&authority.node);
         let (lease, feed) = self
             .inner
-            .acquire(&authority.id, scope, move || {
+            .acquire(&authority.id, drawer, move || {
                 let node = Arc::clone(&node);
-                let drawer = drawer.clone();
                 Box::pin(async move {
                     let members = node.list_members(drawer).await?;
                     Ok(members
@@ -197,21 +194,19 @@ impl InviteFeeds {
     pub async fn acquire(
         &self,
         authority: &DrawerAuthority,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<InviteLease, FeedError> {
-        let scope = drawer.drawer;
         let node = Arc::clone(&authority.node);
         let (lease, feed) = self
             .inner
-            .acquire(&authority.id, scope, move || {
+            .acquire(&authority.id, drawer, move || {
                 let node = Arc::clone(&node);
-                let drawer = drawer.clone();
                 Box::pin(async move {
                     let invites = node.list_invites(drawer).await?;
                     Ok(invites
                         .invites
                         .into_iter()
-                        .map(|invite| (invite.invite_drawer.drawer, invite))
+                        .map(|invite| (invite.invite_drawer, invite))
                         .collect())
                 })
             })

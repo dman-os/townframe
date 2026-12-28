@@ -31,6 +31,7 @@ use super::dialer::DialerPolicy;
 use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::invites::invite_demands;
+use super::realm::RealmEntry;
 use crate::hive::Hive;
 
 const MAX_DIALS: usize = 8;
@@ -202,13 +203,13 @@ impl Following {
         }
     }
 
-    async fn devices(&self) -> Result<BTreeMap<DrawerId, IndividualId>, HostError> {
+    async fn entries(&self) -> Result<BTreeMap<DrawerId, RealmEntry>, HostError> {
         Ok(self
             .drawers
             .realm_entries()
             .await?
             .into_iter()
-            .map(|entry| (entry.realm.drawer, entry.realm.device))
+            .map(|entry| (entry.realm.drawer, entry))
             .collect())
     }
 
@@ -240,22 +241,23 @@ impl Following {
     /// Reads every drawer and settles the interests on what they list now.
     async fn everything(&mut self) -> Result<(), HostError> {
         let views = self.drawers.list_drawers().await?;
-        let devices = self.devices().await?;
+        let entries = self.entries().await?;
         let mut held = BTreeSet::new();
         for view in views {
             if view.standing == Standing::Lapsed {
                 continue;
             }
-            let drawer = view.drawer.drawer;
-            let Some(&device) = devices.get(&drawer) else {
+            let drawer = view.drawer;
+            let Some(entry) = entries.get(&drawer) else {
                 // The realm was dismissed after the listing was read.
                 continue;
             };
+            let device = entry.realm.device;
             held.insert((drawer, device));
             let interests = match self.held.entry((drawer, device)) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => slot.insert(DrawerInterests {
-                    _descriptor: want(&self.hive, device, &view.drawer.descriptor).await,
+                    _descriptor: want(&self.hive, device, &entry.descriptor).await,
                     docs: BTreeMap::new(),
                 }),
             };
@@ -280,12 +282,14 @@ impl Following {
     /// Settles the docs a commit of the listing named.
     async fn moved(&mut self, moved: &[DocId]) -> Result<(), HostError> {
         let held = self.drawers.held_drawers().await?;
-        let devices = self.devices().await?;
+        let entries = self.entries().await?;
         if held.len() != self.held.len()
             || held.iter().any(|reference| {
-                devices
-                    .get(&reference.drawer)
-                    .is_none_or(|device| !self.held.contains_key(&(reference.drawer, *device)))
+                entries.get(&reference.drawer).is_none_or(|entry| {
+                    !self
+                        .held
+                        .contains_key(&(reference.drawer, entry.realm.device))
+                })
             })
         {
             return self.everything().await;

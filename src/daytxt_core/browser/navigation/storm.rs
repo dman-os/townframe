@@ -22,7 +22,6 @@ use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryKind;
@@ -59,11 +58,8 @@ struct Held {
     calls: BTreeMap<String, u64>,
 }
 
-fn drawer(name: u8) -> DrawerRef {
-    DrawerRef {
-        drawer: DrawerId::new(GroupKey([name; 32])),
-        descriptor: DocId::new([name; 32]),
-    }
+fn drawer(name: u8) -> DrawerId {
+    DrawerId::new(GroupKey([name; 32]))
 }
 
 fn version(clock: u64) -> DatumVersion {
@@ -159,7 +155,11 @@ impl Held {
                     "subject": null,
                 }));
             }
-            "createDrawer" => serde_json::to_value(drawer(1)),
+            "createDrawer" => {
+                serde_json::to_value(big_cabinet_core::drawer::service::DrawerHandle {
+                    drawer: drawer(1),
+                })
+            }
             "pollDatums" => serde_json::to_value(self.page()),
             // One read in seven fails, so the pages of a failure are stormed too.
             "listDatums" if count.is_multiple_of(7) => return None,
@@ -204,7 +204,7 @@ impl Held {
             }
             "listMembers" => {
                 serde_json::to_value(big_cabinet_core::drawer::service::DrawerMembers {
-                    drawer: drawer(1).drawer,
+                    drawer: drawer(1),
                     members: vec![big_cabinet_core::drawer::service::MemberEntry {
                         proxy: GroupKey([1; 32]),
                         role: big_cabinet_core::anchoring::MemberRole::Owner,

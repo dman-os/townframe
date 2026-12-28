@@ -484,7 +484,7 @@ async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers(
     let peers = node.core.peers.as_ref().unwrap();
     assert!(!peers.online());
 
-    let drawer = node.core.default_drawer.clone();
+    let drawer = node.core.default_drawer.drawer;
     let issue = || {
         node.core.drawers.client.call_with(
             RequestContext::root(),
@@ -492,7 +492,7 @@ async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers(
             IssueInvite {
                 host: None,
                 capability: None,
-                drawer: drawer.clone(),
+                drawer,
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
                     tier: KnownInviteNoticeTier::Detailed.into(),
@@ -642,7 +642,7 @@ async fn admit_reader(
             Authorization::identity(owner.core.authority.root).metadata(),
             ChangeMembers {
                 capability,
-                drawer: drawer.clone(),
+                drawer: drawer.drawer,
                 change: MemberChange::AddMember {
                     who: prepared.group,
                     level: MemberLevel::Read,
@@ -878,7 +878,7 @@ async fn default_mother_dials_auto_anchors_owned_drawers_and_skips_default_and_h
     let bob_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
         let views = bob.core.drawers.drawers.list_drawers().await.unwrap();
-        if views.iter().any(|v| v.drawer.drawer == created.drawer) {
+        if views.iter().any(|v| v.drawer == created.drawer) {
             break;
         }
         assert!(

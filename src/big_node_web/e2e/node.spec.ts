@@ -243,9 +243,10 @@ type PeerNodeInfo = {
   } | null;
 };
 
+// What a node that has never seen a drawer needs to find it. Every other call names a drawer by id.
 type DrawerRefJson = {
   drawer: string;
-  [key: string]: unknown;
+  descriptor: string;
 };
 
 type PreparedAdmissionJson = {
@@ -255,8 +256,8 @@ type PreparedAdmissionJson = {
 };
 
 type InviteDecision = {
-  inviteDrawer: DrawerRefJson;
-  pendingBids: Array<{ inviteRealm: DrawerRefJson; displayName?: string }>;
+  inviteDrawer: string;
+  pendingBids: Array<{ inviteRealm: string; displayName?: string }>;
 };
 
 declare global {
@@ -284,7 +285,7 @@ type AnchorshipEntry = {
 };
 
 type IssuedInviteJson = {
-  inviteDrawer: DrawerRefJson;
+  inviteDrawer: string;
   inviteDoc: string;
   inviteLink: string;
   inviteUrl?: string;
@@ -300,8 +301,8 @@ type OpenedInviteJson = {
 };
 
 type SubmittedInviteBidJson = {
-  inviteDrawer: DrawerRefJson;
-  inviteRealm: DrawerRefJson;
+  inviteDrawer: string;
+  inviteRealm: string;
   bidDoc: string;
 };
 
@@ -311,19 +312,15 @@ type InviteRole = "memberEdit" | "curator";
 
 type PeerBridge = {
   submitBid: (displayName: string) => Promise<void>;
-  listInvites: (drawer: DrawerRefJson) => Promise<InviteDecision[]>;
-  admitBid: (
-    drawer: DrawerRefJson,
-    invite: string,
-    realm: string,
-  ) => Promise<void>;
+  listInvites: (drawer: string) => Promise<InviteDecision[]>;
+  admitBid: (drawer: string, invite: string, realm: string) => Promise<void>;
   listMembers: (
-    drawer: DrawerRefJson,
+    drawer: string,
   ) => Promise<{ drawer: string; members: MemberEntry[] }>;
   requestAnchoring: (body: {
     ticket: string;
     request: number[];
-    reference: DrawerRefJson;
+    drawer: string;
     introducer?: string;
     expiresAtMs: number;
     limits: { bytes: number; objects: number; concurrent: number };
@@ -336,9 +333,9 @@ type PeerBridge = {
   nodeInfo: () => Promise<PeerNodeInfo>;
   introduceTicket: (ticket: string) => Promise<null>;
   connectTicket: (ticket: string) => Promise<null>;
-  createDrawer: () => Promise<DrawerRefJson>;
+  createDrawer: () => Promise<string>;
   issueInvite: (
-    drawerRef: DrawerRefJson,
+    drawer: string,
     role: InviteRole,
     title: string,
   ) => Promise<IssuedInviteJson>;
@@ -348,6 +345,7 @@ type PeerBridge = {
     displayName: string,
   ) => Promise<SubmittedInviteBidJson>;
   realmCard: (drawer: string) => Promise<string>;
+  drawerReference: (drawer: string) => Promise<DrawerRefJson>;
   prepareAdmission: (
     drawerRef: DrawerRefJson,
   ) => Promise<PreparedAdmissionJson>;
@@ -357,7 +355,7 @@ type PeerBridge = {
     ticket: string,
     prepared: PreparedAdmissionJson,
   ) => Promise<null>;
-  admitMember: (drawerRef: DrawerRefJson, group: unknown) => Promise<boolean>;
+  admitMember: (drawer: string, group: unknown) => Promise<boolean>;
   holdsDrawer: (drawer: string) => Promise<boolean>;
   createNote: (
     drawer: string,
@@ -437,7 +435,7 @@ test("a node reopens, reads and writes while its relay is unreachable", async ({
   browser,
 }) => {
   const { context, page, failures } = await openPeerContext(browser);
-  const { drawer } = await page.evaluate(() => window.peerNode.createDrawer());
+  const drawer = await page.evaluate(() => window.peerNode.createDrawer());
   const before = await writeNote(page, drawer, "with-relay", "written online");
   await closeNode(page);
 
@@ -461,7 +459,7 @@ test("a node reopens, reads and writes while its relay is unreachable", async ({
 const joinThroughInvite = async (
   browser: Browser,
   alice: Page,
-  drawer: DrawerRefJson,
+  drawer: string,
   role: InviteRole,
 ) => {
   const issued = await alice.evaluate(
@@ -481,13 +479,13 @@ const joinThroughInvite = async (
   expect(opened.inviteDoc).toEqual(issued.inviteDoc);
   expect(opened.invite.notice.title).toBe("Field Notes");
   const holds = () =>
-    page.evaluate((id) => window.peerNode.holdsDrawer(id), drawer.drawer);
+    page.evaluate((id) => window.peerNode.holdsDrawer(id), drawer);
   expect(await holds()).toBe(false);
   await page.evaluate(() => window.peerNode.submitBid("Bob"));
   expect(new URL(page.url()).hash).toBe("");
 
   const review = () =>
-    alice.evaluate((ref) => window.peerNode.listInvites(ref), drawer);
+    alice.evaluate((id) => window.peerNode.listInvites(id), drawer);
   await expect
     .poll(
       async () => (await review())[0].pendingBids.map((bid) => bid.displayName),
@@ -499,8 +497,8 @@ const joinThroughInvite = async (
     ({ drawer, invite }) =>
       window.peerNode.admitBid(
         drawer,
-        invite.inviteDrawer.drawer,
-        invite.pendingBids[0].inviteRealm.drawer,
+        invite.inviteDrawer,
+        invite.pendingBids[0].inviteRealm,
       ),
     { drawer, invite },
   );
@@ -517,7 +515,7 @@ test("a fragment invitation admits a browser without exchanging tickets and surv
   );
   const note = await writeNote(
     alice.page,
-    drawer.drawer,
+    drawer,
     "before-bid",
     "before admission",
   );
@@ -530,7 +528,7 @@ test("a fragment invitation admits a browser without exchanging tickets and surv
   await expectNote(bob.page, note, "before admission");
   const reply = await writeNote(
     bob.page,
-    drawer.drawer,
+    drawer,
     "after-admission",
     "from Bob",
   );
@@ -561,9 +559,9 @@ test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", 
       (window as unknown as { peerNode: PeerBridge }).peerNode.createDrawer(),
     );
     const issued = await issuer.page.evaluate(
-      (drawerRef) =>
+      (drawer) =>
         (window as unknown as { peerNode: PeerBridge }).peerNode.issueInvite(
-          drawerRef,
+          drawer,
           "memberEdit",
           "Browser invite",
         ),
@@ -588,8 +586,8 @@ test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", 
       issued.inviteLink,
     );
     expect(bid.inviteDrawer).toEqual(issued.inviteDrawer);
-    expect(bid.inviteRealm.drawer).not.toEqual(drawer.drawer);
-    expect(bid.inviteRealm.drawer).not.toEqual(issued.inviteDrawer.drawer);
+    expect(bid.inviteRealm).not.toEqual(drawer);
+    expect(bid.inviteRealm).not.toEqual(issued.inviteDrawer);
     expect(bid.bidDoc).not.toBe("");
 
     await issuer.page.evaluate(() =>
@@ -653,7 +651,7 @@ test("two browser contexts connect through the relay, share a drawer through the
     .poll(async () => (await infoOf(b)).peers?.connected, { timeout: 60_000 })
     .toEqual([infoA.nodeId]);
 
-  const drawerRef = await a.page.evaluate(() =>
+  const drawer = await a.page.evaluate(() =>
     (window as unknown as { peerNode: PeerBridge }).peerNode.createDrawer(),
   );
   const ownerRealmCard = await a.page.evaluate(
@@ -661,7 +659,14 @@ test("two browser contexts connect through the relay, share a drawer through the
       (window as unknown as { peerNode: PeerBridge }).peerNode.realmCard(
         drawer,
       ),
-    drawerRef.drawer,
+    drawer,
+  );
+  const drawerRef = await a.page.evaluate(
+    (drawer) =>
+      (window as unknown as { peerNode: PeerBridge }).peerNode.drawerReference(
+        drawer,
+      ),
+    drawer,
   );
   const prepared = await b.page.evaluate(
     (ref) =>
@@ -684,7 +689,7 @@ test("two browser contexts connect through the relay, share a drawer through the
         args.ticket,
         args.prepared,
       ),
-    { drawer: drawerRef.drawer, ticket: ticketB, prepared },
+    { drawer, ticket: ticketB, prepared },
   );
   await expect
     .poll(
@@ -693,8 +698,8 @@ test("two browser contexts connect through the relay, share a drawer through the
           (args) =>
             (
               window as unknown as { peerNode: PeerBridge }
-            ).peerNode.admitMember(args.drawerRef, args.group),
-          { drawerRef, group: prepared.group },
+            ).peerNode.admitMember(args.drawer, args.group),
+          { drawer, group: prepared.group },
         ),
       { timeout: 60_000 },
     )
@@ -708,7 +713,7 @@ test("two browser contexts connect through the relay, share a drawer through the
             (
               window as unknown as { peerNode: PeerBridge }
             ).peerNode.holdsDrawer(drawer),
-          drawerRef.drawer,
+          drawer,
         ),
       { timeout: 120_000 },
     )
@@ -721,7 +726,7 @@ test("two browser contexts connect through the relay, share a drawer through the
         "note-from-a",
         "written in browser context a",
       ),
-    drawerRef.drawer,
+    drawer,
   );
   expect(docFromA).not.toBeNull();
   await expect
@@ -749,7 +754,7 @@ test("two browser contexts connect through the relay, share a drawer through the
               "note-from-b",
               "written in browser context b",
             ),
-          drawerRef.drawer,
+          drawer,
         );
         return docFromB !== null;
       },
@@ -797,7 +802,7 @@ test("two people meet through a link, edit offline and exchange edits through a 
   );
   const shared = await writeNote(
     alice.page,
-    drawer.drawer,
+    drawer,
     "shared",
     "written before the invitation",
   );
@@ -812,7 +817,7 @@ test("two people meet through a link, edit offline and exchange edits through a 
       window.peerNode.requestAnchoring({
         ticket: args.hostTicket,
         request: args.id,
-        reference: args.drawer,
+        drawer: args.drawer,
         expiresAtMs: Date.now() + 20 * 60_000,
         limits: { bytes: 256 * 1024, objects: 32, concurrent: 1 },
       }),
@@ -845,7 +850,7 @@ test("two people meet through a link, edit offline and exchange edits through a 
   const bob = await joinThroughInvite(browser, alice.page, drawer, "curator");
   await expectNote(bob.page, shared, "written before the invitation");
   const roster = await alice.page.evaluate(
-    (ref) => window.peerNode.listMembers(ref),
+    (id) => window.peerNode.listMembers(id),
     drawer,
   );
   expect(roster.members.map((member) => member.standing).sort()).toEqual([
@@ -872,7 +877,7 @@ test("two people meet through a link, edit offline and exchange edits through a 
   await closeNode(bob.page);
   const fromAlice = await writeNote(
     alice.page,
-    drawer.drawer,
+    drawer,
     "from-alice",
     "written while Bob was away",
   );
@@ -887,7 +892,7 @@ test("two people meet through a link, edit offline and exchange edits through a 
   expect(await readNote(offline.page, fromAlice)).toBeUndefined();
   const fromBob = await writeNote(
     offline.page,
-    drawer.drawer,
+    drawer,
     "from-bob",
     "written offline",
   );

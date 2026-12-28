@@ -156,7 +156,7 @@ async fn the_node_stores_the_shells_query_and_presentations() {
     .await
     .unwrap();
     let operator = node.operator();
-    let drawer = operator
+    let created = operator
         .call(CreateDrawer {
             capability: None,
             command: CommandId::try_from(format!("native-drawer-{}", Uuid7::new())).unwrap(),
@@ -164,7 +164,7 @@ async fn the_node_stores_the_shells_query_and_presentations() {
         })
         .await
         .unwrap();
-    let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+    let placement = format!("owned {}", DocId::new(created.drawer.node().0));
     let create_cap = operator
         .call(MintDocCapability {
             capability: None,
@@ -224,7 +224,7 @@ async fn the_node_stores_the_shells_query_and_presentations() {
         .call(WriteDatums {
             capability: docs.capability_id,
             command: None,
-            drawer: drawer.drawer,
+            drawer: created.drawer,
             doc_id: doc_id.clone(),
             mode: WriteMode::AtCurrent,
             set: stored.clone(),
@@ -257,7 +257,7 @@ async fn the_node_stores_the_shells_query_and_presentations() {
         let query = view.resolve(&doc_id).unwrap().query;
         assert_eq!(query.document().resolve(&doc_id), doc_id, "{at}");
         let query: Query = serde_json::from_value(accepted[query.key()].clone()).unwrap();
-        query.lower(&drawer).unwrap();
+        query.lower(created.drawer).unwrap();
     }
     node.stop().await.unwrap();
 }

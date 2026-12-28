@@ -3,7 +3,6 @@ use std::process::ExitCode;
 
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -70,7 +69,7 @@ async fn ls(as_json: bool) -> Res<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     for view in drawers {
-        let id = DocId::new(view.drawer.drawer.node().0);
+        let id = DocId::new(view.drawer.node().0);
         let default = if view.realm_default { "  default" } else { "" };
         // Anyone who owns a shared drawer writes its title, so it must not break the line or drive
         // the terminal.
@@ -86,22 +85,20 @@ async fn ls(as_json: bool) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) async fn resolve(client: &crate::client::NodeClient, id: DrawerId) -> Res<DrawerRef> {
-    list(client)
-        .await?
-        .into_iter()
-        .map(|view| view.drawer)
-        .find(|drawer| drawer.drawer == id)
-        .ok_or_else(|| eyre::eyre!("this node holds no realm in {id}"))
+/// Refuses a drawer this node holds no realm in, before anything is asked of it.
+pub(super) async fn ensure_held(client: &crate::client::NodeClient, drawer: DrawerId) -> Res<()> {
+    let held = list(client).await?.iter().any(|view| view.drawer == drawer);
+    eyre::ensure!(held, "this node holds no realm in {drawer}");
+    Ok(())
 }
 
 async fn describe(drawer: &str) -> Res<ExitCode> {
     let mut out = out();
-    let id = drawer.parse().map_err(|_| {
+    let drawer = drawer.parse().map_err(|_| {
         eyre::eyre!("`{drawer}` is not a drawer id; use an id from `day drawers ls`")
     })?;
     let client = lazy::node().await?;
-    let drawer = resolve(&client, id).await?;
+    ensure_held(&client, drawer).await?;
     let metadata = client
         .call(DescribeDrawer {
             capability: None,

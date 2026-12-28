@@ -323,31 +323,31 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
         ),
         (
             "org.example.daybook.drawers.describeDrawer",
-            json!({"drawer": doc, "descriptor": doc}),
+            json!({"drawer": doc}),
         ),
         (
             "org.example.daybook.drawers.listMembers",
-            json!({"drawer": doc, "descriptor": doc}),
+            json!({"drawer": doc}),
         ),
         (
             "org.example.daybook.drawers.putDoc",
-            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "doc": doc}),
+            json!({"capability": cap, "drawer": doc, "doc": doc}),
         ),
         (
             "org.example.daybook.drawers.changeText",
-            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "title": "Oak"}),
+            json!({"capability": cap, "drawer": doc, "title": "Oak"}),
         ),
         (
             "org.example.daybook.drawers.addInventory",
-            json!({"capability": cap, "drawer": {"drawer": doc, "descriptor": doc}, "name": "main"}),
+            json!({"capability": cap, "drawer": doc, "name": "main"}),
         ),
         (
             "org.example.daybook.drawers.invites.issueInvite",
-            json!({"drawer": {"drawer": doc, "descriptor": doc}, "grantRole": "memberEdit", "notice": {"tier": "titled", "title": "Oak"}}),
+            json!({"drawer": doc, "grantRole": "memberEdit", "notice": {"tier": "titled", "title": "Oak"}}),
         ),
         (
             "org.example.daybook.drawers.invites.listInvites",
-            json!({"drawer": doc, "descriptor": doc}),
+            json!({"drawer": doc}),
         ),
         (
             "org.example.daybook.drawers.invites.openInvite",

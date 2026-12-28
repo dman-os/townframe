@@ -314,7 +314,7 @@ async fn notes(node: &Node, effect: Effect) -> Event {
         Effect::NewNote(drawer) => {
             // The drawer owns the note, and it is founded with its (empty) note datum: a
             // document is a note once it carries one, so there is never one without.
-            let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+            let placement = format!("owned {}", DocId::new(drawer.node().0));
             Event::Acted(
                 call(
                     node,
@@ -429,7 +429,7 @@ fn list_page(state: &State, send: Callback<Event>) -> Element {
             Some(Ok(drawers)) => rsx! {
                 ul { class: "flex flex-col gap-2 list-none", "aria-label": "Drawers in this scope",
                     for view in drawers {
-                        li { key: "{view.drawer.drawer}", {drawer_row(view, busy, send)} }
+                        li { key: "{view.drawer}", {drawer_row(view, busy, send)} }
                     }
                 }
             },
@@ -495,13 +495,11 @@ fn list_page(state: &State, send: Callback<Event>) -> Element {
 }
 
 fn drawer_row(view: &DrawerView, busy: bool, send: Callback<Event>) -> Element {
-    let drawer = view.drawer.clone();
-    let id = drawer.drawer;
+    let drawer = view.drawer;
     rsx! {
         Card { CardContent {
-            h3 { class: "break-all", "{id}" }
+            h3 { class: "break-all", "{drawer}" }
             p { "Standing: {state::standing_label(view.standing)}" }
-            p { class: "break-all", "Descriptor: {view.drawer.descriptor}" }
             if view.realm_default {
                 // With every drawer of the node in reach, the Lab also lists the one the node
                 // keeps for itself.
@@ -511,16 +509,16 @@ fn drawer_row(view: &DrawerView, busy: bool, send: Callback<Event>) -> Element {
                 p { "This device was removed from the drawer." }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    label: "Remove {id} from this device",
+                    label: "Remove {drawer} from this device",
                     disabled: busy,
-                    onclick: move |()| send.call(Event::Dismiss(id)),
+                    onclick: move |()| send.call(Event::Dismiss(drawer)),
                     "Remove from this device"
                 }
             } else {
                 Button {
                     variant: ButtonVariant::Secondary,
-                    label: "Open {id}",
-                    onclick: move |()| send.call(Event::Open(drawer.clone())),
+                    label: "Open {drawer}",
+                    onclick: move |()| send.call(Event::Open(drawer)),
                     "Open"
                 }
             }
@@ -529,7 +527,7 @@ fn drawer_row(view: &DrawerView, busy: bool, send: Callback<Event>) -> Element {
 }
 
 fn drawer_page(state: &State, open: &Open, send: Callback<Event>) -> Element {
-    let standing = state.standing(&open.drawer);
+    let standing = state.standing(open.drawer);
     let owner = standing == Some(Standing::Owner);
     let editable = owner
         || standing
@@ -537,7 +535,7 @@ fn drawer_page(state: &State, open: &Open, send: Callback<Event>) -> Element {
                 level: MemberLevel::Edit,
             });
     rsx! {
-        h3 { class: "break-all", "{open.drawer.drawer}" }
+        h3 { class: "break-all", "{open.drawer}" }
         match (standing, &state.listing) {
             (Some(Standing::Lapsed), _) => alert(Notice::LAPSED),
             (Some(standing), _) => rsx! { p { "Standing: {state::standing_label(standing)}" } },
@@ -613,7 +611,7 @@ fn sharing(open: &Open, busy: bool, send: Callback<Event>) -> Element {
 }
 
 fn invite_people(invite: &InviteView, busy: bool, send: Callback<Event>) -> Element {
-    let invite_drawer = invite.invite_drawer.drawer;
+    let invite_drawer = invite.invite_drawer;
     let name = |name: &Option<String>| name.clone().unwrap_or_else(|| "Someone unnamed".to_owned());
     let admitted = invite
         .admissions
@@ -629,7 +627,7 @@ fn invite_people(invite: &InviteView, busy: bool, send: Callback<Event>) -> Elem
                         label: "Admit {name(&bid.display_name)}",
                         disabled: busy,
                         onclick: {
-                            let invite_realm = bid.invite_realm.drawer;
+                            let invite_realm = bid.invite_realm;
                             move |()| send.call(Event::Admit { invite_drawer, invite_realm })
                         },
                         "Admit"

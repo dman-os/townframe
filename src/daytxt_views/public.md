@@ -155,7 +155,7 @@ type DatumKey = String;
 type DatumTag = String;
 
 struct FixedDrawer {
-    descriptor: String,
+    descriptor?: Option<String>,
     drawer: String,
 }
 ```
@@ -478,13 +478,13 @@ pub struct Filter {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FixedDrawer {
     pub drawer: GroupKey,
-    pub descriptor: DocId,
+    pub descriptor: Option<DocId>,
     pub extra: Extra,
 }
 impl FixedDrawer {
-    pub fn drawer_ref(&self) -> DrawerRef;
+    pub fn drawer_id(&self) -> DrawerId;
 }
-impl From<&DrawerRef> for FixedDrawer;
+impl From<DrawerId> for FixedDrawer;
 
 #[macros::datum(authority = "org.example.daytxt")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -528,11 +528,11 @@ impl Query {
     pub fn themes() -> Self;
     pub fn lower(
         &self,
-        bound: &DrawerRef,
+        bound: DrawerId,
     ) -> Result<(Predicate, DatumSelection), QueryError>;
     pub fn lower_themes(
         &self,
-        bound: &DrawerRef,
+        bound: DrawerId,
     ) -> Result<(Predicate, DatumSelection), QueryError>;
 }
 

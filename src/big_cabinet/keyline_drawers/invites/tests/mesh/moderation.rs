@@ -56,7 +56,7 @@ impl Pair {
         // Bob keeps his ordinary editing membership even if he loses his curator seat.
         owner.add_member(group, MemberLevel::Edit).await.unwrap();
         owner.add_curator(group).await.unwrap();
-        let owned = alice.drawers.create_owned(drawer.clone()).await.unwrap();
+        let owned = alice.drawers.create_owned(drawer.drawer).await.unwrap();
         let doc = document_id(&owned).unwrap();
 
         Self::connect(&alice, &bob, a, b).await;
@@ -143,7 +143,7 @@ impl Pair {
         let added = site
             .drawers
             .add_doc(AddDoc {
-                drawer: self.owner.reference().clone(),
+                drawer: self.owner.reference().drawer,
                 doc: doc_id(self.doc),
             })
             .await

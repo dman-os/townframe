@@ -112,7 +112,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     let ReferenceDocId::Concrete(projection) = entry.document() else {
         panic!("expected allocated projection");
     };
-    let (body, outer, nested) = regroup_body(&node, root.drawer, &index, &entry).await;
+    let (body, outer, nested) = regroup_body(&node, root, &index, &entry).await;
     let next = "3333333333333333333333333333333333333333";
     let expected = GitCommitEntry {
         repository: Some("example/review".into()),
@@ -125,7 +125,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     let advance = async |label| {
         Native::new(node.caller())
             .advance_association(
-                root.drawer,
+                root,
                 &association,
                 &expected,
                 next,
@@ -135,7 +135,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     };
     let lost = Native::new(lost_reply::LoseWriteReply::new(node.caller()))
         .advance_association(
-            root.drawer,
+            root,
             &association,
             &expected,
             next,
@@ -157,7 +157,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     assert!(
         Native::new(node.caller())
             .advance_association(
-                root.drawer,
+                root,
                 &association,
                 &expected,
                 "4444444444444444444444444444444444444444",
@@ -185,7 +185,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
             subject: None,
             scope: DocScope {
                 drawers: [(
-                    DocId::new(root.drawer.node().0),
+                    DocId::new(root.node().0),
                     DrawerReach::all_kinds(DrawerAccess::Read),
                 )]
                 .into(),
@@ -269,7 +269,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     let outside = reader
         .call(ReadDatums {
             capability,
-            doc_id: source.drawer.descriptor,
+            doc_id: descriptor_of(&node, source.drawer).await,
             at: At::Current,
             datums: None,
             optimistic: false,
@@ -286,7 +286,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
         .call(MintHostCapability {
             capability: None,
             scope: HostScope {
-                drawers: [(root.drawer, DrawerAccess::Admin)].into(),
+                drawers: [(root, DrawerAccess::Admin)].into(),
                 ..HostScope::default()
             },
             rights: Rights::USE,
@@ -310,7 +310,7 @@ async fn association_appends_a_clean_external_range_and_a_fixed_result() {
     assert!(matches!(
         native
             .advance_association(
-                root.drawer,
+                root,
                 &association,
                 &expected,
                 "4444444444444444444444444444444444444444",

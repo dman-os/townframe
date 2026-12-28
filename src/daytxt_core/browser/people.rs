@@ -6,7 +6,6 @@
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteBidView;
 use big_cabinet_core::drawer::service::InviteView;
@@ -53,11 +52,11 @@ pub(super) fn requests_sheet(browser: Browser) -> Element {
 
 /// The People tab of a drawer's page.
 #[component]
-pub(super) fn PeopleTab(browser: Browser, state: State, drawer: DrawerRef) -> Element {
-    let members = state.members_for(drawer.drawer);
-    let invites = state.invites_for(drawer.drawer);
-    let can_manage = state.can_manage_drawer(drawer.drawer);
-    let pending = state.pending_requests_for(&drawer);
+pub(super) fn PeopleTab(browser: Browser, state: State, drawer: DrawerId) -> Element {
+    let members = state.members_for(drawer);
+    let invites = state.invites_for(drawer);
+    let can_manage = state.can_manage_drawer(drawer);
+    let pending = state.pending_requests_for(drawer);
 
     match state.people.view.clone() {
         PeopleView::Overview => rsx! {
@@ -101,7 +100,7 @@ pub(super) fn PeopleTab(browser: Browser, state: State, drawer: DrawerRef) -> El
 fn PeopleOverview(
     browser: Browser,
     state: State,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     members: Load<std::rc::Rc<[MemberEntry]>>,
     invites: InvitesLoad,
     can_manage: bool,
@@ -136,7 +135,7 @@ fn PeopleOverview(
                 div { "part": "people-list",
                     for req in pending {
                         PendingRequestRow {
-                            key: "{req.invite_drawer}-{req.bid.invite_realm.drawer}",
+                            key: "{req.invite_drawer}-{req.bid.invite_realm}",
                             browser: browser.clone(),
                             request: req,
                             busy: state.people.busy,
@@ -253,9 +252,9 @@ fn PendingRequestRow(
             grant_role_label(&request.grant_role)
         ),
     };
-    let drawer = request.drawer.clone();
+    let drawer = request.drawer;
     let invite_drawer = request.invite_drawer;
-    let invite_realm = request.bid.invite_realm.drawer;
+    let invite_realm = request.bid.invite_realm;
     rsx! {
         div { "part": "people-row",
             IdentityGlyph { did: did.clone() }
@@ -292,10 +291,9 @@ fn PendingRequestRow(
                     label: "Admit {name}",
                     onclick: {
                         let browser = browser.clone();
-                        let drawer = drawer.clone();
                         move |()| {
                             browser.dispatch(Event::ManageInvite {
-                                drawer: drawer.clone(),
+                                drawer,
                                 action: InviteAction::AdmitBid {
                                     invite_drawer,
                                     invite_realm,
@@ -313,10 +311,9 @@ fn PendingRequestRow(
                     label: "Decline {name}",
                     onclick: {
                         let browser = browser.clone();
-                        let drawer = drawer.clone();
                         move |()| {
                             browser.dispatch(Event::ManageInvite {
-                                drawer: drawer.clone(),
+                                drawer,
                                 action: InviteAction::RejectBid {
                                     invite_drawer,
                                     invite_realm,
@@ -371,8 +368,8 @@ fn InviteSheet(browser: Browser) -> Element {
     let Opened::At(at) = &state.opened else {
         return rsx! { p { role: "status", "No drawer is open." } };
     };
-    let drawer = at.drawer().clone();
-    let drawer_title = drawer_name(state.drawer(&drawer), &drawer);
+    let drawer = at.drawer();
+    let drawer_title = drawer_name(state.drawer(drawer), drawer);
     rsx! {
         Shell { state: "invite", title: "Invite someone".to_owned(),
             if let Some(error) = &state.people.error {
@@ -384,7 +381,7 @@ fn InviteSheet(browser: Browser) -> Element {
                 grant_role: state.people.grant_role,
                 invite_note: state.people.invite_note.clone(),
                 creating_invite: state.people.creating_invite,
-                drawer: drawer.clone(),
+                drawer,
                 drawer_title,
             }
 
@@ -402,8 +399,8 @@ fn InviteSheet(browser: Browser) -> Element {
 
             ActiveInviteLinks {
                 browser,
-                drawer: drawer.clone(),
-                invites: state.invites_for(drawer.drawer),
+                drawer,
+                invites: state.invites_for(drawer),
                 busy: state.people.busy,
             }
         }
@@ -416,7 +413,7 @@ fn CreateInviteCard(
     grant_role: KnownInviteGrantRole,
     invite_note: String,
     creating_invite: bool,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     drawer_title: String,
 ) -> Element {
     let is_edit = grant_role == KnownInviteGrantRole::Curator;
@@ -465,11 +462,10 @@ fn CreateInviteCard(
                     disabled: creating_invite,
                     onclick: {
                         let browser = browser.clone();
-                        let drawer = drawer.clone();
                         let title = drawer_title.clone();
                         move |()| {
                             browser.dispatch(Event::CreateInvite {
-                                drawer: drawer.clone(),
+                                drawer,
                                 title: Some(title.clone()),
                             });
                         }
@@ -518,7 +514,7 @@ fn IssuedInviteCard(browser: Browser, link: String, copied: bool) -> Element {
 #[component]
 fn ActiveInviteLinks(
     browser: Browser,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     invites: InvitesLoad,
     busy: bool,
 ) -> Element {
@@ -553,9 +549,9 @@ fn ActiveInviteLinks(
                             div { "part": "people-list",
                                 for invite in active {
                                     InviteRow {
-                                        key: "{invite.invite_drawer.drawer}",
+                                        key: "{invite.invite_drawer}",
                                         browser: browser.clone(),
-                                        drawer: drawer.clone(),
+                                        drawer,
                                         invite,
                                         busy,
                                     }
@@ -570,9 +566,9 @@ fn ActiveInviteLinks(
                                 div { "part": "people-list",
                                     for invite in closed {
                                         InviteRow {
-                                            key: "closed-{invite.invite_drawer.drawer}",
+                                            key: "closed-{invite.invite_drawer}",
                                             browser: browser.clone(),
-                                            drawer: drawer.clone(),
+                                            drawer,
                                             invite,
                                             busy,
                                         }
@@ -588,10 +584,10 @@ fn ActiveInviteLinks(
 }
 
 #[component]
-fn InviteRow(browser: Browser, drawer: DrawerRef, invite: InviteView, busy: bool) -> Element {
+fn InviteRow(browser: Browser, drawer: DrawerId, invite: InviteView, busy: bool) -> Element {
     let open = invite.status == InviteRecordStatus::Open;
     let role = grant_role_label(&invite.grant_role);
-    let invite_drawer = invite.invite_drawer.drawer;
+    let invite_drawer = invite.invite_drawer;
     let detail = format!(
         "{} admitted · {} waiting",
         invite.admitted_count,
@@ -611,7 +607,7 @@ fn InviteRow(browser: Browser, drawer: DrawerRef, invite: InviteView, busy: bool
                     label: "Close invite {short(invite_drawer)}",
                     onclick: move |()| {
                         browser.dispatch(Event::ManageInvite {
-                            drawer: drawer.clone(),
+                            drawer,
                             action: InviteAction::Close { invite_drawer },
                         });
                     },
@@ -628,14 +624,14 @@ fn InviteRow(browser: Browser, drawer: DrawerRef, invite: InviteView, busy: bool
 fn BidDetailView(
     browser: Browser,
     state: State,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     pending: Vec<PendingRequest>,
     invite_drawer: DrawerId,
     invite_realm: DrawerId,
 ) -> Element {
-    let found = pending.into_iter().find(|req| {
-        req.invite_drawer == invite_drawer && req.bid.invite_realm.drawer == invite_realm
-    });
+    let found = pending
+        .into_iter()
+        .find(|req| req.invite_drawer == invite_drawer && req.bid.invite_realm == invite_realm);
     rsx! {
         div { "part": "drawers-actions",
             Button {
@@ -686,10 +682,9 @@ fn BidDetailView(
                                 disabled: state.people.busy,
                                 onclick: {
                                     let browser = browser.clone();
-                                    let drawer = drawer.clone();
                                     move |()| {
                                         browser.dispatch(Event::ManageInvite {
-                                            drawer: drawer.clone(),
+                                            drawer,
                                             action: InviteAction::AdmitBid {
                                                 invite_drawer,
                                                 invite_realm,
@@ -705,10 +700,9 @@ fn BidDetailView(
                                 disabled: state.people.busy,
                                 onclick: {
                                     let browser = browser.clone();
-                                    let drawer = drawer.clone();
                                     move |()| {
                                         browser.dispatch(Event::ManageInvite {
-                                            drawer: drawer.clone(),
+                                            drawer,
                                             action: InviteAction::RejectBid {
                                                 invite_drawer,
                                                 invite_realm,
@@ -730,7 +724,7 @@ fn BidDetailView(
 fn MemberDetailView(
     browser: Browser,
     state: State,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     members: Load<std::rc::Rc<[MemberEntry]>>,
     can_manage: bool,
     proxy: big_cabinet_core::drawer::service::PrincipalKey,
@@ -783,7 +777,7 @@ fn MemberDetailView(
                         }
                         if standing == MemberStanding::Relay {
                             p { "part": "drawers-detail", "Stores encrypted data · No read access" }
-                            {super::hosting::details(&browser, &state, &drawer, Some(proxy))}
+                            {super::hosting::details(&browser, &state, drawer, Some(proxy))}
                         }
                         if removable {
                             div { "part": "drawers-actions",
@@ -792,10 +786,9 @@ fn MemberDetailView(
                                     disabled: state.people.busy,
                                     onclick: {
                                         let browser = browser.clone();
-                                        let drawer = drawer.clone();
                                         move |()| {
                                             browser.dispatch(Event::RemoveMember {
-                                                drawer: drawer.clone(),
+                                                drawer,
                                                 who: proxy,
                                                 standing,
                                             });
@@ -961,20 +954,20 @@ fn RequestsSheet(browser: Browser) -> Element {
                 div { "part": "people-list",
                     for req in requests {
                         div {
-                            key: "all-{req.drawer.drawer}-{req.invite_drawer}-{req.bid.invite_realm.drawer}",
+                            key: "all-{req.drawer}-{req.invite_drawer}-{req.bid.invite_realm}",
                             "part": "people-section",
                             div { "part": "people-section-head",
                                 span {
-                                    {drawer_name(state.drawer(&req.drawer), &req.drawer)}
+                                    {drawer_name(state.drawer(req.drawer), req.drawer)}
                                 }
                                 Button {
                                     variant: ButtonVariant::Ghost,
                                     size: ButtonSize::Sm,
                                     onclick: {
                                         let browser = browser.clone();
-                                        let drawer = req.drawer.clone();
+                                        let drawer = req.drawer;
                                         move |()| {
-                                            browser.show_place(Destination::Drawer(drawer.clone()));
+                                            browser.show_place(Destination::Drawer(drawer));
                                         }
                                     },
                                     "Open drawer"

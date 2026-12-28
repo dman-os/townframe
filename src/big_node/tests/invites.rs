@@ -65,7 +65,7 @@ async fn issue(issuer: &BigNode, drawer: &SharedDrawer, title: &str) -> IssuedIn
         IssueInvite {
             host: None,
             capability: None,
-            drawer: drawer.reference.clone(),
+            drawer: drawer.id(),
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
                 tier: KnownInviteNoticeTier::Detailed.into(),
@@ -109,7 +109,7 @@ async fn listed(manager: &BigNode, drawer: &SharedDrawer) -> DrawerInvites {
         manager,
         ListInvites {
             capability: None,
-            drawer: drawer.reference.clone(),
+            drawer: drawer.id(),
         }
     )
 }
@@ -120,7 +120,7 @@ async fn admit(manager: &BigNode, drawer: &SharedDrawer, invite_drawer: DrawerId
         manager,
         ManageInvite {
             capability: None,
-            drawer: drawer.reference.clone(),
+            drawer: drawer.id(),
             action: InviteAction::AdmitBid {
                 invite_drawer,
                 invite_realm: realm,
@@ -174,15 +174,15 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
     admit(
         cluster.node(0),
         &drawer,
-        issued.invite_drawer.drawer,
-        bob_bid.invite_realm.drawer,
+        issued.invite_drawer,
+        bob_bid.invite_realm,
     )
     .await;
     admit(
         cluster.node(0),
         &drawer,
-        issued.invite_drawer.drawer,
-        carol_bid.invite_realm.drawer,
+        issued.invite_drawer,
+        carol_bid.invite_realm,
     )
     .await;
 
@@ -321,8 +321,8 @@ async fn a_bid_made_while_the_issuer_is_offline_is_delivered_after_both_nodes_re
     admit(
         cluster.node(0),
         &drawer,
-        issued.invite_drawer.drawer,
-        bob_bid.invite_realm.drawer,
+        issued.invite_drawer,
+        bob_bid.invite_realm,
     )
     .await;
 
@@ -370,7 +370,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
         cluster.node(0),
         ChangeMembers {
             capability,
-            drawer: drawer.reference.clone(),
+            drawer: drawer.id(),
             change: MemberChange::AddMemberManager { who: bob_group },
         }
     );
@@ -418,7 +418,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
             IssueInvite {
                 host: None,
                 capability: None,
-                drawer: drawer.reference.clone(),
+                drawer: drawer.id(),
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
                     tier: KnownInviteNoticeTier::Detailed.into(),
@@ -456,8 +456,8 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
     admit(
         cluster.node(1),
         &drawer,
-        issued.invite_drawer.drawer,
-        erin_bid.invite_realm.drawer,
+        issued.invite_drawer,
+        erin_bid.invite_realm,
     )
     .await;
     tracing::info!("STEP waiting for Erin to collect the admission");
@@ -489,6 +489,6 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
 fn list_request(drawer: &SharedDrawer) -> ListInvites {
     ListInvites {
         capability: None,
-        drawer: drawer.reference.clone(),
+        drawer: drawer.id(),
     }
 }

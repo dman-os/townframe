@@ -486,7 +486,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         }
         let client = self.client();
         let read_cap = self
-            .association_reader(root.drawer.drawer, [Intxt::ID, Title::ID, Body::ID])
+            .association_reader(root.drawer, [Intxt::ID, Title::ID, Body::ID])
             .await?;
         let Some((index_doc, _)) = Caller::new(self.0.clone(), read_cap).open(root).await? else {
             return Err(IntxtError::Incomplete.into());
@@ -518,7 +518,7 @@ impl<H: HttpTransport + Clone> Native<H> {
 
         // A fresh owner and document: older source heads never contain any private capture, and
         // sharing this document later cannot disclose the private drawer it lives in.
-        let source = client
+        let DrawerHandle { drawer: source } = client
             .call(
                 RequestContext::root(),
                 CreateDrawer {
@@ -533,10 +533,10 @@ impl<H: HttpTransport + Clone> Native<H> {
         // is only known once it is founded, so its records name each other through `self`.
         let (set, keys) = projection_records(&excerpt);
         let doc = self
-            .found(&source, step(&command, "excerpt"), set)
+            .found(source, step(&command, "excerpt"), set)
             .await?
             .doc_id;
-        let supplied = self.share(&source, &root.drawer, doc.clone()).await?;
+        let supplied = self.share(source, root.drawer, doc.clone()).await?;
         assert_eq!(supplied.doc, doc, "supply does not allocate a document");
         if supplied.kind != EntryKind::Shared {
             return Err(Error::NotSupplied);
@@ -550,7 +550,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         self.association_write(WriteDatums {
             capability: writer,
             command: Some(command),
-            drawer: root.drawer.drawer,
+            drawer: root.drawer,
             doc_id: index_doc,
             mode: WriteMode::IfDocUnchanged { heads: read.heads },
             set: [(
@@ -564,7 +564,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         Ok(SessionAssociation {
             session: entries.remove(0),
             commit: entries.into_iter().next(),
-            source: source.drawer,
+            source,
         })
     }
 }

@@ -485,7 +485,7 @@ impl Cluster {
                 operator(node).metadata(),
                 ChangeMembers {
                     capability,
-                    drawer: drawer.reference.clone(),
+                    drawer: drawer.id(),
                     change: MemberChange::RemoveMember { who },
                 },
             )
@@ -504,9 +504,7 @@ impl Cluster {
             .await
             .unwrap()
             .into_iter()
-            .any(|view| {
-                view.drawer.drawer == drawer.id() && matches!(view.standing, Standing::Lapsed)
-            })
+            .any(|view| view.drawer == drawer.id() && matches!(view.standing, Standing::Lapsed))
     }
 
     /// Node `index` stops showing a drawer it lost standing in: the listing entry goes and the
@@ -536,7 +534,7 @@ impl Cluster {
     /// it, which [`Cluster::try_create_note`] waits for.
     pub(super) async fn share_drawer(&self, owner: usize, members: &[usize]) -> SharedDrawer {
         let node = self.node(owner);
-        let reference = node
+        let created = node
             .core
             .drawers
             .client
@@ -549,6 +547,14 @@ impl Cluster {
                     accepts: None,
                 },
             )
+            .await
+            .unwrap();
+        // The other nodes have never seen the drawer, so what admits them names its descriptor too.
+        let reference = node
+            .core
+            .drawers
+            .drawers
+            .reference_of(created.drawer)
             .await
             .unwrap();
         let drawer = SharedDrawer { reference, owner };
@@ -731,7 +737,7 @@ impl Cluster {
                     operator(owner).metadata(),
                     ChangeMembers {
                         capability,
-                        drawer: admission.drawer.reference.clone(),
+                        drawer: admission.drawer.id(),
                         change,
                     },
                 )

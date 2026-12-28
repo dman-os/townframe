@@ -55,7 +55,7 @@ match Location::from_fragment(place.address()?)? {
 }
 ```
 
-`StoredTheme::address` in [`themes.rs`](../../src/daytxt_core/browser/themes.rs) shows how to build `#/datum/<reference>/via/<drawer>/<descriptor>`. The callback comes from `context.bind_callback` and may return a value. Props hold 64 KiB and 16 links: pass what the first screen needs and serve a long Body or patch through the callback.
+`StoredTheme::address` in [`themes.rs`](../../src/daytxt_core/browser/themes.rs) shows how to build `#/datum/<reference>/via/<drawer>`. The callback comes from `context.bind_callback` and may return a value. Props hold 64 KiB and 16 links: pass what the first screen needs and serve a long Body or patch through the callback.
 
 `Place` gives `address()`, `open(address)` (follows a link; Back returns), `use_theme()` and `apply(css)`. The main position is a new mount for each address, so yours never changes, and anything unsaved goes with the mount unless you keep it outside (`Kept` in Themes).
 

@@ -10,7 +10,6 @@ use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteBidView;
 use big_cabinet_core::drawer::service::InviteView;
@@ -47,11 +46,8 @@ use crate::browser::state::Opened;
 use crate::browser::state::PeopleView;
 use crate::browser::state::State;
 
-fn drawer(name: u8) -> DrawerRef {
-    DrawerRef {
-        drawer: DrawerId::new(GroupKey([name; 32])),
-        descriptor: DocId::new([name; 32]),
-    }
+fn drawer(name: u8) -> DrawerId {
+    DrawerId::new(GroupKey([name; 32]))
 }
 
 fn doc(name: u8) -> DocId {
@@ -434,7 +430,7 @@ fn the_default_drawer_is_listed_first() {
         .ready()
         .unwrap()
         .iter()
-        .map(|view| view.drawer.clone())
+        .map(|view| view.drawer)
         .collect();
     assert_eq!(listed, [3, 1, 2, 4].map(drawer));
 }
@@ -568,20 +564,20 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
         admissions: Vec::new(),
     };
     reader.on(Event::InvitesUpdated {
-        drawer: d2.drawer,
+        drawer: d2,
         result: Ok(vec![invite]),
     });
     assert_eq!(reader.state.total_pending_requests(), 1);
-    assert_eq!(reader.state.pending_count_for(d2.drawer), 1);
-    assert_eq!(reader.state.pending_count_for(d1.drawer), 0);
+    assert_eq!(reader.state.pending_count_for(d2), 1);
+    assert_eq!(reader.state.pending_count_for(d1), 0);
     assert!(matches!(
-        reader.state.invites_for(d2.drawer),
+        reader.state.invites_for(d2),
         InvitesLoad::Ready(_)
     ));
 
     reader.on(Event::PeopleOpenBid {
-        invite_drawer: drawer(9).drawer,
-        invite_realm: drawer(11).drawer,
+        invite_drawer: drawer(9),
+        invite_realm: drawer(11),
     });
     assert!(matches!(
         reader.state.people.view,
@@ -591,8 +587,8 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
     let effects = reader.on(Event::ManageInvite {
         drawer: d2.clone(),
         action: InviteAction::AdmitBid {
-            invite_drawer: drawer(9).drawer,
-            invite_realm: drawer(11).drawer,
+            invite_drawer: drawer(9),
+            invite_realm: drawer(11),
             grant_role: None,
         },
     });
@@ -655,10 +651,10 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
 
     // Dismissing the currently opened lapsed drawer returns to the drawer list.
     reader.on(Event::Shown(Opened::At(Destination::Drawer(d1.clone()))));
-    let effects = reader.on(Event::DismissDrawer(d1.drawer));
-    assert_eq!(effects, vec![Effect::DismissDrawer(d1.drawer)]);
-    assert_eq!(reader.state.dismissing, Some(d1.drawer));
-    let effects = reader.on(Event::DrawerDismissed(d1.drawer, Ok(())));
+    let effects = reader.on(Event::DismissDrawer(d1));
+    assert_eq!(effects, vec![Effect::DismissDrawer(d1)]);
+    assert_eq!(reader.state.dismissing, Some(d1));
+    let effects = reader.on(Event::DrawerDismissed(d1, Ok(())));
     assert_eq!(reader.state.dismissing, None);
     assert_eq!(effects, vec![Effect::ShowList]);
 }

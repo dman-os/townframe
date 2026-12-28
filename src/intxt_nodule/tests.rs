@@ -35,8 +35,14 @@ async fn installed() -> TestNode {
     node
 }
 
+/// The document that describes `drawer`, which no request or view names.
+async fn descriptor_of(node: &TestNode, drawer: DrawerId) -> DocId {
+    let drawers = &node.big_node().core.drawers.drawers;
+    drawers.reference_of(drawer).await.unwrap().descriptor
+}
+
 /// A reader holding a handle on intxt's records in `drawer` alone.
-async fn reader(caller: NodeCaller, drawer: &DrawerRef) -> Caller<NodeCaller> {
+async fn reader(caller: NodeCaller, drawer: DrawerId) -> Caller<NodeCaller> {
     let read = DrawerReach {
         access: DrawerAccess::Read,
         read: DatumKinds::Only(
@@ -52,7 +58,7 @@ async fn reader(caller: NodeCaller, drawer: &DrawerRef) -> Caller<NodeCaller> {
             rights: Rights::USE,
             subject: None,
             scope: DocScope {
-                drawers: [(DocId::new(drawer.drawer.node().0), read)].into(),
+                drawers: [(DocId::new(drawer.node().0), read)].into(),
                 ..Default::default()
             },
         })
@@ -66,7 +72,7 @@ async fn native_index_roundtrip() {
     let node = installed().await;
     let native = Native::new(node.caller());
     let (root, index) = native.create(title(), command("first")).await.unwrap();
-    let other = node
+    let DrawerHandle { drawer: other } = node
         .caller()
         .call(CreateDrawer {
             command: command("other"),
@@ -86,20 +92,20 @@ async fn native_index_roundtrip() {
         .find(|view| view.drawer == other)
         .unwrap();
     assert_eq!(
-        reader(node.caller(), &other)
+        reader(node.caller(), other)
             .await
             .open(empty)
             .await
             .unwrap(),
         None
     );
-    let shared = native.share(&root, &other, index.clone()).await.unwrap();
+    let shared = native.share(root, other, index.clone()).await.unwrap();
     assert_eq!(shared.kind, EntryKind::Shared);
 
     let fresh = node.caller();
     let listed = fresh.call(ListDrawers { capability: None }).await.unwrap();
-    let view = |drawer: &DrawerRef| listed.drawers.iter().find(|v| &v.drawer == drawer).unwrap();
-    let owned = &view(&root).docs;
+    let view = |drawer: DrawerId| listed.drawers.iter().find(|v| v.drawer == drawer).unwrap();
+    let owned = &view(root).docs;
     assert_eq!(owned.len(), 1);
     assert_eq!(owned[0].doc, index);
     assert_eq!(owned[0].kind, EntryKind::Owned);
@@ -107,19 +113,19 @@ async fn native_index_roundtrip() {
         owned[0].state,
         big_cabinet_core::drawer::views::EntryState::Listed
     );
-    let client = reader(fresh.clone(), &root).await;
+    let client = reader(fresh.clone(), root).await;
     assert_eq!(
-        client.open(view(&root)).await.unwrap(),
+        client.open(view(root)).await.unwrap(),
         Some((index.clone(), empty_index()))
     );
     assert!(matches!(
-        client.open(view(&other)).await,
+        client.open(view(other)).await,
         Err(IntxtError::Cabinet(ClientError::Method(DocsError::Denied)))
     ));
     assert_eq!(
-        reader(fresh.clone(), &other)
+        reader(fresh.clone(), other)
             .await
-            .open(view(&other))
+            .open(view(other))
             .await
             .unwrap(),
         None
@@ -132,6 +138,7 @@ async fn native_index_roundtrip() {
     assert_eq!(found[0].0.drawer, root);
     assert_eq!(found[0].1.as_ref().unwrap(), &(index, empty_index()));
 
+    let descriptor_doc = descriptor_of(&node, root).await;
     // Inspect every key, not a projection restricted to the three expected records.
     let handle = fresh
         .call(MintDocCapability {
@@ -139,7 +146,7 @@ async fn native_index_roundtrip() {
             rights: Rights::USE,
             subject: None,
             scope: DocScope {
-                read: DocScope::read_all([root.descriptor.clone()]),
+                read: DocScope::read_all([descriptor_doc.clone()]),
                 ..Default::default()
             },
         })
@@ -148,7 +155,7 @@ async fn native_index_roundtrip() {
     let descriptor = fresh
         .call(ListDatums {
             capability: handle.capability_id,
-            doc_id: root.descriptor,
+            doc_id: descriptor_doc,
             at: At::Current,
             with_authors: false,
         })
@@ -270,7 +277,7 @@ async fn install_moves_a_node_from_an_earlier_builds_records() {
         .call(WriteDatums {
             capability: handle.capability_id,
             command: Some(command("repo")),
-            drawer: root.drawer,
+            drawer: root,
             doc_id: index,
             mode: WriteMode::AtCurrent,
             set: [(key, serde_json::json!({"roots": ["a1b2"], "remotes": []}))].into(),

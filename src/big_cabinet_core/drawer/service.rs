@@ -96,9 +96,9 @@ pub enum DrawersError {
     /// The drawer does not support this operation, for example before managed links are enabled.
     #[error("this operation is not available for this drawer")]
     OperationUnavailable,
-    /// The reference does not match a drawer this node can read.
+    /// This node holds no realm in the drawer, or cannot read its descriptor.
     #[error("{0:?} is not a drawer this node can read")]
-    UnknownDrawer(DrawerRef),
+    UnknownDrawer(DrawerId),
     /// A request named a key that is not a valid public key.
     #[error("{0} is not a valid key")]
     InvalidKey(PrincipalKey),
@@ -168,6 +168,15 @@ pub struct DefaultDrawer {
     pub capability: Option<CapId>,
 }
 
+/// What [`CreateDrawer`] and [`DefaultDrawer`] answer: the drawer, as every other request of this
+/// service names it.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerHandle {
+    pub drawer: DrawerId,
+}
+
 /// The drawers the acting individual stands in (or lost standing in, until dismissed).
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,8 +204,7 @@ pub struct ListMembers {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    #[serde(flatten)]
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 /// Live Keyline standing held by a realm proxy in this drawer.
@@ -255,8 +263,7 @@ pub struct DescribeDrawer {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    #[serde(flatten)]
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 /// The drawer's settings and named blob inventories.
@@ -296,6 +303,8 @@ pub struct PrepareAdmission {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
+    /// With its descriptor: this node has never seen the drawer, and follows the descriptor to
+    /// learn when the admission arrives.
     pub drawer: DrawerRef,
 }
 
@@ -385,7 +394,7 @@ pub enum MemberChange {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeMembers {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     #[serde(flatten)]
     pub change: MemberChange,
 }
@@ -429,7 +438,7 @@ pub enum LinkChange {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeLinks {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     #[serde(flatten)]
     pub change: LinkChange,
 }
@@ -454,7 +463,7 @@ pub enum ListingChange {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeListing {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     #[serde(flatten)]
     pub change: ListingChange,
 }
@@ -465,7 +474,7 @@ pub struct ChangeListing {
 #[serde(rename_all = "camelCase")]
 pub struct ChangeText {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     /// The new title. An absent field leaves the title as it is, an empty string removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -481,7 +490,7 @@ pub struct ChangeText {
 #[serde(rename_all = "camelCase")]
 pub struct AddInventory {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub name: String,
 }
 
@@ -496,8 +505,8 @@ pub struct AddedInventory {
 method_core::methods! {
     error = DrawersError, nsid_prefix = "org.example.daybook.drawers.";
     MintHostCapability => Capability, procedure, "mintHostCapability";
-    CreateDrawer => DrawerRef, procedure, "createDrawer";
-    DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
+    CreateDrawer => DrawerHandle, procedure, "createDrawer";
+    DefaultDrawer => DrawerHandle, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
@@ -545,11 +554,8 @@ mod tests {
     use super::*;
     use crate::drawer::views::ListedDoc;
 
-    fn drawer() -> DrawerRef {
-        DrawerRef {
-            drawer: DrawerId::new(GroupKey([1; 32])),
-            descriptor: DocId::new([2; 32]),
-        }
+    fn drawer() -> DrawerId {
+        DrawerId::new(GroupKey([1; 32]))
     }
 
     #[test]
@@ -574,7 +580,7 @@ mod tests {
     #[test]
     fn describe_drawer_returns_product_metadata_without_role_keys() {
         let wire = json!({
-            "drawer": drawer().drawer,
+            "drawer": drawer(),
             "title": "Kitchen remodel",
             "description": "Quotes and plans",
             "accepts": ["owned", "shared"],

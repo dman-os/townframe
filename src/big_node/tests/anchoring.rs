@@ -510,7 +510,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
                     json!({
                         "ticket": ticket,
                         "request": id,
-                        "reference": drawer.reference,
+                        "drawer": drawer.id(),
                         "expiresAtMs": expires_at_ms,
                         "limits": { "bytes": 256 * 1024, "objects": 32, "concurrent": 1 },
                     }),
@@ -588,7 +588,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
                     json!({
                         "ticket": ticket,
                         "request": request,
-                        "reference": drawer.reference,
+                        "drawer": drawer.id(),
                         "expiresAtMs": expires_at_ms,
                         "limits": { "bytes": 256 * 1024, "objects": objects, "concurrent": 1 },
                     }),
@@ -637,7 +637,7 @@ async fn node_xrpc_anchoring_persists_lists_reads_and_requires_operator_authorit
             json!({
                 "ticket": ticket,
                 "request": other_id,
-                "reference": drawer.reference,
+                "drawer": drawer.id(),
                 "expiresAtMs": big_node_core::anchoring::now_ms() + 600_000,
                 "limits": { "bytes": 256 * 1024, "objects": 32, "concurrent": 1 },
             }),

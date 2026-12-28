@@ -7,7 +7,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use serde_json::Value;
@@ -29,7 +29,7 @@ use crate::presentation::ViewError;
 use crate::query::QueryError;
 use crate::query::Set;
 
-fn lower(value: &Value, bound: &DrawerRef) -> Result<(Predicate, DatumSelection), QueryError> {
+fn lower(value: &Value, bound: DrawerId) -> Result<(Predicate, DatumSelection), QueryError> {
     serde_json::from_value::<Query>(value.clone())
         .unwrap()
         .lower(bound)
@@ -54,9 +54,9 @@ fn unsupported(id: &str) -> QueryError {
 }
 
 /// The poll for documents listed in `drawer` that pass `test`. The drawer is named by its node's
-/// key, never by its descriptor's id.
+/// key.
 fn poll(
-    drawer: &DrawerRef,
+    drawer: DrawerId,
     test: Predicate,
     tags: &[DatumTag],
     keys: &[DatumKey],
@@ -65,7 +65,7 @@ fn poll(
         Predicate::And {
             clauses: vec![
                 Predicate::InDrawer {
-                    drawer_id: DocId::new(drawer.drawer.node().0),
+                    drawer_id: DocId::new(drawer.node().0),
                     transitive: false,
                     at_least: DrawerAccess::Read,
                 },
@@ -138,17 +138,17 @@ fn themes_round_trip_and_the_two_evaluators_cannot_query_each_others_kinds() {
     super::codec_round_trip::<Query>(&themes);
     assert_eq!(serde_json::to_value(Query::themes()).unwrap(), themes);
     assert_eq!(
-        Query::themes().lower_themes(&bound),
+        Query::themes().lower_themes(bound),
         Ok(poll(
-            &bound,
+            bound,
             Predicate::HasTag { tag: tag.clone() },
             std::slice::from_ref(&tag),
             &[]
         ))
     );
-    assert_eq!(Query::themes().lower(&bound), Err(QueryError::Kind(tag)));
+    assert_eq!(Query::themes().lower(bound), Err(QueryError::Kind(tag)));
     assert_eq!(
-        Query::notes().lower_themes(&bound),
+        Query::notes().lower_themes(bound),
         Err(QueryError::Kind(note()))
     );
     for (path, value) in [
@@ -157,7 +157,7 @@ fn themes_round_trip_and_the_two_evaluators_cannot_query_each_others_kinds() {
         ("/steps/2/keys", json!(["org.example.note/main"])),
     ] {
         let query: Query = serde_json::from_value(with(themes.clone(), path, value)).unwrap();
-        assert_eq!(query.lower_themes(&bound), Err(QueryError::Kind(note())));
+        assert_eq!(query.lower_themes(bound), Err(QueryError::Kind(note())));
     }
 }
 
@@ -175,36 +175,45 @@ fn a_query_lowers_to_one_poll_of_the_drawer_it_is_opened_through() {
 
     // `here` follows whichever drawer opened it.
     assert_eq!(
-        lower(&notes(), &a),
-        Ok(poll(&a, has_note.clone(), &[note()], &[]))
+        lower(&notes(), a),
+        Ok(poll(a, has_note.clone(), &[note()], &[]))
     );
     assert_eq!(
-        lower(&notes(), &b),
-        Ok(poll(&b, has_note.clone(), &[note()], &[]))
+        lower(&notes(), b),
+        Ok(poll(b, has_note.clone(), &[note()], &[]))
     );
     // A filter on `main` chooses documents; their other slots still come back.
     assert_eq!(
-        lower(&filter_main, &a),
-        Ok(poll(&a, has_main.clone(), &[note()], &[]))
+        lower(&filter_main, a),
+        Ok(poll(a, has_main.clone(), &[note()], &[]))
     );
     let only_main = json!({
         "$type": "org.example.daytxt.datums", "tags": [], "keys": ["org.example.note/main"],
     });
     assert_eq!(
-        lower(&with(filter_main, "/steps/2", only_main), &a),
-        Ok(poll(&a, has_main, &[], &[main]))
+        lower(&with(filter_main, "/steps/2", only_main), a),
+        Ok(poll(a, has_main, &[], &[main]))
     );
-    // A fixed drawer is the same poll, through that drawer only.
-    let fixed = with(
-        notes(),
-        "/from",
-        json!({
-            "$type": "org.example.daytxt.drawers",
-            "refs": [{"drawer": a.drawer, "descriptor": a.descriptor}],
-        }),
-    );
-    assert_eq!(lower(&fixed, &a), Ok(poll(&a, has_note, &[note()], &[])));
-    assert_eq!(lower(&fixed, &b), Err(QueryError::OtherDrawer));
+    // A fixed drawer is the same poll, through that drawer only. A stored descriptor
+    // is no part of which drawer that is.
+    for fixed in [
+        json!({"drawer": a}),
+        json!({"drawer": a, "descriptor": doc(101)}),
+    ] {
+        let fixed = with(
+            notes(),
+            "/from",
+            json!({
+                "$type": "org.example.daytxt.drawers",
+                "refs": [fixed],
+            }),
+        );
+        assert_eq!(
+            lower(&fixed, a),
+            Ok(poll(a, has_note.clone(), &[note()], &[]))
+        );
+        assert_eq!(lower(&fixed, b), Err(QueryError::OtherDrawer));
+    }
 }
 
 /// An unknown field is an annotation: carried, and no part of what the query means.
@@ -213,7 +222,7 @@ fn an_unknown_field_does_not_change_the_poll() {
     let mut query = notes();
     query["description"] = json!("by a newer writer");
     query["steps"][1]["test"]["why"] = json!("a note on the test");
-    assert_eq!(lower(&query, &drawer(1)), lower(&notes(), &drawer(1)));
+    assert_eq!(lower(&query, drawer(1)), lower(&notes(), drawer(1)));
 }
 
 #[test]
@@ -231,7 +240,7 @@ fn a_query_outside_the_profile_is_refused_not_broadened() {
             json!({"$type": "org.example.daytxt.drawers", "refs": refs}),
         )
     };
-    let at = |drawer: &DrawerRef| json!({"drawer": drawer.drawer, "descriptor": drawer.descriptor});
+    let at = |drawer: DrawerId| json!({"drawer": drawer});
     let secret = DatumTag::new("org.example.secret").unwrap();
     let step_input = |step, takes, given| QueryError::StepInput { step, takes, given };
     let test = |test: Value| with(notes(), "/steps/1/test", test);
@@ -317,14 +326,14 @@ fn a_query_outside_the_profile_is_refused_not_broadened() {
         (select(json!([]), json!([])), QueryError::NothingSelected),
         // Drawers the query was not opened through, alone or beside the one it was.
         (from(json!([])), QueryError::NoDrawer),
-        (from(json!([at(&b)])), QueryError::OtherDrawer),
-        (from(json!([at(&a), at(&b)])), QueryError::OtherDrawer),
+        (from(json!([at(b)])), QueryError::OtherDrawer),
+        (from(json!([at(a), at(b)])), QueryError::OtherDrawer),
         (
-            from(json!([{"drawer": a.drawer, "descriptor": b.descriptor}])),
+            from(json!([{"drawer": b, "descriptor": doc(101)}])),
             QueryError::OtherDrawer,
         ),
     ] {
-        assert_eq!(lower(&query, &a), Err(refused), "{query}");
+        assert_eq!(lower(&query, a), Err(refused), "{query}");
     }
 }
 

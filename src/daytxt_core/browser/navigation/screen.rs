@@ -7,7 +7,7 @@ use std::time::Duration;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use clay_dioxus::NativeComponents;
 use clay_mdk::Capability;
 use clay_mdk::hooks::PresentationSlot;
@@ -264,8 +264,8 @@ fn short(id: impl std::fmt::Display) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-fn open_drawer(drawer: &DrawerRef) -> String {
-    format!("Open Drawer {}", short(drawer.drawer))
+fn open_drawer(drawer: DrawerId) -> String {
+    format!("Open Drawer {}", short(drawer))
 }
 
 /// The row of a note of the fixture, which is called `title` once its text is read.
@@ -288,10 +288,10 @@ async fn hosting_is_read_only_in_drawer_context_and_not_a_claim_of_absence() {
     let rig = Rig::boot().await;
     let Fixture { a, b, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
-        for drawer in [&a, &b] {
+        for drawer in [a, b] {
             screen.press(&open_drawer(drawer)).await;
             screen.press("Show context").await;
-            screen.shows(&drawer.descriptor.to_string()).await;
+            screen.shows(&drawer.to_string()).await;
             screen.shows("No agreement requested on this device").await;
             screen.lacks("Not hosted").await;
             assert!(screen.back().await);
@@ -312,7 +312,7 @@ async fn a_row_beside_the_page_previews_and_back_returns_to_the_drawer() {
     let rig = Rig::boot().await;
     let Fixture { a, x, y, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         // The drawer's page lists its notes, and the list beside it is still of drawers.
         screen.press(&open_note(&x, "x main")).await;
         screen.shows("x main\n").await;
@@ -346,7 +346,7 @@ async fn back_dismisses_the_context_before_it_leaves_the_page() {
     let rig = Rig::boot().await;
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, COMPACT, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press(&open_note(&x, "x main")).await;
         screen.shows("x main\n").await;
         screen.press("Show context").await;
@@ -380,7 +380,7 @@ async fn an_exact_version_stays_while_the_note_moves_on() {
     let rig = Rig::boot().await;
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press(&open_note(&x, "x main")).await;
         screen.shows("x main\n").await;
         screen.press("Show context").await;
@@ -388,7 +388,7 @@ async fn an_exact_version_stays_while_the_note_moves_on() {
         screen.shows("An exact version").await;
         screen.shows("x main\n").await;
         rig.write(
-            &a,
+            a,
             &x,
             [(note_key("main"), note("x rewritten\nand the rest of it"))],
             [],
@@ -421,7 +421,7 @@ async fn a_fabricated_row_opens_nothing_and_asks_the_node_for_nothing() {
     on_screen(&rig, WIDE, async |screen| {
         screen.shows("Cabinet").await;
         let before = rig.wire.read().methods.len();
-        for forged in [x.to_string(), a.drawer.to_string(), "0".repeat(32)] {
+        for forged in [x.to_string(), a.to_string(), "0".repeat(32)] {
             screen.navigate(Some(&forged)).await;
             screen.shows("Nothing is open here").await;
         }
@@ -446,7 +446,7 @@ async fn a_draft_survives_resizing_and_leaving_and_a_conflict_shows_both_texts()
     let rig = Rig::boot().await;
     let Fixture { a, x, y, .. } = fixture(&rig).await;
     on_screen(&rig, WIDE, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press(&open_note(&x, "x main")).await;
         screen.press("Edit").await;
         screen.type_note("my own words").await;
@@ -459,7 +459,7 @@ async fn a_draft_survives_resizing_and_leaving_and_a_conflict_shows_both_texts()
         screen.shows("my own words").await;
 
         rig.write(
-            &a,
+            a,
             &x,
             [(note_key("main"), note("someone else's\nand the rest of it"))],
             [],
@@ -488,7 +488,7 @@ async fn a_new_note_that_was_not_saved_is_saved_into_the_document_already_made()
     let Fixture { a, .. } = fixture(&rig).await;
     let create_before = asked(&rig, "createDoc");
     on_screen(&rig, COMPACT, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press("New note").await;
         screen.type_note("written on a phone").await;
         rig.wire
@@ -516,13 +516,13 @@ async fn a_new_note_that_was_not_saved_is_saved_into_the_document_already_made()
 async fn every_listed_document_is_shown_for_what_it_holds() {
     let rig = Rig::boot().await;
     let Fixture { a, .. } = fixture(&rig).await;
-    let empty = rig.put(&a, None).await;
-    let other = rig.put(&a, None).await;
+    let empty = rig.put(a, None).await;
+    let other = rig.put(a, None).await;
     let key = DatumKey::from_text(Query::ID, "notes").unwrap();
     let query = serde_json::to_value(Query::notes()).unwrap();
-    rig.write(&a, &other, [(key.clone(), query)], []).await;
+    rig.write(a, &other, [(key.clone(), query)], []).await;
     on_screen(&rig, COMPACT, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press("All documents").await;
         screen
             .press(&format!("Open document {}", short(&empty)))
@@ -554,7 +554,7 @@ async fn a_stopped_browser_comes_back_to_its_place_and_its_draft() {
     let rig = Rig::boot().await;
     let Fixture { a, x, .. } = fixture(&rig).await;
     on_screen(&rig, COMPACT, async |screen| {
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press(&open_note(&x, "x main")).await;
         screen.press("Edit").await;
         screen.type_note("half a thought").await;
@@ -594,7 +594,7 @@ async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() 
         screen.shows("Couldn't open invite").await;
         assert!(screen.back().await);
 
-        screen.press(&open_drawer(&a)).await;
+        screen.press(&open_drawer(a)).await;
         screen.press("People").await;
         screen.shows("Members").await;
         screen.shows("Owner").await;
@@ -606,7 +606,7 @@ async fn people_lists_members_manages_invite_links_and_join_reports_bad_links() 
 
         let invites = rig.operator.list_invites(a.clone()).await.unwrap();
         assert_eq!(invites.invites.len(), 1);
-        let invite_drawer = invites.invites[0].invite_drawer.drawer;
+        let invite_drawer = invites.invites[0].invite_drawer;
         screen
             .press(&format!("Close invite {}", short(invite_drawer)))
             .await;

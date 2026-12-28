@@ -11,7 +11,6 @@ use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
@@ -178,11 +177,11 @@ impl Session {
     }
 
     /// Leases the host-side live member roster feed for `drawer` and applies its initial snapshot.
-    pub(crate) async fn members_feed(&self, drawer: &DrawerRef) -> Result<MemberRows, BrowseError> {
+    pub(crate) async fn members_feed(&self, drawer: DrawerId) -> Result<MemberRows, BrowseError> {
         let lease = self
             .registries
             .members
-            .acquire(&self.drawer_authority(), drawer.clone())
+            .acquire(&self.drawer_authority(), drawer)
             .await
             .map_err(feed_error)?;
         let mut rows = MemberRows::new(lease);
@@ -191,11 +190,11 @@ impl Session {
     }
 
     /// Leases the host-side live invites feed for `drawer` and applies its initial snapshot.
-    pub(crate) async fn invites_feed(&self, drawer: &DrawerRef) -> Result<InviteRows, BrowseError> {
+    pub(crate) async fn invites_feed(&self, drawer: DrawerId) -> Result<InviteRows, BrowseError> {
         let lease = self
             .registries
             .invites
-            .acquire(&self.drawer_authority(), drawer.clone())
+            .acquire(&self.drawer_authority(), drawer)
             .await
             .map_err(feed_error)?;
         let mut rows = InviteRows::new(lease);
@@ -234,13 +233,14 @@ impl Session {
         Ok(listed.drawers)
     }
 
-    /// Configuration access also checks the exact descriptor, without starting a visit.
-    pub(super) async fn check_drawer(&self, drawer: &DrawerRef) -> Result<(), BrowseError> {
+    /// Configuration access also checks that the operator still stands in the drawer, without starting a
+    /// visit.
+    pub(super) async fn check_drawer(&self, drawer: DrawerId) -> Result<(), BrowseError> {
         let view = self
             .drawers()
             .await?
             .into_iter()
-            .find(|view| view.drawer == *drawer)
+            .find(|view| view.drawer == drawer)
             .ok_or(BrowseError::UnknownDrawer)?;
         if matches!(view.standing, Standing::Lapsed) {
             return Err(BrowseError::Lapsed);
@@ -250,13 +250,13 @@ impl Session {
 
     /// Opens `drawer` as the session's current visit, retiring every visit before it.
     ///
-    /// The drawer must be one the node lists for the operator, drawer and descriptor together,
-    /// and one the operator still stands in. A stored query's naming of a drawer is not a say in
+    /// The drawer must be one the node lists for the operator, and one the operator still
+    /// stands in. A stored query's naming of a drawer is not a say in
     /// this: the visit reaches the drawer that was opened and no other.
     ///
     /// Of two visits opened at once the later one stands, whichever the node answers first: the
     /// earlier is refused as [`BrowseError::Superseded`].
-    pub async fn visit(&self, drawer: &DrawerRef) -> Result<Visit, BrowseError> {
+    pub async fn visit(&self, drawer: DrawerId) -> Result<Visit, BrowseError> {
         let generation = self
             .current
             .get()
@@ -288,7 +288,7 @@ impl Session {
         Ok(Visit {
             session: self.clone(),
             generation,
-            drawer: drawer.clone(),
+            drawer,
             capability,
             feeds: self.datum_feeds(),
         })
@@ -337,7 +337,7 @@ impl Session {
 pub struct Visit {
     session: Session,
     generation: u64,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     capability: CapId,
     feeds: DatumFeeds,
 }
@@ -353,8 +353,8 @@ impl Visit {
         self.session.generation() == self.generation
     }
 
-    pub fn drawer(&self) -> &DrawerRef {
-        &self.drawer
+    pub fn drawer(&self) -> DrawerId {
+        self.drawer
     }
 
     /// The handle that reads the notes of this drawer.
@@ -375,7 +375,7 @@ impl Visit {
         if !self.is_current() {
             return Err(BrowseError::Superseded);
         }
-        let (predicate, datums) = query.lower(&self.drawer)?;
+        let (predicate, datums) = query.lower(self.drawer)?;
         self.session
             .lease_board(
                 self.generation,

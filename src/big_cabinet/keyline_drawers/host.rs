@@ -529,7 +529,15 @@ impl KeylineDrawers {
         Ok(self.entry(drawer).await?.reference())
     }
 
-    /// Open a drawer through this node's realm in it.
+    /// Open a drawer from its id alone, through this node's realm in it and by the descriptor that
+    /// realm is bound to.
+    pub async fn open_drawer(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError> {
+        let entry = self.entry(drawer).await?;
+        Ok(OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await?)
+    }
+
+    /// Open a drawer as a reference names it, through this node's realm in it. A reference with
+    /// another descriptor than the realm's is refused.
     pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
         let entry = self.entry(reference.drawer).await?;
         entry.open(&self.hive, reference).await
@@ -634,7 +642,7 @@ impl KeylineDrawers {
                     .collect(),
             };
             views.push(DrawerView {
-                drawer: entry.reference(),
+                drawer,
                 title: None,
                 standing,
                 realm_default: entry.realm_default,
@@ -684,28 +692,16 @@ impl KeylineDrawers {
         Ok(self.listing.dismiss(drawer, doc).await?)
     }
 
-    async fn for_placement(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        let entry = self.entry(reference.drawer).await?;
+    async fn for_placement(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError> {
+        let entry = self.entry(drawer).await?;
         self.judge(&entry).await?;
-        entry.open(&self.hive, reference).await
-    }
-
-    async fn for_add(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        let open = self.for_placement(reference).await?;
-        // Supplying is already an access grant. Refuse before it, not after checking the listing.
-        if !open.is_curator().await? {
-            return Err(DrawerError::Denied {
-                needs: big_cabinet_core::drawer::node::RoleKind::Curators,
-            }
-            .into());
-        }
-        Ok(open)
+        Ok(OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await?)
     }
 
     /// Internal services create empty owned documents in their own default drawer.
-    pub(super) async fn create_owned(&self, reference: DrawerRef) -> Result<DocId, HostError> {
-        let drawer = reference.drawer;
-        let open = self.for_add(reference).await?;
+    pub(super) async fn create_owned(&self, drawer: DrawerId) -> Result<DocId, HostError> {
+        let open = self.for_placement(drawer).await?;
+        open.require_curator().await?;
         let root = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
         let document = Founding::new()
             .rooted(vec![(Principal::Id(root), Power::Edit)])
@@ -719,9 +715,10 @@ impl KeylineDrawers {
     /// Add an existing document as a curator. Return what the listing actually shows:
     /// supplying an already owned document must not reclassify it as shared.
     pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError> {
-        let drawer = request.drawer.drawer;
+        let drawer = request.drawer;
         let version = self.hive.certificate_version().await;
-        let open = self.for_add(request.drawer).await?;
+        let open = self.for_placement(drawer).await?;
+        open.require_curator().await?;
         self.listing.ensure_generation(&open).await?;
         let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
         let Some(verdict) = verdict else {
@@ -771,8 +768,8 @@ impl KeylineDrawers {
 
     /// Existing Docs shared placements grant access without promising a public listing.
     pub(super) async fn place_shared(&self, request: AddDoc) -> Result<(), HostError> {
-        let drawer = request.drawer.drawer;
-        let open = self.for_placement(request.drawer).await?;
+        let drawer = request.drawer;
+        let open = self.for_placement(drawer).await?;
         let (document, verdict) = self.judge_doc(drawer, &request.doc).await?;
         // Replaying a Docs placement must not create another route. Unlike public
         // Add, this is only an access grant; an editor can sign it too.
@@ -812,6 +809,17 @@ impl RealmEntry {
 }
 
 impl OpenDrawer {
+    /// Supplying is already an access grant. Refuse before it, not after checking the listing.
+    async fn require_curator(&self) -> Result<(), HostError> {
+        if self.is_curator().await? {
+            return Ok(());
+        }
+        Err(DrawerError::Denied {
+            needs: big_cabinet_core::drawer::node::RoleKind::Curators,
+        }
+        .into())
+    }
+
     /// Only the target device signs. Another local reader cannot lend it standing:
     /// a cross-drawer grant must already have reached the device before Add.
     async fn prepare_supply(

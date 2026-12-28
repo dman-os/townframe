@@ -14,7 +14,7 @@ use big_automata_rpc_core::Rev;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
@@ -100,9 +100,13 @@ fn write_text(tx: &mut Transaction<'_>, slot: &str, value: String) -> Result<(),
 }
 
 impl KeylineDrawers {
-    /// What `drawer` calls itself, as far as this node can read.
-    pub async fn drawer_text(&self, drawer: &DrawerRef) -> Result<DrawerText, HostError> {
-        let descriptor = &drawer.descriptor;
+    /// What `drawer` calls itself, as far as this node can read, which is nothing without a realm
+    /// in it.
+    pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError> {
+        let Some(entry) = self.realms().realm_entry(drawer).await? else {
+            return Ok(DrawerText::default());
+        };
+        let descriptor = &entry.descriptor;
         let document = crate::hive::document_id(descriptor)
             .map_err(|_| HostError::NotADoc(descriptor.clone()))?;
         // Taken before the read, so a change that lands in between is read again next time.
@@ -112,12 +116,11 @@ impl KeylineDrawers {
         if let Some(text) = self.texts.at(descriptor, state.tree_rev) {
             return Ok(text);
         }
-        let id = drawer.drawer;
         let read = read_hydrated(self.hive(), descriptor, move |doc| {
             let text = |slot| match read_datum::<TextDatum>(doc, slot) {
                 Ok(text) => text.map(|text| text.value).filter(|text| !text.is_empty()),
                 Err(error) => {
-                    tracing::warn!(drawer = ?id, slot, error, "ignoring a malformed drawer text");
+                    tracing::warn!(?drawer, slot, error, "ignoring a malformed drawer text");
                     None
                 }
             };
@@ -143,12 +146,8 @@ impl KeylineDrawers {
 
     /// Change what `drawer` calls itself: `None` leaves a text as it is, and an empty one removes
     /// it. Needs Admin over Owners, like every other write to the descriptor.
-    pub async fn change_text(
-        &self,
-        drawer: DrawerRef,
-        change: DrawerText,
-    ) -> Result<(), HostError> {
-        let open = self.get(drawer).await?;
+    pub async fn change_text(&self, drawer: DrawerId, change: DrawerText) -> Result<(), HostError> {
+        let open = self.open_drawer(drawer).await?;
         open.administered(RoleKind::Owners).await?;
         if change == DrawerText::default() {
             return Ok(());

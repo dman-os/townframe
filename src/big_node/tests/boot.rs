@@ -116,7 +116,10 @@ async fn allocation_reopens_one_owned_document_after_both_replies_are_lost() {
         }
         let views = list(node).await;
         assert_eq!(views.len(), before + 1);
-        let view = views.iter().find(|view| view.drawer == first).unwrap();
+        let view = views
+            .iter()
+            .find(|view| view.drawer == first.drawer)
+            .unwrap();
         assert_eq!(
             view.docs,
             [ListedDoc {
@@ -351,7 +354,7 @@ async fn a_poll_that_follows_a_drawer_hears_of_a_document_that_is_supplied_into_
 
     drawers
         .add_doc(AddDoc {
-            drawer: followed,
+            drawer: followed.drawer,
             doc: created.doc_id.clone(),
         })
         .await

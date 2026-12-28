@@ -149,7 +149,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
         assert_eq!(replay().await, actual);
         let views = reopened.list_drawers().await.unwrap();
         assert_eq!(views.len(), 1);
-        assert_eq!(views[0].drawer, actual);
+        assert_eq!(views[0].drawer, actual.drawer);
         drop(reopened);
         test.hive.shutdown().await;
     }
@@ -553,13 +553,13 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
-    let by_curator = drawers.create_owned(curated.clone()).await.unwrap();
+    let by_curator = drawers.create_owned(curated.drawer).await.unwrap();
 
     let device = drawers.realm(curated.drawer).await.unwrap().device;
     let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
     let shared = drawers
         .add_doc(AddDoc {
-            drawer: curated.clone(),
+            drawer: curated.drawer,
             doc: crate::hive::doc_id(elsewhere),
         })
         .await
@@ -596,7 +596,7 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
     assert_eq!(access().await, None);
     let by_member = drawers
         .add_doc(AddDoc {
-            drawer: plain,
+            drawer: plain.drawer,
             doc: shared.doc.clone(),
         })
         .await;

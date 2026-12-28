@@ -181,6 +181,8 @@ try {
           post({ id: req.id, value: null });
         } else if (req.op === "realm_card") {
           post({ id: req.id, value: await node.realm_card(req.drawer) });
+        } else if (req.op === "drawer_reference") {
+          post({ id: req.id, value: JSON.parse(await node.drawer_reference(req.drawer)) });
         } else if (req.op === "introduce_realm") {
           await node.introduce_realm(req.card);
           post({ id: req.id, value: null });
@@ -309,7 +311,7 @@ try {
                 nodeInfo: async () => JSON.parse(await client.node_info()),
                 introduceTicket: (ticket) => askWorker({ op: "introduce_ticket", ticket }),
                 connectTicket: (ticket) => askWorker({ op: "connect_ticket", ticket }),
-                createDrawer: async () => JSON.parse(await client.create_shared_drawer()),
+                createDrawer: () => client.create_shared_drawer(),
                 issueInvite: async (drawer, grantRole, title) =>
                   JSON.parse(await client.issue_invite(JSON.stringify({
                     drawer,
@@ -326,15 +328,16 @@ try {
                   await client.submit_invite_bid(location.hash, displayName);
                   history.replaceState(null, "", location.pathname + location.search);
                 },
-                listInvites: async (drawer) => JSON.parse(await client.list_invites(JSON.stringify(drawer))),
+                listInvites: async (drawer) => JSON.parse(await client.list_invites(drawer)),
                 admitBid: (drawer, inviteDrawer, inviteRealm) => client.manage_invite(JSON.stringify({
                   action: "admitBid", drawer, inviteDrawer, inviteRealm,
                 })),
-                listMembers: async (drawer) => JSON.parse(await client.list_members(JSON.stringify(drawer))),
+                listMembers: async (drawer) => JSON.parse(await client.list_members(drawer)),
                 requestAnchoring: async (body) => JSON.parse(await client.request_anchoring(JSON.stringify(body))),
                 getAnchorship: async (body) => JSON.parse(await client.get_anchorship(JSON.stringify(body))),
                 listAnchorships: async () => JSON.parse(await client.list_anchorships()),
                 realmCard: (drawer) => askWorker({ op: "realm_card", drawer }),
+                drawerReference: (drawer) => askWorker({ op: "drawer_reference", drawer }),
                 prepareAdmission: async (drawerRef) =>
                   JSON.parse(await client.prepare_drawer_admission(JSON.stringify(drawerRef))),
                 introduceRealm: (card) => askWorker({ op: "introduce_realm", card }),
@@ -345,8 +348,8 @@ try {
                     ticket,
                     prepared: JSON.stringify(prepared),
                   }),
-                admitMember: (drawerRef, group) =>
-                  client.admit_drawer_member(JSON.stringify(drawerRef), JSON.stringify(group)),
+                admitMember: (drawer, group) =>
+                  client.admit_drawer_member(drawer, JSON.stringify(group)),
                 holdsDrawer: (drawer) => client.holds_drawer(drawer),
                 createNote: (drawer, command, text) =>
                   client.create_note_in_drawer(drawer, command, text),

@@ -62,7 +62,7 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
@@ -459,7 +459,7 @@ macro_rules! drawers {
 struct Drawer {
     alice: Arc<Device>,
     bob: Arc<Device>,
-    reference: DrawerRef,
+    id: DrawerId,
     create: CapId,
 }
 
@@ -523,7 +523,7 @@ impl Load {
     }
 
     async fn drawer(&self, (alice, bob): &(Arc<Device>, Arc<Device>)) -> Drawer {
-        let reference: DrawerRef = drawers!(
+        let created = drawers!(
             alice,
             CreateDrawer {
                 command: self.command(),
@@ -533,14 +533,14 @@ impl Load {
         );
         let create = alice
             .capability(DocScope {
-                create: BTreeSet::from([format!("drawer {}", reference.drawer)]),
+                create: BTreeSet::from([format!("drawer {}", created.drawer)]),
                 ..DocScope::default()
             })
             .await;
         Drawer {
             alice: Arc::clone(alice),
             bob: Arc::clone(bob),
-            reference,
+            id: created.drawer,
             create,
         }
     }
@@ -548,10 +548,10 @@ impl Load {
     /// Alice asks the mother to host the drawer, and the mother accepts.
     async fn anchor(&self, drawer: &Drawer, limits: Limits) {
         let core = &drawer.alice.node.core;
-        let introducer = core.realm_card(drawer.reference.drawer).await.unwrap();
+        let introducer = core.realm_card(drawer.id).await.unwrap();
         let request = RequestAnchoring {
             request: rand::random(),
-            reference: drawer.reference.clone(),
+            reference: core.drawers.drawers.reference_of(drawer.id).await.unwrap(),
             introducer: introducer.id().to_bytes(),
             expires_at_ms: Timestamp::now().as_millisecond() + 6 * HOUR_MS,
             limits,
@@ -582,7 +582,7 @@ impl Load {
             drawer.alice,
             IssueInvite {
                 capability: None,
-                drawer: drawer.reference.clone(),
+                drawer: drawer.id,
                 host: Some(NodeTicketDatum {
                     contact_card: encode_b64url(&self.ticket.card.to_bytes()),
                     addresses: vec![address.to_string()],
@@ -638,7 +638,7 @@ impl Load {
                 drawer.alice,
                 ListInvites {
                     capability: None,
-                    drawer: drawer.reference.clone(),
+                    drawer: drawer.id,
                 }
             );
             let pending = |view: &big_cabinet_core::drawer::service::InviteView| {
@@ -654,10 +654,10 @@ impl Load {
             drawer.alice,
             ManageInvite {
                 capability: None,
-                drawer: drawer.reference.clone(),
+                drawer: drawer.id,
                 action: InviteAction::AdmitBid {
-                    invite_drawer: issued.invite_drawer.drawer,
-                    invite_realm: bid.invite_realm.drawer,
+                    invite_drawer: issued.invite_drawer,
+                    invite_realm: bid.invite_realm,
                     grant_role: None,
                 },
             }
@@ -666,7 +666,7 @@ impl Load {
         let held = async || {
             let drawers = &drawer.bob.node.core.drawers.drawers;
             let held = drawers.held_drawers().await.unwrap();
-            held.iter().any(|d| d.drawer == drawer.reference.drawer)
+            held.iter().any(|d| d.drawer == drawer.id)
         };
         while !held().await {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -687,7 +687,7 @@ impl Load {
                 CreateDoc {
                     capability: drawer.create,
                     command: self.command(),
-                    placement: format!("drawer {}", drawer.reference.drawer),
+                    placement: format!("drawer {}", drawer.id),
                     datums: BTreeMap::from([(key(), text(label))]),
                 },
             )
@@ -716,7 +716,7 @@ impl Load {
                 WriteDatums {
                     capability: write,
                     command: Some(self.command()),
-                    drawer: drawer.reference.drawer,
+                    drawer: drawer.id,
                     doc_id: doc.clone(),
                     mode: WriteMode::AtCurrent,
                     set: BTreeMap::from([(key(), text(label))]),

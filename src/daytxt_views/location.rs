@@ -100,7 +100,7 @@ impl Location {
     /// Encode only what can be represented without losing fields or changing the target.
     pub fn fragment(&self) -> Result<String, LocationError> {
         let (mut path, through, extra) = match self {
-            Self::Drawer(d) => (format!("#/drawer/{}", pair(&d.through)?), None, &d.extra),
+            Self::Drawer(d) => (format!("#/drawer/{}", drawer(&d.through)?), None, &d.extra),
             Self::Document(d) => (
                 format!("#/doc/{}", document_id(&d.document)?),
                 d.through.as_ref(),
@@ -135,8 +135,8 @@ impl Location {
         if !extra.is_empty() {
             return Err(LocationError::Unsupported);
         }
-        if let Some(drawer) = through {
-            write!(path, "/via/{}", pair(drawer)?).unwrap();
+        if let Some(through) = through {
+            write!(path, "/via/{}", drawer(through)?).unwrap();
         }
         Ok(path)
     }
@@ -148,8 +148,8 @@ impl Location {
         let parts: Vec<_> = path.splitn(6, '/').collect();
         let extra = Extra::default();
         let target = match parts.as_slice() {
-            ["drawer", id, descriptor] => Self::Drawer(DrawerLocation {
-                through: parse_pair(id, descriptor)?,
+            ["drawer", through @ ..] => Self::Drawer(DrawerLocation {
+                through: parse_drawer(through)?,
                 extra,
             }),
             ["tool", contract] => Self::Tool(ToolLocation {
@@ -159,7 +159,7 @@ impl Location {
             [kind, address, suffix @ ..] => {
                 let through = match suffix {
                     [] => None,
-                    ["via", id, descriptor] => Some(parse_pair(id, descriptor)?),
+                    ["via", through @ ..] => Some(parse_drawer(through)?),
                     _ => return Err(invalid),
                 };
                 match *kind {
@@ -190,15 +190,16 @@ impl Location {
     }
 }
 
-fn pair(drawer: &FixedDrawer) -> Result<String, LocationError> {
+/// `<drawer>`, or `<drawer>/<descriptor>` for a drawer read from the older form, so that a link keeps
+/// its spelling.
+fn drawer(drawer: &FixedDrawer) -> Result<String, LocationError> {
     if !drawer.extra.is_empty() {
         return Err(LocationError::Unsupported);
     }
-    Ok(format!(
-        "{}/{}",
-        drawer.drawer,
-        document_id(&drawer.descriptor)?
-    ))
+    Ok(match &drawer.descriptor {
+        None => drawer.drawer.to_string(),
+        Some(descriptor) => format!("{}/{}", drawer.drawer, document_id(descriptor)?),
+    })
 }
 
 // Cabinet's ObjKey can carry other widths; a document cannot.
@@ -207,10 +208,16 @@ fn document_id(id: &DocId) -> Result<&DocId, LocationError> {
     Ok(id)
 }
 
-fn parse_pair(id: &str, descriptor: &str) -> Result<FixedDrawer, LocationError> {
+fn parse_drawer(parts: &[&str]) -> Result<FixedDrawer, LocationError> {
+    let invalid = LocationError::Invalid;
+    let (id, descriptor) = match parts {
+        [id] => (id, None),
+        [id, descriptor] => (id, Some(descriptor.parse().map_err(|_| invalid)?)),
+        _ => return Err(invalid),
+    };
     Ok(FixedDrawer {
-        drawer: id.parse().map_err(|_| LocationError::Invalid)?,
-        descriptor: descriptor.parse().map_err(|_| LocationError::Invalid)?,
+        drawer: id.parse().map_err(|_| invalid)?,
+        descriptor,
         extra: Extra::default(),
     })
 }

@@ -27,18 +27,21 @@
     },
     "FixedDrawer": {
       "additionalProperties": true,
-      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "description": "A drawer as a stored value or a link holds it: open, so a field a newer writer adds is kept.",
       "properties": {
         "descriptor": {
-          "type": "string"
+          "description": "The drawer's descriptor, which values and links written before a drawer was named by its id\nalone carry. It is kept, so that they keep their spelling, and decides nothing: the node\nresolves the descriptor from `drawer`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "drawer": {
           "type": "string"
         }
       },
       "required": [
-        "drawer",
-        "descriptor"
+        "drawer"
       ],
       "type": "object"
     }

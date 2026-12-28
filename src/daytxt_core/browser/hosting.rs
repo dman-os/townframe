@@ -5,7 +5,7 @@ use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::views::Standing;
 use big_dispatch_core::node::ListAnchorships;
@@ -20,11 +20,11 @@ use super::view::short;
 /// identity is its admitted proxy, not the node principal that answered the request.
 pub fn request_status(
     record: &Anchorship,
-    drawer: &DrawerRef,
+    drawer: DrawerId,
     member: Option<GroupKey>,
 ) -> Option<&'static str> {
     if record.side != Side::Requester
-        || record.drawer != *drawer
+        || record.drawer.drawer != drawer
         || member.is_some() && record.member != member
     {
         return None;
@@ -42,7 +42,7 @@ pub fn request_status(
 pub(super) fn details(
     browser: &Browser,
     state: &State,
-    drawer: &DrawerRef,
+    drawer: DrawerId,
     member: Option<GroupKey>,
 ) -> Element {
     let Some(view) = state
@@ -51,15 +51,15 @@ pub(super) fn details(
     else {
         return rsx! {};
     };
-    let members = state.members_for(drawer.drawer);
+    let members = state.members_for(drawer);
     let mothers = members
         .ready()
         .into_iter()
         .flat_map(|list| list.iter())
         .filter(|m| m.standing == MemberStanding::Relay);
     // A key change retires the previous request task and its signal together, including
-    // when switching between different members or descriptors of the same drawer.
-    let key = format!("{}:{}:{member:?}", drawer.drawer, drawer.descriptor);
+    // when switching between different members or drawers.
+    let key = format!("{drawer}:{member:?}");
     rsx! {
         if member.is_none() {
             dl { "part": "drawers-facts",
@@ -72,7 +72,7 @@ pub(super) fn details(
             }
         }
         if view.standing == Standing::Owner {
-            Agreements { key: "{key}", browser: browser.clone(), drawer: drawer.clone(), member }
+            Agreements { key: "{key}", browser: browser.clone(), drawer, member }
         }
     }
 }
@@ -88,7 +88,7 @@ struct Agreement {
 impl Agreement {
     fn for_request(
         record: &Anchorship,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         member: Option<GroupKey>,
     ) -> Option<Self> {
         let status = request_status(record, drawer, member)?;
@@ -111,11 +111,10 @@ impl Agreement {
 }
 
 #[component]
-fn Agreements(browser: Browser, drawer: DrawerRef, member: Option<GroupKey>) -> Element {
+fn Agreements(browser: Browser, drawer: DrawerId, member: Option<GroupKey>) -> Element {
     let mut state = use_signal(|| None);
     use_future(move || {
         let session = browser.session().clone();
-        let drawer = drawer.clone();
         async move {
             loop {
                 let next = session
@@ -127,7 +126,7 @@ fn Agreements(browser: Browser, drawer: DrawerRef, member: Option<GroupKey>) -> 
                             .anchorships
                             .iter()
                             .filter_map(|entry| {
-                                Agreement::for_request(&entry.anchorship, &drawer, member)
+                                Agreement::for_request(&entry.anchorship, drawer, member)
                             })
                             .collect::<Vec<_>>()
                     })
@@ -169,23 +168,23 @@ fn Agreements(browser: Browser, drawer: DrawerRef, member: Option<GroupKey>) -> 
 mod tests {
     use big_cabinet_core::DocId;
     use big_cabinet_core::anchoring::Limits;
-    use big_cabinet_core::drawer::node::DrawerId;
+    use big_cabinet_core::drawer::node::DrawerRef;
 
     use super::*;
 
     #[test]
     fn hosting_requires_an_exact_local_request_and_never_displays_unknown_wire_text() {
-        let drawer = DrawerRef {
-            drawer: DrawerId::new(GroupKey([1; 32])),
-            descriptor: DocId::new([2; 32]),
-        };
+        let drawer = DrawerId::new(GroupKey([1; 32]));
         let member = GroupKey([3; 32]);
         let mut record = Anchorship {
             side: Side::Requester,
             contact: None,
             nodes: vec![],
             counterparty: GroupKey([4; 32]),
-            drawer: drawer.clone(),
+            drawer: DrawerRef {
+                drawer,
+                descriptor: DocId::new([2; 32]),
+            },
             member: Some(member),
             status: Status::Active,
             limits: Limits {
@@ -200,33 +199,32 @@ mod tests {
             extra: Default::default(),
         };
         assert_eq!(
-            request_status(&record, &drawer, Some(member)),
+            request_status(&record, drawer, Some(member)),
             Some("Active")
         );
         assert_eq!(
-            request_status(&record, &drawer, Some(record.counterparty)),
+            request_status(&record, drawer, Some(record.counterparty)),
             None
         );
         record.expires_at = "2099-02-03T16:40:00Z".parse().unwrap();
-        let display = Agreement::for_request(&record, &drawer, Some(member)).unwrap();
+        let display = Agreement::for_request(&record, drawer, Some(member)).unwrap();
         assert_eq!(display.identity, short(member));
         assert_eq!(display.limits, "17 bytes · 18 objects · 2 concurrent");
         assert_eq!(display.expiry, "2099-02-03 16:40 UTC");
-        let mut other = drawer.clone();
-        other.descriptor = DocId::new([6; 32]);
-        assert_eq!(request_status(&record, &other, None), None);
+        let other = DrawerId::new(GroupKey([6; 32]));
+        assert_eq!(request_status(&record, other, None), None);
         record.side = Side::Host;
-        assert_eq!(request_status(&record, &drawer, None), None);
+        assert_eq!(request_status(&record, drawer, None), None);
         record.side = Side::Requester;
         record.status = Status::Requested;
         record.member = None;
-        assert_eq!(request_status(&record, &drawer, None), Some("Requested"));
-        assert_eq!(request_status(&record, &drawer, Some(member)), None);
+        assert_eq!(request_status(&record, drawer, None), Some("Requested"));
+        assert_eq!(request_status(&record, drawer, Some(member)), None);
         record.expires_at = Timestamp::UNIX_EPOCH;
-        assert_eq!(request_status(&record, &drawer, None), Some("Expired"));
+        assert_eq!(request_status(&record, drawer, None), Some("Expired"));
         record.status = Status::Ended;
-        assert_eq!(request_status(&record, &drawer, None), Some("Ended"));
+        assert_eq!(request_status(&record, drawer, None), Some("Ended"));
         record.status = Status::Unknown("private".into());
-        assert_eq!(request_status(&record, &drawer, None), Some("Unknown"));
+        assert_eq!(request_status(&record, drawer, None), Some("Unknown"));
     }
 }

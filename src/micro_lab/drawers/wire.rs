@@ -12,7 +12,6 @@ use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
@@ -50,7 +49,7 @@ guest_forms! {
     }
 
     ChangeMembers for service::ChangeMembers {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         #[serde(flatten)]
         change: service::MemberChange,
     }
@@ -58,8 +57,7 @@ guest_forms! {
     /// Who is in `drawer`. Declared for the operator to grant; no panel of the Lab asks it yet.
     #[cfg_attr(not(test), expect(dead_code))]
     ListMembers for service::ListMembers {
-        #[serde(flatten)]
-        drawer: DrawerRef,
+        drawer: DrawerId,
     }
 
     DismissDrawer for service::DismissDrawer {

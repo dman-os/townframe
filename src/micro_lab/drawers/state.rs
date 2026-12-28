@@ -14,7 +14,6 @@ use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -261,7 +260,7 @@ impl Note {
 /// The drawer whose page is open.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Open {
-    pub(super) drawer: DrawerRef,
+    pub(super) drawer: DrawerId,
     /// Which opening this is. An answer carries the visit it was asked in, and one from an
     /// earlier visit (the drawer was closed, or closed and opened again) is dropped.
     visit: u64,
@@ -310,7 +309,7 @@ pub(super) enum Event {
     InviteChecked(Result<(), Notice>),
     AskToJoin,
     Dismiss(DrawerId),
-    Open(DrawerRef),
+    Open(DrawerId),
     Close,
     Invites {
         visit: u64,
@@ -363,22 +362,22 @@ pub(super) enum Effect {
     Dismiss(DrawerId),
     ListInvites {
         visit: u64,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     },
     Issue {
         visit: u64,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     },
     Admit {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         invite_drawer: DrawerId,
         invite_realm: DrawerId,
     },
     Revoke {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         who: GroupKey,
     },
-    NewNote(DrawerRef),
+    NewNote(DrawerId),
     Poll {
         visit: u64,
         drawer: DrawerId,
@@ -454,13 +453,13 @@ impl State {
     }
 
     /// How Lab stands in `drawer`, by the last listing.
-    pub(super) fn standing(&self, drawer: &DrawerRef) -> Option<Standing> {
+    pub(super) fn standing(&self, drawer: DrawerId) -> Option<Standing> {
         let Some(Ok(drawers)) = &self.listing else {
             return None;
         };
         drawers
             .iter()
-            .find(|view| &view.drawer == drawer)
+            .find(|view| view.drawer == drawer)
             .map(|view| view.standing)
     }
 
@@ -481,9 +480,9 @@ impl State {
     /// The open drawer's invites, which the node lists only for its owner.
     fn list_invites(&self) -> Option<Effect> {
         let open = self.open.as_ref()?;
-        (self.standing(&open.drawer) == Some(Standing::Owner)).then(|| Effect::ListInvites {
+        (self.standing(open.drawer) == Some(Standing::Owner)).then(|| Effect::ListInvites {
             visit: open.visit,
-            drawer: open.drawer.clone(),
+            drawer: open.drawer,
         })
     }
 
@@ -496,7 +495,7 @@ impl State {
         {
             effects.push(Effect::Poll {
                 visit: open.visit,
-                drawer: open.drawer.drawer,
+                drawer: open.drawer,
                 after: open.cursor,
                 hold: open.caught_up,
             });
@@ -504,12 +503,12 @@ impl State {
         effects
     }
 
-    fn enter(&mut self, drawer: DrawerRef) -> Vec<Effect> {
+    fn enter(&mut self, drawer: DrawerId) -> Vec<Effect> {
         self.visits += 1;
         self.notice = None;
         let poll = Effect::Poll {
             visit: self.visits,
-            drawer: drawer.drawer,
+            drawer,
             after: 0,
             hold: false,
         };
@@ -546,21 +545,21 @@ impl State {
             Event::Dismiss(drawer) => Some(Effect::Dismiss(drawer)),
             Event::Issue => open.map(|open| Effect::Issue {
                 visit: open.visit,
-                drawer: open.drawer.clone(),
+                drawer: open.drawer,
             }),
             Event::Admit {
                 invite_drawer,
                 invite_realm,
             } => open.map(|open| Effect::Admit {
-                drawer: open.drawer.clone(),
+                drawer: open.drawer,
                 invite_drawer,
                 invite_realm,
             }),
             Event::Revoke(who) => open.map(|open| Effect::Revoke {
-                drawer: open.drawer.clone(),
+                drawer: open.drawer,
                 who,
             }),
-            Event::NewNote => open.map(|open| Effect::NewNote(open.drawer.clone())),
+            Event::NewNote => open.map(|open| Effect::NewNote(open.drawer)),
             _ => None,
         };
         let Some(effect) = effect else {
@@ -639,7 +638,7 @@ impl State {
         open.cursor = page.through;
         open.caught_up |= page.caught_up;
         let hold = open.caught_up;
-        let drawer = open.drawer.drawer;
+        let drawer = open.drawer;
         changed
             .into_iter()
             .map(|doc| Effect::Read { visit, doc })
@@ -656,7 +655,7 @@ impl State {
         let Some(open) = &mut self.open else {
             return vec![];
         };
-        let (visit, drawer) = (open.visit, open.drawer.drawer);
+        let (visit, drawer) = (open.visit, open.drawer);
         match event {
             Event::NoteRead {
                 visit: asked,

@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerViews;
@@ -95,7 +94,7 @@ impl CabinetDrawers for NodeDrawers {
 
     fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>> {
         let call = self.operator.list_members(drawer);
         Box::pin(async move { call.await.map_err(drawer_poll_error) })
@@ -103,7 +102,7 @@ impl CabinetDrawers for NodeDrawers {
 
     fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>> {
         let call = self.operator.list_invites(drawer);
         Box::pin(async move { call.await.map_err(drawer_poll_error) })

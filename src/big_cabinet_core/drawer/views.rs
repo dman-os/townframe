@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::node::DrawerRef;
+use super::node::DrawerId;
 use crate::dmeta::DocId;
 
 /// What a member may do with the drawer's content.
@@ -68,7 +68,7 @@ pub struct ListedDoc {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerView {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     /// What the drawer's owners call it. `None` if they gave it no title, or if this node cannot
     /// read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +87,7 @@ pub struct DrawerView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDoc {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub doc: DocId,
 }
 

@@ -13,17 +13,17 @@ procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstabl
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
 procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
-procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerRef; // unstable
-procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerRef; // unstable
-query org.example.daybook.drawers.describeDrawer(capability?: String, descriptor: String, drawer: String) -> DrawerMetadata; // unstable
+procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
+procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerHandle; // unstable
+query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: String) -> DrawerMetadata; // unstable
 procedure org.example.daybook.drawers.dismissDrawer(DismissDrawer) -> (); // unstable
 procedure org.example.daybook.drawers.invites.issueInvite(IssueInvite) -> IssuedInvite; // unstable
-query org.example.daybook.drawers.invites.listInvites(capability?: String, descriptor: String, drawer: String) -> DrawerInvites; // unstable
+query org.example.daybook.drawers.invites.listInvites(capability?: String, drawer: String) -> DrawerInvites; // unstable
 procedure org.example.daybook.drawers.invites.manageInvite(ManageInvite) -> (); // unstable
 procedure org.example.daybook.drawers.invites.openInvite(OpenInvite) -> OpenedInvite; // unstable
 procedure org.example.daybook.drawers.invites.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerViews; // unstable
-query org.example.daybook.drawers.listMembers(capability?: String, descriptor: String, drawer: String) -> DrawerMembers; // unstable
+query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
@@ -69,7 +69,7 @@ struct Actor {
 
 struct AddInventory {
     capability: String,
-    drawer: DrawerRef,
+    drawer: String,
     name: String,
 }
 
@@ -118,7 +118,7 @@ struct CapabilityChange {
 struct ChangeLinks {
     capability: String,
     change: "enableManagedLinks" | "include" | "cut",
-    drawer: DrawerRef,
+    drawer: String,
     level?: "read" | "edit",
     mode?: LinkMode,
     parent?: String,
@@ -128,13 +128,13 @@ struct ChangeListing {
     capability: String,
     change: "delist" | "dismissLapsed",
     doc?: String,
-    drawer: DrawerRef,
+    drawer: String,
 }
 
 struct ChangeMembers {
     capability: String,
     change: "addMember" | "inviteProvisionally" | "removeMember" | "setLevel" | "addCurator" | "removeCurator" | "addMemberManager" | "removeMemberManager" | "addRelay" | "removeRelay",
-    drawer: DrawerRef,
+    drawer: String,
     level?: "read" | "edit",
     who?: String,
 }
@@ -142,7 +142,7 @@ struct ChangeMembers {
 struct ChangeText {
     capability: String,
     description?: Option<String>,
-    drawer: DrawerRef,
+    drawer: String,
     title?: Option<String>,
 }
 
@@ -254,6 +254,10 @@ struct DocScope {
     write: unknown,
 }
 
+struct DrawerHandle {
+    drawer: String,
+}
+
 struct DrawerInvites {
     invites: Vec<InviteView>,
 }
@@ -280,7 +284,7 @@ struct DrawerRef {
 
 struct DrawerView {
     docs: Vec<ListedDoc>,
-    drawer: DrawerRef,
+    drawer: String,
     level?: "read" | "edit",
     realmDefault: bool,
     standing: "owner" | "member" | "relay" | "lapsed",
@@ -324,7 +328,7 @@ struct InviteAdmissionView {
     decidedAt?: Option<String>, // format datetime
     decidedBy?: Option<String>,
     displayName?: Option<String>,
-    inviteRealm: DrawerRef,
+    inviteRealm: String,
     offeredGroup: String,
     profileDoc?: Option<String>,
     status: "pending" | "admitted" | "rejected" | String,
@@ -334,7 +338,7 @@ struct InviteBidView {
     bidDoc: String,
     displayName?: Option<String>,
     identity?: Option<Identity>,
-    inviteRealm: DrawerRef,
+    inviteRealm: String,
     offeredGroup: String,
 }
 
@@ -352,7 +356,7 @@ struct InviteView {
     expiresAt?: Option<String>, // format datetime
     grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay" | String,
     inviteDoc: String,
-    inviteDrawer: DrawerRef,
+    inviteDrawer: String,
     kind: "drawerInvite" | "pairingInvite" | String,
     pendingBids: Vec<InviteBidView>,
     status: "open" | "closed" | "expired" | String,
@@ -361,7 +365,7 @@ struct InviteView {
 struct IssueInvite {
     baseUrl?: Option<String>,
     capability?: Option<String>,
-    drawer: DrawerRef,
+    drawer: String,
     expiresAt?: Option<String>, // format datetime
     grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay",
     host?: Option<NodeTicket>,
@@ -370,7 +374,7 @@ struct IssueInvite {
 
 struct IssuedInvite {
     inviteDoc: String,
-    inviteDrawer: DrawerRef,
+    inviteDrawer: String,
     inviteLink: String,
     inviteUrl?: Option<String>,
 }
@@ -399,7 +403,7 @@ struct ListedDoc {
 struct ManageInvite {
     action: "admitBid" | "rejectBid" | "close",
     capability?: Option<String>,
-    drawer: DrawerRef,
+    drawer: String,
     grantRole?: Option<"memberRead" | "memberEdit" | "curator" | "memberManager" | "relay">,
     inviteDrawer?: String,
     inviteRealm?: String,
@@ -477,7 +481,7 @@ struct OpenedActor {
 struct OpenedInvite {
     invite: Invite,
     inviteDoc: String,
-    inviteDrawer: DrawerRef,
+    inviteDrawer: String,
 }
 
 type Outcome = unknown;
@@ -519,7 +523,7 @@ struct PreparedAdmission {
 struct PutDoc {
     capability: String,
     doc: String,
-    drawer: DrawerRef,
+    drawer: String,
 }
 
 struct QueriedDatumRef {
@@ -603,8 +607,8 @@ struct SubmitInviteBid {
 
 struct SubmittedInviteBid {
     bidDoc: String,
-    inviteDrawer: DrawerRef,
-    inviteRealm: DrawerRef,
+    inviteDrawer: String,
+    inviteRealm: String,
     offeredGroup: String,
 }
 
@@ -2919,7 +2923,7 @@ pub use invites::SubmittedInviteBid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub name: String,
 }
 
@@ -2931,28 +2935,28 @@ pub struct AddedInventory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeLinks {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub change: LinkChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeListing {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub change: ListingChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeMembers {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub change: MemberChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeText {
     pub capability: CapId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub title: Option<String>,
     pub description: Option<String>,
 }
@@ -2972,12 +2976,17 @@ pub struct DefaultDrawer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescribeDrawer {
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DismissDrawer {
     pub capability: CapId,
+    pub drawer: DrawerId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DrawerHandle {
     pub drawer: DrawerId,
 }
 
@@ -3013,7 +3022,7 @@ pub enum DrawersError {
     CommandInFlight { command: crate::doc::CommandId },
     NotListed { doc: DocId },
     OperationUnavailable,
-    UnknownDrawer(DrawerRef),
+    UnknownDrawer(DrawerId),
     InvalidKey(PrincipalKey),
     InvalidDoc(DocId),
     InvalidInviteLink(String),
@@ -3062,7 +3071,7 @@ pub struct ListDrawers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListMembers {
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3159,7 +3168,7 @@ pub enum InviteAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteAdmissionView {
-    pub invite_realm: DrawerRef,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub profile_doc: Option<DocId>,
@@ -3171,7 +3180,7 @@ pub struct InviteAdmissionView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteBidView {
-    pub invite_realm: DrawerRef,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub display_name: Option<String>,
@@ -3180,7 +3189,7 @@ pub struct InviteBidView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteView {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub kind: InviteKind,
     pub grant_role: InviteGrantRole,
@@ -3196,7 +3205,7 @@ pub struct InviteView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueInvite {
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub grant_role: KnownInviteGrantRole,
     pub notice: InviteNotice,
     pub expires_at: Option<Timestamp>,
@@ -3206,7 +3215,7 @@ pub struct IssueInvite {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedInvite {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub invite_link: String,
     pub invite_url: Option<String>,
@@ -3215,13 +3224,13 @@ pub struct IssuedInvite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListInvites {
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManageInvite {
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub action: InviteAction,
 }
 
@@ -3233,7 +3242,7 @@ pub struct OpenInvite {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenedInvite {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub invite: Invite,
 }
@@ -3248,8 +3257,8 @@ pub struct SubmitInviteBid {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmittedInviteBid {
-    pub invite_drawer: DrawerRef,
-    pub invite_realm: DrawerRef,
+    pub invite_drawer: DrawerId,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
 }
@@ -3260,7 +3269,7 @@ pub struct SubmittedInviteBid {
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddDoc {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub doc: DocId,
 }
 
@@ -3272,7 +3281,7 @@ pub struct AddedDoc {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerView {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub title: Option<String>,
     pub standing: Standing,
     pub realm_default: bool,

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
@@ -84,7 +84,7 @@ const STARTER: &str = "\
 enum Page {
     Library,
     New,
-    Theme(DrawerRef, DocId, DatumKey),
+    Theme(DrawerId, DocId, DatumKey),
 }
 
 impl Page {
@@ -110,7 +110,7 @@ impl Page {
                     .as_ref()
                     .ok_or("This address does not say which drawer the theme is in.")?;
                 Ok(Self::Theme(
-                    through.drawer_ref(),
+                    through.drawer_id(),
                     doc.clone(),
                     reference.key().clone(),
                 ))
@@ -128,7 +128,7 @@ pub(super) fn library(library: Library) -> Element {
         Ok(Page::Library) => rsx! { Gallery { library } },
         Ok(Page::New) => rsx! { NewTheme { library } },
         Ok(Page::Theme(drawer, doc, key)) => rsx! {
-            OpenTheme { library, drawer: drawer.clone(), doc: doc.clone(), datum: key.clone() }
+            OpenTheme { library, drawer: *drawer, doc: doc.clone(), datum: key.clone() }
         },
         Err(reason) => notice("Theme", Status::Danger, reason),
     }
@@ -412,13 +412,13 @@ fn NewTheme(library: Library) -> Element {
 
 /// The editor on the theme an address names.
 #[component]
-fn OpenTheme(library: Library, drawer: DrawerRef, doc: DocId, datum: DatumKey) -> Element {
+fn OpenTheme(library: Library, drawer: DrawerId, doc: DocId, datum: DatumKey) -> Element {
     let read = use_resource({
         let library = library.clone();
         move || {
-            let (library, drawer) = (library.clone(), drawer.clone());
+            let library = library.clone();
             let (doc, datum) = (doc.clone(), datum.clone());
-            async move { library.session.theme(&drawer, &doc, &datum).await }
+            async move { library.session.theme(drawer, &doc, &datum).await }
         }
     });
     match read() {
@@ -583,7 +583,7 @@ impl Library {
             Err(BrowseError::Conflict) => {
                 let now = self
                     .session
-                    .theme(&stored.drawer, &stored.doc, &stored.key)
+                    .theme(stored.drawer, &stored.doc, &stored.key)
                     .await
                     .ok()
                     .map(Box::new);
@@ -608,13 +608,13 @@ impl Library {
             Some(drawer) => drawer,
             None => {
                 let drawer = self.session.create_drawer().await.map_err(rejected)?;
-                *self.kept.founded.borrow_mut() = Some(drawer.clone());
+                *self.kept.founded.borrow_mut() = Some(drawer);
                 drawer
             }
         };
         let stored = self
             .session
-            .put_theme(&drawer, request.title, request.css)
+            .put_theme(drawer, request.title, request.css)
             .await
             .map_err(rejected)?;
         *self.kept.founded.borrow_mut() = None;

@@ -132,11 +132,16 @@ impl Provider for NodeInfoProvider {
                     iroh_tickets::endpoint::EndpointTicket::from(ticket.addr).to_string(),
                 )
                 .map_err(|error| ProviderError::InvalidInput(error.to_string()))?;
+                let reference = self
+                    .drawers
+                    .reference_of(params.drawer)
+                    .await
+                    .map_err(|error| ProviderError::InvalidInput(error.to_string()))?;
                 let introducer = match params.introducer {
                     Some(key) => key.0,
                     None => self
                         .drawers
-                        .realm(params.reference.drawer)
+                        .realm(params.drawer)
                         .await
                         .map_err(|error| ProviderError::InvalidInput(error.to_string()))?
                         .device
@@ -146,7 +151,7 @@ impl Provider for NodeInfoProvider {
                 let host = ticket.card.id().to_bytes();
                 let request = big_cabinet_core::anchoring::RequestAnchoring {
                     request: id,
-                    reference: params.reference,
+                    reference,
                     introducer,
                     expires_at_ms: params.expires_at_ms,
                     limits: params.limits,

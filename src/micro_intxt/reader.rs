@@ -323,7 +323,7 @@ async fn list_intxts(node: &Node) -> Result<Vec<IntxtSummary>, Notice> {
             };
             summaries.push(IntxtSummary {
                 index: listed.doc.clone(),
-                drawer: drawer.drawer.drawer.to_string(),
+                drawer: drawer.drawer.to_string(),
                 title,
                 description,
             });

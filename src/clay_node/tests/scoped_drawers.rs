@@ -21,7 +21,6 @@ use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::doc::UnsafeInspectDatum;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::drawer::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
@@ -31,6 +30,7 @@ use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersProtocol;
@@ -410,7 +410,7 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
         answer
             .drawers
             .into_iter()
-            .map(|row| DrawerId::new(row.drawer.drawer.node().0))
+            .map(|row| DrawerId::new(row.drawer.node().0))
             .collect::<Vec<_>>()
     };
     let query = async || list(egress.as_ref(), RequestContext::root(), "").await.1;
@@ -629,7 +629,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     let granted_drawer = create_drawer(composition.node(), "granted").await;
     let ungranted_drawer = create_drawer(composition.node(), "ungranted").await;
     let (_foreign_dir, foreign_node) = boot_note_node().await;
-    let foreign_ref = foreign_node
+    let foreign = foreign_node
         .node()
         .core
         .drawers
@@ -645,7 +645,16 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         )
         .await
         .unwrap();
-    let foreign_drawer = DrawerId::new(foreign_ref.drawer.node().0);
+    // An admission is prepared for a drawer this node has never seen, so it names the descriptor.
+    let foreign_ref = foreign_node
+        .node()
+        .core
+        .drawers
+        .drawers
+        .reference_of(foreign.drawer)
+        .await
+        .unwrap();
+    let foreign_drawer = DrawerId::new(foreign.drawer.node().0);
     foreign_node.stop().await.unwrap();
     let root_cap = composition.node().core.authority.root;
     let operator_header = Authorization::identity(root_cap).header_value();
@@ -691,15 +700,15 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     assert_eq!(status, 200, "{listed}");
     let views: DrawerViews = serde_json::from_value(listed).unwrap();
     assert_eq!(views.drawers.len(), 1);
-    let drawer_ref = views.drawers[0].drawer.clone();
-    assert_eq!(DrawerId::new(drawer_ref.drawer.node().0), granted_drawer);
-    assert_ne!(DrawerId::new(drawer_ref.drawer.node().0), ungranted_drawer);
+    let drawer = views.drawers[0].drawer;
+    assert_eq!(DrawerId::new(drawer.node().0), granted_drawer);
+    assert_ne!(DrawerId::new(drawer.node().0), ungranted_drawer);
 
     for (method, payload) in [
         (CreateDrawer::XRPC, json!({"command": "guest-drawer"})),
         (DefaultDrawer::XRPC, json!({})),
-        (DescribeDrawer::XRPC, json!(drawer_ref)),
-        (ListMembers::XRPC, json!(drawer_ref)),
+        (DescribeDrawer::XRPC, json!({"drawer": drawer})),
+        (ListMembers::XRPC, json!({"drawer": drawer})),
         (PrepareAdmission::XRPC, json!({"drawer": foreign_ref})),
     ] {
         let (status, out) =
@@ -713,11 +722,11 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     for (nsid, payload) in [
         (
             AddInventory::XRPC.nsid,
-            json!({"drawer": drawer_ref, "name": "attachments"}),
+            json!({"drawer": drawer, "name": "attachments"}),
         ),
         (
             ChangeText::XRPC.nsid,
-            json!({"drawer": drawer_ref, "title": "Mine now"}),
+            json!({"drawer": drawer, "title": "Mine now"}),
         ),
     ] {
         let (status, denied) = send_guest(
@@ -744,7 +753,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", PutDoc::XRPC.nsid),
         None,
-        Some(&json!({"drawer": drawer_ref, "doc": added_doc})),
+        Some(&json!({"drawer": drawer, "doc": added_doc})),
     )
     .await;
     assert_eq!(status, 200, "putDoc: {put_out}");
@@ -766,9 +775,9 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         (
             ChangeMembers::XRPC.nsid,
             json!({
-                "drawer": {"drawer": ungranted_drawer, "descriptor": added_doc},
+                "drawer": ungranted_drawer,
                 "change": "removeRelay",
-                "who": drawer_ref.drawer,
+                "who": drawer,
             }),
         ),
     ] {
@@ -793,7 +802,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     for (nsid, payload) in [
         (
             ChangeLinks::XRPC.nsid,
-            json!({"drawer": drawer_ref, "change": "enableManagedLinks"}),
+            json!({"drawer": drawer, "change": "enableManagedLinks"}),
         ),
         (
             OpenInvite::XRPC.nsid,
@@ -819,7 +828,7 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         );
     }
 
-    exercise_steward_drawers_ops(&composition, &id, egress.as_ref(), &drawer_ref, &added_doc).await;
+    exercise_steward_drawers_ops(&composition, &id, egress.as_ref(), drawer, &added_doc).await;
 
     composition.stop().await.unwrap();
 }
@@ -828,7 +837,7 @@ async fn exercise_steward_drawers_ops(
     composition: &NodeComposition,
     id: &CartridgeId,
     egress: &dyn DispatchEgress,
-    drawer_ref: &DrawerRef,
+    drawer: big_cabinet_core::drawer::node::DrawerId,
     added_doc: &DocId,
 ) {
     let mut changes = composition.handles_changed(&id.to_string()).unwrap();
@@ -845,7 +854,7 @@ async fn exercise_steward_drawers_ops(
             http::Method::POST,
             &format!("http://dispatch.local/xrpc/{}", AddInventory::XRPC.nsid),
             None,
-            Some(&json!({"drawer": drawer_ref, "name": "attachments"})),
+            Some(&json!({"drawer": drawer, "name": "attachments"})),
         )
         .await;
         (status == 200).then_some(out)
@@ -858,7 +867,7 @@ async fn exercise_steward_drawers_ops(
         http::Method::POST,
         &format!("http://dispatch.local/xrpc/{}", ChangeListing::XRPC.nsid),
         None,
-        Some(&json!({"drawer": drawer_ref, "change": "delist", "doc": added_doc})),
+        Some(&json!({"drawer": drawer, "change": "delist", "doc": added_doc})),
     )
     .await;
     assert_eq!(status, 200, "changeListing: {listing_out}");
@@ -869,14 +878,14 @@ async fn exercise_steward_drawers_ops(
         &format!("http://dispatch.local/xrpc/{}", IssueInvite::XRPC.nsid),
         None,
         Some(&json!({
-            "drawer": drawer_ref,
+            "drawer": drawer,
             "grantRole": "memberRead",
             "notice": {"tier": "minimal"},
         })),
     )
     .await;
     assert_eq!(status, 200, "issueInvite: {issued}");
-    let invite_drawer: DrawerRef = serde_json::from_value(issued["inviteDrawer"].clone()).unwrap();
+    let invite_drawer = issued["inviteDrawer"].as_str().unwrap();
 
     let list_invites_wire = encode_request(
         ListInvites::XRPC,
@@ -884,7 +893,7 @@ async fn exercise_steward_drawers_ops(
         &Default::default(),
         &ListInvites {
             capability: None,
-            drawer: drawer_ref.clone(),
+            drawer,
         },
     )
     .unwrap();
@@ -905,9 +914,9 @@ async fn exercise_steward_drawers_ops(
         &format!("http://dispatch.local/xrpc/{}", ManageInvite::XRPC.nsid),
         None,
         Some(&json!({
-            "drawer": drawer_ref,
+            "drawer": drawer,
             "action": "close",
-            "inviteDrawer": invite_drawer.drawer,
+            "inviteDrawer": invite_drawer,
         })),
     )
     .await;
@@ -1673,15 +1682,15 @@ async fn creating_a_drawer_grants_admin_and_rebinds_before_answering() {
     )
     .await;
     assert_eq!(status, 200, "createDrawer: {created}");
-    let created_ref: DrawerRef = serde_json::from_value(created).unwrap();
-    let created_id = DrawerId::new(created_ref.drawer.node().0);
+    let created: DrawerHandle = serde_json::from_value(created).unwrap();
+    let created_id = DrawerId::new(created.drawer.node().0);
 
     // Without waiting on `handles_changed`, the micro's very next calls see the new drawer in both
     // `handles.drawers` and `handles.docs`.
     let (_, listed) = list(egress.as_ref(), RequestContext::root(), "").await;
     let listed = listed.expect("listDrawers immediately succeeds");
     assert_eq!(listed.drawers.len(), 1);
-    assert_eq!(listed.drawers[0].drawer, created_ref);
+    assert_eq!(listed.drawers[0].drawer, created.drawer);
 
     let (status, doc_receipt) = send_guest(
         egress.as_ref(),
@@ -1852,8 +1861,8 @@ async fn remote_composition_drives_cartridge_micros_over_operator_and_guest_port
     )
     .await;
     assert_eq!(status, 200, "remote createDrawer: {created}");
-    let created_ref: DrawerRef = serde_json::from_value(created).unwrap();
-    let created_id = DrawerId::new(created_ref.drawer.node().0);
+    let created: DrawerHandle = serde_json::from_value(created).unwrap();
+    let created_id = DrawerId::new(created.drawer.node().0);
 
     let (_, after_create) = list(egress.as_ref(), RequestContext::root(), "").await;
     assert_eq!(after_create.unwrap().drawers.len(), 1);
@@ -2193,9 +2202,9 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         .await
     };
     let created = call(CreateDrawer::XRPC, json!({"command": "lab-drawer"})).await;
-    let drawer: DrawerRef = serde_json::from_value(created).unwrap();
+    let DrawerHandle { drawer } = serde_json::from_value(created).unwrap();
     // The docs service and a drawer grant name the drawer by its node key as a document id.
-    let drawer_doc = DrawerId::new(drawer.drawer.node().0);
+    let drawer_doc = DrawerId::new(drawer.node().0);
     let founded = call(
         CreateDoc::XRPC,
         json!({
@@ -2210,7 +2219,7 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
     call(
         WriteDatums::XRPC,
         json!({
-            "drawer": drawer.drawer,
+            "drawer": drawer,
             "docId": doc,
             "mode": {"mode": "atCurrent"},
             "set": {micro_lab_manifest::NOTE_KEY: note},
@@ -2227,7 +2236,7 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         note,
         "{read}"
     );
-    let members = call(ListMembers::XRPC, json!(drawer)).await;
+    let members = call(ListMembers::XRPC, json!({"drawer": drawer})).await;
     assert!(members["members"].is_array(), "{members}");
     let polled = call(
         PollDatums::XRPC,
@@ -2340,9 +2349,9 @@ async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_u
             .1
             .ok()?;
         (views.drawers.len() == 1
-            && DrawerId::new(views.drawers[0].drawer.drawer.node().0) == first
+            && DrawerId::new(views.drawers[0].drawer.node().0) == first
             && composition.doc_capability(&micro).is_some())
-        .then_some(views.drawers[0].drawer.clone())
+        .then_some(views.drawers[0].drawer)
     })
     .await;
 
@@ -2356,7 +2365,7 @@ async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_u
         &format!("http://dispatch.local/xrpc/{}", WriteDatums::XRPC.nsid),
         None,
         Some(&json!({
-            "drawer": listed_only_first.drawer,
+            "drawer": listed_only_first,
             "docId": first_doc,
             "mode": {"mode": "atCurrent"},
             "set": {
@@ -2456,7 +2465,7 @@ async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_u
         let ids: BTreeSet<_> = views
             .drawers
             .iter()
-            .map(|row| DrawerId::new(row.drawer.drawer.node().0))
+            .map(|row| DrawerId::new(row.drawer.node().0))
             .collect();
         if !ids.contains(&first) || !ids.contains(&second) {
             return None;
@@ -2480,8 +2489,7 @@ async fn per_drawer_consent_on_the_bundled_lab_reaches_only_the_granted_drawer_u
             .await
             .1
             .ok()?;
-        (views.drawers.len() == 1
-            && DrawerId::new(views.drawers[0].drawer.drawer.node().0) == first)
+        (views.drawers.len() == 1 && DrawerId::new(views.drawers[0].drawer.node().0) == first)
             .then_some(())
     })
     .await;

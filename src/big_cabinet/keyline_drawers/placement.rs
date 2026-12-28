@@ -44,14 +44,14 @@ impl Placement {
     /// A new document rooted in the drawer (owned), listed at once when the acting individual is a
     /// curator, which it is of its own default drawer. It has no content yet.
     pub async fn create_doc(&self) -> Result<DocId, HostError> {
-        self.drawers.create_owned(self.reference.clone()).await
+        self.drawers.create_owned(self.reference.drawer).await
     }
 
     /// Bring an existing document into the drawer (shared).
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError> {
         self.drawers
             .add_doc(AddDoc {
-                drawer: self.reference.clone(),
+                drawer: self.reference.drawer,
                 doc: doc.clone(),
             })
             .await?;

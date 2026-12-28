@@ -30,18 +30,14 @@
       ],
       "type": "object"
     },
-    "DrawerRef": {
+    "DrawerHandle": {
       "properties": {
-        "descriptor": {
-          "type": "string"
-        },
         "drawer": {
           "type": "string"
         }
       },
       "required": [
-        "drawer",
-        "descriptor"
+        "drawer"
       ],
       "type": "object"
     },
@@ -72,7 +68,7 @@
           "name": "OperationUnavailable"
         },
         {
-          "description": "The reference does not match a drawer this node can read.",
+          "description": "This node holds no realm in the drawer, or cannot read its descriptor.",
           "name": "UnknownDrawer"
         },
         {
@@ -122,7 +118,7 @@
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#DrawerRef",
+          "ref": "#DrawerHandle",
           "type": "ref"
         }
       },

@@ -25,8 +25,8 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::ListDrawers;
@@ -630,7 +630,7 @@ async fn send_remote(
                 && let XrpcBody::Json(bytes) = &response.body
                 && let Some(lookup) = &bound.authority.lookup
             {
-                let created: DrawerRef = serde_json::from_slice(bytes)
+                let created: DrawerHandle = serde_json::from_slice(bytes)
                     .expect("dispatch validated createDrawer's output against its Lexicon");
                 match lookup
                     .drawer_created(&parsed_context, DocId::new(created.drawer.node().0))

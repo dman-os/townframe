@@ -28,7 +28,6 @@ use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
@@ -61,7 +60,7 @@ mod tests;
 /// One theme as it was read, and where it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredTheme {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub doc: DocId,
     pub key: DatumKey,
     /// What a save over it is checked against.
@@ -78,7 +77,7 @@ impl StoredTheme {
             DatumReference::new(ReferenceDocId::Concrete(self.doc.clone()), self.key.clone());
         Location::Datum(DatumLocation {
             subject: DatumPin::new(CabinetLocation::new(reference, None).unwrap()),
-            through: Some((&self.drawer).into()),
+            through: Some(self.drawer.into()),
             extra: Extra::default(),
         })
         .fragment()
@@ -148,7 +147,7 @@ impl Session {
     /// Creates a theme in `drawer` and returns it as a read would.
     pub async fn put_theme(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         title: String,
         css: String,
     ) -> Result<StoredTheme, BrowseError> {
@@ -164,7 +163,7 @@ impl Session {
             .call(CreateDoc {
                 capability,
                 command: fresh_command("theme"),
-                placement: format!("owned {}", DocId::new(drawer.drawer.node().0)),
+                placement: format!("owned {}", DocId::new(drawer.node().0)),
                 datums: [(main_theme(), serde_json::to_value(theme).unwrap())].into(),
             })
             .await
@@ -188,20 +187,20 @@ impl Session {
             ..stored.theme.clone()
         };
         self.write_datum(
-            &stored.drawer,
+            stored.drawer,
             &stored.doc,
             &stored.key,
             serde_json::to_value(theme).unwrap(),
             stored.version.clone(),
         )
         .await?;
-        self.theme(&stored.drawer, &stored.doc, &stored.key).await
+        self.theme(stored.drawer, &stored.doc, &stored.key).await
     }
 
     /// The theme `key` of `doc` as it is now, read through `drawer` alone.
     pub async fn theme(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: &DatumKey,
     ) -> Result<StoredTheme, BrowseError> {
@@ -209,7 +208,7 @@ impl Session {
             .drawers()
             .await?
             .into_iter()
-            .find(|view| view.drawer == *drawer)
+            .find(|view| view.drawer == drawer)
             .ok_or(BrowseError::UnknownDrawer)?
             .standing;
         let writable = writable(standing).ok_or(match standing {
@@ -234,7 +233,7 @@ impl Session {
             .ok_or(InvalidTheme("it is not in this document"))?;
         let (theme, version) = accepted(datum)?;
         Ok(StoredTheme {
-            drawer: drawer.clone(),
+            drawer,
             doc: doc.clone(),
             key: key.clone(),
             version,
@@ -249,7 +248,7 @@ impl Session {
     pub(super) async fn follow_themes(&self, show: impl Fn(Shelves)) -> BrowseError {
         let shelves = RefCell::new(Shelves::new());
         // Keyed by everything a follower was started with: a change of standing starts it over.
-        let mut following = BTreeMap::<DrawerId, (DrawerRef, bool, AbortHandle)>::new();
+        let mut following = BTreeMap::<DrawerId, (bool, AbortHandle)>::new();
         let mut running = FuturesUnordered::new();
         let mut drawers = match self.drawers_feed().await {
             Ok(drawers) => drawers,
@@ -265,39 +264,35 @@ impl Session {
                 .filter_map(
                     |DrawerView {
                          drawer, standing, ..
-                     }| {
-                        Some((drawer.drawer, (drawer, writable(standing)?)))
-                    },
+                     }| Some((drawer, writable(standing)?)),
                 )
                 .collect();
-            following.retain(|id, (drawer, writes, follower)| {
-                let kept = wanted
-                    .get(id)
-                    .is_some_and(|(d, w)| d == drawer && w == writes);
+            following.retain(|drawer, (writes, follower)| {
+                let kept = wanted.get(drawer) == Some(writes);
                 if !kept {
                     follower.abort();
-                    shelves.borrow_mut().remove(id);
+                    shelves.borrow_mut().remove(drawer);
                 }
                 kept
             });
-            for (id, (drawer, writes)) in wanted {
-                if following.contains_key(&id) {
+            for (drawer, writes) in wanted {
+                if following.contains_key(&drawer) {
                     continue;
                 }
                 let (follower, handle) = futures::future::abortable({
-                    let (drawer, shelves, show) = (drawer.clone(), &shelves, &show);
+                    let (shelves, show) = (&shelves, &show);
                     async move {
                         let tell = |shelf| {
-                            shelves.borrow_mut().insert(id, shelf);
+                            shelves.borrow_mut().insert(drawer, shelf);
                             show(shelves.borrow().clone());
                         };
                         let error = self
-                            .follow_shelf(&drawer, writes, |shelf| tell(Ok(shelf)))
+                            .follow_shelf(drawer, writes, |shelf| tell(Ok(shelf)))
                             .await;
                         tell(Err(error));
                     }
                 });
-                following.insert(id, (drawer, writes, handle));
+                following.insert(drawer, (writes, handle));
                 running.push(follower);
             }
             show(shelves.borrow().clone());
@@ -315,7 +310,7 @@ impl Session {
 
     async fn follow_shelf(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         writable: bool,
         show: impl Fn(Shelf),
     ) -> BrowseError {
@@ -364,7 +359,7 @@ impl Session {
     /// heads need one read of it, not one each.
     async fn read_shelf(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         writable: bool,
         capability: CapId,
         board: &BoardRows,
@@ -397,7 +392,7 @@ impl Session {
             for (key, datum) in datums {
                 match accepted(datum) {
                     Ok((theme, version)) => shelf.themes.push(StoredTheme {
-                        drawer: drawer.clone(),
+                        drawer,
                         doc: doc.clone(),
                         key,
                         version,

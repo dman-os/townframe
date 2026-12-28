@@ -1049,6 +1049,7 @@ impl KeylineDrawers {
         drawer: DrawerId,
     ) -> Result<Option<Standing>, HostError>;
     pub async fn reference_of(&self, drawer: DrawerId) -> Result<DrawerRef, HostError>;
+    pub async fn open_drawer(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError>;
     pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError>;
     pub async fn default_drawer(&self) -> Result<DrawerRef, HostError>;
     pub async fn list_drawers(&self) -> Result<Vec<DrawerView>, HostError>;
@@ -1072,20 +1073,17 @@ impl KeylineDrawers {
     pub async fn collect_pending_admissions(&self) -> Result<usize, HostError>;
     pub async fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<DrawerInvites, HostError>;
     pub async fn manage_invite(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), HostError>;
-    pub async fn drawer_text(
-        &self,
-        drawer: &DrawerRef,
-    ) -> Result<DrawerText, HostError>;
+    pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError>;
     pub async fn change_text(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
         change: DrawerText,
     ) -> Result<(), HostError>;
 }

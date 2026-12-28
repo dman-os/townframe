@@ -185,7 +185,7 @@ fn reach_of(standing: Standing) -> Option<DrawerAccess> {
 
 /// The drawer as the docs service names it in a scope or a predicate: the drawer node's key.
 fn drawer_doc(view: &DrawerView) -> DocId {
-    DocId::new(view.drawer.drawer.node().0)
+    DocId::new(view.drawer.node().0)
 }
 
 struct Followed {
@@ -346,9 +346,11 @@ impl Follower {
         }
         for (drawer, (view, held_access)) in held {
             if !self.followed.contains_key(&drawer) {
-                let document = big_cabinet::hive::document_id(&view.drawer.descriptor)?;
+                let document = big_cabinet::hive::document_id(
+                    &self.drawers.reference_of(view.drawer).await?.descriptor,
+                )?;
                 // the interest in the descriptor is the steward's, through the node's realm in the drawer (the read itself is of no individual)
-                let by = self.drawers.realm(view.drawer.drawer).await?.steward;
+                let by = self.drawers.realm(view.drawer).await?.steward;
                 let interest = self.hive.interest(by, Subject::Document(document)).await?;
                 let descriptor = self
                     .hive
@@ -379,7 +381,7 @@ impl Follower {
                             eyre::eyre!("a drawer descriptor read was rejected: {rejected:?}")
                         })?
                         .map_err(|error| eyre::eyre!("a drawer descriptor is unreadable: {error}"))?
-                        .filter(|descriptor| descriptor.drawer_id() == view.drawer.drawer)
+                        .filter(|descriptor| descriptor.drawer_id() == view.drawer)
                 } else {
                     None
                 };
