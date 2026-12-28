@@ -43,4 +43,4 @@ path = "main.rs"
 # The browser tier of `x/bench.ts`: a Playwright spec that prints the page's `BENCH_RECORD`
 # lines. Reported, never gated: a browser has no instruction counter.
 [package.metadata.bench]
-web = { dir = "src/big_automata_web", spec = "e2e/bench.spec.ts" }
+web = { dir = "src/browser_tests/big_automata_web", spec = "e2e/bench.spec.ts" }

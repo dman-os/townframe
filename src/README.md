@@ -1,6 +1,7 @@
 # The crates
 
-Every crate is a directory here, with its sources beside its `Cargo.toml`. A crate that others can link has a
+Every crate is a directory here, with its sources beside its `Cargo.toml`. The one exception is
+[`browser_tests`](#browser-tests), which groups the crates that only test others. A crate that others can link has a
 `public.md` listing its public API, and that is the quickest way to see what a crate offers.
 
 Where to start reading:
@@ -20,10 +21,10 @@ app together. A `*_core` crate holds portable types and logic, `*_web` a browser
 | `day_cli`, `day_node` | The `day` command, and how a process boots a node from its directory |
 | `big_node`, `big_node_core`, `big_node_web` | The node: its services composed, for a machine and for a browser |
 | `big_cabinet`, `big_cabinet_core`, `datum_core` | Documents, drawers and grants, and the vocabulary datums are declared in |
-| `big_hive`, `big_hive_iroh`, `big_hive_web` | Encrypted document sync over keyhive and subduction, and its iroh half |
-| `big_automata`, `big_automata_rpc`, `big_automata_rpc_core`, `big_automata_sqlite`, `big_automata_web` | The sans-IO state machines under sync, their protocols and storage |
+| `big_hive`, `big_hive_iroh` | Encrypted document sync over keyhive and subduction, and its iroh half |
+| `big_automata`, `big_automata_rpc`, `big_automata_rpc_core`, `big_automata_sqlite` | The sans-IO state machines under sync, their protocols and storage |
 | `big_sync_core`, `keyed_frontier_sqlite`, `keyhive_sqlite`, `keyline_sqlite` | Contracts and SQLite stores the node's projections and authority are built on |
-| `big_blobs`, `big_blobs_core`, `big_blobs_native`, `big_blobs_web`, `iroh_blobs_opfs`, `iroh_blobs_opfs_web` | Blobs, and where each platform keeps them |
+| `big_blobs`, `big_blobs_core`, `big_blobs_native`, `big_blobs_web`, `iroh_blobs_opfs` | Blobs, and where each platform keeps them |
 | `big_cartridges`, `big_cartridges_core` | The catalogue of installed packages |
 | `big_dispatch`, `big_dispatch_core`, `big_dispatch_router` | The node's XRPC reverse proxy |
 | `big_nodule`, `big_nodule_core`, `big_nodule_exec`, `big_nodule_rt`, `big_nodule_wasm`, `big_nodule_blobs` | Nodules: node-side plugins, how they're described, managed and run |
@@ -40,6 +41,7 @@ app together. A `*_core` crate holds portable types and logic, `*_web` a browser
 | `wasm_rt`, `wasm_rt_wasmtime`, `wasm_rt_wcmp`, `wcmp_wasi` | The engine-neutral layer a node hosts components through |
 | `utils_rs`, `wasm_utils_rs`, `macros`, `secret_utils_rs`, [`sqlite_rs`](sqlite_rs/README.md) | Shared utilities, guest utilities, attribute macros, secrets on devices, SQLite |
 | `sim_rs`, `dioxus_storm`, `test_*` | Deterministic simulation, event storms for components, fixtures |
+| `browser_tests/*` | [Pages that run a crate's tests in a browser](#browser-tests) |
 | `pierre_diffs`, `pierre_diffs_dioxus` | A port of Pierre's diff view |
 | `wflow`, `wflow_core`, `wflow_tokio`, `wflow_sdk`, `wash_plugin_*` | Durable workflows. In the workspace, but used only by the legacy stack and their own tests |
 | `btress_auth`, `btress_sysadmin` | The btress web pages |
@@ -67,7 +69,7 @@ Each has its own committed lockfile.
 
 - **Native.** Everything on a machine, including the tests that drive guests through `clay_rt_wasmtime` and
   `clay_rt_wcmp_wasmi`.
-- **Host, `wasm32-unknown-unknown`.** What runs in a page: `daytxt_web`, `big_node_web`, the other `*_web` hosts. It
+- **Host, `wasm32-unknown-unknown`.** What runs in a page: `daytxt_web`, `big_node_web`, the [browser tests](#browser-tests). It
   runs components with the polyfill engine, `wcmp`, on the page's own `WebAssembly`. No WASI.
 - **Guest, `wasm32-wasip3`.** Components that every engine instantiates: the micros, the nodules and the test guests.
   rustc emits a component directly. What a guest may import from WASI is listed in
@@ -89,6 +91,20 @@ cargo build --locked --manifest-path src/wasm_utils_rs/Cargo.toml --target wasm3
 node x/daytxt-web.ts
 node x/big-node-web.ts
 ```
+
+### Browser tests
+
+A crate that has to be tested in a browser gets a page to run in: a binary crate `browser_tests/<crate>_web`, with its
+Playwright specs in `e2e/` and a script in `x/` that builds and serves it. Nothing ships it and nothing depends on it.
+A `*_web` crate that another crate links, or that ships, is part of the product and stays in `src/`.
+
+| Page | Tests | Run |
+|---|---|---|
+| `big_automata_web` | `big_automata` over iroh, against a native peer | `pnpm -C src/browser_tests/big_automata_web run e2e` |
+| `big_hive_web` | `big_hive` and `big_hive_iroh` on OPFS | `pnpm -C src/browser_tests/big_hive_web run e2e` |
+| `iroh_blobs_opfs_web` | `iroh_blobs_opfs` | `pnpm -C src/browser_tests/iroh_blobs_opfs_web run e2e` |
+
+CI compiles these pages but doesn't run their specs, so run them when you change what they test.
 
 ### Contracts
 

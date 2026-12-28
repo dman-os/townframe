@@ -18,7 +18,7 @@ target, ts; schema and logic in `x/bench-lib.ts`, tested by `x/bench-lib.test.ts
 | `instr` | callgrind instructions (Gungraun) | yes | `benches/instr.rs` | any CPU path, including ones that allocate nothing; a quadratic shows as 10x input costing 100x |
 | `counts` | allocations and bytes (`utils_rs::testing::alloc_count`), simulated time, rounds, wire bytes | yes | in-crate tests that print `BENCH_RECORD` lines (`scaling`, `driver/tests/bench.rs`, `durable_outbox/tests/bench.rs`) | scaling checks that need crate internals; throughput and latency sweeps on the paused tokio clock |
 | `wall` | real time (divan, release) | never | `benches/wall.rs` | exploring where time goes on the machine in front of you |
-| `web` | `performance.now()` and allocations in a browser | never | `src/big_automata_web` Playwright spec | the same workload as wasm; browsers have no instruction counter |
+| `web` | `performance.now()` and allocations in a browser | never | `src/browser_tests/big_automata_web` Playwright spec | the same workload as wasm; browsers have no instruction counter |
 
 A crate opts in under `[package.metadata.bench]` in its Cargo.toml (`counts = {filter, features}`,
 `instr = {bench}`, `wall = {bench, features}`, `web = {dir, spec}`); `x/bench.ts` finds every

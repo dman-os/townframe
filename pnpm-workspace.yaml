@@ -1,10 +1,10 @@
 packages:
-  - ./src/big_automata_web/
-  - ./src/big_hive_web/
+  - ./src/browser_tests/big_automata_web/
+  - ./src/browser_tests/big_hive_web/
   - ./src/btress_auth/
   - ./src/btress_sysadmin/
   - ./src/daytxt_web/
-  - ./src/iroh_blobs_opfs_web/
+  - ./src/browser_tests/iroh_blobs_opfs_web/
   - ./src/big_node_web/
   - ./src/big_ndk_ts/
   - ./src/forges_nodule/

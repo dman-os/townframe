@@ -8,7 +8,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "src/big_automata/**"
-      - "src/big_automata_web/**"
+      - "src/browser_tests/big_automata_web/**"
       - "src/utils_rs/**"
       - "x/bench*.ts"
       - "src/nix/devshells.nix"
