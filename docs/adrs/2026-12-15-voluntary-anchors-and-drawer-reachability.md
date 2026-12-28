@@ -82,12 +82,12 @@ approval. It publishes a `drawer.anchor` datum in a document only it can edit. T
 "org.example.daybook.drawer.anchor/main": {
   "drawer": "<drawer id>",
   "member": "<the anchor's realm proxy>",
-  "nodes": ["dtxt:datum:self/org.example.daybook.nodeAddress/server-1"],
+  "nodes": ["dtxt:datum:self/org.example.daybook.nodeTicket/server-1"],
   "expiresAt": "2027-01-21T00:00:00Z"
 }
 ```
 
-- **`nodes`** names the [`nodeAddress`](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes)
+- **`nodes`** names the [`nodeTicket`](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes)
   datums that serve this drawer, in order of preference. There may be several. Addresses live only in those datums,
   so other services a node offers later can point at the same ones, and an address change is one edit.
 - **What the anchor can read is not stated here.** Its role in the

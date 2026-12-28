@@ -105,7 +105,7 @@ reply document or a message type.
                              bidder verifies commitment, binds once
 ```
 
-**(a) Direct delivery — the manager initiates.** Only for a bid whose `nodeAddress` lists an address.
+**(a) Direct delivery — the manager initiates.** Only for a bid whose `nodeTicket` lists an address.
 The manager's target device connects to the offered `D''` and serves the grant. It is an owed
 admission demand, retried under the Dialer while the offered contact is valid and the grant is
 live, instead of one attempt. The offered addresses are contact evidence, not proof of reachability.
@@ -144,7 +144,7 @@ shared usher writer):
 
 **Where to watch is always read from datums.** Invite and bid drawers have anchors that announce
 themselves like any other drawer's ([ADR 080 §2](2026-12-15-voluntary-anchors-and-drawer-reachability.md#2-the-anchor-announces-itself)),
-and `bidAt` and `collectAt` refer to [node addresses](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes) and anchor offers. Neither side
+and `bidAt` and `collectAt` refer to [node tickets](2026-12-21-participant-identity-and-drawer-association.md#5-shared-datum-shapes) and anchor offers. Neither side
 keeps a separate copy of an address in its own state.
 
 A node that has nothing for the bidder answers as it would to any stranger; a link holder without

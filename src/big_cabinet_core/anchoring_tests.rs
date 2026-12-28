@@ -34,7 +34,7 @@ pub(crate) fn declarations() -> [crate::datum::Declaration; 8] {
     use crate::datum::Declaration;
     [
         Declaration::of::<DrawerAnchor>().unwrap(),
-        Declaration::of::<NodeAddress>().unwrap(),
+        Declaration::of::<NodeTicket>().unwrap(),
         Declaration::of::<Contact>().unwrap(),
         Declaration::of::<Identity>().unwrap(),
         Declaration::of::<Did>().unwrap(),
@@ -116,13 +116,13 @@ where
     value
 }
 
-const NODE: &str = "dtxt:datum:self/org.example.daybook.nodeAddress/server-1";
+const NODE: &str = "dtxt:datum:self/org.example.daybook.nodeTicket/server-1";
 const CONTACT: &str = "dtxt:datum:self/org.example.daybook.contact/main";
 const IDENTITY: &str = "dtxt:datum:self/org.example.daybook.identity/main";
 
 #[test]
 fn announcements_and_contacts_index_their_explicit_links_only() {
-    carry::<NodeAddress>(
+    carry::<NodeTicket>(
         json!({"contactCard": "key", "addresses": ["dnode:iroh:abc"]}),
         &[],
     );

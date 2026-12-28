@@ -19,6 +19,6 @@
       "type": "object"
     }
   },
-  "id": "org.example.daybook.nodeAddress",
+  "id": "org.example.daybook.nodeTicket",
   "lexicon": 1
 }

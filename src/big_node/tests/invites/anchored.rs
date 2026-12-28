@@ -1,6 +1,6 @@
 use big_cabinet::hive::document_id;
 use big_cabinet_core::DocId;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::invite::encode_b64url;
 use keyhive_crypto::identifier::Identifier;
 use utils_rs::prelude::Timestamp;
@@ -107,7 +107,7 @@ async fn disconnected_admission(review: Review) {
         iroh_tickets::endpoint::EndpointTicket::from(ticket.addr.clone()).to_string(),
     )
     .unwrap();
-    let host = NodeAddress {
+    let host = NodeTicket {
         contact_card: encode_b64url(&ticket.card.to_bytes()),
         addresses: vec![address.to_string()],
         extra: Default::default(),

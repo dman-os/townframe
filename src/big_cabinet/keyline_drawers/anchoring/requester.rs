@@ -7,7 +7,7 @@ use big_cabinet_core::anchoring::Accepts;
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Contact;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
@@ -93,7 +93,7 @@ impl Store {
         }
         let _writer = self.drawers.agreement_writer.acquire().await.unwrap();
         let slot = encode_b64url(&host);
-        let node_key = DatumKey::from_text(NodeAddress::ID, &slot).unwrap();
+        let node_key = DatumKey::from_text(NodeTicket::ID, &slot).unwrap();
         let contact_key = DatumKey::from_text(Contact::ID, &slot).unwrap();
         let offer_key = DatumKey::from_text(AnchorOffer::ID, &slot).unwrap();
         let contact = Some(DatumReference::new(
@@ -135,9 +135,9 @@ impl Store {
             ));
         }
         let mut node = self
-            .read::<NodeAddress>(&node_key)
+            .read::<NodeTicket>(&node_key)
             .await?
-            .unwrap_or_else(|| NodeAddress {
+            .unwrap_or_else(|| NodeTicket {
                 contact_card: encode_b64url(&card.to_bytes()),
                 addresses: vec![],
                 extra: Default::default(),
@@ -193,10 +193,10 @@ impl Store {
         let mut result = vec![];
         let mut visited = std::collections::BTreeSet::new();
         for r in &refs {
-            if !local(r) || r.key().tag().as_str() != NodeAddress::ID || !visited.insert(r.key()) {
+            if !local(r) || r.key().tag().as_str() != NodeTicket::ID || !visited.insert(r.key()) {
                 continue;
             }
-            let Some(value) = self.read::<NodeAddress>(r.key()).await? else {
+            let Some(value) = self.read::<NodeTicket>(r.key()).await? else {
                 continue;
             };
             let Ok(bytes) = decode_b64url(&value.contact_card) else {

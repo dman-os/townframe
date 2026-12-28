@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::anchoring::Limits;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
@@ -75,7 +75,7 @@ impl Collection {
             .collect()
     }
 
-    pub(super) fn nodes(&self, drawer: DrawerId) -> Vec<NodeAddress> {
+    pub(super) fn nodes(&self, drawer: DrawerId) -> Vec<NodeTicket> {
         self.live(drawer)
             .into_iter()
             .map(|(_, c)| document::node(&c.card, &c.addresses))
@@ -91,7 +91,7 @@ impl Collection {
         host: Option<&Contact>,
         local: &[DnodeAddress],
         expiry: Option<Timestamp>,
-    ) -> Result<Vec<NodeAddress>, HostError> {
+    ) -> Result<Vec<NodeTicket>, HostError> {
         let target = open.acting().drawer;
         if host.is_some() {
             return n0_future::time::timeout(wait(expiry.expect("hosted term")), async {

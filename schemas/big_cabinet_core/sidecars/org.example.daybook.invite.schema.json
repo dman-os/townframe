@@ -13,7 +13,7 @@
           "type": "array"
         },
         "collectAt": {
-          "description": "Copies of target anchors' `nodeAddress` datums for collecting an admission as `D''`.",
+          "description": "Copies of target anchors' `nodeTicket` datums for collecting an admission as `D''`.",
           "items": {
             "x-lexicon-ref": "org.example.daybook.defs#datumRef"
           },
@@ -56,7 +56,7 @@
           "type": "string"
         },
         "usher": {
-          "description": "The usher's `nodeAddress`; the bidder grants Read to this key even when using a host.",
+          "description": "The usher's `nodeTicket`; the bidder grants Read to this key even when using a host.",
           "x-lexicon-ref": "org.example.daybook.defs#datumRef"
         }
       },

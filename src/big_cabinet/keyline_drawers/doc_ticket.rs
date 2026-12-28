@@ -10,7 +10,7 @@ use std::time::Duration;
 use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
@@ -92,7 +92,7 @@ impl Ticket {
         let via = ticket
             .via
             .iter()
-            .map(|node| contact(&resolve::<NodeAddress>(holder, node)?))
+            .map(|node| contact(&resolve::<NodeTicket>(holder, node)?))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             drawer: ticket.drawer,

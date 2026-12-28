@@ -46,7 +46,7 @@ use big_cabinet::index::DatumMembership;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Limits;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket as NodeTicketDatum;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -583,7 +583,7 @@ impl Load {
             IssueInvite {
                 capability: None,
                 drawer: drawer.reference.clone(),
-                host: Some(NodeAddress {
+                host: Some(NodeTicketDatum {
                     contact_card: encode_b64url(&self.ticket.card.to_bytes()),
                     addresses: vec![address.to_string()],
                     extra: Default::default(),

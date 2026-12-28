@@ -348,9 +348,9 @@ async fn unsupported_terms_end_the_request_without_a_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn moving_only_the_referenced_node_address_resumes_a_pending_request() {
+async fn moving_only_the_referenced_node_ticket_resumes_a_pending_request() {
     use big_cabinet::keyline_drawers::anchoring::observe_agreements;
-    use big_cabinet_core::anchoring::NodeAddress;
+    use big_cabinet_core::anchoring::NodeTicket;
     use big_cabinet_core::dnode::DnodeAddress;
     use big_sync_core::revisioned_store::RevisionRead;
     use iroh_tickets::endpoint::EndpointTicket;
@@ -405,22 +405,22 @@ async fn moving_only_the_referenced_node_address_resumes_a_pending_request() {
         let [node] = pending.nodes.as_slice() else {
             panic!("expected one referenced host address");
         };
-        let mut address: NodeAddress = store.read(node.key()).await.unwrap().unwrap();
+        let mut datum: NodeTicket = store.read(node.key()).await.unwrap().unwrap();
         let route = |addr| {
             DnodeAddress::iroh(EndpointTicket::from(addr).to_string())
                 .unwrap()
                 .to_string()
         };
-        assert_eq!(address.addresses, [route(stale.addr)]);
+        assert_eq!(datum.addresses, [route(stale.addr)]);
         assert_eq!(
-            address.contact_card,
+            datum.contact_card,
             big_cabinet_core::invite::encode_b64url(&ticket.card.to_bytes())
         );
-        address.addresses = vec![route(ticket.addr)];
+        datum.addresses = vec![route(ticket.addr)];
         store
             .write(vec![(
                 node.key().clone(),
-                serde_json::to_value(address).unwrap(),
+                serde_json::to_value(datum).unwrap(),
             )])
             .await
             .unwrap();

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::anchoring::Identity;
-use crate::anchoring::NodeAddress;
+use crate::anchoring::NodeTicket;
 use crate::authority::CapId;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
@@ -37,7 +37,7 @@ pub struct IssueInvite {
     pub base_url: Option<String>,
     /// Explicitly selected public admin endpoint for hosting; absent for direct invites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<NodeAddress>,
+    pub host: Option<NodeTicket>,
 }
 
 /// What [`IssueInvite`] minted: the read-only invite drawer and shareable invite link.

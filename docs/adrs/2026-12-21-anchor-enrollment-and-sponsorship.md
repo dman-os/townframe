@@ -126,7 +126,7 @@ as proof. Return success with the terms and a reference to R's anchor datum only
 - R has verified standing and durably bound the offered proxy to the intended drawer.
 - R's `anchorship` is `active`. That one write is the acceptance, the budget charge and the replication obligation:
   the charge is the sum of the live records, so the three cannot disagree after a crash.
-- R has founded its own document in this drawer, holding its `nodeAddress` datums and its `drawer.anchor`. The
+- R has founded its own document in this drawer, holding its `nodeTicket` datums and its `drawer.anchor`. The
   proxy is its only editor, and it is supplied to `Shared` at Read
   ([ADR 086 §1](2026-12-21-participant-identity-and-drawer-association.md#1-separate-the-participants-document-from-the-authority-proxy)).
   R needs no drawer metadata editing power.
@@ -236,7 +236,7 @@ is a relationship, not an agreement. Mothers will build on it.
 ```json
 {
   "contact": "dtxt:datum:<doc>/org.example.daybook.contact/main",
-  "nodes": ["dtxt:datum:<doc>/org.example.daybook.nodeAddress/server-1"],
+  "nodes": ["dtxt:datum:<doc>/org.example.daybook.nodeTicket/server-1"],
   "accepts": "anyone",
   "limits": { "bytes": 4194304, "objects": 1000, "concurrent": 4 }
 }
@@ -253,7 +253,7 @@ its own copy and is the only one to write it.
 {
   "side": "requester",
   "contact": "dtxt:datum:<doc>/org.example.daybook.contact/main",
-  "nodes": ["dtxt:datum:<doc>/org.example.daybook.nodeAddress/server-1"],
+  "nodes": ["dtxt:datum:<doc>/org.example.daybook.nodeTicket/server-1"],
   "counterparty": "<the other node's authenticated key>",
   "drawer": { "drawer": "…", "descriptor": "…" },
   "member": "<the anchor's realm proxy, once offered>",

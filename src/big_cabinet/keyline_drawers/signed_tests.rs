@@ -1,4 +1,4 @@
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 
 use super::*;
@@ -12,7 +12,7 @@ use crate::keyline_drawers::test_hive;
 
 fn value(slot: &str, route: &str) -> (DatumKey, serde_json::Value) {
     (
-        DatumKey::from_text(NodeAddress::ID, slot).unwrap(),
+        DatumKey::from_text(NodeTicket::ID, slot).unwrap(),
         serde_json::json!({"contactCard": "key", "addresses": [format!("dnode:iroh:{route}")]}),
     )
 }
@@ -40,7 +40,7 @@ fn check(doc: &Automerge, id: &DocId, device: IndividualId, slot: &str, route: &
     };
     assert_eq!(claim.actor_public_key.as_bytes(), &device.to_bytes());
     assert_eq!(&claim.claim.origin_document, id);
-    let raw = read_datum::<NodeAddress>(doc, slot).unwrap().unwrap();
+    let raw = read_datum::<NodeTicket>(doc, slot).unwrap().unwrap();
     assert_eq!(serde_json::to_value(raw).unwrap(), value(slot, route).1);
 }
 
@@ -123,7 +123,7 @@ async fn a_steward_authored_edit_carries_the_devices_signature() {
 async fn matching_unsigned_content_is_not_a_successful_no_op() {
     let test = TestHive::open(43).await;
     let data = value("main", "untrusted");
-    let raw: NodeAddress = serde_json::from_value(data.1.clone()).unwrap();
+    let raw: NodeTicket = serde_json::from_value(data.1.clone()).unwrap();
     let unsigned = crate::keyline_drawers::invites::doc_ops::stage_datum("main", &raw).unwrap();
     let original = unsigned.get_heads();
     let document = Founding::new()

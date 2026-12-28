@@ -475,14 +475,14 @@ pub struct Invite {
     pub kind: InviteKind,
     pub status: InviteDocStatus,
     pub notice: InviteNotice,
-    /// The usher's `nodeAddress`; the bidder grants Read to this key even when using a host.
+    /// The usher's `nodeTicket`; the bidder grants Read to this key even when using a host.
     pub usher: DatumReference,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_group: Option<GroupKey>,
     /// `anchorOffer` references for bid hosting, empty for direct delivery to the usher.
     pub bid_at: Vec<DatumReference>,
-    /// Copies of target anchors' `nodeAddress` datums for collecting an admission as `D''`.
+    /// Copies of target anchors' `nodeTicket` datums for collecting an admission as `D''`.
     pub collect_at: Vec<DatumReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
@@ -510,7 +510,7 @@ pub struct InviteBid {
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
     pub proof: Vec<String>,
-    /// The `nodeAddress` carrying the offered group's device card.
+    /// The `nodeTicket` carrying the offered group's device card.
     pub node: DatumReference,
     #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
     pub profile: Option<DatumReference>,

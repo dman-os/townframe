@@ -538,7 +538,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         &InviteBid {
             kind: InviteKind::DrawerInvite,
             offered_group: bob_bid.offered_group,
-            node: super::document::reference::<big_cabinet_core::anchoring::NodeAddress>("device"),
+            node: super::document::reference::<big_cabinet_core::anchoring::NodeTicket>("device"),
             proof: Vec::new(),
             profile: None,
             expires_at: None,

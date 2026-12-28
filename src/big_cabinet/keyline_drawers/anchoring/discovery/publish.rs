@@ -41,7 +41,7 @@ async fn publish(
     let hive = drawer.hive();
     let proxy = Identifier::from_bytes(realm.group.0).map_err(|_| Error::Standing)?;
     let card = hive.local_keyhive_contact_card(realm.device).await;
-    let node_key = DatumKey::from_text(NodeAddress::ID, "main").unwrap();
+    let node_key = DatumKey::from_text(NodeTicket::ID, "main").unwrap();
     let key = DatumKey::from_text(DrawerAnchor::ID, "main").unwrap();
     let mut anchor = DrawerAnchor {
         drawer: realm.drawer.node(),
@@ -53,7 +53,7 @@ async fn publish(
         expires_at,
         extra: Default::default(),
     };
-    let mut node = NodeAddress {
+    let mut node = NodeTicket {
         contact_card: encode_b64url(&card.to_bytes()),
         addresses: routes,
         extra: Default::default(),
@@ -74,7 +74,7 @@ async fn publish(
         if old.drawer != anchor.drawer || old.member != anchor.member || old.nodes != anchor.nodes {
             return Err(Error::Standing);
         }
-        let old_node = read::<NodeAddress>(hive, &route(node_key.clone()))
+        let old_node = read::<NodeTicket>(hive, &route(node_key.clone()))
             .await
             .map_err(Box::new)?
             .ok_or(Error::Standing)?;

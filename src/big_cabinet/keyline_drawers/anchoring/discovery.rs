@@ -8,7 +8,7 @@ use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::anchoring::DrawerAnchor;
-use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
@@ -248,12 +248,12 @@ impl Scope {
                 datum_key: reference.key().clone(),
             };
             if !reference.heads().is_empty()
-                || target.datum_key.tag().as_str() != NodeAddress::ID
+                || target.datum_key.tag().as_str() != NodeTicket::ID
                 || (target.doc_id != route.doc_id && !self.owned(hive, &target.doc_id, proxy).await)
             {
                 return Ok(vec![]);
             }
-            let Some(node) = read::<NodeAddress>(hive, &target).await? else {
+            let Some(node) = read::<NodeTicket>(hive, &target).await? else {
                 return Ok(vec![]);
             };
             if node.contact_card.len() > 64 * 1024 {

@@ -74,7 +74,7 @@
           "type": "string"
         },
         "host": {
-          "ref": "#NodeAddress",
+          "ref": "#NodeTicket",
           "type": "ref"
         },
         "notice": {
@@ -115,7 +115,7 @@
       ],
       "type": "object"
     },
-    "NodeAddress": {
+    "NodeTicket": {
       "properties": {
         "addresses": {
           "items": {

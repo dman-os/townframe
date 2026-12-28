@@ -8,7 +8,7 @@ related: [participant-identity-and-drawer-association, keyhive-native-invites, i
 
 **Status:** Proposed (2026-12-28). Revises the profile and identity-verification design in
 [participant identity and drawer association](2026-12-21-participant-identity-and-drawer-association.md)
-(ADR 086). ADR 086's `nodeAddress`, `identity`, `identity.did`, `profile` and `drawer.member`
+(ADR 086). ADR 086's `nodeTicket`, `identity`, `identity.did`, `profile` and `drawer.member`
 datums are built, but profiles are still provisional drawer-owned placeholders (§4 of ADR 086) and
 `identity.did.proof` is unchecked.
 
@@ -72,7 +72,7 @@ A person's profile lives in its own small read-only drawer, founded with the sam
 - One frozen reader individual (`reader_bundle: PrekeyBundle`) granted `Power::Read` on the profile
   drawer — the exact mechanism `issue_invite` uses today.
 - Anchor hosting/serving: the owner (or an enrolled anchor/mother) holds and serves the profile
-  drawer under its `NodeAddress` (`contactCard` + `dnode:iroh:...` `addresses`).
+  drawer under its `NodeTicket` (`contactCard` + `dnode:iroh:...` `addresses`).
 
 `profile_doc` carries:
 
@@ -194,7 +194,7 @@ drawer: **which drawer/doc**, **which reader credential**, and **where to dial**
     "bundle": "<unpadded base64url PrekeyBundle bytes>"
   },
   "via": [
-    "dtxt:datum:self/org.example.daybook.nodeAddress/profile-anchor-0"
+    "dtxt:datum:self/org.example.daybook.nodeTicket/profile-anchor-0"
   ]
 }
 ```
@@ -214,17 +214,17 @@ Rust shape (following `lexicon-authoring`):
   - Reserved for the later combined reader-keys + offline-invites ADR: a `publishedKey` variant
     carrying only the share secret (no signing key). Adding it requires no change to `docTicket`,
     `invite.bid` or `drawer.member`.
-- `via: Vec<DatumReference>` — references to `org.example.daybook.nodeAddress` datums naming the
+- `via: Vec<DatumReference>` — references to `org.example.daybook.nodeTicket` datums naming the
   endpoint(s) serving `drawer`, in the document that holds the ticket. They **must** use
-  `ReferenceDocId::SelfDoc` with empty heads and tag `org.example.daybook.nodeAddress` (the
+  `ReferenceDocId::SelfDoc` with empty heads and tag `org.example.daybook.nodeTicket` (the
   existing rule in `src/big_cabinet/keyline_drawers/invites/document.rs::resolve`) so a hostile
   peer cannot turn a foreign reference into a read of unrelated local data. Whoever copies a ticket
-  into another document copies its `nodeAddress` datums with it. A ticket with an empty `via` reads
+  into another document copies its `nodeTicket` datums with it. A ticket with an empty `via` reads
   only what is already held.
 - `extra: Extra` — open object.
 
 Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters of `bundle`, and per
-`nodeAddress` those of `invites/document.rs::contact` (8 `addresses` of at most 8192 characters each,
+`nodeTicket` those of `invites/document.rs::contact` (8 `addresses` of at most 8192 characters each,
 65536 characters of `contactCard`). A ticket over a bound is `Unavailable`.
 
 ### 5. Revised `invite.bid`, `SubmitInviteBid` and `drawer.member`
@@ -238,7 +238,7 @@ Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters o
 - `identity: Option<DatumReference>` — continues to point at
   `dtxt:datum:self/org.example.daybook.identity/claim`, now carrying `did:key:…` and `proof`
   binding `(did, target_commitment, offered_group)` (§3).
-- The bid document also stores the `org.example.daybook.nodeAddress/profile-anchor-0` (etc.)
+- The bid document also stores the `org.example.daybook.nodeTicket/profile-anchor-0` (etc.)
   datum(s) referenced by `docTicket.via`.
 
 **`SubmitInviteBid` / `InviteBidView` / `InviteAdmissionView`:**
@@ -254,7 +254,7 @@ Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters o
 **Where a member's ticket is kept:**
 
 A member's `docTicket` is stored in the drawer's **`ManagerMeta`** document, which owners and member
-managers alone read, keyed by the member's proxy, with the `nodeAddress` datums its `via` names beside
+managers alone read, keyed by the member's proxy, with the `nodeTicket` datums its `via` names beside
 it. It is **not** in the member list, and not in a document rooted in `RoleKind::Sensitive`.
 
 The reason is what the interim ticket carries. `prekeyBundle` is the reader's whole individual,
@@ -272,7 +272,7 @@ only such an access may then be kept where members read it.
 gives no way to read it.
 
 On admission, the manager no longer mints a placeholder drawer-owned document when the bid
-supplies a verified `docTicket`; it copies the ticket and its `nodeAddress` datums into the
+supplies a verified `docTicket`; it copies the ticket and its `nodeTicket` datums into the
 `ManagerMeta` document, and the `identity` reference/datum into the member's record, in the same plan
 as the role grant and admission decision.
 
@@ -290,7 +290,7 @@ same three facts.
 
 1. **Resolve `via` within the same snapshot.** Use `invites/document.rs::resolve` semantics:
    every `via` ref must be `ReferenceDocId::SelfDoc`, empty heads, tag
-   `org.example.daybook.nodeAddress`. Check size/count bounds.
+   `org.example.daybook.nodeTicket`. Check size/count bounds.
 2. **Decode `access`.** Today only `org.example.daybook.docTicket.prekeyBundle` is operated;
    any unknown `access` union variant yields `Unavailable` (carried, never fatal).
 3. **Import and serve the reader individual**, frozen, with interest in the descriptor document and in
@@ -368,7 +368,7 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Mallory copies Alice's `profile/main` datum into Mallory's own doc | Step 2 fails: `attestation.subject` names Alice's `DocId`, not Mallory's. |
 | Attacker swaps a forged descriptor claiming another drawer | Step 1 fails: `descriptor.drawer` mismatch or `doc` not rooted in `drawer`. |
 | A ticket names a document its reader cannot read, which the node holds by other means | Step 1 fails: the ticket's reader has no `Read` on it. |
-| Hostile `via` points at an unrelated local `nodeAddress` datum | Step 1 of §6 refuses non-`SelfDoc` or non-empty-heads `via` references. |
+| Hostile `via` points at an unrelated local `nodeTicket` datum | Step 1 of §6 refuses non-`SelfDoc` or non-empty-heads `via` references. |
 | Holder rotates interim `prekeyBundle` signing key | Known interim limit (§6); eliminated when `publishedKey` access variant lands. |
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
 | Non-`did:key` DID (e.g. `did:plc`) | Carried untouched; renders as `Claimed` until another verification method is added. |
