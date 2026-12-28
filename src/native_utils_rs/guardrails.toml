@@ -1,5 +1,6 @@
 version = 1
 dependency_reason = "Native filesystem and HTTP utilities stay outside portable dependency closures."
 allowed_dependencies = ["utils_rs"]
+allowed_dependents = ["daybook_core", "mltools"]
 
 [builds.native]

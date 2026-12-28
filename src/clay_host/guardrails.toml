@@ -3,6 +3,17 @@ dependency_reason = "claytxt microkernel layering: engine-neutral contracts at t
 allowed_dependencies = [
     "clay_collection",
 ]
+allowed_dependents = [
+    "clay_dioxus",
+    "clay_docs",
+    "clay_guest_session",
+    "clay_mdk",
+    "clay_rt_wasmtime",
+    "clay_rt_wcmp",
+    "daytxt_core",
+    "daytxt_desktop",
+    "daytxt_native",
+]
 
 [api]
 external_crates = ["tokio"]

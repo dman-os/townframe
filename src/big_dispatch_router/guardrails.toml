@@ -8,6 +8,16 @@ allowed_dependencies = [
     "service_client_core_rs",
     "service_core_rs",
 ]
+allowed_dependents = [
+    "big_dispatch",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_nodule",
+    "big_nodule_exec",
+    "big_nodule_rt",
+    "big_nodule_wasm",
+]
 
 [api]
 external_crates = ["serde_json", "tokio"]

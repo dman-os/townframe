@@ -21,6 +21,32 @@ allowed_dev_dependencies = [
     "clay_store",
     "wasm_rt_wasmtime",
 ]
+allowed_dependents = [
+    "daytxt_core",
+    "daytxt_desktop",
+    "daytxt_native",
+    "daytxt_web",
+    "micro_collection_probe",
+    "micro_counter",
+    "micro_counter_manifest",
+    "micro_intxt",
+    "micro_intxt_manifest",
+    "micro_lab",
+    "micro_lab_manifest",
+    "micro_layout",
+    "micro_layout_manifest",
+    "micro_sample",
+    "micro_settings",
+    "micro_settings_manifest",
+    "micro_shell",
+    "micro_shell_manifest",
+    "micro_slides",
+    "micro_slides_manifest",
+    "micro_theme_lab",
+    "micro_theme_lab_manifest",
+    "micro_toolbar",
+    "micro_toolbar_manifest",
+]
 
 [api]
 external_crates = ["bytes", "dioxus_core", "futures", "serde", "serde_json"]

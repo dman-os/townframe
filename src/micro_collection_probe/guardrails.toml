@@ -4,6 +4,7 @@ allowed_dependencies = [
     "clay_collection",
     "clay_mdk",
 ]
+allowed_dependents = []
 
 [builds.wasm32-wasip3]
 

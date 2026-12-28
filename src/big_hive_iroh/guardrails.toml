@@ -12,6 +12,7 @@ allowed_dependencies = [
     "sqlite_rs",
 ]
 allowed_dev_dependencies = ["keyhive_sqlite", "service_client_core_rs", "utils_rs"]
+allowed_dependents = ["big_hive_web", "big_node", "big_node_core"]
 
 [api]
 external_crates = ["iroh", "keyhive_crypto"]

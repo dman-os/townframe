@@ -1,6 +1,14 @@
 version = 1
 dependency_reason = "Datum declaration procedural macros parse and generate Rust syntax without depending on runtime crates."
 allowed_dependencies = []
+allowed_dependents = [
+    "big_blobs_core",
+    "big_cabinet_core",
+    "big_cartridges_core",
+    "big_nodule_core",
+    "daytxt_views",
+    "intxt_core",
+]
 
 [builds.native]
 

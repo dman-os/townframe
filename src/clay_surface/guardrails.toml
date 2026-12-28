@@ -2,6 +2,17 @@ version = 1
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = [
 ]
+allowed_dependents = [
+    "clay_dioxus",
+    "clay_guest_session",
+    "clay_mdk",
+    "clay_rt_wasmtime",
+    "clay_rt_wcmp",
+    "claytxt_showcase",
+    "micro_intxt",
+    "micro_lab",
+    "micro_slides",
+]
 
 [api]
 external_crates = ["dioxus_core", "dioxus_html", "tokio"]

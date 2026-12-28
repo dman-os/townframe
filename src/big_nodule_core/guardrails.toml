@@ -9,6 +9,19 @@ allowed_dependencies = [
     "method_core",
     "service_core_rs",
 ]
+allowed_dependents = [
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "big_nodule_exec",
+    "big_nodule_wasm",
+    "clay_node",
+    "day_cli",
+    "method_lexicon",
+    "micros_nodule",
+]
 
 [api]
 external_crates = ["indexmap", "serde_json"]

@@ -1,5 +1,6 @@
 version = 1
 dependency_reason = "the core cartridge's micros nodule (ADR 052) as a wasi:http component, written on the nodule development kit"
 allowed_dependencies = ["big_ndk", "micros_nodule"]
+allowed_dependents = []
 
 [builds.wasm32-wasip3]

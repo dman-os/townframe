@@ -4,6 +4,7 @@ allowed_dependencies = [
     "utils_rs",
     "wflow_core",
 ]
+allowed_dependents = ["wash_plugin_wflow", "wflow"]
 
 [api]
 external_crates = ["async_channel", "tokio", "tokio_util"]

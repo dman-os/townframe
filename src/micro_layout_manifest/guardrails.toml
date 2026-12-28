@@ -4,6 +4,14 @@ allowed_dependencies = [
     "clay_mdk",
     "micro_shell_manifest",
 ]
+allowed_dependents = [
+    "daytxt_desktop",
+    "micro_counter_manifest",
+    "micro_lab_manifest",
+    "micro_layout",
+    "micro_sample",
+    "micro_slides_manifest",
+]
 
 # Linked by the contributing micros' manifests on native and wasm32 shells (ADR 018 §7).
 [builds.native]

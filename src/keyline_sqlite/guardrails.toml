@@ -2,6 +2,7 @@ version = 1
 dependency_reason = "The SQLite Keyline backend implements keyline's authority-graph contract over sqlite_rs, in transactions it shares with other stores of one database; utils_rs supplies the allocation counter of the scaling checks."
 allowed_dependencies = ["sqlite_rs"]
 allowed_dev_dependencies = ["utils_rs"]
+allowed_dependents = ["big_blobs", "big_hive", "big_hive_web"]
 
 [api]
 external_crates = ["keyhive_codec", "keyhive_crypto", "keyline"]

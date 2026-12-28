@@ -17,5 +17,6 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
 ]
+allowed_dependents = ["big_ndk_testing", "big_node"]
 
 [builds.native]

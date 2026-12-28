@@ -12,6 +12,7 @@ allowed_dependencies = [
     "service_utils_rs",
     "utils_rs",
 ]
+allowed_dependents = ["big_node_web"]
 
 [builds.native]
 

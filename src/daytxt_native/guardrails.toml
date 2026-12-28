@@ -27,6 +27,7 @@ allowed_dependencies = [
     "wasm_rt_wasmtime",
 ]
 allowed_dev_dependencies = ["big_cabinet_core", "micro_theme_lab_manifest"]
+allowed_dependents = ["daytxt_desktop", "daytxt_mobile"]
 
 # The Wry-only build (no features: desktop must not compile Blitz), the Blitz build (Android, Blitz desktop), the Wry-hosted build (desktop and Android webviews) and both together.
 [builds.native]

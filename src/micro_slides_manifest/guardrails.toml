@@ -10,6 +10,7 @@ allowed_dependencies = [
     "micro_lab_manifest",
     "micro_layout_manifest",
 ]
+allowed_dependents = ["daytxt_native", "daytxt_web", "micro_slides"]
 
 # Linked by the shared composition on native and wasm32 shells (ADR 018 §7).
 [builds.native]

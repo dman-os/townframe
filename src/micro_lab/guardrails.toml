@@ -10,6 +10,7 @@ allowed_dependencies = [
     "review_mock",
 ]
 allowed_dev_dependencies = ["dioxus_storm"]
+allowed_dependents = []
 
 # One authored micro, two targets (isomorphic MDK): linked natively through its `ACTIVATE`
 # entry, or built as the wasm32-wasip3 component guest (ADR 018 Phase 1).

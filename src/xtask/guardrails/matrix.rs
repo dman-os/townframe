@@ -186,11 +186,7 @@ pub fn validate(repo: &Repository) -> Res<Vec<Finding>> {
 fn policies(repo: &Repository) -> Res<BTreeMap<String, Policy>> {
     repo.packages
         .keys()
-        .map(|name| {
-            let path = repo.policy_path(name)?;
-            let policy = toml::from_str(&std::fs::read_to_string(&path)?)?;
-            Ok((name.clone(), policy))
-        })
+        .map(|name| Ok((name.clone(), repo.policy(name)?)))
         .collect()
 }
 
@@ -426,6 +422,7 @@ mod tests {
                 root,
                 packages: map,
                 workspace_manifests: Vec::new(),
+                outside: BTreeMap::new(),
             },
         )
     }

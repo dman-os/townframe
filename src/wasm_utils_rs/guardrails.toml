@@ -1,6 +1,14 @@
 version = 1
 dependency_reason = "Workspace anchor for browser and WASI guests, independent of native runtime features."
 allowed_dependencies = ["utils_rs"]
+allowed_dependents = [
+    "daybook_types",
+    "plug_dayledger_routines",
+    "plug_plabels_routines",
+    "plug_test_routines",
+    "test_wflows",
+    "wflow_sdk",
+]
 
 [api]
 external_crates = ["serde"]

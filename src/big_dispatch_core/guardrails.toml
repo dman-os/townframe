@@ -1,6 +1,25 @@
 version = 1
 dependency_reason = "The dispatch wire contract: the Invoke and MintDispatchCapability operations, the scopes a minted handle carries, the readiness a provider is reported in and the errors a call fails with. It is declared apart from the router so that nodule contracts and every client of the node's one router depend on the contract without the router."
 allowed_dependencies = ["big_cabinet_core", "method_core", "service_core_rs"]
+allowed_dependents = [
+    "big_dispatch",
+    "big_dispatch_router",
+    "big_ndk_testing",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "big_nodule_core",
+    "big_nodule_exec",
+    "big_nodule_rt",
+    "big_nodule_wasm",
+    "clay_node",
+    "day_cli",
+    "daytxt_core",
+    "daytxt_web",
+    "method_lexicon",
+    "micros_nodule",
+]
 
 [api]
 external_crates = ["serde_json"]

@@ -7,6 +7,7 @@ allowed_dev_dependencies = [
     "service_core_rs",
     "service_utils_rs",
 ]
+allowed_dependents = ["big_node_web"]
 
 [api]
 external_crates = ["axum", "futures"]

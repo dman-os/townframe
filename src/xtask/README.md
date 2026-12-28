@@ -23,7 +23,8 @@ cargo x guardrails overlap                  # symbols, migrations and APIs that 
 cargo x guardrails records --stranded       # decision records only other branches have
 ```
 
-Each crate has a `guardrails.toml` with its policy: the internal crates it may depend on, the
+Each crate has a `guardrails.toml` with its policy: the internal crates it may depend on,
+[the crates that may depend on it](#who-may-depend-on-a-crate), the
 [targets and features it supports](../README.md#contracts), the hashes of its migrations, and its exemptions.
 
 ### What lint rejects
@@ -44,8 +45,20 @@ put an `#[expect]` on it with the reason.
 | `ERROR_FIXED_TEST_PORT`, `ERROR_FIXED_TEMP_PATH` | Bind port zero and keep the listener. Use a temporary directory per run |
 | `ERROR_MODULE_ITEMS`, `ERROR_TYPE_ITEMS`, `ERROR_FN_LENGTH`, `ERROR_MATCH_ARM_LENGTH`, `ERROR_INLINE_TEST_MOD` | Split it by responsibility. The limits: 40 definitions in a module, 40 methods on a type, 160 lines in a function, 90 in a match arm, 300 in an inline test module; test code gets more |
 | `ERROR_DEPENDENCY_GROUP`, `ERROR_DEPENDENCY_BOUNDARY`, `ERROR_PATH_DEPENDENCY` | Internal crates go first in the manifest, under `# internal`, from the workspace, and are listed in the crate's policy |
+| `ERROR_DEPENDENT_BOUNDARY` | The crate you depend on doesn't expect yours. [Who may depend on a crate](#who-may-depend-on-a-crate) |
+| `ERROR_STALE_DEPENDENCY` | Remove the crate from the list: the dependency is gone |
 | `ERROR_FEATURE_CONTRACT`, `ERROR_PLATFORM_FEATURE`, `ERROR_TARGET_BOUNDARY`, `ERROR_TARGET_CONTRACT` | [Contracts](../README.md#contracts) |
 | `ERROR_DOC_*`, `ERROR_RECORD_*`, `ERROR_SKILL_DOC` | [What lint checks in the docs](../../docs/README.md#what-lint-checks) |
+
+### Who may depend on a crate
+
+`allowed_dependents` in a crate's `guardrails.toml` lists the crates whose library or build script may use it. The list
+is with the crate that is used, so whoever reviews that crate sees a new user.
+
+- Tests, benches and examples may use any crate. An empty list means that nothing else may, which is right for an
+  application and for a crate that exists for tests.
+- `"any"` is for foundations: a fifth or more of the crates use it, and it depends on nothing but other foundations.
+- Legacy crates outside the workspaces are listed too. Removing the last of them shows what can be deleted.
 
 ### Debt
 

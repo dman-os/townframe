@@ -2,6 +2,12 @@ version = 1
 dependency_reason = "The datum vocabulary every declared type states itself in (ids, shapes, open-union wire helpers), small enough that a wasm guest links it without the cabinet."
 allowed_dependencies = []
 allowed_dev_dependencies = ["macros"]
+allowed_dependents = [
+    "big_automata_rpc_core",
+    "big_cabinet_core",
+    "big_sync_core",
+    "clay_collection",
+]
 
 [api]
 external_crates = ["const_format", "indexmap", "schemars", "serde", "serde_json"]

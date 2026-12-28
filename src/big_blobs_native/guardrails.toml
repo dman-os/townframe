@@ -9,5 +9,6 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["big_cabinet", "service_client_core_rs", "sqlite_rs"]
+allowed_dependents = ["big_ndk_testing", "big_node", "big_nodule_blobs", "big_nodule_wasm"]
 
 [builds.native]

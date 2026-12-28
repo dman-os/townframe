@@ -1,6 +1,14 @@
 version = 1
 dependency_reason = "The nodule development kit: the handler trait, per-call context and wasi:http export a nodule author builds on. It speaks the XRPC envelope through the shared service-core and client-core crates and holds the one wasi:http binding, so a guest depends on this crate alone."
 allowed_dependencies = ["method_core", "service_client_core_rs", "service_core_rs"]
+allowed_dependents = [
+    "big_ndk_testing",
+    "clay_mdk",
+    "micros_nodule",
+    "micros_nodule_guest",
+    "test_nodule_guest",
+    "test_nodule_handlers",
+]
 
 [api]
 external_crates = ["http", "serde_json"]

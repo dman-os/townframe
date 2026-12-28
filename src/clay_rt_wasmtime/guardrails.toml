@@ -8,6 +8,7 @@ allowed_dependencies = [
     "clay_surface",
 ]
 allowed_dev_dependencies = ["wasm_rt_wasmtime"]
+allowed_dependents = ["clay_mdk"]
 
 [[exemptions]]
 code = "ERROR_SEND_DISCARDED"

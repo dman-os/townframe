@@ -23,6 +23,7 @@ allowed_dependencies = [
     "utils_rs",
 ]
 allowed_dev_dependencies = ["test_nodule_handlers"]
+allowed_dependents = []
 
 [api]
 external_crates = ["serde_json"]

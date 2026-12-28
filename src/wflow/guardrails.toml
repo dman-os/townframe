@@ -7,6 +7,7 @@ allowed_dependencies = [
     "wflow_core",
     "wflow_tokio",
 ]
+allowed_dependents = ["daybook_core"]
 
 [api]
 external_crates = ["tempfile", "wash_runtime"]

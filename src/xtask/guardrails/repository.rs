@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 use crate::guardrails::Finding;
 use crate::guardrails::analysis;
 use crate::guardrails::policy::Api;
+use crate::guardrails::policy::Dependents;
 use crate::guardrails::policy::Exemption;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::policy::Reason;
@@ -23,6 +24,9 @@ pub struct Repository {
     pub packages: BTreeMap<String, Package>,
     /// Workspace-root manifests under `src/` (relative to `root`), excluding the root manifest.
     pub workspace_manifests: Vec<PathBuf>,
+    /// The crates in `src/` that belong to no workspace, and what each needs. They have no say in
+    /// their own dependencies here, but they still lean on ours.
+    pub outside: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -132,6 +136,7 @@ impl Repository {
             .map(|package| package.name.clone())
             .collect();
         let mut workspace_manifests = Vec::new();
+        let mut outside = BTreeMap::new();
         for entry in std::fs::read_dir(root.join("src"))? {
             let manifest = entry?.path().join("Cargo.toml");
             if !manifest.is_file() {
@@ -139,6 +144,9 @@ impl Repository {
             }
             let value: toml::Value = toml::from_str(&std::fs::read_to_string(&manifest)?)?;
             if value.get("workspace").is_none() {
+                if let Some(name) = value["package"]["name"].as_str() {
+                    outside.insert(name.to_string(), declared_dependencies(&value));
+                }
                 continue;
             }
             let extra = Self::metadata(root, Some(&manifest))?;
@@ -153,6 +161,7 @@ impl Repository {
             workspace_manifests.push(manifest.strip_prefix(root)?.to_path_buf());
         }
         workspace_manifests.sort();
+        outside.retain(|name, _| !names.contains(name));
         Ok(Self {
             root: root.into(),
             packages: metadata
@@ -161,6 +170,7 @@ impl Repository {
                 .map(|package| (package.name.clone(), package))
                 .collect(),
             workspace_manifests,
+            outside,
         })
     }
 
@@ -186,6 +196,28 @@ impl Repository {
         self.edges(package)
             .into_iter()
             .partition(|name| needed.contains(name))
+    }
+
+    /// The crates whose library or build script needs each crate.
+    fn dependents(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut dependents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let members = self
+            .packages
+            .values()
+            .map(|package| (&package.name, self.edges_by_use(package).0));
+        let outside = self
+            .outside
+            .iter()
+            .map(|(name, needed)| (name, needed.clone()));
+        for (dependent, needed) in members.chain(outside) {
+            for name in needed {
+                dependents
+                    .entry(name)
+                    .or_default()
+                    .insert(dependent.clone());
+            }
+        }
+        dependents
     }
 
     pub fn reverse_dependencies(&self, target: &str) -> BTreeSet<String> {
@@ -344,6 +376,45 @@ impl Repository {
             .join("guardrails.toml"))
     }
 
+    pub fn policy(&self, name: &str) -> Res<Policy> {
+        let path = self.policy_path(name)?;
+        let text = std::fs::read_to_string(&path)
+            .wrap_err_with(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).wrap_err_with(|| format!("invalid policy {}", path.display()))
+    }
+
+    /// Compares each crate's users with its `allowed_dependents`. It covers every crate whatever a
+    /// lint is limited to: the edge is written in one crate's manifest and refused by another's policy.
+    pub fn check_dependents(&self) -> Res<Vec<Finding>> {
+        let dependents = self.dependents();
+        let mut findings = Vec::new();
+        for name in self.packages.keys() {
+            let Dependents::Only(allowed) = self.policy(name)?.allowed_dependents else {
+                continue;
+            };
+            let path = relative(&self.root, &self.policy_path(name)?)?;
+            findings.extend(compare(
+                &path,
+                name,
+                "allowed_dependents",
+                &allowed,
+                dependents.get(name).unwrap_or(&BTreeSet::new()),
+                |added| {
+                    Finding::new(
+                        "ERROR_DEPENDENT_BOUNDARY",
+                        &path,
+                        name,
+                        1,
+                        format!(
+                            "src/{added}/Cargo.toml depends on {name}, which doesn't expect it. If {name} is meant for {added}, add it to `allowed_dependents` in {path}; if not, take the dependency out and use a crate that is"
+                        ),
+                    )
+                },
+            ));
+        }
+        Ok(findings)
+    }
+
     pub fn check(&self, report: &Report) -> Res<Vec<Finding>> {
         let mut result = Vec::new();
         for (name, findings) in &report.findings {
@@ -359,9 +430,9 @@ impl Repository {
                 result.extend(findings.iter().cloned());
                 continue;
             }
-            let policy: Policy = toml::from_str(&std::fs::read_to_string(&path)?)
-                .wrap_err_with(|| format!("invalid policy {}", path.display()))?;
-            result.extend(policy.apply(&relative(&self.root, &path)?, findings)?);
+            let policy = self.policy(name)?;
+            let policy_path = relative(&self.root, &path)?;
+            result.extend(policy.apply(&policy_path, findings)?);
             for (actual, allowed, list) in [
                 (
                     report.dependencies.get(name),
@@ -375,26 +446,17 @@ impl Repository {
                 ),
             ] {
                 let Some(actual) = actual else { continue };
-                for added in actual.difference(allowed) {
-                    result.push(Finding::new(
+                result.extend(compare(&policy_path, name, list, allowed, actual, |added| {
+                    Finding::new(
                         "ERROR_DEPENDENCY_BOUNDARY",
-                        &relative(&self.root, &path)?,
+                        &policy_path,
                         name,
                         1,
                         format!(
                             "{added} is not in `{list}`; review the architecture and amend the policy explicitly"
                         ),
-                    ));
-                }
-                for removed in allowed.difference(actual) {
-                    result.push(Finding::new(
-                        "ERROR_STALE_DEPENDENCY",
-                        &relative(&self.root, &path)?,
-                        name,
-                        1,
-                        format!("remove {removed} from `{list}`"),
-                    ));
-                }
+                    )
+                }));
             }
             if self.packages.contains_key(name) {
                 let actual = self.migrations(name)?;
@@ -462,6 +524,7 @@ impl Repository {
                 "policy for {name} already exists; edit specific exemptions, never rebaseline"
             );
         }
+        let mut dependents = self.dependents();
         for (name, findings) in &report.findings {
             let policy = Policy {
                 version: 1,
@@ -472,6 +535,7 @@ impl Repository {
                     .get(name)
                     .cloned()
                     .unwrap_or_default(),
+                allowed_dependents: Dependents::Only(dependents.remove(name).unwrap_or_default()),
                 api: Api::default(),
                 builds: BTreeMap::new(),
                 exemptions: findings
@@ -561,8 +625,7 @@ impl Repository {
         }
         let mut commands = Vec::new();
         for package in &affected {
-            let policy: Policy =
-                toml::from_str(&std::fs::read_to_string(self.policy_path(package)?)?)?;
+            let policy = self.policy(package)?;
             if !policy.builds.is_empty() {
                 commands.push(vec![
                     "cargo".into(),
@@ -598,6 +661,47 @@ impl Repository {
             commands,
         })
     }
+}
+
+/// What the library and the build script of a manifest need, for a crate Cargo doesn't load.
+fn declared_dependencies(manifest: &toml::Value) -> BTreeSet<String> {
+    let platforms = manifest
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|platforms| platforms.values());
+    std::iter::once(manifest)
+        .chain(platforms)
+        .flat_map(|scope| [scope.get("dependencies"), scope.get("build-dependencies")])
+        .filter_map(|table| table?.as_table())
+        .flatten()
+        .map(|(key, spec)| {
+            let renamed = spec.get("package").and_then(toml::Value::as_str);
+            renamed.unwrap_or(key).to_string()
+        })
+        .collect()
+}
+
+/// What `refuse` says of each edge that `list` lacks, and a finding for each entry without an edge.
+fn compare(
+    policy_path: &str,
+    name: &str,
+    list: &str,
+    allowed: &BTreeSet<String>,
+    actual: &BTreeSet<String>,
+    refuse: impl Fn(&str) -> Finding,
+) -> Vec<Finding> {
+    let refused = actual.difference(allowed).map(|added| refuse(added));
+    let stale = allowed.difference(actual).map(|removed| {
+        Finding::new(
+            "ERROR_STALE_DEPENDENCY",
+            policy_path,
+            name,
+            1,
+            format!("remove {removed} from `{list}`"),
+        )
+    });
+    refused.chain(stale).collect()
 }
 
 pub fn files(root: &Path) -> Res<Vec<PathBuf>> {
@@ -648,4 +752,153 @@ pub fn output(command: &mut Command) -> Res<Vec<u8>> {
         String::from_utf8_lossy(&result.stderr)
     );
     Ok(result.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repository whose crates have the `allowed_dependents` line given and the edges
+    /// `(from, to, kind)`. A crate that only has edges belongs to no workspace.
+    fn repo(
+        policies: &[(&str, &str)],
+        edges: &[(&str, &str, Option<&str>)],
+    ) -> (tempfile::TempDir, Repository) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut packages = BTreeMap::new();
+        for (name, allowed) in policies {
+            let dir = temp.path().join("src").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("guardrails.toml"),
+                format!(
+                    "version = 1\ndependency_reason = \"test\"\nallowed_dependencies = []\n{allowed}\n"
+                ),
+            )
+            .unwrap();
+            let dependencies = edges
+                .iter()
+                .filter(|(from, ..)| from == name)
+                .map(|(_, to, kind)| Dependency {
+                    name: to.to_string(),
+                    rename: None,
+                    path: Some(temp.path().join("src").join(to)),
+                    kind: kind.map(String::from),
+                    target: None,
+                })
+                .collect();
+            packages.insert(
+                name.to_string(),
+                Package {
+                    name: name.to_string(),
+                    manifest_path: dir.join("Cargo.toml"),
+                    dependencies,
+                    features: BTreeMap::new(),
+                    targets: Vec::new(),
+                },
+            );
+        }
+        let mut outside: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (from, to, _) in edges {
+            if !packages.contains_key(*from) {
+                outside
+                    .entry(from.to_string())
+                    .or_default()
+                    .insert(to.to_string());
+            }
+        }
+        let repo = Repository {
+            root: temp.path().to_path_buf(),
+            packages,
+            workspace_manifests: Vec::new(),
+            outside,
+        };
+        (temp, repo)
+    }
+
+    #[test]
+    fn an_unexpected_user_is_refused_and_a_gone_one_is_stale() {
+        let (_temp, repo) = repo(
+            &[
+                ("store", "allowed_dependents = [\"node\", \"gone\"]"),
+                ("node", "allowed_dependents = []"),
+                ("page", "allowed_dependents = []"),
+            ],
+            &[
+                ("node", "store", None),
+                ("page", "store", Some("build")),
+                ("legacy", "store", None),
+            ],
+        );
+        let findings = repo.check_dependents().unwrap();
+        let codes: Vec<&str> = findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "ERROR_DEPENDENT_BOUNDARY",
+                "ERROR_DEPENDENT_BOUNDARY",
+                "ERROR_STALE_DEPENDENCY"
+            ]
+        );
+        assert!(findings[0].message.contains("src/legacy/Cargo.toml"));
+        assert!(findings[1].message.contains("src/page/Cargo.toml"));
+        assert!(findings[1].message.contains("in src/store/guardrails.toml"));
+        assert_eq!(findings[2].message, "remove gone from `allowed_dependents`");
+    }
+
+    #[test]
+    fn tests_may_use_any_crate_and_any_crate_may_use_a_foundation() {
+        let (_temp, repo) = repo(
+            &[
+                ("simulator", "allowed_dependents = []"),
+                ("utils", "allowed_dependents = \"any\""),
+                ("node", "allowed_dependents = []"),
+            ],
+            &[("node", "simulator", Some("dev")), ("node", "utils", None)],
+        );
+        assert!(repo.check_dependents().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_policy_says_who_may_depend_on_its_crate() {
+        for (line, expected) in [
+            ("", "missing field `allowed_dependents`"),
+            (
+                "allowed_dependents = \"all\"",
+                "expected a list of crate names, or \"any\"",
+            ),
+        ] {
+            let (_temp, repo) = repo(&[("store", line)], &[]);
+            let error = format!("{:?}", repo.check_dependents().unwrap_err());
+            assert!(error.contains(expected), "{error}");
+            assert!(error.contains("src/store/guardrails.toml"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_crate_outside_the_workspaces_needs_what_its_manifest_declares() {
+        let manifest = toml::from_str(
+            r#"
+            [dependencies]
+            plain.workspace = true
+            alias = { path = "../renamed", package = "renamed" }
+            [dev-dependencies]
+            tested.workspace = true
+            [build-dependencies]
+            built.workspace = true
+            [target.'cfg(unix)'.dependencies]
+            platform.workspace = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            declared_dependencies(&manifest),
+            ["built", "plain", "platform", "renamed"]
+                .map(String::from)
+                .into()
+        );
+    }
 }

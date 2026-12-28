@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The typed-call trait (`Method`) and its XRPC declaration, small enough that a wasm guest links it without the service runtime."
 allowed_dependencies = []
+allowed_dependents = "any"
 
 [api]
 external_crates = ["bytes", "futures", "schemars", "serde", "serde_json"]

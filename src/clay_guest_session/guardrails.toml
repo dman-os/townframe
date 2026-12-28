@@ -7,6 +7,14 @@ allowed_dependencies = [
     "clay_store",
     "clay_surface",
 ]
+allowed_dependents = [
+    "clay_mdk",
+    "clay_node",
+    "clay_rt_wasmtime",
+    "clay_rt_wcmp",
+    "daytxt_core",
+    "daytxt_native",
+]
 
 [api]
 external_crates = ["bytes", "ciborium", "futures", "http", "http_body_util", "tokio"]

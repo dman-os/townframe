@@ -1,6 +1,18 @@
 version = 1
 dependency_reason = "The sans-io sync machines and their store contracts build on the shared ids, prelude and hashing in utils_rs; the replay protocol declares its methods and protocol with service_core_rs and method_core."
 allowed_dependencies = ["big_automata_rpc_core", "method_core", "service_core_rs", "utils_rs"]
+allowed_dependents = [
+    "big_automata_rpc",
+    "big_automata_sqlite",
+    "big_automata_web",
+    "big_blobs",
+    "big_cabinet",
+    "big_hive",
+    "big_hive_iroh",
+    "big_hive_web",
+    "big_node",
+    "big_node_core",
+]
 
 [api]
 external_crates = ["async_channel", "futures", "serde_json", "tokio", "web_time"]

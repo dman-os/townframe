@@ -1,6 +1,21 @@
 version = 1
 dependency_reason = "The big_automata sync protocols and the ids, revisions, fingerprints and summaries on their wire, declared with service_core_rs and method_core and built on the shared prelude and hashing in utils_rs and the NSID grammar of datum_core (a namespace is named as a Lexicon is), so a typed client, a service host or a Lexicon list depends on the declarations without the sync machines."
 allowed_dependencies = ["datum_core", "method_core", "service_core_rs", "utils_rs"]
+allowed_dependents = [
+    "big_automata",
+    "big_automata_rpc",
+    "big_automata_sqlite",
+    "big_automata_web",
+    "big_blobs",
+    "big_blobs_core",
+    "big_cabinet",
+    "big_hive",
+    "big_hive_iroh",
+    "big_hive_web",
+    "big_node",
+    "big_node_core",
+    "method_lexicon",
+]
 
 [api]
 external_crates = ["serde_json", "siphasher"]

@@ -5,6 +5,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
+allowed_dependents = ["big_blobs", "big_cabinet"]
 
 [api]
 external_crates = ["tokio"]

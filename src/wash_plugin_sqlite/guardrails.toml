@@ -4,6 +4,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
+allowed_dependents = ["daybook_cli", "daybook_core"]
 
 [api]
 external_crates = ["wash_runtime", "wasmtime"]

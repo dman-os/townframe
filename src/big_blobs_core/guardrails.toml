@@ -7,6 +7,24 @@ allowed_dependencies = [
     "method_core",
     "service_core_rs",
 ]
+allowed_dependents = [
+    "big_blobs",
+    "big_blobs_native",
+    "big_cartridges",
+    "big_cartridges_core",
+    "big_node",
+    "big_node_core",
+    "big_node_web",
+    "big_nodule",
+    "big_nodule_blobs",
+    "big_nodule_core",
+    "big_nodule_rt",
+    "big_nodule_wasm",
+    "clay_node",
+    "intxt_nodule",
+    "method_lexicon",
+    "micros_nodule",
+]
 
 [builds.native]
 features = ["schemars"]

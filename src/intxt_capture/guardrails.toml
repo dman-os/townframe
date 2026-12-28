@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "intxt's capture adapter turns a harness's records into intxt's work datums; it holds that translation and its resumable state, and no node, storage or hook I/O."
 allowed_dependencies = ["big_cabinet_core", "intxt_core"]
+allowed_dependents = ["day_cli"]
 
 [api]
 external_crates = ["jiff", "serde_json"]

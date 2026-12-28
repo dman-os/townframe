@@ -4,6 +4,7 @@ allowed_dependencies = [
     "iroh_blobs_opfs",
     "sqlite_rs",
 ]
+allowed_dependents = []
 
 # The page only has behaviour in a browser; the native binary is empty.
 [builds.wasm32-unknown-unknown]

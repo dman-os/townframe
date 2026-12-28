@@ -7,6 +7,7 @@ allowed_dependencies = [
     "method_lexicon",
     "utils_rs",
 ]
+allowed_dependents = []
 
 [api]
 external_crates = ["serde_json"]

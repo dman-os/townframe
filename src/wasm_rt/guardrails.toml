@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The engine-neutral workload contract that nodule executors consume and the wasmtime and wcmp backends implement."
 allowed_dependencies = []
+allowed_dependents = ["big_node_web", "big_nodule_rt", "wasm_rt_wasmtime", "wasm_rt_wcmp"]
 
 [api]
 external_crates = ["bytes", "http"]

@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "claytxt microkernel layering: engine-neutral contracts at the bottom, micros above them, composition roots on top"
 allowed_dependencies = ["clay_rt_wcmp"]
+allowed_dependents = ["daytxt_web"]
 
 [api]
 external_crates = ["wcmp"]

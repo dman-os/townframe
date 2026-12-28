@@ -5,6 +5,7 @@ allowed_dependencies = [
     "clay_mdk",
     "micro_shell_manifest",
 ]
+allowed_dependents = ["daytxt_core", "daytxt_desktop", "daytxt_native", "daytxt_web"]
 
 # Linked by the shared composition on native and wasm32 shells (ADR 018 §7).
 [builds.native]

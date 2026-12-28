@@ -1,6 +1,7 @@
 version = 1
 dependency_reason = "The wcmp backend of the wasm runtime layer: it runs nodule handler components on the component-model polyfill (wasmi natively, the page's WebAssembly in a browser) through the shared WASI host."
 allowed_dependencies = ["wasm_rt", "wcmp_wasi"]
+allowed_dependents = ["big_node_web"]
 
 [api]
 external_crates = ["wcmp"]

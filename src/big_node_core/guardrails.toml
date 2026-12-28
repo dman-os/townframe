@@ -29,6 +29,7 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
+allowed_dependents = ["big_node", "big_node_web", "day_cli", "day_node", "wire_surfaces"]
 
 [api]
 external_crates = ["iroh", "keyhive_core", "keyhive_crypto", "tokio"]
