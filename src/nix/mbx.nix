@@ -11,19 +11,19 @@
 # uses that one instead of this, so every worktree shares one mbx whatever it pins.
 { pkgs }:
 let
-  version = "1.31.0";
+  version = "2.6.0";
   assets = {
     x86_64-linux = {
       name = "mbx-x86_64-unknown-linux-musl.tar.gz";
-      hash = "sha256-suL4mcHCwairKWu5KdVK5c3wvtDbwQboEdwPB2G4f2Y=";
+      hash = "sha256-fifbapUcr7wllAcWglt+HBR9cw0xRKKbKwpgOTEq254=";
     };
     aarch64-linux = {
       name = "mbx-aarch64-unknown-linux-musl.tar.gz";
-      hash = "sha256-3EjIMMjy4GWactSHAkRXtciFWse1l0JEUV/a49KeIGw=";
+      hash = "sha256-c4t0Y2eIdnkoZqwUgP++Vs5RnMVZG5R+eRjS9VFljds=";
     };
     aarch64-darwin = {
       name = "mbx-aarch64-apple-darwin.tar.gz";
-      hash = "sha256-6P0/fc/zKEcM4WHK2S1kNS6lDDP/Y96r4xioJqPcaU0=";
+      hash = "sha256-2EfljfvmxZSKW1WVyTfXZgrtVB0dootiOnay2x6PQM0=";
     };
   };
   inherit (pkgs.stdenv.hostPlatform) system;
