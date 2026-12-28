@@ -7,9 +7,6 @@
 //! `clay_guest_session`, so engines cannot diverge. Presentation calls poll the guest
 //! once and treat a suspension as a trap (ADR 018 §3 as amended); activation is async.
 
-mod collections;
-mod documents;
-
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
 pub use clay_guest_session::InitializationFailure;
@@ -70,6 +67,12 @@ use wcmp::Stalled;
 use wcmp::Store;
 use wcmp_wasi as wasi;
 
+pub use clay_guest_session::Placement as WcmpPlacement;
+pub use clay_guest_session::Surface as WcmpSurface;
+
+mod collections;
+mod documents;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ActivationError {
     #[error(transparent)]
@@ -103,15 +106,11 @@ mod bindings {
         },
     });
 }
-
 use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 pub use bindings::townframe::dayframe::presentation as wit_presentation;
 
 pub struct WcmpComponentRef(clay_surface::MountTarget<ComponentRef>);
-
-pub use clay_guest_session::Placement as WcmpPlacement;
-pub use clay_guest_session::Surface as WcmpSurface;
 
 pub struct WcmpStoreState {
     pub table: ResourceTable,

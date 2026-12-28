@@ -1,11 +1,6 @@
 //! The bucket walk's pieces in isolation, then end to end through [`harness`]: a requester's
 //! machines pulling from a responder's memory part store.
 
-mod harness;
-mod last_bucket;
-mod scaling;
-mod walk;
-
 use super::*;
 
 use crate::part_store::ObjState;
@@ -14,6 +9,11 @@ use crate::part_store::memory::NamespacedMemoryStore;
 use big_automata_rpc_core::Rev;
 use big_automata_rpc_core::bucket_summary::BucketFingerprint;
 use std::collections::HashMap;
+
+mod harness;
+mod last_bucket;
+mod scaling;
+mod walk;
 
 fn part() -> PartKey {
     PartKey(ByteKey::new(&[1; 32]))

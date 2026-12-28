@@ -1,11 +1,18 @@
+use std::future::Future;
+use std::pin::Pin;
+
+// Re-export the types and bundle interfaces for convenience
+// The structure is: wit::<package>::<interface>
+pub use crate::wit::townframe::wflow::host;
+pub use crate::wit::townframe::wflow::types;
+
+use crate::interlude::*;
+
 mod interlude {
     pub use std::cell::Cell;
     pub use std::rc::Rc;
     pub use utils_rs::prelude::*;
 }
-
-use std::future::Future;
-use std::pin::Pin;
 
 pub mod wit {
     wit_bindgen::generate!({
@@ -29,13 +36,6 @@ pub mod wit {
         }
     });
 }
-
-// Re-export the types and bundle interfaces for convenience
-// The structure is: wit::<package>::<interface>
-pub use crate::wit::townframe::wflow::host;
-pub use crate::wit::townframe::wflow::types;
-
-use crate::interlude::*;
 
 #[derive(Debug, thiserror::Error, displaydoc::Display)]
 pub enum JobErrorX {

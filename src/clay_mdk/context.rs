@@ -37,13 +37,14 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-mod callbacks;
-pub use callbacks::BoundCallback;
-pub(crate) use callbacks::Handlers;
 pub use clay_collection::Stamp;
 pub use clay_collection::WriterId;
 #[cfg(feature = "in_process")]
 pub use clay_host::Instance;
+
+mod callbacks;
+pub use callbacks::BoundCallback;
+pub(crate) use callbacks::Handlers;
 
 /// Why an authoring operation failed. Every variant is a runtime condition an author may
 /// handle or propagate; programming errors (an undeclared binding, a row that violates its
@@ -274,9 +275,10 @@ impl Capability {
 }
 
 mod props;
+pub use props::PropValue;
+
 #[cfg(any(feature = "guest", feature = "view"))]
 pub(crate) mod view;
-pub use props::PropValue;
 
 /// A retained call (see [`Capability::retain_call`]): the provider stays live while this is
 /// held, and dropping it releases the hold. Once the provider's incarnation ends, calls through

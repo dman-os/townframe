@@ -35,8 +35,8 @@ use std::time::Duration;
 use super::*;
 
 mod cases;
-pub(super) mod oracle;
 
+pub(super) mod oracle;
 use oracle::Oracle;
 
 pub(super) const DOCS: u64 = 3;

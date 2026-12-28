@@ -6,12 +6,6 @@
 //! An intxt is named by its root drawer's id, the id `day drawers ls` prints for it. Any prefix of
 //! it that names one intxt on this node is accepted.
 
-mod associate;
-mod associate_session;
-mod capture;
-mod follow;
-pub(crate) mod record;
-
 use crate::client::NodeXrpc;
 use crate::interlude::*;
 use crate::out::out;
@@ -27,6 +21,12 @@ use intxt_core::client::Index;
 use intxt_core::generic::Title;
 use intxt_nodule::Entry;
 use intxt_nodule::Native;
+
+mod associate;
+mod associate_session;
+mod capture;
+mod follow;
+pub(crate) mod record;
 
 #[derive(Debug, clap::Subcommand)]
 pub enum IntxtCommands {

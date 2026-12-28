@@ -1,0 +1,8 @@
+---
+source: src/big_cabinet/doc/tests/wire.rs
+expression: evidence
+---
+{
+  "status": "pending",
+  "reason": "verification could not complete"
+}

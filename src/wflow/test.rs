@@ -1,5 +1,15 @@
 use crate::interlude::*;
 
+use wash_runtime::host::HostApi;
+use wash_runtime::plugin;
+use wash_runtime::types;
+use wash_runtime::wit::WitInterface;
+use wflow_core::kvstore::log::KvStoreLog;
+use wflow_core::kvstore::metastore::KvStoreMetadtaStore;
+use wflow_core::kvstore::snapstore::KvSnapStore;
+use wflow_core::metastore;
+use wflow_core::snapstore::SnapStore;
+
 #[cfg(test)]
 mod cancel_job;
 #[cfg(test)]
@@ -21,16 +31,6 @@ mod recv_message_then_effect;
 mod sleep_then_effect;
 #[cfg(test)]
 mod sleep_then_succeed;
-
-use wash_runtime::host::HostApi;
-use wash_runtime::plugin;
-use wash_runtime::types;
-use wash_runtime::wit::WitInterface;
-use wflow_core::kvstore::log::KvStoreLog;
-use wflow_core::kvstore::metastore::KvStoreMetadtaStore;
-use wflow_core::kvstore::snapstore::KvSnapStore;
-use wflow_core::metastore;
-use wflow_core::snapstore::SnapStore;
 
 /// Builder used to configure [`WflowTestContext`]
 pub struct WflowTestContextBuilder {

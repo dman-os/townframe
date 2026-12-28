@@ -18,6 +18,6 @@
 //! `big_hive_iroh`'s.
 
 mod client;
-pub mod serve;
-
 pub use client::PeerRpcClient;
+
+pub mod serve;

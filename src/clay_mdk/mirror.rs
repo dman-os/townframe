@@ -625,4 +625,5 @@ fn mirror_snapshot(
 }
 
 #[cfg(test)]
+#[path = "mirror_tests.rs"]
 mod tests;

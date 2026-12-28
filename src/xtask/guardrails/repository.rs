@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 use crate::guardrails::Finding;
 use crate::guardrails::analysis;
 use crate::guardrails::declared;
+use crate::guardrails::layout;
 use crate::guardrails::policy::Api;
 use crate::guardrails::policy::Dependents;
 use crate::guardrails::policy::Exemption;
@@ -348,7 +349,9 @@ impl Repository {
         let mut metrics = Vec::new();
         let mut findings = Vec::new();
         let mut may_declare = false;
-        for file in files(dir)? {
+        let files = files(dir)?;
+        findings.extend(layout::scan_directories(&self.root, &files)?);
+        for file in files {
             if file.extension().is_some_and(|extension| extension == "rs") {
                 let text = std::fs::read_to_string(&file)?;
                 let (scanned, mut diagnostics) =

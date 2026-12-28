@@ -25,6 +25,13 @@ use super::identifier;
 use super::io;
 use super::unsupported;
 
+// Type constructors named only by #[derive(Lift, Lower)] on SystemInstant etc.
+#[expect(
+    unused_imports,
+    reason = "option/list/result type constructors are named only by #[derive(Lift, Lower)]"
+)]
+use self::OptionType as _OptionType;
+
 pub(super) const CLI_ENVIRONMENT: &str = "wasi:cli/environment@0.3.0";
 pub(super) const CLI_EXIT: &str = "wasi:cli/exit@0.3.0";
 pub(super) const CLI_TYPES: &str = "wasi:cli/types@0.3.0";
@@ -168,10 +175,3 @@ struct TerminalOutput;
 /// phantom so `func_wrap` derives `option<terminal-*>` without the host
 /// ever pushing a live resource.
 type ResourceMarker<T> = wcmp::Resource<T>;
-
-// Type constructors named only by #[derive(Lift, Lower)] on SystemInstant etc.
-#[expect(
-    unused_imports,
-    reason = "option/list/result type constructors are named only by #[derive(Lift, Lower)]"
-)]
-use self::OptionType as _OptionType;

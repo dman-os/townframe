@@ -560,3 +560,120 @@ ceiling = 1
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "the record was renamed on 2026-12-26 and only the operator edits docs/wiki"
 reference = "docs/adrs/2026-12-03-writing-adrs.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-02-one-iroh-endpoint-per-node.md"
+symbol = "../../src/big_hive_iroh/e2e.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-02-one-machine-per-document.md"
+symbol = "../../src/big_hive/e2e/multi_individual.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-02-one-machine-per-document.md"
+symbol = "../../src/big_hive/e2e/test2/multi_write.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-02-one-machine-per-document.md"
+symbol = "../../src/big_hive/e2e/test2/plan_memberships.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-03-part-store-namespaces.md"
+symbol = "../../src/big_hive_iroh/e2e/part_store.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-15-realm-scoped-dialing-and-delivery-progress.md"
+symbol = "../../src/big_node/e2e/harness.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-21-anchor-enrollment-and-sponsorship.md"
+symbol = "../../src/big_node/e2e/relay.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-21-content-driven-composition.md"
+symbol = "../../src/clay_node/e2e/scoped_drawers.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/adrs/2026-12-21-invitations-across-disconnected-lifetimes.md"
+symbol = "../../src/big_node/e2e/invites/anchored.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/scratch/intxt-mvp-ledger.md"
+symbol = "../../src/clay_node/e2e/scoped_drawers.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/scratch/nodule-runtime-ledger.md"
+symbol = "../../src/big_node/e2e/anchoring/availability.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/scratch/private-observation-ledger.md"
+symbol = "../../src/big_hive/e2e/test2/plan_memberships.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_DOC_LINK"
+path = "docs/scratch/private-observation-ledger.md"
+symbol = "../../src/big_node/e2e/harness.rs"
+ceiling = 1
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "the tests moved from `e2e` to `tests` on 2026-12-27, and the document keeps the path it was written with"
+reference = "CONTRIBUTING.md"

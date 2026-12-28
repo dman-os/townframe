@@ -72,8 +72,6 @@ use futures::future::BoxFuture;
 use tokio::task::JoinHandle;
 
 mod calls;
-mod context;
-mod registrations;
 pub use calls::calls_reenter_their_provider;
 pub use calls::disable_with_calls_in_flight_revokes_callers;
 pub use calls::dropped_call_finishes_in_the_guest_without_leaks;
@@ -82,6 +80,8 @@ pub use calls::many_overlapping_calls_complete;
 pub use calls::overlapping_calls_complete_out_of_order;
 pub use calls::shutdown_with_calls_in_flight_revokes_callers;
 pub use calls::sync_exports_interleave_with_suspended_calls;
+
+mod context;
 use context::ContextWorld;
 use context::cbor_text;
 pub use context::context_collections_and_calls;
@@ -91,6 +91,8 @@ pub use context::context_peers_retaining_each_other_close_together;
 pub use context::context_retains_a_call;
 pub use context::context_sees_a_closed_provider_revoked;
 use context::seeder;
+
+mod registrations;
 pub use registrations::failed_registration_initialization_publishes_nothing;
 pub use registrations::registration_scope_ownership;
 

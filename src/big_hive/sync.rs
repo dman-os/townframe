@@ -164,13 +164,6 @@
 //! "Routes").
 
 mod backend;
-mod policy;
-mod pull;
-pub(crate) mod selection;
-#[cfg(test)]
-mod tests;
-mod timeout;
-
 pub use backend::Documents;
 pub use backend::Entitlement;
 pub use backend::HiveSync;
@@ -179,12 +172,22 @@ pub use backend::Reconcile;
 pub use backend::Refusal;
 pub use backend::SyncDocFailure;
 pub use backend::heads_of;
+
+mod policy;
 pub use policy::KeylinePolicy;
 pub(crate) use policy::serves;
+
+mod pull;
 pub use pull::Holds;
 pub use pull::NoConnection;
 pub use pull::NotServed;
 pub use pull::Pull;
 pub use pull::SubductionPull;
 pub use pull::SyncRefusal;
+
+pub(crate) mod selection;
+#[cfg(test)]
+mod tests;
+
+mod timeout;
 pub use timeout::Timer;

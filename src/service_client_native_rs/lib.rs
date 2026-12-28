@@ -8,12 +8,12 @@
 
 #[cfg(unix)]
 pub mod fd;
-#[cfg(feature = "xrpc")]
-pub mod xrpc;
-
 #[cfg(unix)]
 pub use fd::DescriptorClient;
 #[cfg(unix)]
 pub use fd::DescriptorClientError;
+
+#[cfg(feature = "xrpc")]
+pub mod xrpc;
 #[cfg(feature = "xrpc")]
 pub use xrpc::XrpcClient;

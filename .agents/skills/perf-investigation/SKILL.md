@@ -29,7 +29,7 @@ Measure wall time and CPU time around the same operation first. Use `/proc/self/
 - **CPU above wall**: other threads are busy, either the operation's own fan-out or background load.
   Separate the two before blaming the operation.
 
-## The harness: `src/big_node/e2e/costs.rs`
+## The harness: `src/big_node/tests/costs.rs`
 
 - **Counting allocator.** A `#[global_allocator]` over `System`, off until a test sets `COUNTING`. It
   counts allocations, bytes allocated, live bytes and per-interval peak, process-wide, so the node's
@@ -155,7 +155,7 @@ cover it. `strace -c` counts syscalls:
 ./x/agent-build.ts -- cargo nextest list --release -p big_node --message-format json  # binary-path
 RUST_LOG_TEST=warn strace -f -c -o $S/strace.txt \
   -e trace=fsync,fdatasync,sync_file_range,pwrite64,pread64,write,futex \
-  <binary> --exact e2e::costs::<test> --nocapture
+  <binary> --exact tests::costs::<test> --nocapture
 ```
 
 - **fsync/fdatasync.** SQLite runs WAL with `synchronous=NORMAL`, so commits do not fsync; only

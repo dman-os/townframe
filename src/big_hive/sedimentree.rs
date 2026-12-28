@@ -70,14 +70,6 @@
 //! Generic over [`sqlite_rs::SqliteDb`] like `keyline_sqlite` and `big_automata_sqlite`, with no
 //! timers or threads of its own.
 
-mod rev;
-mod storage;
-mod tree;
-mod write;
-
-#[cfg(test)]
-pub(crate) mod suite;
-
 use std::sync::Arc;
 
 use crate::HivePartStore;
@@ -91,10 +83,17 @@ use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
 
+mod rev;
+
+mod storage;
 pub use storage::Authored;
 pub use storage::Skeleton;
 pub use storage::Unseen;
+
+mod tree;
 pub use tree::Generation;
+
+mod write;
 pub use write::Applied;
 pub use write::Batch;
 pub use write::Mutation;
@@ -102,6 +101,9 @@ pub use write::Save;
 pub use write::arrival_obj;
 pub use write::arrivals_part;
 pub use write::object_lane_part;
+
+#[cfg(test)]
+pub(crate) mod suite;
 
 /// How many minimized trees the cache keeps. A tree is small by construction (it is minimal),
 /// and every entry is validated against the database before it is served.

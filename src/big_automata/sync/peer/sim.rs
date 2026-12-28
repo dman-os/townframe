@@ -88,21 +88,25 @@ mod checks;
 #[cfg(test)]
 mod determinism;
 mod driver;
-mod local;
-mod net;
-mod ops;
-mod remote;
-#[cfg(test)]
-mod scenarios;
 
+mod local;
 use local::Flight;
 use local::Local;
 use local::Step;
+
+mod net;
 use net::*;
+
+mod ops;
 use ops::Op;
 #[cfg(test)]
 use ops::run;
+
+mod remote;
 use remote::Remote;
+
+#[cfg(test)]
+mod scenarios;
 
 /// The machine's configuration and the size of the universe a case draws from.
 #[derive(Clone)]

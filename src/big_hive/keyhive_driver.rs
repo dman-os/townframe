@@ -405,16 +405,6 @@ use keyhive_crypto::signer::async_signer::AsyncSigner;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use sqlite_rs::SqliteDb;
 
-pub use access::Access;
-pub use access::AccessError;
-pub use access::Closed;
-pub use access::Sessions;
-pub use wire::KeyhiveChanged;
-pub use wire::KeyhiveNotifyClient;
-pub use wire::KeyhiveNotifyError;
-pub use wire::KeyhiveProtocol;
-pub use wire::forward;
-
 use crate::cipher::Cipher;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
@@ -439,13 +429,24 @@ use crate::keyhive_boundary::Step;
 use crate::translate::Genesis;
 
 mod access;
-mod codec;
-mod hive;
-mod siblings;
-#[cfg(test)]
-pub(crate) mod tests;
-mod wire;
+pub use access::Access;
+pub use access::AccessError;
+pub use access::Closed;
+pub use access::Sessions;
 
+mod codec;
+pub(crate) use codec::BatchStep;
+pub use codec::EpochId;
+pub use codec::EpochKey;
+pub use codec::Founded;
+pub use codec::Founding;
+pub use codec::GroupRef;
+pub use codec::Membership;
+pub use codec::Principal;
+pub use codec::Resource;
+pub use codec::Roots;
+
+mod hive;
 use hive::Fail;
 use hive::Held;
 use hive::Hive;
@@ -459,18 +460,7 @@ pub(crate) use hive::LOCK_HOLDS;
 pub(crate) use hive::PREPARE_RESTARTS;
 use hive::Ran;
 pub(crate) use hive::closure::WELCOME_MAX_EVENTS;
-use siblings::Siblings;
 
-pub(crate) use codec::BatchStep;
-pub use codec::EpochId;
-pub use codec::EpochKey;
-pub use codec::Founded;
-pub use codec::Founding;
-pub use codec::GroupRef;
-pub use codec::Membership;
-pub use codec::Principal;
-pub use codec::Resource;
-pub use codec::Roots;
 pub use hive::Attached;
 pub use hive::Embedding;
 pub use hive::Founder;
@@ -478,6 +468,19 @@ pub use hive::Individuals;
 pub use hive::KeyUnavailable;
 pub use hive::Partitions;
 pub use hive::Written;
+
+mod siblings;
+use siblings::Siblings;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+mod wire;
+pub use wire::KeyhiveChanged;
+pub use wire::KeyhiveNotifyClient;
+pub use wire::KeyhiveNotifyError;
+pub use wire::KeyhiveProtocol;
+pub use wire::forward;
 
 /// The content reference of a hive: the hash of an automerge change.
 pub type Ref = [u8; 32];
@@ -495,7 +498,7 @@ pub struct Config {
     /// The default is 30 s. Closing frees little (an open instance holds about 60 KB, and closing
     /// frees only about 7 KB of it; the rest is shared state), and a reopen costs the next call
     /// about 7 ms and a dozen statements, whatever the closure's size (the census in
-    /// `e2e/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
+    /// `tests/costs.rs`). So a long idle buys nothing, and the floor is only the longest pause inside
     /// a burst of work, which 30 s comfortably covers.
     pub idle: Duration,
     /// Where the loop reports its inputs, commands and outcomes ([`crate::observe`]).

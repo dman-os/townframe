@@ -10,12 +10,12 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 #![cfg(not(target_family = "wasm"))]
 
-mod workloads;
-
 use std::sync::Arc;
 
 use big_automata::bench::sync_once;
 use divan::Bencher;
+
+mod workloads;
 
 fn main() {
     divan::main();

@@ -1329,4 +1329,5 @@ impl CloseError {
 }
 
 #[cfg(test)]
+#[path = "supervisor_tests.rs"]
 mod tests;

@@ -58,32 +58,35 @@ use crate::interlude::*;
 pub type Res<T> = eyre::Result<T>;
 
 mod codec;
-mod download;
-mod keys;
-mod params;
-mod serve;
-mod store;
-mod windowed;
-
 pub use codec::HeaderFacts;
 pub use codec::decrypt_bytes;
 pub use codec::encrypt_bytes;
 pub use codec::encrypt_with_rs;
+
+mod download;
 pub use download::DownloadLedger;
 pub use download::Spill;
 pub use download::SpillStream;
 pub use download::download_encrypted;
+
+mod keys;
 pub use keys::CipherKeySource;
 pub use keys::JwkOct;
 pub use keys::MapKeySource;
 pub use keys::MasterKey;
+
+mod params;
 pub use params::CONTENT_ENCODING_AES128GCM;
 pub use params::DEFAULT_PADDING;
 pub use params::EncodingParams;
 pub use params::Padding;
 pub use params::RECORD_SIZE;
+
+mod serve;
 pub use serve::CipherBlobProvider;
 pub(crate) use serve::PairRefusal;
+
+mod store;
 pub use store::PROVIDER_NAME;
 pub use store::TAG_CT_PREFIX;
 pub use store::TAG_PT_PREFIX;
@@ -93,12 +96,15 @@ pub use store::drop_pair_tags;
 pub use store::ensure_stored;
 pub use store::get_decrypted;
 pub use store::has_pair_tags;
+
+#[cfg(test)]
+pub(crate) use store::tests::import_prefix;
+
+mod windowed;
 pub use windowed::CipherReader;
 
 // Crate-internal plumbing, reachable under the umbrella path (tests read it
 // through `use super::*`; sibling blob modules use it directly).
 
-#[cfg(test)]
-pub(crate) use store::tests::import_prefix;
 #[cfg(test)]
 mod tests;

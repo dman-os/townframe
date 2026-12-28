@@ -16,7 +16,7 @@ use clay_collection::LexRef;
 use clay_collection::Nsid;
 use clay_surface::PropsFeed;
 use clay_surface::PropsSnapshot;
-mod inputs;
+
 use clay_host::AccessError;
 use clay_host::Activator;
 use clay_host::ComponentRef;
@@ -28,7 +28,7 @@ use clay_host::MicroId;
 use clay_host::MicroState;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-pub use inputs::InputContracts;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -39,6 +39,9 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+mod inputs;
+pub use inputs::InputContracts;
 
 /// What a publication promises its redeemer (ADR 031 §5). A call is keyed by the NSID of the
 /// Lexicon of its request and response, which many providers may implement. A presentation is

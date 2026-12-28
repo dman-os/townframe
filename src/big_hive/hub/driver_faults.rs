@@ -1,6 +1,6 @@
 //! A **driver-level** test of law 12, not an end-to-end one: it needs a commit whose fate nobody
 //! learned, which only the fault-injecting backend of the driver harness
-//! ([`HubWorld`](crate::e2e::hub_driver::HubWorld), a real Hub driver over a real Document
+//! ([`HubWorld`](crate::tests::hub_driver::HubWorld), a real Hub driver over a real Document
 //! driver and SQLite, with the keyhive boundary faked) can produce. The facade's end-to-end tests
 //! cover the normal case, which needs no fault.
 
@@ -11,12 +11,12 @@ use automerge::ActorId;
 use super::ActorBase;
 use super::driver::Config;
 use crate::document::ReadOp;
-use crate::e2e::Fail;
-use crate::e2e::Out;
-use crate::e2e::hub_driver::HubWorld;
-use crate::e2e::local;
-use crate::e2e::put;
 use crate::executor::suite::fixture_individual;
+use crate::tests::Fail;
+use crate::tests::Out;
+use crate::tests::hub_driver::HubWorld;
+use crate::tests::local;
+use crate::tests::put;
 
 fn base(doc: u64) -> ActorId {
     let mut bytes = vec![0x4e; 32];

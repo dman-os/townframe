@@ -3,6 +3,10 @@
     reason = "a command line tool, whose findings and reports are its output"
 )]
 
+use clap::builder::styling::AnsiColor;
+
+use crate::interlude::*;
+
 #[expect(unused)]
 mod interlude {
     pub use std::future::Future;
@@ -16,10 +20,6 @@ mod interlude {
 mod cli;
 mod guardrails;
 mod sql;
-
-use clap::builder::styling::AnsiColor;
-
-use crate::interlude::*;
 
 fn main() -> Res<()> {
     dotenv_flow::dotenv_flow().ok();

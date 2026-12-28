@@ -10,6 +10,8 @@ use crate::DatumReference;
 use crate::ReferenceDocId;
 use crate::ReferenceError;
 
+mod verification;
+
 fn datum_key(value: &str) -> DatumKey {
     DatumKey::from_str(value).unwrap()
 }

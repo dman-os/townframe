@@ -1,7 +1,5 @@
 //! Attribute macros for the workspace.
 
-mod datum_fields;
-
 use proc_macro::TokenStream;
 use quote::ToTokens;
 use quote::quote;
@@ -14,6 +12,8 @@ use syn::Meta;
 use syn::Path;
 use syn::Token;
 use syn::punctuated::Punctuated;
+
+mod datum_fields;
 
 /// The module every emitted item resolves through unless the declaration says `runtime = …`.
 fn default_datum_path() -> Path {

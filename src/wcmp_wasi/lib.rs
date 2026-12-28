@@ -16,6 +16,10 @@
 //! go to the process stdio under a component label; the write future
 //! resolves when the guest drops the stream.
 
+use wcmp::Error;
+use wcmp::InterfaceIdentifier;
+use wcmp::Linker;
+
 mod cli;
 mod clocks;
 mod dynamic;
@@ -23,10 +27,6 @@ mod filesystem;
 pub mod http;
 mod io;
 mod random;
-
-use wcmp::Error;
-use wcmp::InterfaceIdentifier;
-use wcmp::Linker;
 
 /// Define every `wasi:*` interface our wasip3 guests import on
 /// `linker`. Guest writes to stdout/stderr go to process stdio under
@@ -91,7 +91,7 @@ mod tests {
         for path in entries {
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-            // This test module lives in `mod.rs`, so scan production code only — otherwise the
+            // This test module lives in `lib.rs`, so scan production code only — otherwise the
             // needle matches the scanner itself.
             let production = source
                 .split_once("#[cfg(test)]")

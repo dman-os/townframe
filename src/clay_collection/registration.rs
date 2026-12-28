@@ -50,7 +50,6 @@ use crate::types::Stamped;
 use crate::types::Version;
 use crate::types::WriteBasis;
 use crate::types::WriterId;
-use durable::Durable;
 
 /// How long a durable scope's candidates live.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -673,6 +672,7 @@ impl<K, V, S: Source<K, Stamped<Option<V>>>, T> RegistrationDispatch<K, V, S, T>
 }
 
 mod durable;
+use durable::Durable;
 pub use durable::DurableCodec;
 pub use durable::InstalledWriteError;
 pub use durable::InstalledWriter;

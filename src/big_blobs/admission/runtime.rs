@@ -14,8 +14,8 @@ use service_utils_rs::StopToken;
 use tokio::sync::watch;
 
 mod observe;
-mod subscriptions;
 
+mod subscriptions;
 pub use subscriptions::RouteSink;
 
 type Transfer = BoxFuture<'static, Option<(Attempt, Res<Vec<TempTag>>)>>;

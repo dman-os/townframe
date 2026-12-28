@@ -357,4 +357,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "keyed_tests.rs"]
 mod tests;

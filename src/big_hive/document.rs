@@ -490,18 +490,6 @@
 //!   pipelining would change.
 //! - A bound on the held-write queue (refuse writes when it is full): not built.
 
-mod draft;
-pub mod driver;
-mod edit;
-mod inputs;
-mod pump;
-mod read;
-#[cfg(test)]
-mod sim;
-mod start;
-#[cfg(test)]
-pub(crate) mod tests;
-
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -521,19 +509,38 @@ use sedimentree_core::loose_commit::id::CommitId;
 
 pub use web_time::Instant;
 
+mod draft;
 pub use draft::Bundle;
 pub use draft::Draft;
+
+pub mod driver;
+
+mod edit;
 pub use edit::Edit;
 pub use edit::OpError;
 pub use edit::Written;
+
+mod inputs;
+
+mod pump;
 pub(crate) use pump::drafts_of;
+
+mod read;
 use read::Asked;
 pub use read::NotYet;
 pub use read::Read;
 pub use read::ReadAtOp;
 pub use read::ReadOp;
+
+#[cfg(test)]
+mod sim;
+
+mod start;
 pub use start::ActorOf;
 pub use start::Start;
+
+#[cfg(test)]
+pub(crate) mod tests;
 
 /// The id of a command that expects an answer, fresh per command, never reused.
 pub type CallId = u64;

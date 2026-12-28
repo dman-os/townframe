@@ -26,7 +26,6 @@ const HEADS_KEY: &str = "heads";
 pub const SELF_DOC: &str = "self";
 
 mod defs;
-
 pub use defs::DATUM_LOCATION;
 pub use defs::DATUM_PIN;
 pub use defs::DATUM_REF;

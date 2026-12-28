@@ -37,13 +37,15 @@ put an `#[expect]` on it with the reason.
 | Finding | Do this |
 |---|---|
 | `ERROR_ALLOW_ATTRIBUTE`, `ERROR_LINT_REASON` | Suppress a lint with `#[expect(…, reason = "…")]`. Unlike `#[allow]`, it warns once the lint no longer fires |
-| `ERROR_PATH_ATTRIBUTE` | No `#[path]`. A file that seems to need it wants to be a module of its parent directory |
+| `ERROR_PATH_ATTRIBUTE` | `#[path]` is only for `foo.rs` to declare its `foo_tests.rs`. Any other file that seems to need it wants to be a module of its parent directory |
+| `ERROR_LONE_TESTS_FILE`, `ERROR_E2E_MODULE` | [Where tests go](../../CONTRIBUTING.md#tests) |
+| `ERROR_USE_ORDER`, `ERROR_SUPER_SUPER` | [How imports are written](../../CONTRIBUTING.md#imports). `ERROR_SUPER_SUPER` is about every path, not only imports |
 | `ERROR_SHARED_ASYNC_STATE` | No `DHashMap` or async lock shared between tasks. They deadlock easily. Give the state one owner and send it messages |
 | `ERROR_SEND_DISCARDED` | Don't drop a send error with `.ok()`. The [rule and its exceptions](../../AGENTS.md#error-handling) are wider than the lint |
 | `ERROR_IGNORED_TEST` | Don't `#[ignore]` a test. The lint accepts a reason, the operator doesn't unless they asked |
 | `ERROR_INLINE_SQL` | Put the statement in `sqlite/queries/` |
 | `ERROR_FIXED_TEST_PORT`, `ERROR_FIXED_TEMP_PATH` | Bind port zero and keep the listener. Use a temporary directory per run |
-| `ERROR_MODULE_ITEMS`, `ERROR_TYPE_ITEMS`, `ERROR_FN_LENGTH`, `ERROR_MATCH_ARM_LENGTH`, `ERROR_INLINE_TEST_MOD` | Split it by responsibility. The limits: 40 definitions in a module, 40 methods on a type, 160 lines in a function, 90 in a match arm, 300 in an inline test module; test code gets more |
+| `ERROR_MODULE_ITEMS`, `ERROR_TYPE_ITEMS`, `ERROR_FN_LENGTH`, `ERROR_MATCH_ARM_LENGTH`, `ERROR_INLINE_TEST_MOD` | Split it by responsibility. The limits: 40 definitions in a module, 40 methods on a type, 160 lines in a function, 90 in a match arm, 200 in an inline test module; test code gets more |
 | `ERROR_WIRE_CONTRACT` | Add the method or datum to the crate's `contract` test, then [write its files](#wire-contracts) |
 | `ERROR_DEPENDENCY_GROUP`, `ERROR_DEPENDENCY_BOUNDARY`, `ERROR_PATH_DEPENDENCY` | Internal crates go first in the manifest, under `# internal`, from the workspace, and are listed in the crate's policy |
 | `ERROR_DEPENDENT_BOUNDARY` | The crate you depend on doesn't expect yours. [Who may depend on a crate](#who-may-depend-on-a-crate) |

@@ -55,12 +55,12 @@ use super::scheduler::TaskId;
 use super::watermark::WatermarkMachine;
 
 mod cohorts;
+pub use cohorts::Cohorts;
+
 #[cfg(any(test, feature = "test-support"))]
 pub mod contract;
 #[cfg(test)]
 mod tests;
-
-pub use cohorts::Cohorts;
 
 /// A position in a source: a Keyline `seq`, a part-store `Rev`. Positions compare, they are not
 /// counted: a source may skip any number of them.

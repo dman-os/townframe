@@ -8,16 +8,9 @@
 //! threads are its `render_annotation` content, and nothing in this crate knows Clay's guest
 //! surface exists. Two embedders render [`MockReview`]: the lab micro (a Clay guest) and the theme
 //! lab's Diffs tab (a plain Dioxus desktop app), so a difference between the two is the runtime's.
-mod data;
-mod large;
-
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::WidthClass;
-use data::CHANGES;
-use data::Comment;
-pub use large::LARGE_DIFF_BLOCKS;
-pub use large::LargeDiff;
-pub use large::large_pair;
+
 use std::borrow::Cow;
 
 use dioxus::prelude::*;
@@ -29,6 +22,15 @@ use pierre_diffs_dioxus::FileDiffView;
 use pierre_diffs_dioxus::Interaction;
 use pierre_diffs_dioxus::LineHoverHighlight;
 use pierre_diffs_dioxus::SelectedLineRange;
+
+mod data;
+use data::CHANGES;
+use data::Comment;
+
+mod large;
+pub use large::LARGE_DIFF_BLOCKS;
+pub use large::LargeDiff;
+pub use large::large_pair;
 
 /// The `FileDiffView` options an embedder drives. The default is what the lab micro runs: the
 /// layout follows the width and a line or the gutter's "+" opens a draft. There is no

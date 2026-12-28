@@ -1,5 +1,5 @@
 //! `test_nodule_handlers`' echo and relay served natively, against the assertions of the wasm
-//! e2e (`src/big_node/e2e/nodule_wasm.rs`): the same contract, observed through the same real
+//! e2e (`src/big_node/tests/nodule_wasm.rs`): the same contract, observed through the same real
 //! node, with the native executor in place of the wasm one.
 
 use big_cabinet_core::authority::Authorization;

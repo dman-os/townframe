@@ -38,6 +38,7 @@ use super::BigHive;
 use crate::keyhive_driver::KeyUnavailable;
 
 #[cfg(test)]
+#[path = "prekey_bundle_tests.rs"]
 mod tests;
 
 const VERSION: u8 = 1;

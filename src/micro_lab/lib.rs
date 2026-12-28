@@ -6,8 +6,6 @@
 //!
 //! [`clay_mdk::export_micro!`] exports the lab as the `micro-client` guest on wasm32-wasip3 and
 //! as the native `ACTIVATE` entry everywhere else.
-mod drawers;
-
 use clay_dioxus_kit::AppBar;
 use clay_mdk::Context;
 use clay_mdk::Error;
@@ -17,6 +15,8 @@ use micro_lab_manifest::LabView;
 use pierre_diffs_dioxus::PtrEq;
 use pierre_diffs_dioxus::Virtualization;
 use std::rc::Rc;
+
+mod drawers;
 
 /// One experiment of the lab: what the list says about it and the component it opens.
 struct Experiment {

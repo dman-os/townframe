@@ -1,18 +1,11 @@
 //! One owner serializes provisioning. The private datum Walk supplies both the
 //! initial reasons and their replacements; RPCs are not a polling mechanism. A question that
 //! has no answer yet is kept, and answered by the reconciliation that settles it.
-mod agreements;
-mod discovery;
-mod realm;
-mod subscriptions;
-#[cfg(test)]
-mod tests;
-
 use super::Call;
 use super::now_ms;
 use super::refusal;
 use crate::peers::Peers;
-use agreements::Agreements;
+
 use big_cabinet::hive::Hive;
 use big_cabinet::hive::document_id;
 use big_cabinet::keyline_drawers::anchoring::AgreementChange;
@@ -32,8 +25,7 @@ use big_cabinet_core::anchoring::Reservation;
 use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_hive::ServingNode;
 use keyhive_crypto::identifier::Identifier;
-use realm::Coverage;
-use realm::Work;
+
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
 use std::collections::BTreeMap;
@@ -41,6 +33,19 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
+
+mod agreements;
+use agreements::Agreements;
+
+mod discovery;
+
+mod realm;
+use realm::Coverage;
+use realm::Work;
+
+mod subscriptions;
+#[cfg(test)]
+mod tests;
 
 type Realm = [u8; 16];
 type Key = ([u8; 32], [u8; 16]);

@@ -1,10 +1,11 @@
-mod property;
 use super::*;
 use crate::replay::replay;
 use crate::wire::EventResponse;
 use crate::wire::SurfaceEventHandler;
 use dioxus::prelude::*;
 use std::rc::Rc;
+
+mod property;
 type SurfaceTree = super::SurfaceTree<()>;
 type Mutation = super::Mutation<()>;
 

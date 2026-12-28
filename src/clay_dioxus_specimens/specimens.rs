@@ -8,43 +8,57 @@
 //!
 //! The pages are what a theme is judged against: every cell is a stable vocabulary
 //! (`docs/design-language/styling-contract.md`) that a `user`-layer stylesheet can restyle.
-mod alert;
-mod app_bar;
-mod button;
-mod card;
-mod chip;
-mod drawer;
-mod list_details;
-mod list_row;
-mod nav_button;
-mod nav_rack;
-mod panel_page;
-mod scrub_strip;
-mod sections;
-mod separator;
-mod sheet;
-mod tabs;
-
-pub use alert::AlertSpecimens;
-pub use app_bar::AppBarSpecimens;
-pub use button::ButtonSpecimens;
-pub use card::CardSpecimens;
-pub use chip::ChipSpecimens;
-pub use drawer::DrawerSpecimens;
-pub use list_details::ListDetailsSpecimens;
-pub use list_row::ListRowSpecimens;
-pub use nav_button::NavButtonSpecimens;
-pub use panel_page::PanelPageSpecimens;
-pub use scrub_strip::ScrubStripSpecimens;
-pub use sections::SectionsSpecimens;
-pub use separator::SeparatorSpecimens;
-pub use sheet::SheetSpecimens;
-pub use tabs::TabsSpecimens;
-
 use clay_dioxus_kit::WidthClass;
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+mod alert;
+pub use alert::AlertSpecimens;
+
+mod app_bar;
+pub use app_bar::AppBarSpecimens;
+
+mod button;
+pub use button::ButtonSpecimens;
+
+mod card;
+pub use card::CardSpecimens;
+
+mod chip;
+pub use chip::ChipSpecimens;
+
+mod drawer;
+pub use drawer::DrawerSpecimens;
+
+mod list_details;
+pub use list_details::ListDetailsSpecimens;
+
+mod list_row;
+pub use list_row::ListRowSpecimens;
+
+mod nav_button;
+pub use nav_button::NavButtonSpecimens;
+
+mod nav_rack;
+
+mod panel_page;
+pub use panel_page::PanelPageSpecimens;
+
+mod scrub_strip;
+pub use scrub_strip::ScrubStripSpecimens;
+
+mod sections;
+pub use sections::SectionsSpecimens;
+
+mod separator;
+pub use separator::SeparatorSpecimens;
+
+mod sheet;
+pub use sheet::SheetSpecimens;
+
+mod tabs;
+pub use tabs::TabsSpecimens;
 
 pub(crate) const COMPACT_PX: f64 = 390.0;
 pub(crate) const MEDIUM_PX: f64 = 700.0;

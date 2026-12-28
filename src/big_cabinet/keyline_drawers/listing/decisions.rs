@@ -337,7 +337,7 @@ impl OpenDrawer {
         batch: &mut MembershipBatch,
         version: Version,
         next: GroupKey,
-    ) -> Result<(), super::super::members::DrawerError> {
+    ) -> Result<(), crate::keyline_drawers::members::DrawerError> {
         let roles = Roles {
             drawer: node(self.reference().drawer.node()),
             shared: Some(node(self.role_node(RoleKind::Shared)?)),

@@ -1,25 +1,6 @@
 //! Actor identities, capabilities, and signing for Cabinet, exposed as a
 //! `service_utils_rs` service.
 
-mod actor;
-mod attenuate;
-mod cap;
-mod inspect_cap;
-mod mint;
-mod observe;
-mod open_actor;
-mod resolve;
-mod resolve_authority;
-mod retract;
-mod sign;
-mod signer;
-mod store;
-
-#[cfg(test)]
-mod tests;
-
-use self::store::ActorRow;
-use self::store::NodeRow;
 use big_cabinet_core::authority::Actor;
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::AuthorityMessage;
@@ -65,6 +46,26 @@ use sqlite_rs::Tx;
 use std::sync::Arc;
 use thiserror::Error;
 use zeroize::Zeroizing;
+
+mod actor;
+mod attenuate;
+mod cap;
+mod inspect_cap;
+mod mint;
+mod observe;
+mod open_actor;
+mod resolve;
+mod resolve_authority;
+mod retract;
+mod sign;
+mod signer;
+
+mod store;
+use self::store::ActorRow;
+use self::store::NodeRow;
+
+#[cfg(test)]
+mod tests;
 
 /// An Ed25519 public key in raw bytes. The wire spelling of an identity is
 /// dmeta's `MultibaseKey` text; this alias is the internal storage form.

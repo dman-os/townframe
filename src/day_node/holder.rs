@@ -675,4 +675,5 @@ impl NodeDir {
 }
 
 #[cfg(test)]
+#[path = "holder_tests.rs"]
 mod tests;

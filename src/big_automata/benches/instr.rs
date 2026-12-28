@@ -7,8 +7,6 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 #![cfg(not(target_family = "wasm"))]
 
-mod workloads;
-
 use std::hint::black_box;
 
 use big_automata::durable_outbox::Outbox;
@@ -18,6 +16,8 @@ use big_automata::replay::server::ReplayServer;
 use gungraun::library_benchmark;
 use gungraun::library_benchmark_group;
 use gungraun::main;
+
+mod workloads;
 use workloads::Table;
 
 #[library_benchmark]

@@ -205,4 +205,5 @@ impl Handler<InspectDatumClaims> for DocsService {
 }
 
 #[cfg(test)]
+#[path = "inspect_tests.rs"]
 mod tests;

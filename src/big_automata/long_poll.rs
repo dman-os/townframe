@@ -100,19 +100,20 @@
 //! user (interests are its routes).
 
 mod driver;
-mod machine;
-#[cfg(test)]
-mod oracle;
-#[cfg(test)]
-mod tests;
-
 pub use driver::LongPollHub;
 pub use driver::Outcome;
 pub use driver::RuntimeTimer;
 pub use driver::Timer;
 pub use driver::Waiting;
+
+mod machine;
 pub use machine::Linger;
 pub use machine::LongPoll;
 pub use machine::Output;
 pub use machine::Park;
 pub use machine::WaiterId;
+
+#[cfg(test)]
+mod oracle;
+#[cfg(test)]
+mod tests;

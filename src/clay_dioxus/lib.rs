@@ -8,14 +8,7 @@ use clay_host::ComponentRef;
 use clay_surface::MountTarget;
 use clay_surface::PropsFeed;
 use clay_surface::PropsSnapshot;
-pub type Target = MountTarget<ComponentRef>;
 
-#[derive(Clone, Default)]
-struct MountInputs(Option<PropsFeed>);
-
-/// Reactive snapshot of this native mount, shadowing any enclosing mount's input.
-#[derive(Clone, Copy)]
-pub struct NativeInputs(pub Option<Signal<PropsSnapshot>>);
 use clay_host::Host;
 use clay_host::Instance;
 use clay_host::Mount;
@@ -46,6 +39,24 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
+
+pub use clay_surface::SurfaceSession;
+
+/// Provided by a host whose renderer has no shadow roots (Blitz): a mount's stylesheet is then
+/// a light-DOM `<style>` ahead of its content rather than its shadow root's adopted sheet (see
+/// `MountedSurface`). Without it, mounts assume a browser engine.
+pub use clay_surface::LightDomStylesheets;
+
+pub use clay_surface::refuse_fetching_stylesheet;
+
+pub type Target = MountTarget<ComponentRef>;
+
+#[derive(Clone, Default)]
+struct MountInputs(Option<PropsFeed>);
+
+/// Reactive snapshot of this native mount, shadowing any enclosing mount's input.
+#[derive(Clone, Copy)]
+pub struct NativeInputs(pub Option<Signal<PropsSnapshot>>);
 
 type Renderer = Rc<dyn Fn(&Arc<Mount>, Option<Element>) -> Element>;
 type CommandReceiver = mpsc::UnboundedReceiver<(NodeId, ElementCommand)>;
@@ -158,8 +169,6 @@ impl SurfaceWriter {
         }
     }
 }
-
-pub use clay_surface::SurfaceSession;
 
 impl clay_surface::SurfaceSink<Target> for SurfaceWriter {
     fn is_live(&self) -> bool {
@@ -846,13 +855,6 @@ pub fn mount_stylesheet(css: &str) -> Option<Element> {
         rsx! { ct-style { hidden: true, "data-ct-sheet": "{css}" } }
     })
 }
-
-/// Provided by a host whose renderer has no shadow roots (Blitz): a mount's stylesheet is then
-/// a light-DOM `<style>` ahead of its content rather than its shadow root's adopted sheet (see
-/// `MountedSurface`). Without it, mounts assume a browser engine.
-pub use clay_surface::LightDomStylesheets;
-
-pub use clay_surface::refuse_fetching_stylesheet;
 
 /// Render once at the shell. The browser shares one constructable sheet across
 /// all mounts; a light-DOM renderer already has a single document cascade.

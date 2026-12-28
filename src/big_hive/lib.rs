@@ -17,46 +17,14 @@
 //! than the revisions `big_repo` is pinned to; the two coexist in one workspace until `big_repo`
 //! is retired.
 
+use sqlite_rs as sqlite_rs_alias;
+
 pub mod access_feed;
 pub mod backend;
 pub mod cipher;
 pub mod coordinator;
+
 pub mod declared;
-pub mod document;
-pub mod ephemeral;
-pub mod executor;
-pub mod facade;
-pub mod group_parts;
-pub mod heads;
-pub mod hub;
-pub mod keyhive_boundary;
-pub mod keyhive_driver;
-pub mod observe;
-pub mod scope;
-pub mod sedimentree;
-pub mod sync;
-pub mod translate;
-
-#[cfg(test)]
-mod contract;
-#[cfg(test)]
-mod e2e;
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the suites and e2e probe the tables through queries that nothing else calls"
-    )
-)]
-mod sqlite {
-    pub mod queries {
-        include!("sqlite/gen.rs");
-    }
-}
-
-use sqlite_rs as sqlite_rs_alias;
-
 pub use declared::GroupPartPolicy;
 pub use declared::HIVE_ACCESS;
 pub use declared::HIVE_ARRIVALS;
@@ -65,7 +33,15 @@ pub use declared::HIVE_HEADS;
 pub use declared::HiveNamespaces;
 pub use declared::HivePartStore;
 pub use declared::PartitionState;
+
+pub mod document;
+
+pub mod ephemeral;
 pub use ephemeral::WallClock;
+
+pub mod executor;
+
+pub mod facade;
 pub use facade::AcceptLimits;
 pub use facade::Admission;
 pub use facade::Backoff;
@@ -108,17 +84,52 @@ pub use facade::SyncKeyhiveError;
 pub use facade::certificates;
 #[cfg(any(test, feature = "test-support"))]
 pub use facade::connect_in_memory;
+
+pub mod group_parts;
+pub mod heads;
+
+pub mod hub;
 pub use hub::Availability;
 pub use hub::Draining;
+
+pub mod keyhive_boundary;
+
+pub mod keyhive_driver;
 pub use keyhive_driver::GroupRef;
 pub use keyhive_driver::KeyUnavailable;
 pub use keyhive_driver::MembershipError;
 pub use keyhive_driver::Principal;
 pub use keyhive_driver::Resource;
 pub use keyhive_driver::Roots;
+
+pub mod observe;
 pub use observe::Observe;
 pub use observe::Observer;
+
+pub mod scope;
 pub use scope::GroupScope;
+
+pub mod sedimentree;
+pub mod sync;
+pub mod translate;
+
+#[cfg(test)]
+mod contract;
+#[cfg(test)]
+mod tests;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the tests probe the tables through queries that nothing else calls"
+    )
+)]
+mod sqlite {
+    pub mod queries {
+        include!("sqlite/gen.rs");
+    }
+}
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
 

@@ -1,5 +1,5 @@
 use crate::documents::RetainedRepresentation;
-mod sqlite;
+
 use crate::ownership::OwnershipTransaction;
 use crate::ownership::Writer;
 use crate::parts::Parts;
@@ -29,6 +29,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+mod sqlite;
 
 /// Whether this node can commit to an inventory doc: its own keyhive standing on it, the
 /// predicate the hive's commit gate enforces. The metadata capability cannot answer this: it is

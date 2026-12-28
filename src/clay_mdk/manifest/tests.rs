@@ -616,6 +616,8 @@ mod builder {
     use crate::ComponentDecl;
     use crate::ConfigDecl;
 
+    use crate::Link;
+
     struct Shelf;
 
     impl CollectionDecl for Shelf {
@@ -651,8 +653,6 @@ mod builder {
         const KEY: &'static str = "main";
         type Value = u64;
     }
-
-    use crate::Link;
 
     #[test]
     fn a_contribution_numbers_its_links_in_the_order_the_row_takes_them() {

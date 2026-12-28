@@ -1,3 +1,6 @@
+#[cfg(feature = "ssr")]
+use crate::interlude::*;
+
 mod interlude {
     pub use leptos::prelude::*;
     pub use utils_rs::prelude::*;
@@ -15,6 +18,10 @@ mod wit {
         async: ["export:wasi:http/handler@0.3.0#handle"],
     });
 }
+#[cfg(feature = "ssr")]
+use wit::wasi::http::types::Request;
+#[cfg(feature = "ssr")]
+use wit::wasi::http::types::Response;
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -43,12 +50,6 @@ unsafe extern "Rust" fn __getrandom_v03_custom(
     }
     Ok(())
 }
-#[cfg(feature = "ssr")]
-use crate::interlude::*;
-#[cfg(feature = "ssr")]
-use wit::wasi::http::types::Request;
-#[cfg(feature = "ssr")]
-use wit::wasi::http::types::Response;
 
 #[cfg(feature = "ssr")]
 struct Component;

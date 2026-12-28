@@ -364,4 +364,5 @@ fn decode(bytes: &[u8]) -> Result<Value, AttributionError> {
 }
 
 #[cfg(test)]
+#[path = "attribution_tests.rs"]
 mod tests;

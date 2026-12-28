@@ -761,6 +761,8 @@ clippy.clone_on_ref_ptr = "warn"
 clippy.dbg_macro = "warn"
 clippy.let_underscore_must_use = "warn"
 clippy.let_underscore_untyped = "deny"
+# `foo.rs` beside `foo/`, never `foo/mod.rs`.
+clippy.mod_module_files = "deny"
 # `println!` panics when the reader of a pipe has gone, breaks the output of a command that prints JSON,
 # and goes nowhere in a page. Libraries use `tracing`; a command writes to a `stdout` it holds.
 clippy.print_stdout = "warn"

@@ -104,9 +104,6 @@ impl BlobFiles for MemFiles {
 }
 
 #[cfg(unix)]
-pub use dir::DirFiles;
-
-#[cfg(unix)]
 mod dir {
     use std::fs::File;
     use std::fs::OpenOptions;
@@ -198,9 +195,8 @@ mod dir {
         }
     }
 }
-
-#[cfg(any(test, feature = "test-support"))]
-pub use crash::CrashFiles;
+#[cfg(unix)]
+pub use dir::DirFiles;
 
 #[cfg(any(test, feature = "test-support"))]
 mod crash {
@@ -397,3 +393,5 @@ mod crash {
         }
     }
 }
+#[cfg(any(test, feature = "test-support"))]
+pub use crash::CrashFiles;

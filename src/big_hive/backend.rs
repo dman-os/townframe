@@ -459,7 +459,7 @@ pub struct SqliteBackend<D: SqliteDb, M, W, S, N> {
     /// certificates as they are now, and the backend is used through `&self` by concurrent
     /// readers, each of which reads its own snapshots.
     keyline: SqliteKeyline<ContentHeads<Ref>, D>,
-    /// A planted bug (see the laws in `e2e/authors.rs`): every author is an editor.
+    /// A planted bug (see the laws in `tests/authors.rs`): every author is an editor.
     #[cfg(test)]
     pub(crate) everyone_edits: std::sync::atomic::AtomicBool,
     /// A planted bug: a revoked author is an editor (the watermark is not enforced).

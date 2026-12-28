@@ -21,8 +21,6 @@
 //! invocation, so they cannot deadlock. The worktree lock is what makes op sequence numbers
 //! single-writer across sessions.
 
-pub mod follow;
-
 use crate::Error;
 use crate::acp::Resume;
 use crate::acp::Window;
@@ -63,6 +61,8 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
+
+pub mod follow;
 
 /// The wire form of an identity: what the recorder is told of a worktree.
 fn wire(identity: &Identity) -> WorktreeIdentity {

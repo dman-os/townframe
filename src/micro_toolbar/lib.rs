@@ -5,9 +5,6 @@
 //! starts one (ADR 031 §13).
 pub use micro_toolbar_manifest as contract;
 
-/// The toolbar's own stylesheet: the layout of its parts, which the kit has no component for.
-const STYLES: &str = include_str!("styles.css");
-
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::Context;
@@ -18,6 +15,9 @@ use clay_mdk::hooks::use_rows;
 use contract::Button;
 use dioxus::prelude::*;
 use std::collections::BTreeSet;
+
+/// The toolbar's own stylesheet: the layout of its parts, which the kit has no component for.
+const STYLES: &str = include_str!("styles.css");
 
 /// The toolbar reads the declared buttons collection (its configuration binds it) and publishes
 /// its view, which the shell mounts as a root.

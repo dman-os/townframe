@@ -7,6 +7,8 @@ use crate::git::parse_reflog_entry;
 use big_cabinet_core::dmeta::Uuid7;
 use intxt_core::work::WorktreeOp;
 
+use crate::git::ReflogEntry;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Continuity {
     pub(super) generation: Option<Uuid7>,
@@ -105,8 +107,6 @@ pub struct Branch {
     tip: String,
     data: Vec<u8>,
 }
-
-use crate::git::ReflogEntry;
 
 impl Branch {
     fn last(&self) -> Result<ReflogEntry, Error> {

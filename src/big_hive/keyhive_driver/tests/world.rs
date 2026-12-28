@@ -260,7 +260,7 @@ impl<D: SqliteDb> World<D> {
         // production, so what a test's Document commits is authored by an identity that founded
         // the documents it writes (and so is an editor of them).
         let signer = MemorySigner(ed25519_dalek::SigningKey::from_bytes(
-            &crate::e2e::SIGNER_SEED,
+            &crate::tests::SIGNER_SEED,
         ));
         let us = provision(&db, &signer).await;
         let keys = Arc::new(Keys::default());

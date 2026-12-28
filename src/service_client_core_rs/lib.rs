@@ -9,11 +9,11 @@
 //! import, which only moves bytes because [`xrpc`] owns the envelope encoding and decoding.
 
 pub mod client;
-pub mod transport;
-pub mod xrpc;
-
 pub use client::Client;
 pub use client::ClientStream;
 pub use client::Subscribed;
 pub use client::SubscriptionTransport;
 pub use client::UnaryTransport;
+
+pub mod transport;
+pub mod xrpc;

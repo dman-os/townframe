@@ -598,4 +598,5 @@ impl CancellationReceiver {
 }
 
 #[cfg(test)]
+#[path = "cancellation_tests.rs"]
 mod tests;

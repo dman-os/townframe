@@ -1,9 +1,5 @@
 //! A configurable contributor micro used by claytxt compositions. Authored against the MDK
 //! only (ADR 015 §5): activation receives a [`Context`], never the registry or renderer.
-#[cfg(test)]
-mod tests;
-mod view;
-
 use clay_mdk::ComponentDecl;
 use clay_mdk::ConfigDecl;
 use clay_mdk::Context;
@@ -23,6 +19,10 @@ use micro_settings_manifest::Section;
 use micro_settings_manifest::SettingsSections;
 use serde::Deserialize;
 use serde::Serialize;
+
+#[cfg(test)]
+mod tests;
+mod view;
 
 pub const ID: &str = "dayframe.sample";
 pub const PACKAGE_VERSION: u32 = 1;

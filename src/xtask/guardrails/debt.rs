@@ -4,9 +4,15 @@
 //! but nothing in one checkout tells old from new, so the policies are compared with the commit the
 //! branch left the trunk at. Totals per rule are compared, not single exemptions: moving a file, or
 //! splitting a crate, moves its exemptions too.
+//!
+//! A rule that the trunk's `src/xtask` doesn't name is the branch's own, and the code it finds was
+//! there before it. The branch may exempt that code. Once the rule is on the trunk, the ceilings only
+//! fall.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Command;
 
 use serde::Deserialize;
 
@@ -62,7 +68,7 @@ pub fn check(root: &Path, trunk: &str) -> Res<bool> {
         let text = std::fs::read_to_string(root.join(path))?;
         toml::from_str::<Exemptions>(&text)?.add_debt(&mut after);
     }
-    let risen = risen(&before, &after);
+    let risen = risen(&before, &after, &rules(root, base)?);
     for (code, added) in &risen {
         println!(
             "ERROR_NEW_DEBT [{code}]: this branch adds {added} to the `LEGACY_DEBT` ceilings; fix the new code, or classify the exemption by the reason it is right"
@@ -71,12 +77,34 @@ pub fn check(root: &Path, trunk: &str) -> Res<bool> {
     Ok(risen.is_empty())
 }
 
+/// The rules that `src/xtask` names at `commit`.
+fn rules(root: &Path, commit: &str) -> Res<BTreeSet<String>> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["grep", "-hoE", "ERROR_[A-Z0-9_]+", commit, "--"])
+        .arg(":(glob)src/xtask/**/*.rs")
+        .output()?;
+    // Git exits with 1 when nothing matched.
+    eyre::ensure!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "listing the rules of {commit}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .map(String::from)
+        .collect())
+}
+
+/// The rules among `known` whose ceilings add up to more than before, and by how much.
 fn risen<'a>(
     before: &BTreeMap<String, usize>,
     after: &'a BTreeMap<String, usize>,
+    known: &BTreeSet<String>,
 ) -> BTreeMap<&'a str, usize> {
     after
         .iter()
+        .filter(|(code, _)| known.contains(*code))
         .filter_map(|(code, total)| {
             let added = total.saturating_sub(before.get(code).copied().unwrap_or(0));
             (added > 0).then_some((code.as_str(), added))
@@ -116,23 +144,64 @@ mod tests {
 
     #[test]
     fn debt_may_move_or_fall_but_not_rise() {
+        let known = ["ERROR_INLINE_SQL".to_owned()].into();
         let before = totals(&[&policy("src/a/lib.rs", 3, "LEGACY_DEBT")]);
         let moved = totals(&[
             &policy("src/b/lib.rs", 2, "LEGACY_DEBT"),
             &policy("src/c/lib.rs", 1, "LEGACY_DEBT"),
         ]);
-        assert!(risen(&before, &moved).is_empty());
+        assert!(risen(&before, &moved, &known).is_empty());
 
         let more = totals(&[
             &policy("src/a/lib.rs", 3, "LEGACY_DEBT"),
             &policy("src/b/lib.rs", 2, "LEGACY_DEBT"),
         ]);
-        assert_eq!(risen(&before, &more), [("ERROR_INLINE_SQL", 2)].into());
+        assert_eq!(
+            risen(&before, &more, &known),
+            [("ERROR_INLINE_SQL", 2)].into()
+        );
 
         let justified = totals(&[
             &policy("src/a/lib.rs", 3, "LEGACY_DEBT"),
             &policy("src/b/lib.rs", 2, "ARCHITECTURAL_EXCEPTION"),
         ]);
-        assert!(risen(&before, &justified).is_empty());
+        assert!(risen(&before, &justified, &known).is_empty());
+    }
+
+    #[test]
+    fn a_rule_the_trunk_does_not_know_may_come_with_debt() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let commit = || {
+            git(root, &["add", "--all"]).unwrap();
+            let identity = ["-c", "user.name=test", "-c", "user.email=test@example.org"];
+            let commit = ["commit", "--quiet", "--no-verify", "--message=test"];
+            git(root, &[&identity[..], &commit[..]].concat()).unwrap();
+        };
+        git(root, &["init", "--quiet", "--initial-branch=trunk"]).unwrap();
+        // A longer code that starts with the new one's is another rule.
+        write(
+            "src/xtask/rules.rs",
+            r#"["ERROR_INLINE_SQL", "ERROR_NEW_RULE_OF_OLD"];"#,
+        );
+        commit();
+        git(root, &["switch", "--quiet", "--create=branch"]).unwrap();
+
+        let debt = policy("src/a/lib.rs", 2, "LEGACY_DEBT");
+        write(
+            "src/a/guardrails.toml",
+            &debt.replace("ERROR_INLINE_SQL", "ERROR_NEW_RULE"),
+        );
+        commit();
+        assert!(check(root, "trunk").unwrap());
+
+        write("src/a/guardrails.toml", &debt);
+        commit();
+        assert!(!check(root, "trunk").unwrap());
     }
 }

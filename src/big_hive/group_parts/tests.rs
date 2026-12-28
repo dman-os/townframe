@@ -18,7 +18,6 @@ use big_automata::part_store::LogKey;
 use big_automata::part_store::LogRoutes;
 use big_automata::part_store::LogSelector;
 use big_automata::part_store::PartStoreRead as _;
-use big_automata::part_store::PartStoreWrite as _;
 use big_automata::rev::Cursor;
 use big_automata::rev::Limits;
 use big_automata::rev::Page;
@@ -44,10 +43,7 @@ use sqlite_rs::Database;
 use sqlite_rs::SqliteDb;
 use tokio::task::JoinHandle;
 
-mod costs;
-
 use super::*;
-use crate::declared::HiveNamespaces as _;
 use crate::executor::suite::file_db;
 use crate::facade::directory::object_key;
 use crate::heads::key as automerge_heads_key;
@@ -55,6 +51,8 @@ use crate::scope::GroupScope;
 use crate::scope::ScopeCell;
 use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
+
+mod costs;
 
 /// The identities of the scenarios: documents, groups and the principals a part may be declared
 /// for.

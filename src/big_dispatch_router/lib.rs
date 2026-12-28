@@ -6,8 +6,6 @@
 //! [`ServiceProvider`]) registers them in it; `big_dispatch` resolves a verified call against it.
 
 mod router;
-mod service;
-
 pub use router::Caller;
 pub use router::Contract;
 pub use router::ContractError;
@@ -19,4 +17,6 @@ pub use router::ProviderError;
 pub use router::ProviderKind;
 pub use router::ProviderState;
 pub use router::Router;
+
+mod service;
 pub use service::ServiceProvider;

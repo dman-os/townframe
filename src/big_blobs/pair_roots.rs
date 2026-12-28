@@ -29,7 +29,6 @@
 //! Releasing never deletes bytes: dropping the two tags hands the pair back to
 //! the store's own GC, which reclaims exactly what nothing else roots.
 
-pub(crate) mod sqlite;
 use crate::encrypt::EncodingParams;
 use crate::encrypt::MasterKey;
 use crate::encrypt::Padding;
@@ -37,6 +36,8 @@ use crate::interlude::*;
 use big_blobs_core::BlobId;
 
 use iroh_blobs::Hash;
+
+pub(crate) mod sqlite;
 
 pub(crate) struct VirtualPair {
     pub cipher: Hash,

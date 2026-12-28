@@ -1,14 +1,4 @@
-mod diff_fixtures;
-mod diffs;
-mod material_colors;
-
 use clay_dioxus_specimens::FoundationSection;
-use material_colors::ColorFoundation;
-
-#[cfg(not(any(feature = "desktop", target_arch = "wasm32")))]
-compile_error!(
-    "claytxt_showcase builds natively with the `desktop` feature and for the browser (wasm32) with the `web` feature"
-);
 
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
@@ -23,6 +13,17 @@ use pierre_diffs_dioxus::use_scroll_root;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+mod diff_fixtures;
+mod diffs;
+
+mod material_colors;
+use material_colors::ColorFoundation;
+
+#[cfg(not(any(feature = "desktop", target_arch = "wasm32")))]
+compile_error!(
+    "claytxt_showcase builds natively with the `desktop` feature and for the browser (wasm32) with the `web` feature"
+);
 
 const MATERIAL_THEME_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

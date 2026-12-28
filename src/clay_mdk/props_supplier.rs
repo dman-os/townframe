@@ -1,5 +1,4 @@
 //! Supplier fixture. Only the collection row knows where to find a card.
-pub mod props_manifest;
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::Link;
@@ -8,12 +7,15 @@ use clay_mdk::PropValue;
 use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::use_rows;
 use dioxus::prelude::*;
+
+use std::rc::Rc;
+
+pub mod props_manifest;
 use props_manifest::Board;
 use props_manifest::CardInputs;
 use props_manifest::Cards;
 use props_manifest::SELECT;
 use props_manifest::Selection;
-use std::rc::Rc;
 
 async fn activate(context: Context) -> Result<(), Error> {
     let cards = context.collection::<Cards>().unwrap();

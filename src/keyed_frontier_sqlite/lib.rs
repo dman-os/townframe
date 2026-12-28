@@ -11,11 +11,8 @@ mod interlude {
 }
 
 mod db;
-mod memory;
-mod sqlite;
-mod sqlite_generic;
-mod sqlite_read;
 
+mod memory;
 pub use memory::MemoryKeySelector;
 pub use memory::MemoryKeyedFrontier;
 pub use memory::MemoryKeyedFrontierSelector;
@@ -24,10 +21,16 @@ pub use memory::MemoryKeyedFrontierTable;
 pub use memory::MemoryKeyedFrontierTxn;
 pub use memory::MemoryKeyedFrontierView;
 pub use memory::open_memory_keyed_frontier;
+
+mod sqlite;
+
+mod sqlite_generic;
 pub use sqlite_generic::SqliteFrontierCodec;
 pub use sqlite_generic::SqliteFrontierSelector;
 pub use sqlite_generic::SqliteKeyedFrontier;
 pub use sqlite_generic::SqliteKeyedFrontierTransaction;
+
+mod sqlite_read;
 #[cfg(test)]
 pub(crate) use sqlite_read::open_sqlite_reader_with_byte_budget;
 

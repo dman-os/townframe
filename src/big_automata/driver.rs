@@ -93,29 +93,33 @@
 
 use crate::interlude::*;
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod backend_laws;
-mod facts;
-#[cfg(any(test, feature = "test-support"))]
-pub mod memory;
-mod run;
-#[cfg(any(test, feature = "test-support"))]
-pub mod table_laws;
-#[cfg(test)]
-mod tests;
-
 pub use crate::sync::object_jobs::ObjJob;
 pub use crate::sync::object_jobs::Settle;
+
+use crate::sync::PeerCursor;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod backend_laws;
+
+mod facts;
 pub use facts::Fact;
 pub use facts::FactEvent;
 pub use facts::FactStream;
 pub use facts::Facts;
 pub use facts::Removed;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod memory;
+
+mod run;
 pub use run::DriverConfig;
 pub use run::PeerDriver;
 pub use run::RouteUpdate;
 
-use crate::sync::PeerCursor;
+#[cfg(any(test, feature = "test-support"))]
+pub mod table_laws;
+#[cfg(test)]
+mod tests;
 
 /// The backend the driver syncs into: the cut of the backend contract in
 /// [`object_jobs`](crate::sync::object_jobs). A failure is retried by the machine on its

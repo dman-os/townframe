@@ -466,4 +466,5 @@ fn walk(path: &str, old: &Value, new: &Value, found: &mut Vec<Difference>) {
 }
 
 #[cfg(test)]
+#[path = "evolution_tests.rs"]
 mod tests;

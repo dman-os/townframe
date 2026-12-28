@@ -18,8 +18,6 @@
 //! lands): `materialize` working mounts of blob content; a plain `working_mount` directory is
 //! supported.
 
-mod stdio;
-
 pub use wash_runtime::wasmtime;
 
 use async_trait::async_trait;
@@ -71,6 +69,8 @@ use wasm_rt::Runtime;
 use wasmtime_wasi_http::Error as WasiHttpError;
 use wasmtime_wasi_http::RequestOptions;
 use wasmtime_wasi_http::WasiBody;
+
+mod stdio;
 
 /// The authority every call is addressed to; the workload is picked by id, not by `Host`.
 const AUTHORITY: &str = "nodule.local";

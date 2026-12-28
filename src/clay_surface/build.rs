@@ -10,7 +10,9 @@ fn main() {
     let mut names = BTreeSet::new();
     for entry in fs::read_dir(headless).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|ext| ext != "rs") {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        // A component's tests may sit beside it, in `<name>_tests.rs`.
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();

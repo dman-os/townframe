@@ -491,8 +491,6 @@ declare_service_protocol! {
 }
 
 mod installs;
-mod requests;
-
 pub use installs::CartridgeInstallRecord;
 pub use installs::CartridgeInstalls;
 pub use installs::ClearCartridgeConfig;
@@ -502,6 +500,8 @@ pub use installs::ObserveCartridgeInstalls;
 pub use installs::SetCartridgeEnabled;
 pub use installs::SetCartridgeGrant;
 pub use installs::UninstallCartridge;
+
+mod requests;
 pub use requests::AWAIT_MAX_HOLD_MS;
 pub use requests::AnswerCartridgeGrantRequest;
 pub use requests::AwaitCartridgeGrantRequest;

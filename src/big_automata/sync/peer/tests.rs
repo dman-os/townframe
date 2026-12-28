@@ -12,8 +12,9 @@ use big_automata_rpc_core::replay::Verdict;
 mod calls;
 mod facts;
 mod hostile;
+
 mod rig;
+use rig::*;
+
 mod routing;
 mod walks;
-
-use rig::*;

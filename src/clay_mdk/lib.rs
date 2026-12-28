@@ -18,6 +18,13 @@
 )]
 pub use clay_collection::{self as collection};
 
+pub use clay_collection::CollectionId;
+
+// What a micro names to call a node method with [`Context::call`]: the method trait and the
+// error a call fails with, the same types a nodule uses.
+pub use method_core;
+pub use service_core_rs::ClientError;
+
 /// wasi-libc v34's `__wasilibc_task_hook` calls `__pthread_tsd_run_dtors` on every
 /// ReallocStart — i.e. on each `cabi_realloc` bracketing a string-returning import
 /// lowering, inside the enclosing export. Rust's `#[thread_local]` EagerStorage
@@ -429,7 +436,6 @@ macro_rules! __export_guest_world {
 }
 
 mod manifest;
-pub use clay_collection::CollectionId;
 pub use manifest::Access;
 pub use manifest::BindingResolution;
 pub use manifest::CollectionCapability;
@@ -472,19 +478,6 @@ pub mod bindings {
         pub_export_macro: true,
     });
 }
-
-/// The `instance-root` of a guest whose incarnation needs no orderly close work: its state
-/// is released when the host drops the store.
-#[cfg(feature = "wit")]
-pub struct StatelessRoot;
-
-#[cfg(feature = "wit")]
-impl micro_lifecycle::GuestInstanceRoot for StatelessRoot {
-    async fn close(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 #[cfg(feature = "wit")]
 pub use bindings::exports::townframe::dayframe::document_events;
 #[cfg(feature = "wit")]
@@ -502,16 +495,29 @@ pub use bindings::townframe::dayframe::documents;
 #[cfg(feature = "wit")]
 pub use bindings::townframe::dayframe::presentation;
 
+/// The `instance-root` of a guest whose incarnation needs no orderly close work: its state
+/// is released when the host drops the store.
+#[cfg(feature = "wit")]
+pub struct StatelessRoot;
+
+#[cfg(feature = "wit")]
+impl micro_lifecycle::GuestInstanceRoot for StatelessRoot {
+    async fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[cfg(feature = "wit")]
 pub mod mirror;
-#[cfg(feature = "wit")]
-pub mod registration;
 #[cfg(feature = "wit")]
 pub use mirror::ConfigDocument;
 #[cfg(feature = "wit")]
 pub use mirror::MirrorSnapshot;
 #[cfg(feature = "wit")]
 pub use mirror::MirrorWatch;
+
+#[cfg(feature = "wit")]
+pub mod registration;
 
 #[cfg(feature = "package")]
 pub mod package;
@@ -532,8 +538,6 @@ mod native;
 #[cfg(feature = "contract")]
 mod decl;
 #[cfg(feature = "contract")]
-mod link;
-#[cfg(feature = "contract")]
 pub use decl::CollectionDecl;
 #[cfg(feature = "contract")]
 pub use decl::ComponentDecl;
@@ -549,14 +553,16 @@ pub use decl::ParameterizedView;
 pub use decl::RootRow;
 #[cfg(feature = "contract")]
 pub use decl::ShellRoots;
+
+#[cfg(feature = "contract")]
+mod link;
+#[cfg(feature = "contract")]
+pub use link::LINK_TAG;
+#[cfg(feature = "contract")]
+pub use link::Link;
+
 #[cfg(any(feature = "in_process", feature = "guest"))]
 mod context;
-// What a micro names to call a node method with [`Context::call`]: the method trait and the
-// error a call fails with, the same types a nodule uses.
-pub use method_core;
-pub use service_core_rs::ClientError;
-#[cfg(any(feature = "in_process", feature = "guest"))]
-mod rows;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::BoundCallback;
 #[cfg(any(feature = "in_process", feature = "guest"))]
@@ -595,10 +601,9 @@ pub use context::RowLink;
 pub use context::Stamp;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use context::WriterId;
-#[cfg(feature = "contract")]
-pub use link::LINK_TAG;
-#[cfg(feature = "contract")]
-pub use link::Link;
+
+#[cfg(any(feature = "in_process", feature = "guest"))]
+mod rows;
 #[cfg(any(feature = "in_process", feature = "guest"))]
 pub use rows::Collection;
 #[cfg(any(feature = "in_process", feature = "guest"))]

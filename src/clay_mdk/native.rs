@@ -12,18 +12,10 @@
 //! Incarnation-owned work (the collection mirrors, [`Context::spawn`]) runs as local tasks, so
 //! a supervisor driving native micros runs inside a `tokio::task::LocalSet`.
 
-mod declared;
-mod values;
 use clay_guest_session::values::ValueValidator;
-pub use values::ValueSchemas;
 
 pub use clay_docs::DocumentService;
 pub use clay_host::CollectionRegistry;
-pub use declared::DeclaredRows;
-pub use declared::declared_rows;
-pub use declared::is_manifest_scope;
-pub use declared::manifest_scope;
-pub use declared::runtime_scope;
 
 use clay_collection::CollectionId;
 use clay_collection::Nsid;
@@ -87,6 +79,16 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::task::JoinSet;
+
+mod declared;
+pub use declared::DeclaredRows;
+pub use declared::declared_rows;
+pub use declared::is_manifest_scope;
+pub use declared::manifest_scope;
+pub use declared::runtime_scope;
+
+mod values;
+pub use values::ValueSchemas;
 
 /// What a composition root hands every micro it links: the component registry its
 /// presentations publish through (native components render into it, and a guest engine attaches

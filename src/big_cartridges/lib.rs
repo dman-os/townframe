@@ -15,13 +15,6 @@
 use service_utils_rs::CallOrigin;
 use sqlite_rs as sqlite_rs_alias;
 
-mod sqlite {
-    include!("sqlite/gen.rs");
-}
-pub mod import;
-mod registry;
-mod store;
-
 use big_blobs::BlobService;
 use big_cabinet::SchemaRegistration;
 use big_cabinet::SchemaRegistrationGroup;
@@ -74,7 +67,7 @@ use big_cartridges_core::registry::registry_universe;
 use big_cartridges_core::signature::did_key;
 use method_core::Method as _;
 use n0_future::time::Instant;
-use registry::Registry;
+
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::ClientError;
@@ -90,6 +83,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
+
+mod sqlite {
+    include!("sqlite/gen.rs");
+}
+pub mod import;
+
+mod registry;
+use registry::Registry;
+
+mod store;
 
 /// The prefix of every capability object this domain mints; the scope follows it as JSON.
 const SCOPE_PREFIX: &str = "CartridgeService/scope/v1/";

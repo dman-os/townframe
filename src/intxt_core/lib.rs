@@ -11,15 +11,15 @@
 //! [`big_cabinet_core::DatumReference`]; a field naming a position inside one (an op's cause) is a
 //! [`big_cabinet_core::Location`].
 
+use big_cabinet_core::datum::Declaration;
+use big_cabinet_core::datum::Universe;
+use std::sync::LazyLock;
+
 pub mod capture;
 pub mod cartridge;
 pub mod client;
 pub mod generic;
 pub mod work;
-
-use big_cabinet_core::datum::Declaration;
-use big_cabinet_core::datum::Universe;
-use std::sync::LazyLock;
 
 /// Every datum intxt stores, in the order a node is given them.
 pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {

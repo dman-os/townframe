@@ -11,20 +11,22 @@ use tokio::sync::watch;
 use utils_rs::prelude::Res;
 
 mod coordinator;
-mod discovery;
-mod producers;
-mod project;
-mod runtime;
-pub(crate) mod sqlite;
+pub(crate) use coordinator::Admission;
 
+mod discovery;
 pub use discovery::Coverage;
 pub use discovery::CoverageGap;
 pub(crate) use discovery::DrawerSnapshot;
 pub use discovery::InventorySelection;
+
+mod producers;
+mod project;
+
+mod runtime;
 pub use runtime::InventoryMirrors;
 pub use runtime::RouteSink;
 
-pub(crate) use coordinator::Admission;
+pub(crate) mod sqlite;
 
 #[derive(Clone)]
 struct State {

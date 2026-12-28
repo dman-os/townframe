@@ -13,14 +13,6 @@
 //! A poll reads the node's datum-set index, so a row carries a version, never a value: no feed
 //! hydrates a document.
 
-mod datums;
-mod drawers;
-#[cfg(any(test, feature = "fake"))]
-pub mod fake;
-
-#[cfg(test)]
-mod tests;
-
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::PollDatums;
@@ -33,6 +25,7 @@ use futures::future::BoxFuture;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod datums;
 pub use datums::Authority;
 pub use datums::BootstrapCeiling;
 pub use datums::DatumFeeds;
@@ -41,6 +34,8 @@ pub use datums::DatumRow;
 pub use datums::DatumSelector;
 pub use datums::FeedError;
 pub use datums::RowKey;
+
+mod drawers;
 pub use drawers::DrawerAuthority;
 pub use drawers::DrawerFeeds;
 pub use drawers::DrawerLease;
@@ -48,6 +43,12 @@ pub use drawers::InviteFeeds;
 pub use drawers::InviteLease;
 pub use drawers::MemberFeeds;
 pub use drawers::MemberLease;
+
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
+
+#[cfg(test)]
+mod tests;
 
 /// Why a poll did not answer with a page. A feed keeps the two apart: losing what the query
 /// needs ends it for good, while a node that could not answer leaves it to be started again.

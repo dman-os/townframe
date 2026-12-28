@@ -8,12 +8,12 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
-use super::super::Site;
-use super::super::id_of;
 use super::Command;
 use super::Mesh;
 use crate::hive::doc_id;
 use crate::hive::document_id;
+use crate::keyline_drawers::invites::tests::Site;
+use crate::keyline_drawers::invites::tests::id_of;
 use crate::keyline_drawers::members::OpenDrawer;
 
 struct Pair {

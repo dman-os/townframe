@@ -1,7 +1,7 @@
-use super::super::Admission;
-use super::super::HeadResolution;
-use super::super::Skeleton;
-use super::super::Standing;
+use crate::backend::Admission;
+use crate::backend::HeadResolution;
+use crate::backend::Skeleton;
+use crate::backend::Standing;
 use crate::sedimentree::Authored;
 use sedimentree_core::fragment::checkpoint::Checkpoint;
 use sedimentree_core::loose_commit::id::CommitId;

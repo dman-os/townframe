@@ -1,14 +1,16 @@
 //! Independently linked provider. Every instance reads the same declaration, not the supplier.
-pub mod props_manifest;
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::hooks::use_view_props;
 use dioxus::prelude::*;
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+pub mod props_manifest;
 use props_manifest::Card;
 use props_manifest::CardInputs;
 use props_manifest::Selection;
-use std::cell::Cell;
-use std::rc::Rc;
 
 async fn activate(context: Context) -> Result<(), Error> {
     let tasks = context.clone();

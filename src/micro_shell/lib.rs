@@ -19,13 +19,6 @@
 //! measures the DOM, `KIT-040`) and the platform back gesture.
 pub use clay_dioxus_kit::Renderer;
 pub use micro_shell_manifest as contract;
-pub use plates::Plate;
-pub use plates::PlateFigure;
-pub mod history;
-pub mod locations;
-mod navigation;
-mod plates;
-mod view;
 
 use clay_mdk::Collection;
 use clay_mdk::Context;
@@ -40,11 +33,23 @@ use contract::ShellConfig;
 use contract::Socket;
 use contract::ThemeSheet;
 use dioxus::prelude::*;
-use navigation::Entry;
-use navigation::Navigation;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::watch;
+
+pub mod history;
+pub mod locations;
+
+mod navigation;
+use navigation::Entry;
+use navigation::Navigation;
+
+mod plates;
+pub use plates::Plate;
+pub use plates::PlateFigure;
+
+mod view;
 
 /// The system chrome that overlaps the window, in logical px (a status bar, a gesture bar, a
 /// display cutout). The composition pads the frame by it, so neither the shell nor any kit

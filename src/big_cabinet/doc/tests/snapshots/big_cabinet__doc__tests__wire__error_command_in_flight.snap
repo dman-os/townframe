@@ -1,0 +1,9 @@
+---
+source: src/big_cabinet/doc/tests/wire.rs
+expression: error
+---
+{
+  "CommandInFlight": {
+    "command": "cmd-1"
+  }
+}

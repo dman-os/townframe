@@ -36,6 +36,8 @@
 //!   native [`Database`](sqlite_rs::Database) implements it; a component guest implements it
 //!   over its `townframe:sqlite` connection. There is no browser build: `sqlite_rs` has none.
 
+use sqlite_rs as sqlite_rs_alias;
+
 mod interlude {
     pub(crate) use std::collections::BTreeMap;
     pub(crate) use std::collections::BTreeSet;
@@ -48,34 +50,38 @@ mod interlude {
     pub(crate) use utils_rs::prelude::*;
 }
 
-use sqlite_rs as sqlite_rs_alias;
-
 mod sqlite {
     pub mod queries {
         include!("sqlite/gen.rs");
     }
 }
+pub use sqlite::queries::MIGRATION_TABLE;
+pub use sqlite::queries::MIGRATIONS;
 
 mod access;
+pub use access::SqliteAccessRows;
+
 mod buckets;
+
 mod cursors;
+pub use cursors::SqlitePeerCursors;
+
 pub mod keys;
 mod log;
+
 mod okv;
+pub use okv::SqliteOkv;
+
 mod read;
 mod serve;
 mod sql;
+
 mod store;
+pub use store::NamespacedStore;
+pub use store::SqlitePartStore;
+pub use store::SqlitePartTx;
+
 mod write;
 
 #[cfg(test)]
 mod suite;
-
-pub use access::SqliteAccessRows;
-pub use cursors::SqlitePeerCursors;
-pub use okv::SqliteOkv;
-pub use sqlite::queries::MIGRATION_TABLE;
-pub use sqlite::queries::MIGRATIONS;
-pub use store::NamespacedStore;
-pub use store::SqlitePartStore;
-pub use store::SqlitePartTx;

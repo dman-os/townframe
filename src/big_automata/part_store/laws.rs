@@ -91,6 +91,7 @@ use big_automata_rpc_core::part::PayloadDigest;
 
 mod budget;
 pub use budget::leaf_pages_are_the_longest_prefix_within_the_byte_budget;
+
 mod crowd;
 pub use crowd::bucket_summaries_follow_changes_inside_one_bucket;
 pub use crowd::bucket_summaries_ignore_write_order;
@@ -98,10 +99,13 @@ pub use crowd::crowd_ops;
 pub use crowd::crowded_buckets_count_and_list_every_member;
 pub use crowd::crowded_differential;
 pub use crowd::obj_in_bucket;
+
 mod edges;
-mod feed;
 pub use edges::a_listing_ends_at_the_last_bucket_of_a_level;
 pub use edges::a_revision_ten_times_the_page_pages_out_and_converges;
+
+mod feed;
+
 mod generators;
 pub use generators::part_ops;
 pub use generators::part_writes;
@@ -126,6 +130,7 @@ pub use namespaces::a_write_in_one_namespace_wakes_none_of_the_others_waiters;
 pub use namespaces::an_unknown_namespace_is_refused_like_an_unknown_part;
 pub use namespaces::gc_of_one_namespace_never_drops_the_others_objects;
 pub use namespaces::one_transaction_commits_two_namespaces_at_one_rev;
+
 mod parts;
 pub use parts::a_client_of_the_old_generation_ends_with_the_new_membership;
 pub use parts::a_dropped_part_is_gone;

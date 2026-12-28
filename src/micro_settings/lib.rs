@@ -3,10 +3,6 @@
 //! whose rows are its sections: opening a row asks the shell to show that section's link
 //! as the panel's details. Authored against the MDK only (ADR 015 §5): activation receives a
 //! [`Context`], never the registry, renderer, or host kernel.
-mod view;
-pub use view::SettingsList;
-pub use view::SettingsSection;
-
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::Context;
@@ -20,6 +16,10 @@ use contract::Section;
 pub use micro_settings_manifest as contract;
 
 pub use contract::SettingsConfig;
+
+mod view;
+pub use view::SettingsList;
+pub use view::SettingsSection;
 
 /// What the shell lets Settings use, each required under the name of the shell publication it
 /// binds. Opening a section is not among them: a row opens itself through the list scaffold

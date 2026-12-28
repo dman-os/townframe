@@ -21,12 +21,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 mod availability;
-mod inspection;
-
 pub use availability::DocAvailability;
 pub use availability::GetDocAvailability;
 pub use availability::LocalDocUsability;
 pub use availability::ObserveDocAvailability;
+
+mod inspection;
 pub use inspection::DatumClaimEvidence;
 pub use inspection::DatumClaimsInspection;
 pub use inspection::EvidenceScope;

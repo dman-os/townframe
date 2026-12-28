@@ -8,30 +8,42 @@
 //! `big_cabinet_core::datum`. The `datum` macro in the `macros` crate emits against this API
 //! through the path it is given with `runtime = …`.
 
-mod dpath;
-mod member;
-mod nsid;
-mod shape;
-mod value;
-mod wire;
-
 /// For the `datum` macro, which joins a const authority to a member's name at compile time.
 #[doc(hidden)]
 pub use const_format;
+
+mod dpath;
 pub use dpath::Dpath;
 pub use dpath::InvalidDpath;
+
+mod member;
 pub use member::DatumMember;
 pub use member::is_nsid;
 pub use member::is_nsid_authority;
 pub use member::str_eq;
+
+mod nsid;
 pub use nsid::InvalidNsid;
 pub use nsid::LexRef;
 pub use nsid::Nsid;
+
+mod shape;
 pub use shape::DatumShape;
 pub use shape::Openness;
 pub use shape::Shape;
 pub use shape::Tagging;
+
+#[cfg(feature = "schemars")]
+pub use shape::ShapeError;
+#[cfg(feature = "schemars")]
+pub use shape::ShapeFlag;
+#[cfg(feature = "schemars")]
+pub use shape::check_shape;
+
+mod value;
 pub use value::Extra;
+
+mod wire;
 pub use wire::KnownString;
 pub use wire::Member;
 pub use wire::UnionLayout;
@@ -41,12 +53,6 @@ pub use wire::deserialize_known_str;
 pub use wire::deserialize_union;
 pub use wire::serialize_member;
 
-#[cfg(feature = "schemars")]
-pub use shape::ShapeError;
-#[cfg(feature = "schemars")]
-pub use shape::ShapeFlag;
-#[cfg(feature = "schemars")]
-pub use shape::check_shape;
 #[cfg(feature = "schemars")]
 pub use wire::MemberSchema;
 #[cfg(feature = "schemars")]

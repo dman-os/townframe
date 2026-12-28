@@ -18,22 +18,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-/// How many times a batch of changes was prepared again after keyhive refused one as
-/// `StaleWrite`, process-wide. `prepare_contents` explains why a restart is the answer; the
-/// cost census reads this over burst cases to show how often it happens.
-#[cfg(test)]
-pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-/// Individuals' keyhive instances opened and closed, process-wide: the cost census waits on the
-/// close of an idle instance and reads what the open and the close cost.
-#[cfg(test)]
-pub(crate) static INSTANCES_OPENED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
-pub(crate) static INSTANCES_CLOSED: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
 use crate::HiveNamespaces as _;
 use crate::HivePartStore;
 use beekem::error::CgkaError;
@@ -115,14 +99,32 @@ use crate::translate::Genesis;
 use crate::translate::Unsealed;
 use crate::translate::Write;
 
+/// How many times a batch of changes was prepared again after keyhive refused one as
+/// `StaleWrite`, process-wide. `prepare_contents` explains why a restart is the answer; the
+/// cost census reads this over burst cases to show how often it happens.
+#[cfg(test)]
+pub(crate) static PREPARE_RESTARTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Individuals' keyhive instances opened and closed, process-wide: the cost census waits on the
+/// close of an idle instance and reads what the open and the close cost.
+#[cfg(test)]
+pub(crate) static INSTANCES_OPENED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static INSTANCES_CLOSED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 mod annotations;
 pub(crate) mod author;
 pub(super) mod closure;
+
 pub(super) mod ops;
-pub(crate) mod shared_keys;
-pub(crate) mod sibling;
 use ops::Applied;
 use ops::Operation;
+
+pub(crate) mod shared_keys;
+pub(crate) mod sibling;
 
 type Kh<D, S, R> = Keyhive<
     Sendable,
@@ -706,7 +708,7 @@ struct Preparation {
 }
 
 /// When the exclusive keyhive lock was taken, and how long each hold lasted, from the grant to the
-/// release, for a census to read (see `e2e::test2::plan_census`). // INSTR
+/// release, for a census to read (see `tests::test2::plan_census`). // INSTR
 #[cfg(test)]
 static LOCK_TAKEN: Mutex<Option<web_time::Instant>> = Mutex::new(None); // INSTR
 #[cfg(test)]

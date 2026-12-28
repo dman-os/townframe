@@ -1,8 +1,5 @@
 //! Host admission and transitions over the same private datums the requester uses.
 //! Only the drawer's local key slot lives in SQL; it never implies an agreement.
-mod configuration;
-mod document;
-
 use super::Enrollment;
 use super::Error;
 use super::Phase;
@@ -18,6 +15,9 @@ use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
 use sqlite_rs::Database;
 use std::sync::Arc;
+
+mod configuration;
+mod document;
 
 #[derive(Clone)]
 pub struct Store {

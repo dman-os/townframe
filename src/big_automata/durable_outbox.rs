@@ -135,15 +135,11 @@ use crate::okv::Mutation;
 use crate::okv::OkvStore;
 
 pub mod driver;
-mod machine;
-#[cfg(test)]
-mod oracle;
-#[cfg(test)]
-mod tests;
-
 pub use driver::DriverConfig;
 pub use driver::OutboxBackend;
 pub use driver::OutboxHandle;
+
+mod machine;
 pub use machine::CallId;
 pub use machine::Command;
 pub use machine::Config;
@@ -152,6 +148,11 @@ pub use machine::Fetched;
 pub use machine::Job;
 pub use machine::Outbox;
 pub use machine::Phase;
+
+#[cfg(test)]
+mod oracle;
+#[cfg(test)]
+mod tests;
 
 /// Changes exactly when a want's identity does. Every row gets a fresh one, so equality is the
 /// only thing it is compared for.

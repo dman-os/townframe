@@ -715,4 +715,5 @@ pub fn CodeViewView<A: Clone + PartialEq + 'static>(props: CodeViewViewProps<A>)
 }
 
 #[cfg(test)]
+#[path = "code_view_tests.rs"]
 mod tests;

@@ -15,8 +15,8 @@
 //! [`AuthorityHost`](authority::AuthorityHost) and the re-ensure queue's consumer.
 
 pub mod authority;
+pub use authority::MissingAuthorityLookup;
+
 pub mod egress;
 pub mod executor;
 pub mod wire;
-
-pub use authority::MissingAuthorityLookup;

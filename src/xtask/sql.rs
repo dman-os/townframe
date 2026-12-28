@@ -887,4 +887,5 @@ fn decode_expr(query: &QuerySpec) -> String {
 }
 
 #[cfg(test)]
+#[path = "sql_tests.rs"]
 mod tests;

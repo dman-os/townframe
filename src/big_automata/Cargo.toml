@@ -2,6 +2,8 @@
 name = "big_automata"
 version.workspace = true
 edition.workspace = true
+# `benches/workloads.rs` is a module of the two benches, not a third one.
+autobenches = false
 
 [lints]
 workspace = true

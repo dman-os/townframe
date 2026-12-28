@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 
 use crate::interlude::*;
 
-pub mod keyed;
-
 use super::Instant;
+
+pub mod keyed;
 
 pub type TaskId = u64;
 

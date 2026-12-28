@@ -519,10 +519,10 @@ impl KeylineDrawers {
 
 #[cfg(test)]
 mod tests {
-    use super::super::doc_ops::write_datum;
-    use super::super::document::node;
-    use super::super::document::reference;
     use super::*;
+    use crate::keyline_drawers::invites::doc_ops::write_datum;
+    use crate::keyline_drawers::invites::document::node;
+    use crate::keyline_drawers::invites::document::reference;
 
     #[test]
     fn bid_requires_its_named_datums_and_uses_the_earlier_deadline() {

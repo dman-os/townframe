@@ -1,8 +1,8 @@
 //! Test-only driver for `PollDatums`.
 //!
 //! The service keeps no state between polls (ADR 025 §6), so a test that wants streaming
-//! semantics keeps the cursor and the un-consumed page itself. Both the doc e2e and the drawer
-//! e2e drive the same operation through the same client, so the driver lives here rather than
+//! semantics keeps the cursor and the un-consumed page itself. Both the doc tests and the drawer
+//! tests drive the same operation through the same client, so the driver lives here rather than
 //! in either test module.
 
 use big_cabinet_core::DatumKey;

@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use super::*;
 
 #[derive(Debug, Clone)]
-pub(in super::super) enum Op {
+pub(in crate::hub) enum Op {
     Open(usize),
     CloseHandle(usize, usize),
     InterestOn(usize),
@@ -39,7 +39,7 @@ pub(in super::super) enum Op {
     Drain,
 }
 
-pub(in super::super) fn op() -> impl Strategy<Value = Op> {
+pub(in crate::hub) fn op() -> impl Strategy<Value = Op> {
     let doc = 0..DOCS;
     prop_oneof![
         3 => doc.clone().prop_map(Op::Open),
@@ -72,7 +72,7 @@ pub(in super::super) fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-pub(in super::super) fn run(ops: &[Op], plant: Option<Plant>) {
+pub(in crate::hub) fn run(ops: &[Op], plant: Option<Plant>) {
     let mut sim = Sim::new(plant);
     for op in ops {
         sim.step(op);

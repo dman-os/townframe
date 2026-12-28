@@ -64,15 +64,16 @@ use pierre_diffs::managers::universal_rendering_manager::AnimationFrames;
 use pierre_diffs::managers::universal_rendering_manager::FrameId;
 use pierre_diffs::utils::dom::scrollbar_gutter::ScrollbarGutterHost;
 
-mod code_view;
-mod pointer;
-
 use crate::geometry::Geometry;
 use crate::geometry::ScrollSample;
+
+mod code_view;
 pub(crate) use code_view::CodeViewHostState;
 pub use code_view::Environment;
 pub(crate) use code_view::SlabRole;
 pub(crate) use code_view::SlabStyle;
+
+mod pointer;
 use pointer::PointerState;
 
 /// The pace of a code view's frames: the follow-up of a pass that has more to do (a spring

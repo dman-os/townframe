@@ -42,18 +42,24 @@
 //! The kit serves unary procedures only: methods with a query-string input and subscriptions
 //! are refused at compile time by [`export_nodule!`].
 
-mod cx;
-mod serve;
-mod wasi;
+pub use method_core;
 
+pub use service_client_core_rs::xrpc::XrpcBody;
+
+use method_core::Unary;
+use std::future::Future;
+
+mod cx;
 pub use cx::Cx;
 pub use cx::HttpHandle;
-pub use method_core;
+
+mod serve;
 pub use serve::Nodule;
 pub use serve::Reply;
 pub use serve::invoke;
 pub use serve::serve;
-pub use service_client_core_rs::xrpc::XrpcBody;
+
+mod wasi;
 pub use wasi::WasiHttp;
 pub use wasi::serve_wasi;
 
@@ -70,9 +76,6 @@ pub mod wit {
         default_bindings_module: "big_ndk::wit",
     });
 }
-
-use method_core::Unary;
-use std::future::Future;
 
 /// Serves one method `M` for a nodule: the server side of [`method_core::Method`]. Unlike
 /// `service_utils_rs::Handler` it has no `Send` or `Sync` bounds, because a wasm guest's futures

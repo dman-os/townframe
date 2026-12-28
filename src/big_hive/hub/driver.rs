@@ -417,7 +417,7 @@ pub struct HubHandle<O, P, L> {
     /// See [`HubHandle::moves`].
     moves: tokio::sync::watch::Receiver<u64>,
     /// Test-only routing: a plan of one document goes through the Write coordinator too, which
-    /// is how the equivalence suite (`e2e::write_equiv`) runs the two implementations of the
+    /// is how the equivalence suite (`tests::write_equiv`) runs the two implementations of the
     /// write protocol against each other.
     #[cfg(test)]
     through_coordinator: bool,

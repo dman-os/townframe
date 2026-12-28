@@ -524,4 +524,5 @@ fn head(out: &mut Vec<u8>, major: u8, value: u64) {
 }
 
 #[cfg(test)]
+#[path = "native_tests.rs"]
 mod tests;

@@ -355,4 +355,5 @@ async fn read_only(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "mounts_tests.rs"]
 mod tests;

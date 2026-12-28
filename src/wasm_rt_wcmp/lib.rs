@@ -11,10 +11,6 @@
 //! with no sink to hook, so a capture would first need that crate to take a writer per workload.
 //! The wasmtime backend fills them (`wasm_rt_wasmtime`'s stdio capture).
 
-mod driver;
-
-pub use driver::Driver;
-
 use async_trait::async_trait;
 use bytes::Bytes;
 use std::any::Any;
@@ -30,6 +26,9 @@ use wasm_rt::HttpWorkload;
 use wasm_rt::Limits;
 use wasm_rt::LoadError;
 use wasm_rt::Runtime;
+
+mod driver;
+pub use driver::Driver;
 
 /// The runtime over `engine`, and the future that runs its guests.
 #[cfg_attr(

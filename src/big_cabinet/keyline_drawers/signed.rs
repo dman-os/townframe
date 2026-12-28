@@ -39,6 +39,7 @@ use crate::schema::SchemaHandle;
 use crate::schema::SchemaRepo;
 
 #[cfg(test)]
+#[path = "signed_tests.rs"]
 mod tests;
 
 static CODEC: LazyLock<Codec> = LazyLock::new(|| {

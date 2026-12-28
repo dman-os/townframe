@@ -85,7 +85,7 @@ Report the mutations and results with the change.
 ## 7. Practical rules
 
 - Tests run on mothership (`ms-run`), never the laptop. One heavy run at a time.
-- Inline test modules stay under 300 lines; larger suites go in `foo/tests.rs`.
+- Inline test modules have at most 200 lines. Longer ones go in `foo_tests.rs` (see Tests in `CONTRIBUTING.md`).
 - Proptest default case counts are for CI. When touching a simulation, also run it once at
   `PROPTEST_CASES=4000`.
 - Every failure a run surfaces is pinned the same turn: a regression test from the shrunk

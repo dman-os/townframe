@@ -24,13 +24,6 @@
 //! and transient invite readers), kept in separate tables so user drawer listings never surface
 //! invite plumbing ([`invites`]).
 
-mod invites;
-#[cfg(test)]
-mod tests;
-
-pub use invites::InviteIndividual;
-pub use invites::UnboundRealm;
-
 use std::sync::Arc;
 
 use big_cabinet_core::DocId;
@@ -48,6 +41,13 @@ use sqlite_rs::Database;
 
 use super::listing::sqlite;
 use crate::hive::Hive;
+
+mod invites;
+pub use invites::InviteIndividual;
+pub use invites::UnboundRealm;
+
+#[cfg(test)]
+mod tests;
 
 /// The keyring service holding the seeds and key-encryption keys of this node's realms.
 pub const SERVICE: &str = "big_cabinet.realm";

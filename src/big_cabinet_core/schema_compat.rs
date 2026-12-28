@@ -23,12 +23,10 @@
 //! compares the files [`crate::datum::Bundle::lexicons`] actually publishes, so a bundle that fails
 //! that gate has no Lexicon to evolve.
 
-mod accessors;
-#[cfg(feature = "schemars")]
-mod lexicon;
-mod native;
-mod union;
+use serde_json::Value;
+use std::collections::BTreeMap;
 
+mod accessors;
 use accessors::Additional;
 use accessors::additional;
 use accessors::child;
@@ -36,9 +34,14 @@ use accessors::has_type;
 use accessors::required;
 use accessors::resolve;
 use accessors::types;
+
+#[cfg(feature = "schemars")]
+mod lexicon;
+
+mod native;
 use native::compare_native;
-use serde_json::Value;
-use std::collections::BTreeMap;
+
+mod union;
 use union::compare_open_union_refinement;
 use union::compare_unions;
 use union::is_open_fallback_tag;

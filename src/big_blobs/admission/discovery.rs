@@ -1,7 +1,9 @@
 use super::*;
-mod sqlite;
+
 use big_cabinet_core::drawer::MetaRoot;
 use std::collections::BTreeSet;
+
+mod sqlite;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InventorySelection {

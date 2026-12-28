@@ -112,4 +112,5 @@ pub fn observe(
 }
 
 #[cfg(test)]
+#[path = "observe_tests.rs"]
 mod tests;

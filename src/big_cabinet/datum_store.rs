@@ -857,4 +857,5 @@ fn map_post_load_read_error(error: StoreError) -> StoreError {
 }
 
 #[cfg(test)]
+#[path = "datum_store_tests.rs"]
 mod tests;

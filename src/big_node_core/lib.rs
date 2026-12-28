@@ -1,16 +1,5 @@
 #![recursion_limit = "256"]
 
-pub mod anchoring;
-mod blob_boot;
-pub mod core_cartridge;
-#[cfg(any(test, feature = "test-support"))]
-mod fixture;
-mod hive;
-mod info;
-mod invite_net;
-pub mod peers;
-mod realm_serving;
-
 use big_blobs::BlobService;
 use big_cabinet::Authority;
 use big_cabinet::DocAccess;
@@ -71,6 +60,17 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
+
+pub mod anchoring;
+mod blob_boot;
+pub mod core_cartridge;
+#[cfg(any(test, feature = "test-support"))]
+mod fixture;
+mod hive;
+mod info;
+mod invite_net;
+pub mod peers;
+mod realm_serving;
 
 /// What a nodule executor's factory returns: the executor and the token that stops it.
 pub type HostedExecutor = (Arc<dyn NoduleExecutor>, service_utils_rs::StopToken);

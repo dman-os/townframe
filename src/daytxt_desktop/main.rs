@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 mod composition;
 
 #[cfg(test)]
-mod e2e;
+mod tests;
 
 /// Wry unless `DAYTXT_RENDERER=blitz` picks the Blitz launcher, which the `blitz` feature
 /// compiles in next to it. Both launchers live in one binary so the feature stays additive.

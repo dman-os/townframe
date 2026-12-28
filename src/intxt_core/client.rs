@@ -1,14 +1,5 @@
 //! Read intxt content and private capture through narrowly scoped Cabinet handles.
 
-mod recent;
-mod record;
-mod session;
-
-pub use recent::Activity;
-pub use record::Recorder;
-pub use session::SessionHeader;
-pub use session::TurnRecord;
-
 use crate::generic::Body;
 use crate::generic::Intxt;
 use crate::generic::Title;
@@ -39,6 +30,16 @@ use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
 use std::collections::BTreeSet;
+
+mod recent;
+pub use recent::Activity;
+
+mod record;
+pub use record::Recorder;
+
+mod session;
+pub use session::SessionHeader;
+pub use session::TurnRecord;
 
 #[derive(Debug, PartialEq)]
 pub struct Index {

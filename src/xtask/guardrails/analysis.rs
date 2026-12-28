@@ -8,6 +8,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 use crate::guardrails::Finding;
+use crate::guardrails::layout;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Metric {
@@ -77,13 +78,15 @@ pub fn scan(path: &str, text: &str) -> (Vec<Metric>, Vec<Finding>) {
         root_metric.longest_fn_lines = scanner.longest_fn_lines;
         root_metric.longest_match_arm_lines = scanner.longest_match_arm_lines;
     }
-    (metrics, scanner.findings.into_values().collect())
+    let mut findings: Vec<Finding> = scanner.findings.into_values().collect();
+    findings.extend(layout::scan_file(path, &parsed));
+    (metrics, findings)
 }
 
 pub fn is_test_path(path: &str) -> bool {
-    path.split('/')
-        .any(|part| matches!(part, "tests" | "test" | "e2e" | "test2"))
+    path.split('/').any(|part| matches!(part, "tests" | "test"))
         || path.ends_with("/tests.rs")
+        || path.ends_with("_tests.rs")
         || path.ends_with("/test.rs")
 }
 
@@ -135,8 +138,8 @@ fn modules(
                             &format!("{name}::{}", item.ident),
                             item.span(),
                             lines,
-                            300,
-                            "move large inline #[cfg(test)] modules into the module directory: `foo.rs` declares `#[cfg(test)] mod tests;` and the body lives in `foo/tests.rs` (topic splits in `foo/tests/<topic>.rs`); never use #[path]",
+                            layout::INLINE_TEST_LINES,
+                            "move the tests of `foo.rs` to `foo_tests.rs` beside it, declared as `#[cfg(test)] #[path = \"foo_tests.rs\"] mod tests;`, or to `tests.rs` beside a crate root. When they are about several topics, `foo/tests.rs` declares `foo/tests/<topic>.rs`",
                         );
                     }
                     modules(
@@ -375,13 +378,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     }
 
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
-        if attr.path().is_ident("path") {
-            self.flag(
-                "ERROR_PATH_ATTRIBUTE",
-                attr.span(),
-                "#[path] is banned: split a module into its directory (`foo.rs` + `foo/child.rs`, `foo/tests.rs` + `foo/tests/<topic>.rs`)",
-            );
-        }
         if attr.path().is_ident("allow") {
             self.flag(
                 "ERROR_ALLOW_ATTRIBUTE",

@@ -240,11 +240,6 @@
 //! `--dry-run` reports the pending plan without executing migration SQL. It is not
 //! a rehearsal of writes against the live database.
 
-mod exec;
-mod gate;
-mod migrations;
-mod transaction;
-mod web_rules;
 use crate::MigrationState;
 use crate::portable::checksum;
 use crate::portable::judge_history;
@@ -252,17 +247,6 @@ use crate::portable::validate_migrations;
 pub(super) use crate::query::Executor;
 pub(super) use crate::query::IntoParams;
 pub(super) use crate::query::QueryExecutor;
-use exec::Exec;
-pub use exec::Execution;
-use exec::StatementFn;
-use gate::Gate;
-use gate::Permit;
-pub use migrations::migration_status;
-pub use migrations::run_migrations;
-
-pub use transaction::ReadTx;
-pub use transaction::Savepoint;
-pub use transaction::Tx;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -280,16 +264,38 @@ use tokio::sync::oneshot;
 use utils_rs::expect_tags::ERROR_CHANNEL;
 use utils_rs::expect_tags::ERROR_MUTEX;
 
-// ---------------------------------------------------------------------------
-// Values, rows, errors: the wire shape shared with townframe:sqlite.
-// ---------------------------------------------------------------------------
-
 use crate::ExecuteResult;
 use crate::ResultSet;
 use crate::Row;
 use crate::SqlError;
 use crate::SqlResult;
 use crate::SqlValue;
+
+pub use crate::portable::Migration;
+
+mod exec;
+use exec::Exec;
+pub use exec::Execution;
+use exec::StatementFn;
+
+mod gate;
+use gate::Gate;
+use gate::Permit;
+
+mod migrations;
+pub use migrations::migration_status;
+pub use migrations::run_migrations;
+
+mod transaction;
+pub use transaction::ReadTx;
+pub use transaction::Savepoint;
+pub use transaction::Tx;
+
+mod web_rules;
+
+// ---------------------------------------------------------------------------
+// Values, rows, errors: the wire shape shared with townframe:sqlite.
+// ---------------------------------------------------------------------------
 
 impl From<rusqlite::Error> for SqlError {
     fn from(err: rusqlite::Error) -> Self {
@@ -356,8 +362,6 @@ impl Default for RuntimeConfig {
         }
     }
 }
-
-pub use crate::portable::Migration;
 
 // ---------------------------------------------------------------------------
 // Runtime state and instrumentation

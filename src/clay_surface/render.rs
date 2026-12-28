@@ -1,8 +1,6 @@
 //! Projection of a retained [`SurfaceTree`] into the host `VirtualDom`, and the static vocabulary
 //! (tags, attributes, listeners) that projection can name. Ingress validation asks this module
 //! whether a name is projectable, so a batch can never carry a name the renderer cannot emit.
-mod parts;
-use parts::PartBoundary;
 use std::sync::Arc;
 
 use crate::tree::SurfaceNodeId;
@@ -19,6 +17,9 @@ use dioxus_core::Template;
 use dioxus_core_template::RuntimeTemplateBuilder;
 use dioxus_html::PlatformEventData;
 use std::borrow::Cow;
+
+mod parts;
+use parts::PartBoundary;
 
 /// The host-drawn box around every guest presentation. `contain: layout paint` makes the box the
 /// containing block for absolutely and fixed positioned descendants (so a guest `position: fixed`

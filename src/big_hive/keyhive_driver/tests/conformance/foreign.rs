@@ -44,8 +44,6 @@ use crate::cipher::Kind;
 use crate::cipher::Plain;
 use crate::cipher::Refused;
 use crate::cipher::Sealed;
-use crate::e2e::MAGIC;
-use crate::e2e::MASK;
 use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::tests::world::DOC;
@@ -58,6 +56,8 @@ use crate::keyhive_driver::tests::world::introduction;
 use crate::keyhive_driver::tests::world::peer;
 use crate::keyhive_driver::tests::world::quick;
 use crate::keyhive_driver::tests::world::sync;
+use crate::tests::MAGIC;
+use crate::tests::MASK;
 
 const SOURCE: u64 = 7;
 

@@ -23,15 +23,6 @@ reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
 code = "ERROR_FN_LENGTH"
-path = "src/pierre_diffs/components/code_view/oracle_tests.rs"
-symbol = "module::World::apply"
-ceiling = 174
-class = "ARCHITECTURAL_EXCEPTION"
-reason = "the oracle test world applies the scenario steps in one dispatch (one arm per step), so the whole step set reads in one place next to the oracle it mirrors"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_FN_LENGTH"
 path = "src/pierre_diffs/components/code_view/render.rs"
 symbol = "module::CodeView < Host , Rendered , LAnnotation >::compute_render_range_and_emit"
 ceiling = 292
@@ -46,15 +37,6 @@ symbol = "module::World::apply"
 ceiling = 368
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "the oracle test world applies the scenario steps in one dispatch (one arm per step), so the whole step set reads in one place next to the oracle it mirrors"
-reference = "docs/scratch/agent-guardrails-open-items.md"
-
-[[exemptions]]
-code = "ERROR_MATCH_ARM_LENGTH"
-path = "src/pierre_diffs/components/code_view/oracle_tests.rs"
-symbol = "module::World::apply::match(Step :: Fire { id , key , range , line_number , )"
-ceiling = 98
-class = "ARCHITECTURAL_EXCEPTION"
-reason = "the oracle test world's step dispatch mirrors the oracle's scenario steps one arm each; the arm is the step's whole effect on the world"
 reference = "docs/scratch/agent-guardrails-open-items.md"
 
 [[exemptions]]
@@ -92,3 +74,66 @@ ceiling = 41
 class = "ARCHITECTURAL_EXCEPTION"
 reason = "the type is a port of one upstream TS class, whose method surface is the contract the differential oracle checks; splitting it would diverge from upstream"
 reference = "docs/scratch/agent-guardrails-open-items.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/components/code_view.rs"
+symbol = "module"
+ceiling = 37
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/components/file_diff.rs"
+symbol = "module"
+ceiling = 6
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/managers/interaction_manager.rs"
+symbol = "module"
+ceiling = 22
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/renderers/diff_hunks_renderer.rs"
+symbol = "module"
+ceiling = 53
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/test_utils.rs"
+symbol = "module"
+ceiling = 3
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/utils/oracle_tests.rs"
+symbol = "module"
+ceiling = 15
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"
+
+[[exemptions]]
+code = "ERROR_USE_ORDER"
+path = "src/pierre_diffs/utils/parse_patch_files.rs"
+symbol = "module"
+ceiling = 6
+class = "ARCHITECTURAL_EXCEPTION"
+reason = "a port laid out like its TypeScript original, so that the two can be compared; it is left out of the repo's file layout"
+reference = "CONTRIBUTING.md"

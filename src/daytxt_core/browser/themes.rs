@@ -5,10 +5,6 @@
 //! Reading a stylesheet never gives it permission to style anything. Applying one is the shell's
 //! act, and the shell checks it then.
 
-pub(super) mod micro;
-mod preview;
-mod view;
-
 use super::BrowseError;
 use super::BrowseError::InvalidTheme;
 use super::Coverage;
@@ -52,6 +48,10 @@ use futures::stream::FuturesUnordered;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+
+pub(super) mod micro;
+mod preview;
+mod view;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

@@ -769,4 +769,5 @@ fn dispatch_error_response(error: DispatchError) -> (StatusCode, XrpcBody) {
 }
 
 #[cfg(test)]
+#[path = "egress_tests.rs"]
 mod tests;

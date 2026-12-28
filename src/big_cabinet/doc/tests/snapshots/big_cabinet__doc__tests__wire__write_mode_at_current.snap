@@ -1,0 +1,7 @@
+---
+source: src/big_cabinet/doc/tests/wire.rs
+expression: mode
+---
+{
+  "mode": "atCurrent"
+}

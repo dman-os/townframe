@@ -802,4 +802,5 @@ fn render_marker(index: usize, item: &Placed, active: usize, hovered: Option<usi
 }
 
 #[cfg(test)]
+#[path = "scrub_strip_tests.rs"]
 mod tests;

@@ -85,14 +85,14 @@ use crate::document::Handle as Open;
 use crate::document::driver::DocumentHandle;
 use crate::document::driver::Input;
 use crate::document::driver::Notified;
-use crate::e2e::Out;
-use crate::e2e::TestDirectory;
-use crate::e2e::World as Hive;
-use crate::e2e::local;
 use crate::executor::suite::Rig;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Membership;
+use crate::tests::Out;
+use crate::tests::TestDirectory;
+use crate::tests::World as Hive;
+use crate::tests::local;
 
 const SOURCE: u64 = 7;
 const DOCS: usize = 3;

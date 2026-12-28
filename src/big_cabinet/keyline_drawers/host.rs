@@ -2,10 +2,6 @@
 //! drawers this node's realms stand in, putting docs into them, and keyhive-native invites
 //! (ADR 077). It composes [`found_drawer`], [`OpenDrawer`], the [`Listing`] and the [`Realms`].
 
-mod allocation;
-#[cfg(test)]
-mod tests;
-
 use std::sync::Arc;
 
 use big_cabinet_core::DocId;
@@ -52,6 +48,10 @@ use super::realm::Realms;
 use crate::hive::Founding;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
+
+mod allocation;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {

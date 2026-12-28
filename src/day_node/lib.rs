@@ -12,18 +12,6 @@
 //! Every other secret a node keeps is in the platform keyring, under entries that carry the node
 //! id too.
 
-mod holder;
-
-pub use holder::Attached;
-pub use holder::Booted;
-pub use holder::CONNECT_DEADLINE;
-pub use holder::LockHeld;
-pub use holder::LockRole;
-pub use holder::NodeDir;
-pub use holder::NodeLock;
-pub use holder::Reached;
-pub use holder::SocketState;
-
 use big_node::BigNode;
 use big_node::Listeners;
 #[cfg(target_os = "linux")]
@@ -39,6 +27,17 @@ use utils_rs::prelude::Res;
 use utils_rs::prelude::WrapErr;
 use utils_rs::prelude::default;
 use utils_rs::prelude::eyre;
+
+mod holder;
+pub use holder::Attached;
+pub use holder::Booted;
+pub use holder::CONNECT_DEADLINE;
+pub use holder::LockHeld;
+pub use holder::LockRole;
+pub use holder::NodeDir;
+pub use holder::NodeLock;
+pub use holder::Reached;
+pub use holder::SocketState;
 
 /// What `node.json` records. The node id is the public half of the identity seed, which remains
 /// in the OS keyring (ADR 033 section 6: one node key).

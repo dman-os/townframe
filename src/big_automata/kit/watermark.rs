@@ -293,4 +293,5 @@ where
 }
 
 #[cfg(test)]
+#[path = "watermark_tests.rs"]
 mod tests;

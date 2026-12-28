@@ -11,16 +11,13 @@
 //! - `clay_dioxus_kit::Renderer`: only by the pages that show `Tabs` or `ScrubStrip`.
 
 mod foundations;
-mod specimens;
-
-#[cfg(test)]
-mod tests;
-
 pub use foundations::ColorFoundation;
 pub use foundations::Foundation;
 pub use foundations::FoundationPage;
 pub use foundations::FoundationSection;
 pub use foundations::TokenFoundations;
+
+mod specimens;
 pub use specimens::AlertSpecimens;
 pub use specimens::AppBarSpecimens;
 pub use specimens::ButtonSpecimens;
@@ -37,3 +34,6 @@ pub use specimens::SeparatorSpecimens;
 pub use specimens::SheetSpecimens;
 pub use specimens::TabsSpecimens;
 pub use specimens::jump_to;
+
+#[cfg(test)]
+mod tests;

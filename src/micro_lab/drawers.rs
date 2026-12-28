@@ -7,11 +7,6 @@
 //!
 //! The workflow is [`State`] and its pure transition (`state`); this module draws a state and
 //! runs the requests a transition asks for.
-mod state;
-#[cfg(all(test, not(target_os = "wasi")))]
-mod tests;
-mod wire;
-
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -52,12 +47,18 @@ use clay_mdk::ClientError;
 use clay_mdk::Context;
 use clay_mdk::method_core::Unary;
 use dioxus::prelude::*;
+
+mod state;
 use state::Effect;
 use state::Event;
 use state::Note;
 use state::Notice;
 use state::Open;
 use state::State;
+
+#[cfg(all(test, not(target_os = "wasi")))]
+mod tests;
+mod wire;
 
 /// How long the node may hold a poll that has nothing to say. The node caps it; a poll that
 /// comes back empty is sent again from the same cursor.

@@ -104,10 +104,22 @@
 //! Generic over [`sqlite_rs::SqliteDb`], the handle that opens read snapshots and the writer
 //! transaction, so the crate builds for the browser without a browser backend.
 //! placeholder
+use sqlite_rs as sqlite_rs_alias;
+
 mod error;
+pub use error::Error;
+pub use error::SecretFault;
+pub use error::StoredFault;
+
 mod secret;
+pub use secret::Kek;
+pub use secret::KekSource;
+
 mod session;
+pub use session::Session;
+
 mod store;
+pub use store::SqliteKeyhiveStore;
 
 #[expect(
     dead_code,
@@ -118,18 +130,8 @@ mod sqlite {
         include!("sqlite/gen.rs");
     }
 }
-
-use sqlite_rs as sqlite_rs_alias;
-
-pub use error::Error;
-pub use error::SecretFault;
-pub use error::StoredFault;
-pub use secret::Kek;
-pub use secret::KekSource;
-pub use session::Session;
 pub use sqlite::queries::MIGRATION_TABLE;
 pub use sqlite::queries::MIGRATIONS;
-pub use store::SqliteKeyhiveStore;
 
 #[cfg(test)]
 mod suite;

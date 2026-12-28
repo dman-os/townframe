@@ -17,11 +17,6 @@
 //! completes only once the projector has caught up with it.
 
 pub mod protocol;
-mod service;
-
-#[cfg(test)]
-mod tests;
-
 pub use protocol::GetValue;
 pub use protocol::GetValueOutput;
 pub use protocol::PutValue;
@@ -34,6 +29,8 @@ pub use protocol::SampleProtocol;
 pub use protocol::StatePage;
 pub use protocol::SubscribeEvents;
 pub use protocol::ValueSnapshot;
+
+mod service;
 pub use service::CallLog;
 pub use service::Log;
 pub use service::Logged;
@@ -43,3 +40,6 @@ pub use service::SampleService;
 #[cfg(test)]
 pub(crate) use service::TEST_TASK_MARKER;
 pub use service::boot;
+
+#[cfg(test)]
+mod tests;

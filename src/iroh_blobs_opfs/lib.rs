@@ -17,6 +17,14 @@
 
 use sqlite_rs as sqlite_rs_alias;
 
+use std::io;
+use std::sync::Arc;
+
+use iroh_blobs::Hash;
+use iroh_blobs::store::mem::MemStore;
+use iroh_blobs::store::mem::Options;
+use iroh_blobs::store::virtual_blob::VirtualProviders;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Db = sqlite_rs::Database;
 #[cfg(target_arch = "wasm32")]
@@ -29,12 +37,6 @@ mod sqlite {
 }
 
 mod files;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-mod opfs;
-mod persistence;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
-
 pub use files::BlobFiles;
 #[cfg(any(test, feature = "test-support"))]
 pub use files::CrashFiles;
@@ -42,17 +44,17 @@ pub use files::CrashFiles;
 pub use files::DirFiles;
 pub use files::FileKind;
 pub use files::MemFiles;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod opfs;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use opfs::OpfsFiles;
+
+mod persistence;
 pub use persistence::FilePersistence;
 
-use std::io;
-use std::sync::Arc;
-
-use iroh_blobs::Hash;
-use iroh_blobs::store::mem::MemStore;
-use iroh_blobs::store::mem::Options;
-use iroh_blobs::store::virtual_blob::VirtualProviders;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 
 /// An opened durable store.
 pub struct Opened<F> {

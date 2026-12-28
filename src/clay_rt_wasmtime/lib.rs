@@ -5,10 +5,6 @@
 //! `dispatch`, the adapter immediately withdraws the surface and closes the micro's [`Instance`],
 //! which revokes its [`clay_host::ComponentRef`] and any host collections bound to that instance.
 
-mod collections;
-mod documents;
-mod egress;
-
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
 pub use clay_guest_session::InitializationFailure;
@@ -44,16 +40,6 @@ use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
 use tokio::sync::oneshot;
 
-#[derive(Debug, thiserror::Error)]
-pub enum ActivationError {
-    #[error(transparent)]
-    Access(#[from] clay_host::AccessError),
-    #[error("Wasm initialization failed: {0}")]
-    Initialization(String),
-    /// The guest declined to initialize under this configuration (no trap).
-    #[error("guest refused initialization: {0}")]
-    Refused(#[from] InitializationFailure),
-}
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -72,6 +58,39 @@ use wasmtime_wasi::WasiView;
 use wasmtime_wasi_http::WasiHttpCtx;
 use wasmtime_wasi_http::WasiHttpCtxView;
 use wasmtime_wasi_http::WasiHttpView;
+
+/// host and the runtime can never resolve to two wasmtime copies. The
+/// `wasmtime_crate` option below points the generated bindings at the same
+/// path instead of a bare `wasmtime::` dependency.
+pub(crate) use wash_runtime::wasmtime;
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use wasmtime::Engine;
+use wasmtime::Store;
+use wasmtime::StoreLimits;
+use wasmtime::StoreLimitsBuilder;
+use wasmtime::component::Component;
+use wasmtime::component::HasSelf;
+use wasmtime::component::Linker;
+use wasmtime::component::Resource;
+use wasmtime::component::ResourceAny;
+use wasmtime::component::ResourceTable;
+
+mod collections;
+mod documents;
+mod egress;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ActivationError {
+    #[error(transparent)]
+    Access(#[from] clay_host::AccessError),
+    #[error("Wasm initialization failed: {0}")]
+    Initialization(String),
+    /// The guest declined to initialize under this configuration (no trap).
+    #[error("guest refused initialization: {0}")]
+    Refused(#[from] InitializationFailure),
+}
 
 /// Marks a presentation call that suspended on its first poll: a guest contract violation
 /// (the sync exports promise a decision before the listener closure returns), handled at
@@ -213,24 +232,6 @@ impl Wake for IncarnationWake {
     }
 }
 
-/// host and the runtime can never resolve to two wasmtime copies. The
-/// `wasmtime_crate` option below points the generated bindings at the same
-/// path instead of a bare `wasmtime::` dependency.
-pub(crate) use wash_runtime::wasmtime;
-
-use std::path::PathBuf;
-use std::sync::OnceLock;
-use wasmtime::Engine;
-use wasmtime::Store;
-use wasmtime::StoreLimits;
-use wasmtime::StoreLimitsBuilder;
-use wasmtime::component::Component;
-use wasmtime::component::HasSelf;
-use wasmtime::component::Linker;
-use wasmtime::component::Resource;
-use wasmtime::component::ResourceAny;
-use wasmtime::component::ResourceTable;
-
 mod bindings {
     wash_runtime::wasmtime::component::bindgen!({
         path: "../clay_guest_session/wit",
@@ -255,7 +256,6 @@ mod bindings {
         },
     });
 }
-
 use bindings::MicroClient;
 use bindings::exports::townframe::dayframe::presentation_events;
 use bindings::townframe::dayframe::presentation::{self as wit_presentation};

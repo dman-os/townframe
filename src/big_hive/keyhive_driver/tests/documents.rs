@@ -1,5 +1,5 @@
 //! A real Document driver on the real keyhive driver's `Handle` as its [`Cipher`], over real
-//! SQLite: the fixtures of both ([`crate::e2e`]'s hive harness, and this module's founder and
+//! SQLite: the fixtures of both ([`crate::tests`]'s hive harness, and this module's founder and
 //! peers) on one database. What the Document and keyhive tests each fake of the other is real
 //! here: what the Document commits is what keyhive encrypted and stored the keys of, and what it
 //! reads is what keyhive opens.
@@ -30,15 +30,6 @@ use crate::coordinator::DocId;
 use crate::document::Edit;
 use crate::document::EncryptedBatch;
 use crate::document::Origin;
-use crate::e2e::Faulty;
-use crate::e2e::Out;
-use crate::e2e::TestDirectory;
-use crate::e2e::World as Hive;
-use crate::e2e::author_chain;
-use crate::e2e::get;
-use crate::e2e::local;
-use crate::e2e::made_change;
-use crate::e2e::put;
 use crate::executor::KeyhiveRows;
 use crate::executor::suite::Rig;
 use crate::executor::suite::committed;
@@ -46,6 +37,15 @@ use crate::executor::suite::fixture_individual;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Membership;
+use crate::tests::Faulty;
+use crate::tests::Out;
+use crate::tests::TestDirectory;
+use crate::tests::World as Hive;
+use crate::tests::author_chain;
+use crate::tests::get;
+use crate::tests::local;
+use crate::tests::made_change;
+use crate::tests::put;
 use crate::translate::Extras;
 use crate::translate::ItemExtras;
 use crate::translate::Write;
