@@ -58,6 +58,7 @@ guest_forms! {
     /// Who is in `drawer`. Declared for the operator to grant; no panel of the Lab asks it yet.
     #[cfg_attr(not(test), expect(dead_code))]
     ListMembers for service::ListMembers {
+        #[serde(flatten)]
         drawer: DrawerRef,
     }
 

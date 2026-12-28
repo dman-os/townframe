@@ -280,7 +280,7 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
         (wire::PollDatums::XRPC, doc::PollDatums::XRPC),
     ] {
         assert_eq!(form.nsid, original.nsid);
-        assert_eq!(form.method, HttpMethod::Post, "{}", form.nsid);
+        assert_eq!(form.method, original.method, "{}", form.nsid);
     }
 }
 

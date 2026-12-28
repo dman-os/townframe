@@ -15,43 +15,107 @@
       ],
       "type": "object"
     },
-    "Identity": {
+    "Invite": {
+      "nullable": [
+        "expiresAt",
+        "inboxGroup"
+      ],
       "properties": {
-        "alsoKnownAs": {
+        "bidAt": {
           "items": {
-            "type": "string"
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
           },
           "type": "array"
         },
-        "method": {
-          "refs": [
-            "org.example.daybook.identity.did"
+        "collectAt": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "inboxGroup": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "drawerInvite",
+            "pairingInvite"
           ],
-          "type": "union"
+          "type": "string"
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "notice": {
+          "ref": "#InviteNotice",
+          "type": "ref"
+        },
+        "status": {
+          "knownValues": [
+            "open",
+            "closed"
+          ],
+          "type": "string"
+        },
+        "targetCommitment": {
+          "type": "string"
+        },
+        "usher": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
         }
       },
       "required": [
-        "method",
-        "alsoKnownAs"
+        "kind",
+        "status",
+        "notice",
+        "usher",
+        "bidAt",
+        "collectAt",
+        "nonce",
+        "targetCommitment"
       ],
       "type": "object"
     },
-    "SubmitInviteBid": {
+    "InviteNotice": {
       "nullable": [
-        "capability",
-        "displayName",
-        "identity"
+        "summary",
+        "title"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "tier": {
+          "knownValues": [
+            "minimal",
+            "titled",
+            "detailed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    },
+    "OpenInvite": {
+      "nullable": [
+        "capability"
       ],
       "properties": {
         "capability": {
           "type": "string"
-        },
-        "displayName": {
-          "type": "string"
-        },
-        "identity": {
-          "ref": "#Identity",
-          "type": "ref"
         },
         "inviteLink": {
           "type": "string"
@@ -62,33 +126,29 @@
       ],
       "type": "object"
     },
-    "SubmittedInviteBid": {
+    "OpenedInvite": {
       "properties": {
-        "bidDoc": {
+        "invite": {
+          "ref": "#Invite",
+          "type": "ref"
+        },
+        "inviteDoc": {
           "type": "string"
         },
         "inviteDrawer": {
           "ref": "#DrawerRef",
           "type": "ref"
-        },
-        "inviteRealm": {
-          "ref": "#DrawerRef",
-          "type": "ref"
-        },
-        "offeredGroup": {
-          "type": "string"
         }
       },
       "required": [
         "inviteDrawer",
-        "inviteRealm",
-        "bidDoc",
-        "offeredGroup"
+        "inviteDoc",
+        "invite"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Mint a per-invitee bid drawer and fresh unbound target proxy `G''`, publish an `InviteBid` to\nthe invite's usher, and watch for commitment-verified admission.",
+      "description": "Open an invite link as the invite reader, sync its read-only invite document, and return its\npreview notice and metadata before submitting a bid.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -157,20 +217,20 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#SubmitInviteBid",
+          "ref": "#OpenInvite",
           "type": "ref"
         }
       },
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#SubmittedInviteBid",
+          "ref": "#OpenedInvite",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.submitInviteBid",
+  "id": "org.example.daybook.drawers.invites.openInvite",
   "lexicon": 1
 }

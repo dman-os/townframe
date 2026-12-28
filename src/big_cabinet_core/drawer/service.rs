@@ -195,6 +195,7 @@ pub struct ListMembers {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
+    #[serde(flatten)]
     pub drawer: DrawerRef,
 }
 
@@ -254,6 +255,7 @@ pub struct DescribeDrawer {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
+    #[serde(flatten)]
     pub drawer: DrawerRef,
 }
 
@@ -497,8 +499,8 @@ method_core::methods! {
     CreateDrawer => DrawerRef, procedure, "createDrawer";
     DefaultDrawer => DrawerRef, procedure, "defaultDrawer";
     ListDrawers => DrawerViews, query, "listDrawers";
-    DescribeDrawer => DrawerMetadata, procedure, "describeDrawer";
-    ListMembers => DrawerMembers, procedure, "listMembers";
+    DescribeDrawer => DrawerMetadata, query, "describeDrawer";
+    ListMembers => DrawerMembers, query, "listMembers";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -507,11 +509,6 @@ method_core::methods! {
     ChangeListing => (), procedure, "changeListing";
     ChangeText => (), procedure, "changeText";
     AddInventory => AddedInventory, procedure, "addInventory";
-    IssueInvite => IssuedInvite, procedure, "issueInvite";
-    ListInvites => DrawerInvites, query, "listInvites";
-    ManageInvite => (), procedure, "manageInvite";
-    OpenInvite => OpenedInvite, procedure, "openInvite";
-    SubmitInviteBid => SubmittedInviteBid, procedure, "submitInviteBid";
 }
 
 declare_service_protocol! {

@@ -15,126 +15,80 @@
       ],
       "type": "object"
     },
-    "InviteNotice": {
-      "nullable": [
-        "summary",
-        "title"
-      ],
+    "Identity": {
       "properties": {
-        "summary": {
-          "type": "string"
+        "alsoKnownAs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
-        "tier": {
-          "knownValues": [
-            "minimal",
-            "titled",
-            "detailed"
+        "method": {
+          "refs": [
+            "org.example.daybook.identity.did"
           ],
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
+          "type": "union"
         }
       },
       "required": [
-        "tier"
+        "method",
+        "alsoKnownAs"
       ],
       "type": "object"
     },
-    "IssueInvite": {
+    "SubmitInviteBid": {
       "nullable": [
-        "baseUrl",
         "capability",
-        "expiresAt",
-        "host"
+        "displayName",
+        "identity"
       ],
       "properties": {
-        "baseUrl": {
-          "type": "string"
-        },
         "capability": {
           "type": "string"
         },
-        "drawer": {
-          "ref": "#DrawerRef",
-          "type": "ref"
-        },
-        "expiresAt": {
-          "format": "datetime",
+        "displayName": {
           "type": "string"
         },
-        "grantRole": {
-          "enum": [
-            "memberRead",
-            "memberEdit",
-            "curator",
-            "memberManager",
-            "relay"
-          ],
+        "identity": {
+          "ref": "#Identity",
+          "type": "ref"
+        },
+        "inviteLink": {
           "type": "string"
-        },
-        "host": {
-          "ref": "#NodeTicket",
-          "type": "ref"
-        },
-        "notice": {
-          "ref": "#InviteNotice",
-          "type": "ref"
         }
       },
       "required": [
-        "drawer",
-        "grantRole",
-        "notice"
+        "inviteLink"
       ],
       "type": "object"
     },
-    "IssuedInvite": {
-      "nullable": [
-        "inviteUrl"
-      ],
+    "SubmittedInviteBid": {
       "properties": {
-        "inviteDoc": {
+        "bidDoc": {
           "type": "string"
         },
         "inviteDrawer": {
           "ref": "#DrawerRef",
           "type": "ref"
         },
-        "inviteLink": {
-          "type": "string"
+        "inviteRealm": {
+          "ref": "#DrawerRef",
+          "type": "ref"
         },
-        "inviteUrl": {
+        "offeredGroup": {
           "type": "string"
         }
       },
       "required": [
         "inviteDrawer",
-        "inviteDoc",
-        "inviteLink"
-      ],
-      "type": "object"
-    },
-    "NodeTicket": {
-      "properties": {
-        "addresses": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "contactCard": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "contactCard",
-        "addresses"
+        "inviteRealm",
+        "bidDoc",
+        "offeredGroup"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Issue a shareable invite link for `drawer` that its managers can review and close.",
+      "description": "Mint a per-invitee bid drawer and fresh unbound target proxy `G''`, publish an `InviteBid` to\nthe invite's usher, and watch for commitment-verified admission.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -203,20 +157,20 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#IssueInvite",
+          "ref": "#SubmitInviteBid",
           "type": "ref"
         }
       },
       "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#IssuedInvite",
+          "ref": "#SubmittedInviteBid",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.issueInvite",
+  "id": "org.example.daybook.drawers.invites.submitInviteBid",
   "lexicon": 1
 }

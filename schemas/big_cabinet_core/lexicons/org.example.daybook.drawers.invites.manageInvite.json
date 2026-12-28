@@ -135,6 +135,6 @@
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.manageInvite",
+  "id": "org.example.daybook.drawers.invites.manageInvite",
   "lexicon": 1
 }

@@ -168,6 +168,29 @@ async fn send_guest(
     }
 }
 
+/// Sends `params` as the method's client does: in the query string of a query, else as a JSON body.
+async fn send_guest_call(
+    egress: &dyn DispatchEgress,
+    method: XrpcMethod,
+    auth: Option<&str>,
+    params: &Value,
+) -> (u16, Value) {
+    let wire =
+        encode_request(method, &RequestContext::root(), &Default::default(), params).unwrap();
+    let XrpcBody::Json(body) = wire.body else {
+        panic!("{} takes no JSON", method.nsid)
+    };
+    send_guest_raw(
+        egress,
+        wire.method,
+        &format!("http://dispatch.local/{}", wire.path),
+        auth,
+        (method.input == HttpInput::JsonBody).then_some("application/json"),
+        body,
+    )
+    .await
+}
+
 async fn assert_rejects_guest_capabilities(
     egress: &dyn DispatchEgress,
     methods: &[XrpcMethod],
@@ -672,22 +695,16 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
     assert_eq!(DrawerId::new(drawer_ref.drawer.node().0), granted_drawer);
     assert_ne!(DrawerId::new(drawer_ref.drawer.node().0), ungranted_drawer);
 
-    for (nsid, payload) in [
-        (CreateDrawer::XRPC.nsid, json!({"command": "guest-drawer"})),
-        (DefaultDrawer::XRPC.nsid, json!({})),
-        (DescribeDrawer::XRPC.nsid, json!({"drawer": drawer_ref})),
-        (ListMembers::XRPC.nsid, json!({"drawer": drawer_ref})),
-        (PrepareAdmission::XRPC.nsid, json!({"drawer": foreign_ref})),
+    for (method, payload) in [
+        (CreateDrawer::XRPC, json!({"command": "guest-drawer"})),
+        (DefaultDrawer::XRPC, json!({})),
+        (DescribeDrawer::XRPC, json!(drawer_ref)),
+        (ListMembers::XRPC, json!(drawer_ref)),
+        (PrepareAdmission::XRPC, json!({"drawer": foreign_ref})),
     ] {
-        let (status, out) = send_guest(
-            egress.as_ref(),
-            http::Method::POST,
-            &format!("http://dispatch.local/xrpc/{nsid}"),
-            Some(&operator_header),
-            Some(&payload),
-        )
-        .await;
-        assert_eq!(status, 200, "{nsid}: {out}");
+        let (status, out) =
+            send_guest_call(egress.as_ref(), method, Some(&operator_header), &payload).await;
+        assert_eq!(status, 200, "{}: {out}", method.nsid);
     }
 
     // Per-drawer `#drawers` lowers to `DrawerAccess::Write`, so `AddInventory` and `ChangeText`
@@ -2165,16 +2182,9 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
     })
     .await;
 
-    let post = async |nsid: &str, body: Value| {
+    let call = async |method: XrpcMethod, params: Value| {
         once_bound(&mut changes.clone(), async || {
-            let (status, out) = send_guest(
-                egress.as_ref(),
-                http::Method::POST,
-                &format!("http://dispatch.local/xrpc/{nsid}"),
-                None,
-                Some(&body),
-            )
-            .await;
+            let (status, out) = send_guest_call(egress.as_ref(), method, None, &params).await;
             // The grants land one at a time and the node re-mints the handles as they do, so a
             // call may still meet a missing method or a handle that was just retracted. Neither
             // is this call's answer: the next binding carries it.
@@ -2182,12 +2192,12 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         })
         .await
     };
-    let created = post(CreateDrawer::XRPC.nsid, json!({"command": "lab-drawer"})).await;
+    let created = call(CreateDrawer::XRPC, json!({"command": "lab-drawer"})).await;
     let drawer: DrawerRef = serde_json::from_value(created).unwrap();
     // The docs service and a drawer grant name the drawer by its node key as a document id.
     let drawer_doc = DrawerId::new(drawer.drawer.node().0);
-    let founded = post(
-        CreateDoc::XRPC.nsid,
+    let founded = call(
+        CreateDoc::XRPC,
         json!({
             "command": "lab-note",
             "placement": format!("owned {drawer_doc}"),
@@ -2197,8 +2207,8 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
     .await;
     let doc: DocId = serde_json::from_value(founded["docId"].clone()).unwrap();
     let note = json!({"$type": micro_lab_manifest::NOTE, "value": "from the lab"});
-    post(
-        WriteDatums::XRPC.nsid,
+    call(
+        WriteDatums::XRPC,
         json!({
             "drawer": drawer.drawer,
             "docId": doc,
@@ -2207,8 +2217,8 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         }),
     )
     .await;
-    let read = post(
-        ReadDatums::XRPC.nsid,
+    let read = call(
+        ReadDatums::XRPC,
         json!({"docId": doc, "at": {"at": "current"}}),
     )
     .await;
@@ -2217,10 +2227,10 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         note,
         "{read}"
     );
-    let members = post(ListMembers::XRPC.nsid, json!({"drawer": drawer})).await;
+    let members = call(ListMembers::XRPC, json!(drawer)).await;
     assert!(members["members"].is_array(), "{members}");
-    let polled = post(
-        PollDatums::XRPC.nsid,
+    let polled = call(
+        PollDatums::XRPC,
         json!({
             "predicate": {"clause": "inDrawer", "drawerId": drawer_doc, "atLeast": "Read"},
             "datums": {"selection": "of", "tags": [micro_lab_manifest::NOTE]},
@@ -2228,8 +2238,8 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
     )
     .await;
     assert!(polled.to_string().contains(&doc.to_string()), "{polled}");
-    let issued = post(
-        IssueInvite::XRPC.nsid,
+    let issued = call(
+        IssueInvite::XRPC,
         json!({
             "drawer": drawer,
             "grantRole": "memberEdit",
