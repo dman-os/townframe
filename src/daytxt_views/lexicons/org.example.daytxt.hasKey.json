@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "key": {
+          "ref": "#DatumKey",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.hasKey",
+  "lexicon": 1
+}

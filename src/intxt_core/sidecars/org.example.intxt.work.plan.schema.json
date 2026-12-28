@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "Plan": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The agent's plan (`plan/main`), replaced whole on every update as ACP does; its history is\nthe plan's history.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/PlanEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "title": "Plan",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.plan"
+    },
+    "PlanEntry": {
+      "additionalProperties": true,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "priority": {
+          "knownValues": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "in_progress",
+            "completed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "priority",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/Plan",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

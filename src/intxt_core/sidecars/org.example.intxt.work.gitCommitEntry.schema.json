@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "GitCommitEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A Git range at an addressable Body occurrence. Without a pack, the reader needs independent\nGit access to the named repository. An occurrence's key does not change if its tip moves.",
+      "properties": {
+        "base": {
+          "description": "The commit key of the commit the recipient is assumed to hold: the merge base of the\nrange. None when the range reaches the root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pack": {
+          "description": "Absent for an external Git range. When present, this names a separate pack datum.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "patch": {
+          "description": "The `org.example.daybook.blob` datum (`text/x-diff`) in the adding writer's commits\ndocument holding `git diff -M <base>..<tip>` (the empty tree when there is no base), so a\nreader can show the diff without parsing a git pack. Derived from the pack's commits and\nabsent when the diff was too large to carry (ADR work-capture-datums §4).",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "repository": {
+          "description": "Public repository label chosen by the author. Older entries may have only a pack.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tip": {
+          "description": "The Git object ID of the range tip.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tip"
+      ],
+      "title": "GitCommitEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitCommitEntry"
+    }
+  },
+  "$ref": "#/$defs/GitCommitEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -82,6 +82,7 @@ pub fn cartridge_slot(cartridge: &CartridgeId) -> String {
     actor_segment(&cartridge.name, &cartridge.to_string())
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub enum MicrosError {
     Context(ContextError),
@@ -112,6 +113,7 @@ impl From<ContextError> for MicrosError {
 
 /// What a micro is minted: the handles its host mounts it with, `dispatch` always (a micro that
 /// is granted nothing holds one that reaches nothing).
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MicroHandles {
@@ -122,9 +124,11 @@ pub struct MicroHandles {
     pub handles: MintedHandles,
     /// The record the host puts in the micro's configuration slot: what the node knows of it
     /// (today, the document capability under `docCap`).
+    #[cfg_attr(feature = "schemars", schemars(with = "BTreeMap<String, Value>"))]
     pub config: Value,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MintedHandles {
@@ -139,6 +143,7 @@ pub struct MintedHandles {
 
 /// A cartridge's micros as minted, and the revision they were minted at: opaque, and naming the
 /// boot it was taken in.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CartridgeHandles {
@@ -148,6 +153,7 @@ pub struct CartridgeHandles {
 
 /// `{ cartridgeId, micro? }`: the live handles of the cartridge's micros (or the one named),
 /// minted the first time and never again while they are live.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Handles {
@@ -160,6 +166,7 @@ pub struct Handles {
 /// [`AWAIT_MAX_HOLD_MS`]) for a watched cartridge's grants to move, re-mints the micros of the
 /// ones that did, and answers those cartridges' handles. A `since` that is not current answers
 /// at once.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwaitHandles {
@@ -167,6 +174,7 @@ pub struct AwaitHandles {
     pub hold_ms: u32,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Moved {
     pub cartridges: BTreeMap<String, CartridgeHandles>,
@@ -663,3 +671,6 @@ impl big_ndk::Nodule for Micros {
         }
     }
 }
+
+#[cfg(test)]
+mod contract;

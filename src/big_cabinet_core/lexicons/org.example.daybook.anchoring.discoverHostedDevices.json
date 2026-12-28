@@ -1,0 +1,59 @@
+{
+  "defs": {
+    "HostedDevices": {
+      "properties": {
+        "cards": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cards"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Discovery is a read on the authenticated session, not an enrollment operation.\nNo drawer, agreement or acting principal can be supplied by the client.",
+      "errors": [
+        {
+          "name": "Denied"
+        },
+        {
+          "name": "Capacity"
+        },
+        {
+          "name": "Conflict"
+        },
+        {
+          "name": "Terms"
+        },
+        {
+          "name": "Unavailable"
+        }
+      ],
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#HostedDevices",
+          "type": "ref"
+        }
+      },
+      "parameters": {
+        "properties": {
+          "wait_ms": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "params"
+      },
+      "type": "query"
+    }
+  },
+  "id": "org.example.daybook.anchoring.discoverHostedDevices",
+  "lexicon": 1
+}

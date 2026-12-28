@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "Entry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "location": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.drawerLocation"
+                },
+                "through": {
+                  "$ref": "#/$defs/FixedDrawer"
+                }
+              },
+              "required": [
+                "$type",
+                "through"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.drawerLocation"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.documentLocation"
+                },
+                "document": {
+                  "type": "string"
+                },
+                "through": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/FixedDrawer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "$type",
+                "document"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.documentLocation"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.datumLocation"
+                },
+                "subject": {
+                  "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+                },
+                "through": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/FixedDrawer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "$type",
+                "subject"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.datumLocation"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.viewLocation"
+                },
+                "definition": {
+                  "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+                },
+                "through": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/FixedDrawer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "$type",
+                "definition"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.viewLocation"
+            },
+            {
+              "additionalProperties": true,
+              "description": "A panel entry contract without a subject. Which provider implements it is local.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.toolLocation"
+                },
+                "contract": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type",
+                "contract"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.toolLocation"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daytxt.drawerLocation",
+                      "org.example.daytxt.documentLocation",
+                      "org.example.daytxt.datumLocation",
+                      "org.example.daytxt.viewLocation",
+                      "org.example.daytxt.toolLocation"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "label",
+        "location"
+      ],
+      "title": "Entry",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.entry"
+    },
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/Entry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -11,7 +11,6 @@ allowed_dependencies = [
     "sqlite_rs",
     "utils_rs",
 ]
-allowed_dev_dependencies = ["sim_rs"]
 allowed_dependents = [
     "big_blobs",
     "big_cabinet",
@@ -21,6 +20,7 @@ allowed_dependents = [
     "big_node_core",
     "big_node_web",
 ]
+allowed_dev_dependencies = ["big_hive", "lexicon_contract", "method_lexicon", "sim_rs"]
 
 [api]
 external_crates = [
@@ -47,7 +47,7 @@ external_crates = [
 ]
 
 [builds.native]
-features = ["test-support"]
+features = ["schemars", "test-support"]
 required_features = []
 default_features = true
 

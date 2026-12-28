@@ -1,0 +1,40 @@
+{
+  "defs": {
+    "FixedDrawer": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "through"
+      ],
+      "properties": {
+        "definition": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "through": {
+          "ref": "#FixedDrawer",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.viewLocation",
+  "lexicon": 1
+}

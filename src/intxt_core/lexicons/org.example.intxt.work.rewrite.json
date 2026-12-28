@@ -1,0 +1,25 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "how": {
+          "knownValues": [
+            "patchId",
+            "hook"
+          ],
+          "type": "string"
+        },
+        "successor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "successor",
+        "how"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.rewrite",
+  "lexicon": 1
+}

@@ -1,30 +1,44 @@
 //! Wire contract of the node built-in. The browser page uses these queries without
 //! pulling in the worker runtime, storage or network stack.
+use big_cabinet_core::anchoring::AnchoringError;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use method_core::ContextError;
 use method_core::Method;
-use method_core::XrpcMethod;
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The NSID of the node info query. It takes no input.
-pub const GET_NODE_INFO: &str = "org.example.daybook.node.getNodeInfo";
-/// Persists a private hosting intent on this node without dialing directly.
-pub const REQUEST_ANCHORING: &str = "org.example.daybook.node.requestAnchoring";
-/// Reads one private requester anchorship by host key and request id.
-pub const GET_ANCHORSHIP: &str = "org.example.daybook.node.getAnchorship";
-/// Lists private anchorship records stored on this node.
-pub const LIST_ANCHORSHIPS: &str = "org.example.daybook.node.listAnchorships";
+method_core::methods! {
+    error = NodeInfoError, nsid_prefix = "org.example.daybook.node.";
+    GetNodeInfo => NodeInfo, query, "getNodeInfo";
+    ListAnchorships => Anchorships, query, "listAnchorships";
+}
 
-/// The node info query ([`GET_NODE_INFO`]). It takes no input. The node's facts publish no
-/// Lexicon (there is no service behind them), so unlike the hosted services' methods there is no
-/// schema projection here; the type exists so a client calls it as any other method.
+method_core::methods! {
+    error = AnchoringError, nsid_prefix = "org.example.daybook.node.";
+    RequestAnchoringCall => AnchorshipEntry, procedure, "requestAnchoring";
+    GetAnchorship => GetAnchorshipOutput, procedure, "getAnchorship";
+}
+
+/// The NSID of the node info query. It takes no input.
+pub const GET_NODE_INFO: &str = GetNodeInfo::XRPC.nsid;
+/// Persists a private hosting intent on this node without dialing directly.
+pub const REQUEST_ANCHORING: &str = RequestAnchoringCall::XRPC.nsid;
+/// Reads one private requester anchorship by host key and request id.
+pub const GET_ANCHORSHIP: &str = GetAnchorship::XRPC.nsid;
+/// Lists private anchorship records stored on this node.
+pub const LIST_ANCHORSHIPS: &str = ListAnchorships::XRPC.nsid;
+
+/// The node info query ([`GET_NODE_INFO`]). It takes no input. There is no service behind the node's
+/// facts, so its methods are not built in to `method_lexicon`, and dispatch does not check them
+/// against their Lexicons.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNodeInfo {}
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum NodeInfoError {
     #[error("request context failed: {0}")]
@@ -34,14 +48,9 @@ pub enum NodeInfoError {
     Unavailable(String),
 }
 
-impl Method for GetNodeInfo {
-    type Output = NodeInfo;
-    type Error = NodeInfoError;
-    const XRPC: XrpcMethod = XrpcMethod::query(GET_NODE_INFO);
-}
-
 /// Request persistent ciphertext hosting for a drawer from the node named by `ticket`.
 /// Only records private intent; the requester worker drives enrollment and placement.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestAnchoringCall {
@@ -56,6 +65,7 @@ pub struct RequestAnchoringCall {
 }
 
 /// One stored private anchorship record and its request id.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnchorshipEntry {
@@ -63,6 +73,7 @@ pub struct AnchorshipEntry {
     pub anchorship: big_cabinet_core::anchoring::Anchorship,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAnchorship {
@@ -70,22 +81,19 @@ pub struct GetAnchorship {
     pub id: [u8; 16],
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAnchorshipOutput {
     pub anchorship: Option<big_cabinet_core::anchoring::Anchorship>,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAnchorships {}
 
-impl Method for ListAnchorships {
-    type Output = Anchorships;
-    type Error = NodeInfoError;
-    const XRPC: XrpcMethod = XrpcMethod::query(LIST_ANCHORSHIPS);
-}
-
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchorships {
@@ -93,6 +101,7 @@ pub struct Anchorships {
 }
 
 /// What the node says about itself.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeInfo {
@@ -113,6 +122,7 @@ pub struct NodeInfo {
 }
 
 /// Public summary of a node's configured default ciphertext-hosting mother node.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultMotherInfo {
@@ -125,6 +135,7 @@ pub struct DefaultMotherInfo {
 }
 
 /// One active peer session, tagged with whether it belongs to the node principal or a drawer realm.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerConnectionInfo {
@@ -143,6 +154,7 @@ pub struct PeerConnectionInfo {
 
 /// One realm proxy of the node: the public ids of the group every grant in `drawer` names and of
 /// the device individual that signs the node's plain writes there.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RealmInfo {
@@ -151,6 +163,7 @@ pub struct RealmInfo {
     pub device: GroupKey,
 }
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeersInfo {

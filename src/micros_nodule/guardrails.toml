@@ -11,11 +11,13 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 allowed_dependents = ["big_node", "big_node_core", "clay_node", "micros_nodule_guest"]
+allowed_dev_dependencies = ["lexicon_contract", "method_lexicon", "micros_nodule"]
 
 [api]
 external_crates = ["serde_json"]
 
 [builds.native]
+features = ["schemars"]
 
 [builds.wasm32-wasip3]
 

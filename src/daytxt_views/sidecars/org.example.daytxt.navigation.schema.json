@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "Navigation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "entries": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "entries"
+      ],
+      "title": "Navigation",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.navigation"
+    }
+  },
+  "$ref": "#/$defs/Navigation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

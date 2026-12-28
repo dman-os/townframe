@@ -1,0 +1,241 @@
+{
+  "defs": {
+    "Anchorship": {
+      "nullable": [
+        "contact",
+        "deviceCard",
+        "member"
+      ],
+      "properties": {
+        "contact": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "counterparty": {
+          "type": "string"
+        },
+        "deviceCard": {
+          "type": "string"
+        },
+        "drawer": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "introducer": {
+          "type": "string"
+        },
+        "limits": {
+          "properties": {
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "concurrent": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "bytes",
+            "objects",
+            "concurrent"
+          ],
+          "type": "object"
+        },
+        "member": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumRef",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "requestedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "side": {
+          "knownValues": [
+            "requester",
+            "host"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "requested",
+            "active",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "contact",
+        "nodes",
+        "counterparty",
+        "drawer",
+        "status",
+        "limits",
+        "requestedAt",
+        "expiresAt",
+        "introducer"
+      ],
+      "type": "object"
+    },
+    "AnchorshipEntry": {
+      "properties": {
+        "anchorship": {
+          "ref": "#Anchorship",
+          "type": "ref"
+        },
+        "id": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "anchorship"
+      ],
+      "type": "object"
+    },
+    "DrawerRef": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "Limits": {
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "concurrent": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "objects": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "objects",
+        "concurrent"
+      ],
+      "type": "object"
+    },
+    "RequestAnchoringCall": {
+      "nullable": [
+        "introducer"
+      ],
+      "properties": {
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "introducer": {
+          "type": "string"
+        },
+        "limits": {
+          "ref": "#Limits",
+          "type": "ref"
+        },
+        "reference": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "request": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        },
+        "ticket": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket",
+        "request",
+        "reference",
+        "expiresAtMs",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Request persistent ciphertext hosting for a drawer from the node named by `ticket`.\nOnly records private intent; the requester worker drives enrollment and placement.",
+      "errors": [
+        {
+          "name": "Denied"
+        },
+        {
+          "name": "Capacity"
+        },
+        {
+          "name": "Conflict"
+        },
+        {
+          "name": "Terms"
+        },
+        {
+          "name": "Unavailable"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#RequestAnchoringCall",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#AnchorshipEntry",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.node.requestAnchoring",
+  "lexicon": 1
+}

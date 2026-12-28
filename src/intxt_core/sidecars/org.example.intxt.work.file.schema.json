@@ -1,0 +1,27 @@
+{
+  "$defs": {
+    "File": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Provenance of a file document (`file/main`), beside the generic `path` and `note`.",
+      "properties": {
+        "blob": {
+          "description": "The `Blob` datum, when the file is binary or too large to hold as text.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        },
+        "worktree": {
+          "description": "The `worktree` datum.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "worktree"
+      ],
+      "title": "File",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.file"
+    }
+  },
+  "$ref": "#/$defs/File",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

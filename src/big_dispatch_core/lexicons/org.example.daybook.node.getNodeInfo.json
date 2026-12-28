@@ -1,0 +1,184 @@
+{
+  "defs": {
+    "DefaultMotherInfo": {
+      "properties": {
+        "autoAnchor": {
+          "type": "boolean"
+        },
+        "connectOnBoot": {
+          "type": "boolean"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "ticket": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "ticket",
+        "autoAnchor",
+        "connectOnBoot"
+      ],
+      "type": "object"
+    },
+    "DrawerRef": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "NodeInfo": {
+      "nullable": [
+        "defaultMother",
+        "peers"
+      ],
+      "properties": {
+        "defaultDrawer": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "defaultMother": {
+          "ref": "#DefaultMotherInfo",
+          "type": "ref"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "peers": {
+          "ref": "#PeersInfo",
+          "type": "ref"
+        },
+        "realms": {
+          "items": {
+            "ref": "#RealmInfo",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "nodeId",
+        "defaultDrawer",
+        "realms"
+      ],
+      "type": "object"
+    },
+    "PeerConnectionInfo": {
+      "nullable": [
+        "drawer"
+      ],
+      "properties": {
+        "direction": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        },
+        "local": {
+          "type": "string"
+        },
+        "peer": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "local",
+        "peer",
+        "direction",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "PeersInfo": {
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "connected": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "connections": {
+          "items": {
+            "ref": "#PeerConnectionInfo",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "relays": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "address",
+        "online",
+        "connected"
+      ],
+      "type": "object"
+    },
+    "RealmInfo": {
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "group",
+        "device"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "The node info query ([`GET_NODE_INFO`]). It takes no input. There is no service behind the node's\nfacts, so its methods are not built in to `method_lexicon`, and dispatch does not check them\nagainst their Lexicons.",
+      "errors": [
+        {
+          "description": "The peers service answered that it is stopped: the node is coming down under this call.",
+          "name": "Unavailable"
+        }
+      ],
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#NodeInfo",
+          "type": "ref"
+        }
+      },
+      "parameters": {
+        "properties": {},
+        "type": "params"
+      },
+      "type": "query"
+    }
+  },
+  "id": "org.example.daybook.node.getNodeInfo",
+  "lexicon": 1
+}

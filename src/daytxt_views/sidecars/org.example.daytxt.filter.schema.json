@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "DatumTag": {
+      "type": "string"
+    },
+    "Filter": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The documents that pass `test`.",
+      "properties": {
+        "test": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The document carries a datum of this kind.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.hasTag"
+                },
+                "tag": {
+                  "$ref": "#/$defs/DatumTag"
+                }
+              },
+              "required": [
+                "$type",
+                "tag"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.hasTag"
+            },
+            {
+              "additionalProperties": true,
+              "description": "The document carries exactly this datum.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.hasKey"
+                },
+                "key": {
+                  "$ref": "#/$defs/DatumKey"
+                }
+              },
+              "required": [
+                "$type",
+                "key"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.hasKey"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daytxt.hasTag",
+                      "org.example.daytxt.hasKey"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "test"
+      ],
+      "title": "Filter",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.filter"
+    }
+  },
+  "$ref": "#/$defs/Filter",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

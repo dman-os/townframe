@@ -1,0 +1,258 @@
+{
+  "$defs": {
+    "DatumKey": {
+      "type": "string"
+    },
+    "DatumTag": {
+      "type": "string"
+    },
+    "FixedDrawer": {
+      "additionalProperties": true,
+      "description": "A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.",
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "Query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Selects datums by where they are listed and which kinds they are. The last step's output is the\nresult; the steps in between are not. It names no reader and no grant: whoever runs it runs it\nwith their own.",
+      "properties": {
+        "from": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The drawer the query is opened through.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.here"
+                },
+                "empty": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.here"
+            },
+            {
+              "additionalProperties": true,
+              "description": "Fixed drawers. Naming one here grants no access to it.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daytxt.drawers"
+                },
+                "refs": {
+                  "items": {
+                    "$ref": "#/$defs/FixedDrawer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "$type",
+                "refs"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daytxt.drawers"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daytxt.here",
+                      "org.example.daytxt.drawers"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": true,
+                "description": "Drawers to the documents they list directly.",
+                "properties": {
+                  "$type": {
+                    "const": "org.example.daytxt.listed"
+                  },
+                  "empty": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "$type"
+                ],
+                "type": "object",
+                "x-lexicon-id": "org.example.daytxt.listed"
+              },
+              {
+                "additionalProperties": true,
+                "description": "The documents that pass `test`.",
+                "properties": {
+                  "$type": {
+                    "const": "org.example.daytxt.filter"
+                  },
+                  "test": {
+                    "oneOf": [
+                      {
+                        "additionalProperties": true,
+                        "description": "The document carries a datum of this kind.",
+                        "properties": {
+                          "$type": {
+                            "const": "org.example.daytxt.hasTag"
+                          },
+                          "tag": {
+                            "$ref": "#/$defs/DatumTag"
+                          }
+                        },
+                        "required": [
+                          "$type",
+                          "tag"
+                        ],
+                        "type": "object",
+                        "x-lexicon-id": "org.example.daytxt.hasTag"
+                      },
+                      {
+                        "additionalProperties": true,
+                        "description": "The document carries exactly this datum.",
+                        "properties": {
+                          "$type": {
+                            "const": "org.example.daytxt.hasKey"
+                          },
+                          "key": {
+                            "$ref": "#/$defs/DatumKey"
+                          }
+                        },
+                        "required": [
+                          "$type",
+                          "key"
+                        ],
+                        "type": "object",
+                        "x-lexicon-id": "org.example.daytxt.hasKey"
+                      },
+                      {
+                        "additionalProperties": true,
+                        "properties": {
+                          "$type": {
+                            "not": {
+                              "enum": [
+                                "org.example.daytxt.hasTag",
+                                "org.example.daytxt.hasKey"
+                              ]
+                            },
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "$type"
+                        ],
+                        "type": "object"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "$type",
+                  "test"
+                ],
+                "type": "object",
+                "x-lexicon-id": "org.example.daytxt.filter"
+              },
+              {
+                "additionalProperties": true,
+                "description": "Documents to those of their datums that are of any of `tags` or are exactly one of `keys`.\nWhich documents pass and which of their datums come back are separate questions: a document\nthat passes a filter on one key can still return its other datums.",
+                "properties": {
+                  "$type": {
+                    "const": "org.example.daytxt.datums"
+                  },
+                  "keys": {
+                    "items": {
+                      "$ref": "#/$defs/DatumKey"
+                    },
+                    "type": "array"
+                  },
+                  "tags": {
+                    "items": {
+                      "$ref": "#/$defs/DatumTag"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "$type",
+                  "tags",
+                  "keys"
+                ],
+                "type": "object",
+                "x-lexicon-id": "org.example.daytxt.datums"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "$type": {
+                    "not": {
+                      "enum": [
+                        "org.example.daytxt.listed",
+                        "org.example.daytxt.filter",
+                        "org.example.daytxt.datums"
+                      ]
+                    },
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "$type"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "from",
+        "steps"
+      ],
+      "title": "Query",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.query"
+    }
+  },
+  "$ref": "#/$defs/Query",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

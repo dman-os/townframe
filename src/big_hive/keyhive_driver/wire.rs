@@ -25,9 +25,11 @@ use super::Notice;
 use crate::keyhive_boundary::SessionId;
 
 /// Something committed that the session's principal may see. Says nothing of what.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyhiveChanged;
 
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error, displaydoc::Display,
 )]

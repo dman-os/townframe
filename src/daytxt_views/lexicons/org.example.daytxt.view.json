@@ -1,0 +1,57 @@
+{
+  "defs": {
+    "FixedDrawer": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "nullable": [
+        "alternatives",
+        "context"
+      ],
+      "properties": {
+        "alternatives": {
+          "items": {
+            "ref": "org.example.daybook.defs#datumPin",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "context": {
+          "ref": "#FixedDrawer",
+          "type": "ref"
+        },
+        "presentation": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "presentation"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.view",
+  "lexicon": 1
+}

@@ -1,0 +1,36 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "repo": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "vcs": {
+          "items": {
+            "knownValues": [
+              "git",
+              "jj"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machine",
+        "path",
+        "vcs"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitClone",
+  "lexicon": 1
+}

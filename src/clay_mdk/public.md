@@ -4,6 +4,106 @@ Written by `cargo x guardrails api --package clay_mdk --bless`.
 
 External crates in signatures: `bytes`, `dioxus_core`, `futures`, `serde`, `serde_json`.
 
+## Datums
+
+```rust
+// org.example.clay.micro.manifestV2, unstable
+struct manifestV2 {
+    collection_contracts: Vec<collectionContract>,
+    collection_requests: Vec<request>,
+    configuration_requests: Vec<configurationRequest>,
+    contributions: Vec<contribution>,
+    endpoints: unknown,
+    entrypoints: entrypoints,
+    requires: Vec<request>,
+    schema_requests?: Vec<String>,
+    schemas?: Vec<valueSchema>,
+}
+
+// org.example.clay.shell, unstable
+struct root {
+    content: unknown,
+    title: String,
+}
+type rootKey = String;
+type roots = token;
+
+struct callbackEndpoint {
+    implements: String,
+}
+
+struct collectionContract {
+    id: String,
+    key_schema: String,
+    offered: Vec<String>,
+    selector_schema: String,
+    value_schema: String,
+    write_context_schema?: Option<String>,
+}
+
+struct configurationRequest {
+    binding: String,
+    facets: Vec<facetAccess>,
+}
+
+struct contribution {
+    binding: String,
+    id: String,
+    key: String,
+    links: Vec<linkDeclaration>,
+    value: unknown,
+}
+
+struct entrypoints {
+    initialize: String,
+    installer?: Option<String>,
+    presentation?: Option<String>,
+}
+
+struct facetAccess {
+    create: bool,
+    delete: bool,
+    key_id?: Option<String>,
+    read: bool,
+    tag: String,
+    write: bool,
+}
+
+struct link {
+    index: u64,
+}
+
+struct linkDeclaration {
+    endpoint: String,
+    index: u64,
+}
+
+struct methodEndpoint {
+    nsid: String,
+}
+
+struct request {
+    access?: String,
+    binding: String,
+    contract: String,
+    minRevision?: u64,
+    necessity?: String,
+    resolution?: String,
+}
+
+struct valueSchema {
+    document: unknown,
+    id: String,
+    links: unknown,
+}
+
+struct viewEndpoint {
+    implements?: String,
+    parts?: Vec<String>, // each maxLength 64; maxLength 64
+    props?: String,
+}
+```
+
 ## clay_mdk
 
 ```rust
@@ -858,47 +958,6 @@ impl Package {
     pub fn digest(&self) -> &str;
     pub fn bytes(&self) -> &[u8];
 }
-```
-
-## clay_mdk::props_manifest
-
-`#[cfg(all(test, feature = "wasmtime", not(target_arch = "wasm32")))]`
-
-```rust
-pub const SELECT: &str = "org.example.clay.cards.select";
-
-pub struct Board;
-impl ComponentDecl for Board;
-
-pub struct Card;
-impl ComponentDecl for Card;
-impl ParameterizedView for Card;
-
-#[derive(Serialize, Deserialize)]
-pub struct CardInputs {
-    pub label: String,
-    pub item_id: String,
-    pub compact: bool,
-    pub on_select: Link,
-}
-
-pub struct Cards;
-impl CollectionDecl for Cards;
-impl DeclaredCollection for Cards;
-
-#[derive(Serialize, Deserialize)]
-pub struct Entry {
-    pub title: String,
-    pub detail: Link,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Selection {
-    pub item_id: String,
-}
-
-pub fn provider() -> MicroManifest;
-pub fn supplier() -> MicroManifest;
 ```
 
 ## clay_mdk::registration

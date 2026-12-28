@@ -1,0 +1,67 @@
+{
+  "defs": {
+    "CompleteAnchoring": {
+      "properties": {
+        "id": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        },
+        "wait_ms": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Outcome": {
+      "type": "unknown"
+    },
+    "main": {
+      "errors": [
+        {
+          "name": "Denied"
+        },
+        {
+          "name": "Capacity"
+        },
+        {
+          "name": "Conflict"
+        },
+        {
+          "name": "Terms"
+        },
+        {
+          "name": "Unavailable"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#CompleteAnchoring",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Outcome",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.anchoring.completeAnchoring",
+  "lexicon": 1
+}

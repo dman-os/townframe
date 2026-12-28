@@ -4,6 +4,162 @@ Written by `cargo x guardrails api --package daytxt_views --bless`.
 
 External crates in signatures: none.
 
+## Datums
+
+```rust
+// org.example.daytxt.datumLocation, unstable
+struct DatumLocation {
+    subject: org.example.daybook.defs#datumPin,
+    through?: Option<FixedDrawer>,
+}
+
+// org.example.daytxt.datums, unstable
+struct Datums {
+    keys: Vec<DatumKey>,
+    tags: Vec<DatumTag>,
+}
+
+// org.example.daytxt.documentLocation, unstable
+struct DocumentLocation {
+    document: String,
+    through?: Option<FixedDrawer>,
+}
+
+// org.example.daytxt.drawerLocation, unstable
+struct DrawerLocation {
+    through: FixedDrawer,
+}
+
+// org.example.daytxt.drawers, unstable
+struct Drawers {
+    refs: Vec<FixedDrawer>,
+}
+
+// org.example.daytxt.entry, unstable
+struct Entry {
+    label: String,
+    location: org.example.daytxt.drawerLocation | org.example.daytxt.documentLocation | org.example.daytxt.datumLocation | org.example.daytxt.viewLocation | org.example.daytxt.toolLocation | unknown,
+    version: u64,
+}
+
+// org.example.daytxt.filter, unstable
+struct Filter {
+    test: org.example.daytxt.hasTag | org.example.daytxt.hasKey | unknown,
+}
+
+// org.example.daytxt.hasKey, unstable
+struct HasKey {
+    key: DatumKey,
+}
+
+// org.example.daytxt.hasTag, unstable
+struct HasTag {
+    tag: DatumTag,
+}
+
+// org.example.daytxt.here, unstable
+struct Here {
+    empty?: Option<bool>,
+}
+
+// org.example.daytxt.listed, unstable
+struct Listed {
+    empty?: Option<bool>,
+}
+
+// org.example.daytxt.navigation, unstable
+struct Navigation {
+    entries: Vec<org.example.daybook.defs#datumPin>,
+    version: u64,
+}
+
+// org.example.daytxt.presentation, unstable
+struct Presentation {
+    bindings: Vec<Binding>,
+    contract: "org.example.daytxt.list.v1" | "org.example.daytxt.tiles.v1" | String,
+    source: org.example.daybook.defs#datumPin,
+    version: u64,
+}
+
+// org.example.daytxt.profile, unstable
+struct Profile {
+    defaultTable: org.example.daybook.defs#datumPin,
+    tables: Vec<org.example.daybook.defs#datumPin>,
+    version: u64,
+}
+
+// org.example.daytxt.query, unstable
+struct Query {
+    from: org.example.daytxt.here | org.example.daytxt.drawers | unknown,
+    steps: Vec<org.example.daytxt.listed | org.example.daytxt.filter | org.example.daytxt.datums | unknown>,
+    version: u64,
+}
+
+// org.example.daytxt.rowIdentity, unstable
+struct RowIdentity {
+    empty?: Option<bool>,
+}
+
+// org.example.daytxt.rowKey, unstable
+struct RowKey {
+    empty?: Option<bool>,
+}
+
+// org.example.daytxt.table, unstable
+struct Table {
+    home?: Option<org.example.daytxt.drawerLocation | org.example.daytxt.documentLocation | org.example.daytxt.datumLocation | org.example.daytxt.viewLocation | org.example.daytxt.toolLocation | unknown>,
+    navigation: org.example.daybook.defs#datumPin,
+    title: String,
+    version: u64,
+}
+
+// org.example.daytxt.theme, unstable
+struct Theme {
+    css: String,
+    title: String,
+    version: u64,
+}
+
+// org.example.daytxt.toolLocation, unstable
+struct ToolLocation {
+    contract: String,
+}
+
+// org.example.daytxt.view, unstable
+struct View {
+    alternatives?: Option<Vec<org.example.daybook.defs#datumPin>>,
+    context?: Option<FixedDrawer>,
+    presentation: org.example.daybook.defs#datumPin,
+    title: String,
+    version: u64,
+}
+
+// org.example.daytxt.viewLocation, unstable
+struct ViewLocation {
+    definition: org.example.daybook.defs#datumPin,
+    through?: Option<FixedDrawer>,
+}
+
+// org.example.note, unstable
+struct Note {
+    value: String,
+}
+
+struct Binding {
+    role: "label" | "detail" | String,
+    via: org.example.daytxt.rowIdentity | org.example.daytxt.rowKey | unknown,
+}
+
+type DatumKey = String;
+
+type DatumTag = String;
+
+struct FixedDrawer {
+    descriptor: String,
+    drawer: String,
+}
+```
+
 ## daytxt_views
 
 ```rust

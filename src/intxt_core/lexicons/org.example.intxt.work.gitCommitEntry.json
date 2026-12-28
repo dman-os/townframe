@@ -1,0 +1,35 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "base",
+        "repository"
+      ],
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "pack": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "patch": {
+          "ref": "org.example.daybook.defs#datumRef",
+          "type": "ref"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "tip": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tip"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitCommitEntry",
+  "lexicon": 1
+}

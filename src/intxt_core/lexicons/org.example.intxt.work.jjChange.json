@@ -1,0 +1,20 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "commits": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "commits"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.jjChange",
+  "lexicon": 1
+}

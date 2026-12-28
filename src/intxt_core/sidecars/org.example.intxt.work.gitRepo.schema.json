@@ -1,0 +1,34 @@
+{
+  "$defs": {
+    "GitRepo": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A project, as far as recorders can tell (`gitRepo/<uuid>`): git has no repository identity,\nso the first recorder mints a UUID. Shared root commits only suggest that two clones are one\nproject; they never merge repos.",
+      "properties": {
+        "remotes": {
+          "description": "Remote URLs; fetch hints, never identity.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "description": "Root commit shas, for matching clones on other machines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "roots",
+        "remotes"
+      ],
+      "title": "GitRepo",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitRepo"
+    }
+  },
+  "$ref": "#/$defs/GitRepo",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

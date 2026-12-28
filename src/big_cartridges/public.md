@@ -4,6 +4,21 @@ Written by `cargo x guardrails api --package big_cartridges --bless`.
 
 External crates in signatures: none.
 
+## Datums
+
+```rust
+// com.atproto.lexicon.schema, unstable
+struct schema {}
+
+// org.example.daybook.cartridge.component, unstable
+struct component {}
+
+// org.example.daybook.lexicon.sidecar, unstable
+struct Sidecar {
+    schema: String,
+}
+```
+
 ## big_cartridges
 
 ```rust

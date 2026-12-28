@@ -38,6 +38,8 @@ pub mod sync;
 pub mod translate;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod e2e;
 
 #[cfg_attr(

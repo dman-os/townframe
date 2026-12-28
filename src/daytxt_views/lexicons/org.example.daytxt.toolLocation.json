@@ -1,0 +1,17 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "contract": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.toolLocation",
+  "lexicon": 1
+}

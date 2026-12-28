@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "GitObservation": {
+      "additionalProperties": true,
+      "description": "Git state an op observed: `HEAD` after it, and the ref it moved.",
+      "properties": {
+        "from": {
+          "description": "The ref's target before the move.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reflog": {
+          "description": "Git's reflog message for the move, verbatim.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The ref's target after the move.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "JjObservation": {
+      "additionalProperties": true,
+      "description": "The jj operation and change an op observed, when the clone is a jj repository.",
+      "properties": {
+        "change": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation"
+      ],
+      "type": "object"
+    },
+    "WorktreeOp": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "One observed change in a worktree (`worktreeOp/<seq>`). Sequential keys from one writer make\nthe log linear by construction, like jj's operation log.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "cause": {
+          "description": "The tool call whose window the change fell in, when known.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumLocation"
+        },
+        "deleted": {
+          "description": "Paths this op deleted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Path → the git blob id of the path's content after this op, for every path the op changed\nand did not delete. The content is a git object (ADR work-capture-datums §4): committed, or\nwritten by the host with `git hash-object -w` and kept under `refs/intxt/keep/<worktree id>`. Renames are\nnot recorded; a reader pairs `deleted` and `files` with `git diff -M`.",
+          "type": "object"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jj": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JjObservation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "knownValues": [
+            "edit",
+            "checkout",
+            "reset",
+            "commit",
+            "amend",
+            "rebase",
+            "merge",
+            "cherryPick",
+            "revert",
+            "refMove",
+            "jjSnapshot"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "kind",
+        "files"
+      ],
+      "title": "WorktreeOp",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.worktreeOp"
+    }
+  },
+  "$ref": "#/$defs/WorktreeOp",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

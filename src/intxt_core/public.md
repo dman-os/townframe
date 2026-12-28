@@ -4,6 +4,282 @@ Written by `cargo x guardrails api --package intxt_core --bless`.
 
 External crates in signatures: `jiff`, `serde_json`.
 
+## Datums
+
+```rust
+// org.example.intxt.body, unstable
+struct Body {
+    order: Vec<org.example.daybook.defs#datumRef>, // x-automerge "list"
+}
+
+// org.example.intxt.commits, unstable
+struct Commits {
+    writer: String,
+}
+
+// org.example.intxt, unstable
+struct Intxt {
+    empty?: Option<bool>,
+}
+
+// org.example.intxt.title, unstable
+struct Title {
+    description?: Option<String>,
+    title: String,
+}
+
+// org.example.intxt.work.agentSession, unstable
+struct AgentSession {
+    additionalDirectories?: Vec<String>,
+    cwd: String,
+    harness: String,
+    parent?: org.example.daybook.defs#datumRef,
+    sessionId: String,
+    title?: Option<String>,
+    withheld?: Vec<"turns" | "parent" | "parentTurn" | "title" | "input" | "output" | "diffs" | String>,
+}
+
+// org.example.intxt.work.file, unstable
+struct File {
+    blob?: org.example.daybook.defs#datumRef,
+    worktree: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.gitClone, unstable
+struct GitClone {
+    machine: String,
+    path: String,
+    repo?: org.example.daybook.defs#datumRef,
+    vcs: Vec<"git" | "jj" | String>,
+}
+
+// org.example.intxt.work.gitCommit, unstable
+struct GitCommit {
+    author: GitIdent,
+    changeId?: Option<String>,
+    committer: GitIdent,
+    files: Vec<CommitFile>,
+    message: String,
+    parents: Vec<String>,
+    patchId?: Option<String>,
+}
+
+// org.example.intxt.work.gitCommitEntry, unstable
+struct GitCommitEntry {
+    base?: Option<String>,
+    pack?: org.example.daybook.defs#datumRef,
+    patch?: org.example.daybook.defs#datumRef,
+    repository?: Option<String>,
+    tip: String,
+}
+
+// org.example.intxt.work.gitCommitResult, unstable
+struct GitCommitResult {
+    revision: org.example.daybook.defs#datumPin,
+    text: String,
+}
+
+// org.example.intxt.work.gitRef, unstable
+struct GitRef {
+    base?: Option<String>,
+    target: String,
+}
+
+// org.example.intxt.work.gitRefEntry, unstable
+struct GitRefEntry {
+    base?: Option<String>,
+    ref: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.gitRepo, unstable
+struct GitRepo {
+    remotes: Vec<String>,
+    roots: Vec<String>,
+}
+
+// org.example.intxt.work.githubPull, unstable
+struct GithubPull {
+    base: String,
+    baseSha: String,
+    body: String,
+    head: String,
+    headSha: String,
+    state: "open" | "closed" | "merged" | String,
+    title: String,
+    updatedAt: String, // format datetime
+    url: String,
+}
+
+// org.example.intxt.work.githubPullEntry, unstable
+struct GithubPullEntry {
+    pull: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.jjChange, unstable
+struct JjChange {
+    commits: Vec<String>,
+}
+
+// org.example.intxt.work.jjChangeEntry, unstable
+struct JjChangeEntry {
+    pack: org.example.daybook.defs#datumRef,
+    patch?: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.jjOperation, unstable
+struct JjOperation {
+    at: String, // format datetime
+    bookmarks: Map<String, String>,
+    description: String,
+    heads: Vec<String>,
+    parents: Vec<String>,
+}
+
+// org.example.intxt.work.plan, unstable
+struct Plan {
+    entries: Vec<PlanEntry>,
+}
+
+// org.example.intxt.work.promptTurn, unstable
+struct PromptTurn {
+    at: String, // format datetime
+    endedAt?: Option<String>, // format datetime
+    messages: Vec<Message>,
+    models?: Vec<ModelUse>,
+    parentTurn?: Option<String>,
+    seq: u64,
+    stopReason?: Option<"end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" | String>,
+    toolCalls: Vec<ToolCall>,
+    withheld?: Vec<"turns" | "parent" | "parentTurn" | "title" | "input" | "output" | "diffs" | String>,
+}
+
+// org.example.intxt.work.repoEntry, unstable
+struct RepoEntry {
+    repo: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.rewrite, unstable
+struct Rewrite {
+    how: "patchId" | "hook" | String,
+    successor: String,
+}
+
+// org.example.intxt.work.rewrittenFrom, unstable
+struct RewrittenFrom {
+    how: "patchId" | "hook" | String,
+    predecessor: String,
+}
+
+// org.example.intxt.work.sessionEntry, unstable
+struct SessionEntry {
+    session: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.worktree, unstable
+struct Worktree {
+    clone: org.example.daybook.defs#datumRef,
+    id: String,
+    opLogs: Vec<OpLogDoc>,
+    path: String,
+}
+
+// org.example.intxt.work.worktreeEntry, unstable
+struct WorktreeEntry {
+    worktree: org.example.daybook.defs#datumRef,
+}
+
+// org.example.intxt.work.worktreeOp, unstable
+struct WorktreeOp {
+    at: String, // format datetime
+    cause?: org.example.daybook.defs#datumLocation,
+    deleted?: Vec<String>,
+    files: Map<String, String>,
+    git?: Option<GitObservation>,
+    jj?: Option<JjObservation>,
+    kind: "edit" | "checkout" | "reset" | "commit" | "amend" | "rebase" | "merge" | "cherryPick" | "revert" | "refMove" | "jjSnapshot" | String,
+}
+
+struct CommitFile {
+    oldPath?: Option<String>,
+    path: String,
+    status: "added" | "modified" | "deleted" | "renamed" | "copied" | String,
+}
+
+struct GitIdent {
+    at: String, // format datetime
+    email: String,
+    name: String,
+}
+
+struct GitObservation {
+    from?: Option<String>,
+    head?: Option<String>,
+    ref?: Option<String>,
+    reflog?: Option<String>,
+    to?: Option<String>,
+}
+
+struct JjObservation {
+    change?: Option<String>,
+    operation: String,
+}
+
+struct Message {
+    at: String, // format datetime
+    id: String,
+    kind: "userMessage" | "agentMessage" | "agentThought" | "intent" | "notification" | "localCommand" | "interrupt" | "spawnPrompt" | "meta" | "crossSession" | "compactionSummary" | String,
+    seq: u64,
+    text: String,
+}
+
+struct ModelUse {
+    cachedReadTokens?: Option<u64>,
+    cachedWriteTokens?: Option<u64>,
+    inputTokens?: Option<u64>,
+    model?: Option<String>,
+    outputTokens?: Option<u64>,
+}
+
+struct OpLogDoc {
+    doc: String,
+    from: u64,
+}
+
+struct PlanEntry {
+    content: String,
+    priority: "high" | "medium" | "low" | String,
+    status: "pending" | "in_progress" | "completed" | String,
+}
+
+struct ToolCall {
+    at?: Option<String>, // format datetime
+    cwd?: Option<String>,
+    diffs?: Vec<ToolDiff>,
+    endedAt?: Option<String>, // format datetime
+    id: String,
+    input?: Option<String>,
+    kind: "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode" | "other" | String,
+    locations?: Vec<ToolLocation>,
+    name?: Option<String>,
+    output?: Option<String>,
+    seq: u64,
+    status: "pending" | "in_progress" | "completed" | "failed" | String,
+    title: String,
+    withheld?: Vec<"turns" | "parent" | "parentTurn" | "title" | "input" | "output" | "diffs" | String>,
+}
+
+struct ToolDiff {
+    linesUnknown?: bool,
+    patch: String,
+    path: String,
+}
+
+struct ToolLocation {
+    line?: Option<u32>,
+    path: String,
+}
+```
+
 ## intxt_core
 
 ```rust

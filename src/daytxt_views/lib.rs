@@ -110,4 +110,6 @@ fn type_of(member: &UnknownMember) -> String {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

@@ -7,6 +7,7 @@ allowed_dependencies = [
     "service_core_rs",
 ]
 allowed_dependents = ["day_cli", "daytxt_web", "intxt_capture", "intxt_nodule"]
+allowed_dev_dependencies = ["lexicon_contract"]
 
 [api]
 external_crates = ["jiff", "serde_json"]

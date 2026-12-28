@@ -1,0 +1,22 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "revision": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitCommitResult",
+  "lexicon": 1
+}

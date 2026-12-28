@@ -1,0 +1,50 @@
+{
+  "defs": {
+    "PlanEntry": {
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "priority": {
+          "knownValues": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "in_progress",
+            "completed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "priority",
+        "status"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "properties": {
+        "entries": {
+          "items": {
+            "ref": "#PlanEntry",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.plan",
+  "lexicon": 1
+}

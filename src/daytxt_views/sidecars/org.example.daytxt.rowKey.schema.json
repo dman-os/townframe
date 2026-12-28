@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "RowKey": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The row's whole datum key.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "RowKey",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.rowKey"
+    }
+  },
+  "$ref": "#/$defs/RowKey",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

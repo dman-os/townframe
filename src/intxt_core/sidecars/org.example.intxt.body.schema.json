@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "Body": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An ordered list, so concurrent appends need not replace one another.",
+      "properties": {
+        "order": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+          },
+          "type": "array",
+          "x-automerge": "list"
+        }
+      },
+      "required": [
+        "order"
+      ],
+      "title": "Body",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.body"
+    }
+  },
+  "$ref": "#/$defs/Body",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

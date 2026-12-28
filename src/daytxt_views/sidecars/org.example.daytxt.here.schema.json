@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "Here": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The drawer the query is opened through.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "Here",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.here"
+    }
+  },
+  "$ref": "#/$defs/Here",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

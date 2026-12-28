@@ -1,0 +1,341 @@
+{
+  "$defs": {
+    "Message": {
+      "additionalProperties": true,
+      "description": "A message in a turn. `seq` orders messages and tool calls together within the turn.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "knownValues": [
+            "userMessage",
+            "agentMessage",
+            "agentThought",
+            "intent",
+            "notification",
+            "localCommand",
+            "interrupt",
+            "spawnPrompt",
+            "meta",
+            "crossSession",
+            "compactionSummary"
+          ],
+          "type": "string"
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "seq",
+        "at",
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ModelUse": {
+      "additionalProperties": true,
+      "description": "What one model did in a turn. The counts take the names and meanings of ACP's draft token\nusage: `inputTokens` is all input, cached or not, and the two cache counts are parts of it.\nHarnesses that count cached input apart are normalized at capture, so two harnesses' numbers\ncan be compared. A count the harness did not report is absent, never zero. Subagents are\nsessions of their own and are not counted here.",
+      "properties": {
+        "cachedReadTokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cachedWriteTokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inputTokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model's identifier as the harness gave it; absent when it counted tokens without\nsaying whose.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputTokens": {
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "PromptTurn": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "One prompt turn (`promptTurn/<harness turn id>`): a prompt and everything until its stop\nreason. Messages and tool calls live inside it, appended as the turn runs.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "endedAt": {
+          "description": "When the last thing recorded in the turn happened. Absent when nobody watched it happen\n(a replayed history) or it never finished.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "models": {
+          "description": "The models that served the turn and what each used, one entry per model. A turn without\none is not a claim that no model was involved, only that the harness did not name it.",
+          "items": {
+            "$ref": "#/$defs/ModelUse"
+          },
+          "type": "array"
+        },
+        "parentTurn": {
+          "description": "The turn this one follows, so rewinds and forks form a tree.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopReason": {
+          "knownValues": [
+            "end_turn",
+            "max_tokens",
+            "max_turn_requests",
+            "refusal",
+            "cancelled"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "type": "array"
+        },
+        "withheld": {
+          "description": "What the author left out of a published copy; empty on the private original.",
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "messages",
+        "toolCalls"
+      ],
+      "title": "PromptTurn",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.promptTurn"
+    },
+    "ToolCall": {
+      "additionalProperties": true,
+      "description": "A tool call, named as ACP names it.",
+      "properties": {
+        "at": {
+          "description": "When the call was first reported and when it finished, waits for permission included.\nAbsent when nobody watched it happen (a replayed history).",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The working directory the call ran in, when it differs from the session's `cwd`: what\nresolves a shell call to the worktree it changed (ADR intxt-capture-adapter §3).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diffs": {
+          "description": "The changes the harness reported, as unified patches. The worktree ops this call caused\nare found through their `cause`, not listed here.",
+          "items": {
+            "$ref": "#/$defs/ToolDiff"
+          },
+          "type": "array"
+        },
+        "endedAt": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "input": {
+          "description": "What the tool was called with: any JSON value, as JSON text. It is text because the shape\nis each tool's own: a structured value would have to meet Cabinet's data model, which\nrefuses `$`-prefixed keys and integers past 2^53 and does not keep `1.0` apart from `1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "knownValues": [
+            "read",
+            "edit",
+            "delete",
+            "move",
+            "search",
+            "execute",
+            "think",
+            "fetch",
+            "switch_mode",
+            "other"
+          ],
+          "type": "string"
+        },
+        "locations": {
+          "items": {
+            "$ref": "#/$defs/ToolLocation"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The tool as the harness names it (`Bash`, `read_file`). `kind` is only its category.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "The output as the harness showed it to the model, stored whole, truncation the harness\napplied included and none of ours added (ledger D37).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "knownValues": [
+            "pending",
+            "in_progress",
+            "completed",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "description": "A line for people, which may be the agent's description of the call rather than what ran:\n`input` holds that.",
+          "type": "string"
+        },
+        "withheld": {
+          "description": "What the author left out of a published copy; empty on the private original.",
+          "items": {
+            "knownValues": [
+              "turns",
+              "parent",
+              "parentTurn",
+              "title",
+              "input",
+              "output",
+              "diffs"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "seq",
+        "title",
+        "kind",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ToolDiff": {
+      "additionalProperties": true,
+      "properties": {
+        "linesUnknown": {
+          "description": "The harness gave the changed text without saying where in the file it is, so the patch's\nline numbers count from the start of that text and are not the file's.",
+          "type": "boolean"
+        },
+        "patch": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "patch"
+      ],
+      "type": "object"
+    },
+    "ToolLocation": {
+      "additionalProperties": true,
+      "description": "A path a tool call touched; absolute, as ACP gives it, and an optional 1-based line.",
+      "properties": {
+        "line": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/PromptTurn",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

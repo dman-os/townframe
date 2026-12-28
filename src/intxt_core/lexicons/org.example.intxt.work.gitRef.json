@@ -1,0 +1,23 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "base"
+      ],
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitRef",
+  "lexicon": 1
+}

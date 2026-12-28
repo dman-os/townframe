@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "SessionEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt includes an agent session (`sessionEntry/<session id>`).",
+      "properties": {
+        "session": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "SessionEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.sessionEntry"
+    }
+  },
+  "$ref": "#/$defs/SessionEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

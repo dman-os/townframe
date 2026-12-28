@@ -4,6 +4,12 @@ Written by `cargo x guardrails api --package big_hive --bless`.
 
 External crates in signatures: `async_channel`, `automerge`, `beekem`, `ed25519_dalek`, `future_form`, `futures`, `keyhive_codec`, `keyhive_content`, `keyhive_core`, `keyhive_crypto`, `keyline`, `rand08`, `sedimentree_core`, `subduction_core`, `subduction_crypto`, `subduction_ephemeral`, `subduction_keyhive`, `tokio`, `web_time`, `zeroize`.
 
+## Methods
+
+```rust
+procedure org.townframe.bighive.keyhive.changed() -> (); // unstable
+```
+
 ## big_hive
 
 ```rust

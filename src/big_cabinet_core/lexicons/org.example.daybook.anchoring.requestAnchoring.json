@@ -1,0 +1,186 @@
+{
+  "defs": {
+    "DrawerRef": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "Limits": {
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "concurrent": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "objects": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "objects",
+        "concurrent"
+      ],
+      "type": "object"
+    },
+    "Outcome": {
+      "type": "unknown"
+    },
+    "PreparedAdmission": {
+      "properties": {
+        "card": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "proof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "group",
+        "card",
+        "proof"
+      ],
+      "type": "object"
+    },
+    "RequestAnchoring": {
+      "properties": {
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "introducer": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 32,
+          "minLength": 32,
+          "type": "array"
+        },
+        "limits": {
+          "ref": "#Limits",
+          "type": "ref"
+        },
+        "reference": {
+          "ref": "#DrawerRef",
+          "type": "ref"
+        },
+        "request": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "request",
+        "reference",
+        "introducer",
+        "expiresAtMs",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "Reservation": {
+      "nullable": [
+        "offer"
+      ],
+      "properties": {
+        "deadline": {
+          "type": "integer"
+        },
+        "id": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxLength": 16,
+          "minLength": 16,
+          "type": "array"
+        },
+        "offer": {
+          "ref": "#PreparedAdmission",
+          "type": "ref"
+        },
+        "outcome": {
+          "ref": "#Outcome",
+          "type": "ref"
+        },
+        "terms": {
+          "ref": "#RequestAnchoring",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "id",
+        "terms",
+        "deadline",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "errors": [
+        {
+          "name": "Denied"
+        },
+        {
+          "name": "Capacity"
+        },
+        {
+          "name": "Conflict"
+        },
+        {
+          "name": "Terms"
+        },
+        {
+          "name": "Unavailable"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#RequestAnchoring",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Reservation",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.anchoring.requestAnchoring",
+  "lexicon": 1
+}

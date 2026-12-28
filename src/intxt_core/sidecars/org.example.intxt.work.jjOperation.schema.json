@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "JjOperation": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "A jj operation (`jjOperation/<op id>`): ids and structure, not the op store's contents.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "bookmarks": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "description": {
+          "type": "string"
+        },
+        "heads": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "parents",
+        "description",
+        "at",
+        "heads",
+        "bookmarks"
+      ],
+      "title": "JjOperation",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.jjOperation"
+    }
+  },
+  "$ref": "#/$defs/JjOperation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

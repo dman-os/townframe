@@ -1,3 +1,4 @@
+use crate::anchoring;
 use crate::datum::Bundle;
 use lexicon_contract::Contract;
 
@@ -17,5 +18,12 @@ fn the_checked_in_contract_is_current() {
                 sidecar: None,
             }),
     );
+    // The hosting service is reached over a peer session and not through dispatch, so its methods
+    // are not built in.
+    contracts.extend([
+        method_lexicon::contract::<anchoring::RequestAnchoring>(),
+        method_lexicon::contract::<anchoring::CompleteAnchoring>(),
+        method_lexicon::contract::<anchoring::DiscoverHostedDevices>(),
+    ]);
     lexicon_contract::assert_current(env!("CARGO_MANIFEST_DIR"), contracts);
 }

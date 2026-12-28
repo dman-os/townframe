@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "RowIdentity": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The row's document, shortened, and its slot.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "RowIdentity",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.rowIdentity"
+    }
+  },
+  "$ref": "#/$defs/RowIdentity",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

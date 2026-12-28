@@ -1,0 +1,27 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "remotes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "roots",
+        "remotes"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.gitRepo",
+  "lexicon": 1
+}

@@ -1,0 +1,40 @@
+{
+  "defs": {
+    "main": {
+      "nullable": [
+        "home"
+      ],
+      "properties": {
+        "home": {
+          "refs": [
+            "org.example.daytxt.drawerLocation",
+            "org.example.daytxt.documentLocation",
+            "org.example.daytxt.datumLocation",
+            "org.example.daytxt.viewLocation",
+            "org.example.daytxt.toolLocation"
+          ],
+          "type": "union"
+        },
+        "navigation": {
+          "ref": "org.example.daybook.defs#datumPin",
+          "type": "ref"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "title",
+        "navigation"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.table",
+  "lexicon": 1
+}

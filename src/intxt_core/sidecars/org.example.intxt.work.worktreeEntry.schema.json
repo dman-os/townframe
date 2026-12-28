@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "WorktreeEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt includes a worktree's capture (`worktreeEntry/<worktree uuid>`).",
+      "properties": {
+        "worktree": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "worktree"
+      ],
+      "title": "WorktreeEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.worktreeEntry"
+    }
+  },
+  "$ref": "#/$defs/WorktreeEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

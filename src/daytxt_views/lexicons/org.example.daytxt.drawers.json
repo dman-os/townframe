@@ -1,0 +1,36 @@
+{
+  "defs": {
+    "FixedDrawer": {
+      "properties": {
+        "descriptor": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "drawer",
+        "descriptor"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "properties": {
+        "refs": {
+          "items": {
+            "ref": "#FixedDrawer",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "refs"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daytxt.drawers",
+  "lexicon": 1
+}

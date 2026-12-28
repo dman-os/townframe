@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "Intxt": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Marks this document as an intxt index.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "Intxt",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt"
+    }
+  },
+  "$ref": "#/$defs/Intxt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

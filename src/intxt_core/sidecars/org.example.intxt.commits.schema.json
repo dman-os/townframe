@@ -1,0 +1,23 @@
+{
+  "$defs": {
+    "Commits": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Marks a content document of an intxt's drawer as one writer's commits\n(`org.example.intxt.commits/main`): where that writer's `add`s put `gitCommit/<sha>` for every\ncommit they reference, the `rewrite`/`rewrittenFrom` links between them, and the pack and diff\nblob datums their entries name. A writer is an attested actor, which today is a node's\noperator. Commits are content-addressed, so the same commit written by two writers is the same\ndatum in two documents and readers take either. Readers find every writer's commits by this tag\nacross the drawer's documents; no slot names \"the\" commits document, so two nodes' first `add`s\ncannot race for one. `new --with` lends a related intxt's commits documents to the new drawer.",
+      "properties": {
+        "writer": {
+          "description": "The actor that created the document, as its uuid text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "writer"
+      ],
+      "title": "Commits",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.commits"
+    }
+  },
+  "$ref": "#/$defs/Commits",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

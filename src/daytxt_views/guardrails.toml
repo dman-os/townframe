@@ -6,6 +6,7 @@ allowed_dependencies = [
     "macros",
 ]
 allowed_dependents = ["big_node_web", "daytxt_core", "daytxt_native"]
+allowed_dev_dependencies = ["lexicon_contract"]
 
 # The vocabulary does not build without its schemas: the open string vocabularies get their
 # `JsonSchema` from the `schemars` feature and the records that hold them derive it always.

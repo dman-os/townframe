@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "RepoEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt includes a repository (`repoEntry/<repo uuid>`, in the intxt's index document).",
+      "properties": {
+        "repo": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "title": "RepoEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.repoEntry"
+    }
+  },
+  "$ref": "#/$defs/RepoEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

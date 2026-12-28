@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "GitRefEntry": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "An intxt tracks a ref as one clone saw it (`gitRefEntry/<clone uuid>/<ref name>`, keyed like\nthe `gitRef` it follows). Tracking the same name on a second machine is a second entry:\nclones are never merged (ADR work-capture-datums §8).",
+      "properties": {
+        "base": {
+          "description": "The commit key of what a review of the ref compares against; as `GitCommitEntry::base`,\na plain string that intxt resolves itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref": {
+          "description": "The clone's `gitRef` datum.",
+          "x-lexicon-ref": "org.example.daybook.defs#datumRef"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "GitRefEntry",
+      "type": "object",
+      "x-lexicon-id": "org.example.intxt.work.gitRefEntry"
+    }
+  },
+  "$ref": "#/$defs/GitRefEntry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

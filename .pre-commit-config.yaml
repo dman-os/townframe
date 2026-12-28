@@ -107,7 +107,7 @@ repos:
         language: system
         entry: cargo x guardrails api --check
         require_serial: true
-        files: \.rs$|(^|/)(public\.md|guardrails\.toml|Cargo\.toml)$
+        files: \.rs$|(^|/)(public\.md|guardrails\.toml|Cargo\.toml)$|^src/[^/]+/(lexicons|sidecars)/
       - id: guardrails-wire
         name: check how the published Lexicons and sidecars evolved
         language: system

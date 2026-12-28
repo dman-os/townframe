@@ -1,0 +1,40 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "at": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "bookmarks": {
+          "type": "unknown"
+        },
+        "description": {
+          "type": "string"
+        },
+        "heads": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "parents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "parents",
+        "description",
+        "at",
+        "heads",
+        "bookmarks"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.jjOperation",
+  "lexicon": 1
+}

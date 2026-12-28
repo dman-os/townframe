@@ -4,6 +4,155 @@ Written by `cargo x guardrails api --package big_dispatch_core --bless`.
 
 External crates in signatures: `serde_json`.
 
+## Methods
+
+```rust
+// Errors: Denied, Capacity, Conflict, Terms, Unavailable
+procedure org.example.daybook.node.getAnchorship(GetAnchorship) -> GetAnchorshipOutput; // unstable
+procedure org.example.daybook.node.requestAnchoring(RequestAnchoringCall) -> AnchorshipEntry; // unstable
+
+// Errors: Denied, UnknownOperation, Authority, AuthorityUnavailable, NotReady, InvalidInput, BodyMismatch, LocalOnly, TooLarge, InvalidOutput, Provider
+procedure org.example.daybook.dispatch.invoke(Invoke) -> InvokeOutput; // unstable
+procedure org.example.daybook.dispatch.mintCapability(MintDispatchCapability) -> Capability; // unstable
+
+// Errors: Unavailable
+query org.example.daybook.node.getNodeInfo() -> NodeInfo; // unstable
+query org.example.daybook.node.listAnchorships() -> Anchorships; // unstable
+
+struct Anchorship {
+    contact: Option<org.example.daybook.defs#datumRef>,
+    counterparty: String,
+    deviceCard?: Option<String>,
+    drawer: DrawerRef,
+    expiresAt: String, // format datetime
+    introducer: String,
+    limits: { bytes: u64, concurrent: u32, objects: u32 },
+    member?: Option<String>,
+    nodes: Vec<org.example.daybook.defs#datumRef>,
+    requestedAt: String, // format datetime
+    side: "requester" | "host" | String,
+    status: "requested" | "active" | "ended" | String,
+}
+
+struct AnchorshipEntry {
+    anchorship: Anchorship,
+    id: [u8; 16],
+}
+
+struct Anchorships {
+    anchorships: Vec<AnchorshipEntry>,
+}
+
+struct Capability {
+    capabilityId: String,
+    issuerId: String,
+    object: String,
+    rights: Rights,
+    subject?: Option<String>,
+}
+
+struct DefaultMotherInfo {
+    autoAnchor: bool,
+    connectOnBoot: bool,
+    nodeId: String,
+    ticket: String,
+}
+
+struct DispatchScope {
+    authorities?: Vec<String>,
+    operations?: Vec<String>,
+    privileged?: Vec<String>,
+}
+
+struct DrawerRef {
+    descriptor: String,
+    drawer: String,
+}
+
+struct GetAnchorship {
+    host: String,
+    id: [u8; 16],
+}
+
+struct GetAnchorshipOutput {
+    anchorship?: Option<Anchorship>,
+}
+
+struct HttpForm {
+    method: "post" | "get",
+    query?: String,
+}
+
+struct InvocationContext {
+    http?: Option<HttpForm>,
+    idempotencyKey?: Option<String>,
+}
+
+struct Invoke {
+    body: unknown,
+    context?: InvocationContext,
+    operation: String,
+}
+
+struct InvokeOutput {
+    body: unknown,
+}
+
+struct Limits {
+    bytes: u64,
+    concurrent: u32,
+    objects: u32,
+}
+
+struct MintDispatchCapability {
+    capability?: Option<String>,
+    rights: Rights,
+    scope: DispatchScope,
+    subject?: Option<String>,
+}
+
+struct NodeInfo {
+    defaultDrawer: DrawerRef,
+    defaultMother?: Option<DefaultMotherInfo>,
+    nodeId: String,
+    peers?: Option<PeersInfo>,
+    realms: Vec<RealmInfo>,
+}
+
+struct PeerConnectionInfo {
+    direction: String,
+    drawer?: Option<String>,
+    local: String,
+    peer: String,
+    scope: String,
+}
+
+struct PeersInfo {
+    address: String,
+    connected: Vec<String>,
+    connections?: Vec<PeerConnectionInfo>,
+    online: bool,
+    relays?: Vec<String>,
+}
+
+struct RealmInfo {
+    device: String,
+    drawer: String,
+    group: String,
+}
+
+struct RequestAnchoringCall {
+    expiresAtMs: i64,
+    introducer?: Option<String>,
+    limits: Limits,
+    reference: DrawerRef,
+    request: [u8; 16],
+    ticket: String,
+}
+
+type Rights = Vec<String>;
+```
+
 ## big_dispatch_core
 
 ```rust
@@ -132,10 +281,10 @@ pub enum Route {
 ## big_dispatch_core::node
 
 ```rust
-pub const GET_ANCHORSHIP: &str = "org.example.daybook.node.getAnchorship";
-pub const GET_NODE_INFO: &str = "org.example.daybook.node.getNodeInfo";
-pub const LIST_ANCHORSHIPS: &str = "org.example.daybook.node.listAnchorships";
-pub const REQUEST_ANCHORING: &str = "org.example.daybook.node.requestAnchoring";
+pub const GET_ANCHORSHIP: &str = _;
+pub const GET_NODE_INFO: &str = _;
+pub const LIST_ANCHORSHIPS: &str = _;
+pub const REQUEST_ANCHORING: &str = _;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorshipEntry {
@@ -169,11 +318,9 @@ pub struct GetAnchorshipOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetNodeInfo {}
-impl Method for GetNodeInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListAnchorships {}
-impl Method for ListAnchorships;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeInfo {

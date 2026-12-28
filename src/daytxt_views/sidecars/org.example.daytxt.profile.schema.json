@@ -1,0 +1,33 @@
+{
+  "$defs": {
+    "Profile": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "defaultTable": {
+          "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+        },
+        "tables": {
+          "items": {
+            "x-lexicon-ref": "org.example.daybook.defs#datumPin"
+          },
+          "type": "array"
+        },
+        "version": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "defaultTable",
+        "tables"
+      ],
+      "title": "Profile",
+      "type": "object",
+      "x-lexicon-id": "org.example.daytxt.profile"
+    }
+  },
+  "$ref": "#/$defs/Profile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

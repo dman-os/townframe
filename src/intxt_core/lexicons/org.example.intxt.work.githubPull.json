@@ -1,0 +1,55 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "baseSha": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string"
+        },
+        "state": {
+          "knownValues": [
+            "open",
+            "closed",
+            "merged"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "body",
+        "state",
+        "head",
+        "base",
+        "headSha",
+        "baseSha",
+        "updatedAt",
+        "url"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.intxt.work.githubPull",
+  "lexicon": 1
+}
