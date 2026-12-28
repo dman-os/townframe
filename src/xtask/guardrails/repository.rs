@@ -12,11 +12,13 @@ use walkdir::WalkDir;
 
 use crate::guardrails::Finding;
 use crate::guardrails::analysis;
+use crate::guardrails::declared;
 use crate::guardrails::policy::Api;
 use crate::guardrails::policy::Dependents;
 use crate::guardrails::policy::Exemption;
 use crate::guardrails::policy::Policy;
 use crate::guardrails::policy::Reason;
+use crate::guardrails::public_api;
 use crate::interlude::*;
 
 pub struct Repository {
@@ -345,6 +347,7 @@ impl Repository {
             .ok_or_eyre("manifest without parent")?;
         let mut metrics = Vec::new();
         let mut findings = Vec::new();
+        let mut may_declare = false;
         for file in files(dir)? {
             if file.extension().is_some_and(|extension| extension == "rs") {
                 let text = std::fs::read_to_string(&file)?;
@@ -352,7 +355,17 @@ impl Repository {
                     analysis::scan(&relative(&self.root, &file)?, &text);
                 metrics.extend(scanned);
                 findings.append(&mut diagnostics);
+                may_declare |= declared::may_declare(&text);
             }
+        }
+        if may_declare
+            // A crate nobody builds against publishes nothing.
+            && !(self.policy_path(&package.name)?.is_file()
+                && self.policy(&package.name)?.api.opt_out.is_some())
+            && let Some(entry) = public_api::entry(dir)
+        {
+            let path = |file: &Path| relative(&self.root, file);
+            findings.extend(declared::undeclared(dir, &entry, path)?);
         }
         findings.extend(crate::guardrails::manifests::scan(
             self,

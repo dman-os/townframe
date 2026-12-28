@@ -30,7 +30,7 @@ app together. A `*_core` crate holds portable types and logic, `*_web` a browser
 | `big_nodule`, `big_nodule_core`, `big_nodule_exec`, `big_nodule_rt`, `big_nodule_wasm`, `big_nodule_blobs` | Nodules: node-side plugins, how they're described, managed and run |
 | `big_ndk`, `big_ndk_testing`, [`big_ndk_ts`](big_ndk_ts/README.md) | What a nodule author builds on, in Rust and in TypeScript |
 | [`forges_nodule`](forges_nodule/README.md), `intxt_nodule`, `micros_nodule`, `micros_nodule_guest` | Nodules |
-| `method_core`, `method_lexicon`, `service_*`, `wire_surfaces` | Typed services over XRPC: methods, clients, transports, and the published Lexicons as data |
+| `method_core`, `method_lexicon`, `lexicon_contract`, `service_*` | Typed services over XRPC: methods, clients, transports, their Lexicons, and the [contract each crate checks in](xtask/README.md#wire-contracts) |
 | `clay_host`, `clay_collection`, `clay_docs`, `clay_store`, `clay_surface`, `clay_cabinet`, `clay_node` | The host micros run in: composition, collections, documents, rendering surface, its node |
 | `clay_rt_wasmtime`, `clay_rt_wcmp`, `clay_rt_wcmp_web`, `clay_rt_wcmp_wasmi`, `clay_guest_session` | Engines that run a micro as a Wasm component |
 | [`clay_mdk`](clay_mdk/README.md) | What a micro author builds on |

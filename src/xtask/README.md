@@ -44,6 +44,7 @@ put an `#[expect]` on it with the reason.
 | `ERROR_INLINE_SQL` | Put the statement in `sqlite/queries/` |
 | `ERROR_FIXED_TEST_PORT`, `ERROR_FIXED_TEMP_PATH` | Bind port zero and keep the listener. Use a temporary directory per run |
 | `ERROR_MODULE_ITEMS`, `ERROR_TYPE_ITEMS`, `ERROR_FN_LENGTH`, `ERROR_MATCH_ARM_LENGTH`, `ERROR_INLINE_TEST_MOD` | Split it by responsibility. The limits: 40 definitions in a module, 40 methods on a type, 160 lines in a function, 90 in a match arm, 300 in an inline test module; test code gets more |
+| `ERROR_WIRE_CONTRACT` | Add the method or datum to the crate's `contract` test, then [write its files](#wire-contracts) |
 | `ERROR_DEPENDENCY_GROUP`, `ERROR_DEPENDENCY_BOUNDARY`, `ERROR_PATH_DEPENDENCY` | Internal crates go first in the manifest, under `# internal`, from the workspace, and are listed in the crate's policy |
 | `ERROR_DEPENDENT_BOUNDARY` | The crate you depend on doesn't expect yours. [Who may depend on a crate](#who-may-depend-on-a-crate) |
 | `ERROR_STALE_DEPENDENCY` | Remove the crate from the list: the dependency is gone |
@@ -82,8 +83,25 @@ When a merge conflicts, resolve the sources and manifests first, then regenerate
 | `public.md` | `cargo x guardrails api --all --bless` | `cargo x guardrails api --all --check` |
 | `Cargo.lock`, three of them | Cargo, from the manifests, in each workspace | review each resolution |
 | `docs/cli/day.md` | `cargo x cli docs --bless` | `cargo x cli docs` |
-| The wire surface snapshot (published Lexicons) | `cargo x guardrails wire --bless` | `cargo x guardrails wire` |
+| `lexicons/*.json`, `sidecars/*.json` | `cargo x guardrails wire --bless` | the crate's own `contract` test, and [`cargo x guardrails wire`](#wire-contracts) |
 
 `public.md` is for reviewers: its diff is what a change does to a crate's contract, so read it before you bless it. Every
 crate that another can link has one. A crate nobody builds against, such as a test fixture, opts out with a reason:
 `opt_out = "…"` under `[api]` in its `guardrails.toml`.
+
+### Wire contracts
+
+A method, or a datum with an NSID, keeps its Lexicon in the crate that declares it: `lexicons/<nsid>.json`, and
+`sidecars/<nsid>.schema.json` for what a Lexicon can't state. `public.md` renders both under "Methods" and "Datums". Four
+checks keep them true:
+
+- The crate's `contract` test fails when the files are not what the types say. `cargo x guardrails wire --bless` writes
+  them, and `public.md` after them. Add `--package <crate>` for one crate.
+- `cargo x guardrails lint` fails on a method or datum with no file.
+- `cargo x guardrails api` fails when `public.md` is not what the files say.
+- `cargo x guardrails wire` fails when a stable item changed in a way its readers can't take, or is gone, since the branch
+  left `origin/main`. Everything is unstable until its type says otherwise, and unstable items may change freely.
+
+The first is a test, so the commit hook doesn't run it and CI does. A new crate with methods or datums needs a `contract.rs`
+like [that of `intxt_core`](../intxt_core/contract.rs), or [that of `micros_nodule`](../micros_nodule/contract.rs) for
+methods. The two Lexicons in [`clay_mdk`](../clay_mdk/lexicons) are written by hand.
