@@ -46,7 +46,7 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { brotliDecompressSync } from "node:zlib";
-import { contentSecurityPolicy } from "./daytxt-csp.ts";
+import { contentSecurityPolicy, relaySources } from "./daytxt-csp.ts";
 import {
   type Component,
   filesUnder,
@@ -706,7 +706,7 @@ async function verify(origin: string, { release, relayHost }: Expected) {
     }
   };
   const policy = contentSecurityPolicy(
-    relayHost === "" ? "" : ` https://${relayHost} wss://${relayHost}`,
+    relayHost === "" ? "" : relaySources(`https://${relayHost}`),
   );
   let transferred = 0;
 

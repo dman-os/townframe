@@ -2,14 +2,24 @@
 // (`x/daytxt-web.ts`) and a packed release (`x/daytxt-release.ts`). `relaySources` is what follows
 // `'self'` in `connect-src`: the transport relay's origins, each with a space before it, or nothing.
 //
-// A host may end in a dot, as Iroh spells its own relays. Firefox drops such a source, so the policy
-// names the host without it, which is also how a node dials it (`big_node_core::peers`).
+// A host may end in a dot, as Iroh spells its own relays, and a node dials that spelling: the
+// undotted host does not reach Iroh's relays, dot or no dot in the policy. So when the relay's host
+// ends in a dot the policy names it both ways. A browser that accepts the dotted source (the CSP
+// grammar allows the final dot, and host matching is exact) matches the dotted dial; Firefox drops
+// a dotted source entirely, and its undotted twin is what remains to permit the connection. A
+// wildcard (`https://*`) would also match, but would let the worker contact every HTTPS origin,
+// not only this relay. An undotted relay needs only its own spelling.
 export function relaySources(relay?: string): string {
   if (!relay) return "";
   const { protocol, host: spelled } = new URL(relay);
-  const host = spelled.replace(/\.(?=:|$)/, "");
-  if (protocol === "https:") return ` https://${host} wss://${host}`;
-  if (protocol === "http:") return ` http://${host} ws://${host}`;
+  const plain = spelled.replace(/\.(?=:|$)/, "");
+  const hosts = plain === spelled ? [spelled] : [spelled, plain];
+  if (protocol === "https:") {
+    return hosts.map((host) => ` https://${host} wss://${host}`).join("");
+  }
+  if (protocol === "http:") {
+    return hosts.map((host) => ` http://${host} ws://${host}`).join("");
+  }
   throw new Error("Expected an HTTP or HTTPS Iroh relay");
 }
 

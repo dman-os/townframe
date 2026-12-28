@@ -357,11 +357,6 @@ if (isMain(import.meta)) {
     case "serve": {
       const { directory } = await findRelease(release);
       const relayHost = process.env.DAYTXT_RELAY_HOST ?? "";
-      if (/\.(:|$)/.test(relayHost)) {
-        throw new Error(
-          "DAYTXT_RELAY_HOST ends in a dot: Firefox would block the relay",
-        );
-      }
       const address = `${process.env.HOST ?? "127.0.0.1"}:${process.env.PORT ?? "4519"}`;
       console.log(`${basename(directory)} on http://${address}`);
       const server = serveRelease(["caddy"], {

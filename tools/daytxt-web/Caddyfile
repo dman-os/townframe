@@ -3,8 +3,8 @@
 #
 # DAYTXT_ROOT        the packed site, `/site` in the image
 # DAYTXT_LISTEN      address to listen on, `:8080` in the image
-# DAYTXT_RELAY_HOST  host (and port) of an Iroh transport relay, without a final dot (Firefox would
-#                    block it). Empty: nodes stay on their own.
+# DAYTXT_RELAY_HOST  host (and port) of an Iroh transport relay, spelled as Iroh spells it (with
+#                    a final dot for its own relays). Empty: nodes stay on their own.
 {
 	admin off
 	auto_https off
@@ -33,8 +33,14 @@ http://{$DAYTXT_LISTEN::8080} {
 
 	# The relay is named in two places that have to agree: the file the node worker reads, and the
 	# origins its policy lets it connect to.
+	# A dotted host is named both ways, as in `x/daytxt-csp.ts`: a node dials the dotted spelling
+	# (the undotted host does not reach Iroh's relays), while Firefox drops a dotted source and
+	# keeps only the undotted twin. The regexes capture the host without its dot and the port
+	# separately, ${1} being the bare host and ${2} the port digits.
 	map "{$DAYTXT_RELAY_HOST:}" {relay_sources} {
 		"" ""
+		~^(.+[^.])\.:([0-9]+)$ " https://${1}.:${2} wss://${1}.:${2} https://${1}:${2} wss://${1}:${2}"
+		~^(.+[^.])\.$ " https://${1}. wss://${1}. https://${1} wss://${1}"
 		default " https://{$DAYTXT_RELAY_HOST:} wss://{$DAYTXT_RELAY_HOST:}"
 	}
 	@relayed not vars {relay_sources} ""
