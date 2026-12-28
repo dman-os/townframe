@@ -253,9 +253,10 @@ method_core::methods! {
 }
 
 mod callee_query {
+    use serde_json::Value;
+
     use super::CallPeek;
     use super::RelayError;
-    use serde_json::Value;
 
     method_core::methods! {
         error = RelayError, nsid_prefix = "org.example.callee.";

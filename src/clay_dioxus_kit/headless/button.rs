@@ -10,8 +10,9 @@
 //!
 //! Public parts: button button-label variant-primary variant-secondary variant-outline variant-ghost
 //! Public parts: variant-destructive size-sm size-md size-lg state-on state-off
-use super::part;
 use dioxus::prelude::*;
+
+use super::part;
 
 /// The weight of a button among its neighbours.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -117,11 +118,13 @@ pub fn Button(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::Page;
-    use dioxus_storm::Storm;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    use dioxus_storm::Storm;
+
+    use super::*;
+    use crate::testing::Page;
 
     #[derive(Clone)]
     struct Probe {

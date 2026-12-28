@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::HivePartStore;
 use keyhive_codec::traits::Encode;
 use keyhive_content::application_secret::ApplicationSecret;
 use keyhive_core::content::heads::ContentHeads;
@@ -17,6 +16,7 @@ use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::id::SedimentreeId;
+use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::Database;
 
 use super::locked::epoch;
@@ -32,6 +32,7 @@ use super::world::kek;
 use super::world::peer;
 use super::world::quick;
 use super::world::sync;
+use crate::HivePartStore;
 use crate::cipher::Cipher;
 use crate::cipher::Kind;
 use crate::cipher::Opened;
@@ -48,7 +49,6 @@ use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::Ref;
 use crate::keyhive_driver::hive::ops::uncovered_heads;
 use crate::sedimentree::SedimentreeStore;
-use sedimentree_core::loose_commit::id::CommitId;
 
 const SOURCE: u64 = 7;
 

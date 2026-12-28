@@ -1,12 +1,13 @@
 //! `PollDatums` doc-scoped reads over the ungated `datum_set` projection: replay current state,
 //! then hold for membership and version changes (ADR 009 §6, ADR 025).
 
-use super::*;
-use crate::test_poll::Poller;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
+
+use super::*;
+use crate::test_poll::Poller;
 
 mod predicate_reach;
 

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::CapId;
@@ -13,7 +15,6 @@ use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::Json;
 use sqlite_rs::SqlError;
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use utils_rs::expect_tags::ERROR_ACTOR;

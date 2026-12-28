@@ -17,14 +17,13 @@ use clay_mdk::ParameterizedView;
 use clay_mdk::Sidecar;
 use clay_mdk::ValueSchema;
 use micro_shell_manifest::OPENERS_BINDING;
+pub use micro_shell_manifest::OpenedDocument;
 use micro_shell_manifest::Opener;
 use micro_shell_manifest::Openers;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::ShellPanels;
 use micro_shell_manifest::Socket;
 use serde_json::json;
-
-pub use micro_shell_manifest::OpenedDocument;
 
 pub const ID: &str = "dayframe.intxt";
 /// A host upgrades an installed bundled package only when this changes, so a change to what the
@@ -266,8 +265,9 @@ fn datum_permbind(tag: &'static str, description: &'static str) -> big_cartridge
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clay_mdk::host::declared_rows;
+
+    use super::*;
 
     #[test]
     fn manifest_wire_shape_is_reviewable() {

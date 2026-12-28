@@ -20,12 +20,13 @@
 //!
 //! Public parts: list-details list-details-details list-details-list state-split state-stacked state-covered
 //! Public parts: state-idle
+use dioxus::prelude::*;
+
 use super::part;
 use super::sections::SectionPane;
 use super::sections::Sections;
 use super::sections::Split;
 use crate::WidthClass;
-use dioxus::prelude::*;
 
 /// What the list and the details can ask of the scaffold; obtained with [`use_list_details`].
 #[derive(Clone, Copy, PartialEq)]

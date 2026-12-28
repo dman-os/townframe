@@ -2,7 +2,11 @@
 //! The round trips against the real server live beside it, in `service_utils_rs`'s iroh wire
 //! tests.
 
-use super::*;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
 use iroh::protocol::AcceptError;
 use iroh::protocol::ProtocolHandler;
 use iroh::protocol::Router;
@@ -10,11 +14,9 @@ use serde::Deserialize;
 use serde::Serialize;
 use service_client_core_rs::Client;
 use service_core_rs::RequestContext;
-use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 use tokio::sync::mpsc;
+
+use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Echo {

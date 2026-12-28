@@ -1,7 +1,8 @@
-use super::*;
+use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+
+use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Job {

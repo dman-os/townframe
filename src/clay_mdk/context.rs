@@ -12,6 +12,26 @@
 //!
 //! Handles are plain values a component captures in its `render` closure: there is no ambient
 //! context to look up. Components subscribe through the hooks in [`crate::hooks`].
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::time::Duration;
+
+use bytes::Bytes;
+pub use clay_collection::Stamp;
+pub use clay_collection::WriterId;
+#[cfg(feature = "in_process")]
+pub use clay_host::Instance;
+use futures::stream::LocalBoxStream;
+use method_core::ByteBody;
+use method_core::Method;
+use method_core::Unary;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use service_core_rs::ClientError;
+
 use crate::Collection;
 use crate::CollectionDecl;
 use crate::ComponentDecl;
@@ -22,25 +42,6 @@ use crate::manifest::Access;
 use crate::manifest::Request;
 use crate::rows::Minter;
 use crate::rows::Writer;
-use bytes::Bytes;
-use futures::stream::LocalBoxStream;
-use method_core::ByteBody;
-use method_core::Method;
-use method_core::Unary;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use service_core_rs::ClientError;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::rc::Rc;
-use std::time::Duration;
-
-pub use clay_collection::Stamp;
-pub use clay_collection::WriterId;
-#[cfg(feature = "in_process")]
-pub use clay_host::Instance;
 
 mod callbacks;
 pub use callbacks::BoundCallback;

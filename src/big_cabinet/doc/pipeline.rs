@@ -1,12 +1,13 @@
 //! The two-phase write pipeline and boot recovery shared by create, write, and branch.
 
+use big_cabinet_core::datum::reconcile_json_in;
+use big_cabinet_core::dpath::DpathClaim;
+
 use super::commands::Detail;
 use super::commands::Kind;
 use super::commands::Row;
 use super::commands::State;
 use super::*;
-use big_cabinet_core::datum::reconcile_json_in;
-use big_cabinet_core::dpath::DpathClaim;
 
 /// What the real pass of a write stages from the dry pass: the claims it derived and the
 /// signatures over them.

@@ -13,9 +13,8 @@ use clay_mdk::FacetState;
 use clay_mdk::Instance;
 use clay_mdk::Operation;
 use contract::Section;
-pub use micro_settings_manifest as contract;
-
 pub use contract::SettingsConfig;
+pub use micro_settings_manifest as contract;
 
 mod view;
 pub use view::SettingsList;
@@ -107,7 +106,10 @@ pub async fn activate(context: Context) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
+    use std::num::NonZeroUsize;
+
     use clay_dioxus::NativeComponents;
     use clay_guest_session::collections::bytes_registrations;
     use clay_host::CollectionContract;
@@ -127,9 +129,8 @@ mod tests {
     use clay_mdk::host::ReplicaId;
     use clay_mdk::host::Resources;
     use clay_mdk::host::factory;
-    use std::collections::BTreeMap;
-    use std::collections::BTreeSet;
-    use std::num::NonZeroUsize;
+
+    use super::*;
 
     #[test]
     fn preferences_rank_ordered_micros_before_the_rest() {

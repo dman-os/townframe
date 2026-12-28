@@ -1,4 +1,3 @@
-use super::*;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DatumVersion;
@@ -16,6 +15,8 @@ use service_utils_rs::Spawner;
 use sqlite_rs::SqliteRuntime;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
+
+use super::*;
 
 struct PollCall {
     request: PollDatums,

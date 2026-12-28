@@ -1,11 +1,12 @@
-use crate::Envelope;
-use crate::Reply;
 use irpc::Channels;
 use irpc::WithChannels;
 use irpc::channel::none::NoReceiver;
 use method_core::Subscription;
 use method_core::Unary;
 use method_core::XrpcMethod;
+
+use crate::Envelope;
+use crate::Reply;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtocolMethods {

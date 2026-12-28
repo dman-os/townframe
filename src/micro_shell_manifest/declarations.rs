@@ -1,12 +1,13 @@
 //! The shell's declaration types: its package, the presentations it publishes, its
 //! arrangement facet and its panels collection.
-use super::*;
 use clay_mdk::CollectionCapability;
 use clay_mdk::CollectionDecl;
 use clay_mdk::ComponentDecl;
 use clay_mdk::ConfigDecl;
 use clay_mdk::DeclaredCollection;
 use clay_mdk::PackageDecl;
+
+use super::*;
 
 /// The shell package's identity.
 pub struct Shell;

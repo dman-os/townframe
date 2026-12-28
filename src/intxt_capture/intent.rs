@@ -172,8 +172,9 @@ pub(crate) fn separate(turn: &mut PromptTurn) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn intent(text: &str) -> Piece {
         Piece::Intent(text.to_owned())

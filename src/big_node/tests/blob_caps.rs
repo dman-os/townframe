@@ -2,12 +2,13 @@
 //! (`blobs/`) keep their own copies until they are ported onto the hive; this is the part the
 //! other suites need, so they do not depend on those.
 
-use super::*;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobInfo;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use method_core::ByteBody;
+
+use super::*;
 
 /// Puts `bytes` through the node's blobs service with a fresh put handle: the node's answer is the
 /// authoritative [`BlobInfo`].

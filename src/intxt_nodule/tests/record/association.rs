@@ -1,6 +1,3 @@
-use super::*;
-use crate::Native;
-use crate::Selection;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::doc::WriteDatums;
@@ -15,6 +12,10 @@ use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::generic::Body;
 use intxt_core::work::GitCommitEntry;
 use service_core_rs::ClientError;
+
+use super::*;
+use crate::Native;
+use crate::Selection;
 
 mod lost_reply;
 mod race;

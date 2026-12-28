@@ -12,6 +12,10 @@
 //! Handler bytes come from a [`HandlerStore`], not the blob service, so the executor does not
 //! depend on the blob service's shape.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use big_blobs_core::BlobId;
 use big_cartridges_core::CartridgeId;
@@ -41,9 +45,6 @@ use serde_json::Value;
 use serde_json::json;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
 use wasm_rt::Fault;
 use wasm_rt::HttpSpec;
 use wasm_rt::HttpWorkload;

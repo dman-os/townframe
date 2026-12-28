@@ -405,8 +405,9 @@ fn reference(target: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn contract(lexicon: Value, sidecar: Option<Value>) -> Contract {
         Contract { lexicon, sidecar }

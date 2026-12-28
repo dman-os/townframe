@@ -7,12 +7,13 @@
 //! reader pool beside it. Nothing here interprets an object string or decides
 //! whether an operation is allowed.
 
-use super::ActorPublicKey;
-use super::AuthorityError;
 use big_cabinet_core::dmeta::Uuid7;
 use sqlite_rs::Database;
 use sqlite_rs::Executor;
 use sqlite_rs::QueryExecutor;
+
+use super::ActorPublicKey;
+use super::AuthorityError;
 
 mod queries {
     include!("sqlite/gen.rs");

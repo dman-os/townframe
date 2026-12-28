@@ -1,7 +1,14 @@
 //! Projection of a retained [`SurfaceTree`] into the host `VirtualDom`, and the static vocabulary
 //! (tags, attributes, listeners) that projection can name. Ingress validation asks this module
 //! whether a name is projectable, so a batch can never carry a name the renderer cannot emit.
+use std::borrow::Cow;
 use std::sync::Arc;
+
+use dioxus::prelude::*;
+use dioxus_core::ListenerCallback;
+use dioxus_core::Template;
+use dioxus_core_template::RuntimeTemplateBuilder;
+use dioxus_html::PlatformEventData;
 
 use crate::tree::SurfaceNodeId;
 use crate::tree::SurfaceNodeKind;
@@ -11,12 +18,6 @@ use crate::wire::ElementHandles;
 use crate::wire::Event;
 use crate::wire::NodeId;
 use crate::wire::SurfaceEventHandler;
-use dioxus::prelude::*;
-use dioxus_core::ListenerCallback;
-use dioxus_core::Template;
-use dioxus_core_template::RuntimeTemplateBuilder;
-use dioxus_html::PlatformEventData;
-use std::borrow::Cow;
 
 mod parts;
 use parts::PartBoundary;

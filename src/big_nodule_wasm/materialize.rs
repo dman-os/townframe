@@ -13,8 +13,6 @@
 //! check a `blobs.read` of that blob makes (`BlobService::materialize`), under the workload's own
 //! actor as the presenter, so a handle bound to another actor is refused.
 
-use crate::Egress;
-use crate::WORKING_MOUNT;
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobsError;
@@ -29,6 +27,9 @@ use serde::Deserialize;
 use serde_json::json;
 use service_client_core_rs::xrpc::XrpcBody;
 use wasmtime_wasi_http::WasiBody;
+
+use crate::Egress;
+use crate::WORKING_MOUNT;
 
 /// The method's name in a guest's request path.
 pub(crate) const NSID: &str = "org.example.daybook.blobs.materialize";

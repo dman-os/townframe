@@ -1,10 +1,11 @@
 //! The node's task spawner: what `subduction` and the ephemeral handler spawn their background
 //! work through, with every task reachable from one registry so that ending the node ends them.
 
+use std::sync::Arc;
+
 use future_form::Sendable;
 use futures::future::BoxFuture;
 use futures::stream::AbortHandle;
-use std::sync::Arc;
 use subduction_core::spawn::Spawn;
 
 /// Spawns what the node runs in the background (message dispatch, requests in flight). The abort

@@ -197,6 +197,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
 use sedimentree_core::loose_commit::id::CommitId;
 
 use crate::coordinator::DocId;
@@ -210,8 +212,6 @@ use crate::keyhive_driver::PlanStop;
 use crate::translate::Genesis;
 use crate::translate::Unsealed;
 use crate::translate::Write;
-use keyhive_core::principal::group::id::GroupId;
-use keyhive_core::principal::individual::id::IndividualId;
 
 /// A content reference as keyhive stores it: the 32 bytes of a commit's id.
 pub type Ref = [u8; 32];

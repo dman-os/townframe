@@ -5,13 +5,10 @@
 //! Reading a stylesheet never gives it permission to style anything. Applying one is the shell's
 //! act, and the shell checks it then.
 
-use super::BrowseError;
-use super::BrowseError::InvalidTheme;
-use super::Coverage;
-use super::Session;
-use super::document::docs;
-use super::document::fresh_command;
-use super::feed::BoardRows;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DatumReference;
@@ -45,9 +42,14 @@ use futures::StreamExt;
 use futures::TryStreamExt;
 use futures::future::AbortHandle;
 use futures::stream::FuturesUnordered;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use super::BrowseError;
+use super::BrowseError::InvalidTheme;
+use super::Coverage;
+use super::Session;
+use super::document::docs;
+use super::document::fresh_command;
+use super::feed::BoardRows;
 
 pub(super) mod micro;
 mod preview;

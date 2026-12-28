@@ -3,6 +3,15 @@
 //! side builds their factories here, grants them [`Resources`], resolves their collection
 //! requests into [`CollectionBindings`], and reads the declared rows and shell roots they
 //! register.
+pub use clay_collection::ReplicaId;
+pub use clay_dioxus::LightDomStylesheets;
+pub use clay_dioxus::MountTemplate;
+pub use clay_dioxus::UserStylesheet;
+pub use clay_dioxus::refuse_fetching_stylesheet;
+pub use clay_docs::FacetRoute;
+pub use clay_guest_session::capabilities::CapabilityPublication;
+pub use clay_guest_session::capabilities::PresentationComponent;
+
 pub use crate::decl::RootRow;
 pub use crate::native::BoundCollection;
 pub use crate::native::CollectionBindings;
@@ -28,11 +37,3 @@ pub use crate::wasm::set_component_cache_directory;
 pub use crate::wcmp::WcmpPackage;
 #[cfg(feature = "wcmp")]
 pub use crate::wcmp::factory as wcmp_factory;
-pub use clay_collection::ReplicaId;
-pub use clay_dioxus::LightDomStylesheets;
-pub use clay_dioxus::MountTemplate;
-pub use clay_dioxus::UserStylesheet;
-pub use clay_dioxus::refuse_fetching_stylesheet;
-pub use clay_docs::FacetRoute;
-pub use clay_guest_session::capabilities::CapabilityPublication;
-pub use clay_guest_session::capabilities::PresentationComponent;

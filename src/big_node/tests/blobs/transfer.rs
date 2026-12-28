@@ -3,11 +3,12 @@
 //! to mirror the drawer's blob inventory, and its blob workers follow the drawer, read the owner's
 //! inventory and fetch the bytes from the owner.
 
+use big_cabinet_core::drawer::views::MemberLevel;
+
 use super::*;
 use crate::tests::harness::Cluster;
 use crate::tests::harness::SharedDrawer;
 use crate::tests::harness::Topology;
-use big_cabinet_core::drawer::views::MemberLevel;
 
 fn blob_datum(info: &BlobInfo, mime: &str) -> BTreeMap<DatumKey, serde_json::Value> {
     BTreeMap::from([(
@@ -55,8 +56,9 @@ pub(in crate::tests) async fn file_blob_doc(
 // INSTR: who stands where over `drawer`'s main blob inventory, as each node's Keyline answers, and
 // which individuals each node is connected to.
 async fn inventory_standing(cluster: &Cluster, drawer: &SharedDrawer) -> String {
-    use keyhive_crypto::identifier::Identifier;
     use std::fmt::Write;
+
+    use keyhive_crypto::identifier::Identifier;
     let hex = |id: Identifier| -> String {
         id.to_bytes()[..4]
             .iter()

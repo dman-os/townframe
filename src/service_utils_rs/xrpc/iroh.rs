@@ -1,11 +1,13 @@
-use super::expected_peer_error;
+use std::sync::Arc;
+
 use async_lock::Semaphore;
 use axum::Router;
 use n0_future::task::JoinError;
 use n0_future::task::JoinSet;
 use service_client_iroh_rs::IrohHttpStream;
-use std::sync::Arc;
 use tokio::sync::watch;
+
+use super::expected_peer_error;
 
 #[derive(Clone)]
 pub struct IrohXrpcProtocolHandler {

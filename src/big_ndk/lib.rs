@@ -42,12 +42,11 @@
 //! The kit serves unary procedures only: methods with a query-string input and subscriptions
 //! are refused at compile time by [`export_nodule!`].
 
-pub use method_core;
-
-pub use service_client_core_rs::xrpc::XrpcBody;
-
-use method_core::Unary;
 use std::future::Future;
+
+pub use method_core;
+use method_core::Unary;
+pub use service_client_core_rs::xrpc::XrpcBody;
 
 mod cx;
 pub use cx::Cx;

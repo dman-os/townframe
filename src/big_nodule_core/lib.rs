@@ -23,6 +23,9 @@
 //! prefix: a Lexicon file under it is the nodule's own, and one outside it is a vendored copy that
 //! must be the contract of a request or an operation the nodule implements.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::datum::GrammarError;
 use big_cabinet_core::datum::Nsid;
@@ -31,7 +34,6 @@ use big_cabinet_core::datum::operation;
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cabinet_core::datum::parse_ref;
 use big_cabinet_core::doc::DatumKinds;
-
 use big_cartridges_core::Nodule;
 use big_cartridges_core::Permbind;
 use big_cartridges_core::ResolvedCartridge;
@@ -43,8 +45,6 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 pub mod config;
 pub mod inventory;

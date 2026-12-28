@@ -11,9 +11,10 @@
 //! [`big_cabinet_core::DatumReference`]; a field naming a position inside one (an op's cause) is a
 //! [`big_cabinet_core::Location`].
 
+use std::sync::LazyLock;
+
 use big_cabinet_core::datum::Declaration;
 use big_cabinet_core::datum::Universe;
-use std::sync::LazyLock;
 
 pub mod capture;
 pub mod cartridge;

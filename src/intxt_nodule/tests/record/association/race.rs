@@ -1,6 +1,8 @@
 //! Real-node race at the boundary between reading the Body and appending to it.
 
-use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_ndk_testing::NodeCaller;
@@ -8,8 +10,8 @@ use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::cell::RefCell;
-use std::rc::Rc;
+
+use super::*;
 
 #[derive(Clone)]
 struct ReorderDuringProjection {

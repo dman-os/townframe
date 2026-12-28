@@ -1,8 +1,3 @@
-use crate::UNIVERSE;
-use crate::client::Index;
-use crate::client::IntxtError;
-use crate::generic;
-use crate::work;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::DatumMember;
@@ -15,6 +10,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
+
+use crate::UNIVERSE;
+use crate::client::Index;
+use crate::client::IntxtError;
+use crate::generic;
+use crate::work;
 
 fn accepted(value: Value) -> DatumRead {
     DatumRead::Accepted {
@@ -108,13 +109,14 @@ fn index_roundtrip() {
 
 #[test]
 fn candidate_selection() {
-    use crate::client::Candidates;
     use big_cabinet_core::DocId;
     use big_cabinet_core::doc::DatumEvent;
     use big_cabinet_core::doc::ObservedDatum;
     use big_cabinet_core::drawer::views::EntryKind;
     use big_cabinet_core::drawer::views::EntryState;
     use big_cabinet_core::drawer::views::ListedDoc;
+
+    use crate::client::Candidates;
 
     let doc = |n| DocId::new([n; 32]);
     let row = |n, kind, state| ListedDoc {

@@ -1,10 +1,12 @@
-use super::*;
-use crate::reference::head_text;
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::BTreeMap;
+
+use super::*;
+use crate::reference::head_text;
 
 fn nullable_datum_reference_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({

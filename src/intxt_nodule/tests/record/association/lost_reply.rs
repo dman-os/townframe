@@ -1,10 +1,11 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use big_ndk_testing::NodeCaller;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::cell::Cell;
-use std::rc::Rc;
 
 /// The real node applies the first write, then the client loses its reply and cannot reconnect.
 #[derive(Clone)]

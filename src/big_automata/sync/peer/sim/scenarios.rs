@@ -3,7 +3,6 @@
 //! Regressions the proptest shrinks go here too, named for what they pin.
 
 use super::*;
-
 use crate::sync::object_jobs::Settle;
 
 impl Sim {

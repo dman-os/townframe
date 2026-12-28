@@ -3,7 +3,8 @@
 //! node's: a test opens blobs' tables on it ([`TestHive::sql`]), as the blob parts are a namespace
 //! of the hive's part store and are judged against those tables.
 
-use crate::parts::Parts;
+use std::sync::Arc;
+
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
 use big_hive::BigHive;
@@ -16,7 +17,8 @@ use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_sqlite::Kek;
 use sqlite_rs::Database;
 use sqlite_rs::SqliteRuntime;
-use std::sync::Arc;
+
+use crate::parts::Parts;
 
 struct Storage {
     db: Database,

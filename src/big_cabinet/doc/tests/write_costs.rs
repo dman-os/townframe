@@ -15,13 +15,15 @@
 //! sizes for a release run, which only prints:
 //! `WRITE_COSTS_EDITS=1000 WRITE_COSTS_DATUMS=0,100 cargo nextest run -p big_cabinet --release write_costs --no-capture`.
 
-use super::list_costs::all_allocations;
-use super::*;
+use std::time::Duration;
+use std::time::Instant;
+
 use automerge::AutoCommit;
 use automerge::ObjType;
 use automerge::transaction::Transactable;
-use std::time::Duration;
-use std::time::Instant;
+
+use super::list_costs::all_allocations;
+use super::*;
 
 const LINES: usize = 200;
 /// The line every edit of the history pin rewrites.

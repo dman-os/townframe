@@ -1,9 +1,3 @@
-use super::*;
-use crate::ConfigurationRequest;
-use crate::Endpoint;
-use crate::Entrypoints;
-use crate::FacetAccess;
-use crate::MicroId;
 use clay_collection::LexRef;
 use clay_collection::Nsid;
 use clay_collection::ReplicaId;
@@ -24,6 +18,13 @@ use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_html::EventData;
 use dioxus_html::SerializedMouseData;
+
+use super::*;
+use crate::ConfigurationRequest;
+use crate::Endpoint;
+use crate::Entrypoints;
+use crate::FacetAccess;
+use crate::MicroId;
 
 mod pair;
 

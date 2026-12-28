@@ -1,5 +1,6 @@
-use super::*;
 use std::sync::atomic::Ordering;
+
+use super::*;
 
 fn fixture_sidecar() -> clay_mdk::Sidecar {
     clay_mdk::Sidecar::new("fixture", 1, clay_mdk::ManifestBuilder::new().build())

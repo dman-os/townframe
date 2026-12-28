@@ -1,7 +1,8 @@
-use super::*;
 use futures::StreamExt;
 use futures::stream;
 use method_core::EventStream;
+
+use super::*;
 
 impl Handler<ObserveCapability> for AuthorityService {
     async fn call(

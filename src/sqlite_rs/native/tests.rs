@@ -9,7 +9,6 @@
 //!   dropped transaction rolled back on the spot, idle eviction without a background task.
 
 use super::*;
-
 use crate::IntoValue;
 use crate::gen_tests::queries::MIGRATIONS;
 use crate::query::FromRow;

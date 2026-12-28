@@ -10,6 +10,9 @@
 //! schema does not resolve for the value, and a value that does not parse, are skipped rather than
 //! refusing the rest of the walk.
 
+use automerge::ChangeHash;
+use serde_json::Value;
+
 use super::Codec;
 use super::CodecError;
 use super::validation::CompiledSchema;
@@ -24,8 +27,6 @@ use crate::datum::value::valid_format;
 use crate::reference::DATUM_LOCATION;
 use crate::reference::DATUM_PIN;
 use crate::reference::DATUM_REF;
-use automerge::ChangeHash;
-use serde_json::Value;
 
 /// How deep a value may nest before extraction stops looking. A value checked by [`Stored`](super::Stored)
 /// is within the same bound; a deeper one a peer wrote is not walked into.

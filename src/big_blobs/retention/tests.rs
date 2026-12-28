@@ -1,6 +1,5 @@
-use super::*;
-use crate::parts::Parts;
-use crate::test_hive::TestHive;
+use std::sync::Mutex;
+
 use automerge::ChangeHash;
 use big_cabinet_core::authority::AuthorityMessage;
 use big_cabinet_core::authority::AuthorityProtocol;
@@ -17,7 +16,10 @@ use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
 use service_utils_rs::StopToken;
 use sqlite_rs::SqliteRuntime;
-use std::sync::Mutex;
+
+use super::*;
+use crate::parts::Parts;
+use crate::test_hive::TestHive;
 
 #[derive(Default)]
 struct State {

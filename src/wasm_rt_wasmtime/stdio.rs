@@ -21,6 +21,7 @@ use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
+
 use tokio::io::AsyncWrite;
 use wash_runtime::engine::GuestStdio;
 use wasmtime_wasi::cli::IsTerminal;

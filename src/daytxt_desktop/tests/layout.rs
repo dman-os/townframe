@@ -4,6 +4,11 @@
 //! mounts other micros' presentations through capabilities it redeems itself, so what that
 //! scenario proved (interactive children, one child's withdrawal not touching the others) is
 //! proven here on the capability path.
+use clay_docs::FacetRoute;
+use clay_host::MicroState;
+use clay_mdk::MicroId;
+use daytxt_core::HostInputs;
+
 use super::HeadlessDom;
 use super::Launch;
 use super::composed;
@@ -12,10 +17,6 @@ use crate::composition::CompositionRuntime;
 use crate::composition::assemble;
 use crate::composition::desktop_runtime;
 use crate::composition::scan_packages;
-use clay_docs::FacetRoute;
-use clay_host::MicroState;
-use clay_mdk::MicroId;
-use daytxt_core::HostInputs;
 
 const COUNTER_PANEL: &str = "section[aria-label=\"Counter (Wasm) panel\"]";
 const SAMPLE_PANEL: &str = "section[aria-label=\"Sample micro panel\"]";

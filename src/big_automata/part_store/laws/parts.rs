@@ -1,8 +1,9 @@
 //! The part laws: dropping a part and the generations that tell its lives apart (the generation
 //! and drop laws in the [part store's docs](crate::part_store)).
 
-use super::*;
 use big_automata_rpc_core::part::Generation;
+
+use super::*;
 
 /// Drop laws 1 and 2: a dropped part is gone, with its tombstones and pending memberships, and
 /// the drop stamps nothing; its objects stay, and the ones it held alone are part-less; other

@@ -1,6 +1,7 @@
 //! The store held to `MemoryKeyhiveStore` (a differential over random operation sequences, with
 //! reopening), then what SQLite adds: transactions the caller owns, secrets at rest, query plans.
 
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use arbitrary::Arbitrary;
@@ -22,7 +23,6 @@ use keyhive_crypto::verified::Verified;
 use sqlite_rs::Database;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
-use std::sync::Arc;
 
 use crate::Kek;
 use crate::KekSource;

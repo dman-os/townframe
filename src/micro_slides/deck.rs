@@ -1,6 +1,9 @@
 //! The deck: where it lives (one Lab note document, found among the node's drawers), how it is
 //! read and saved, and the state of the stage and the editor.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc;
@@ -18,8 +21,6 @@ use clay_mdk::method_core::XrpcMethod;
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 use super::markup::Deck;
 

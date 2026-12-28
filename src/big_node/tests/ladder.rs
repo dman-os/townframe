@@ -5,9 +5,10 @@
 //!
 //! Each story ends by stopping its nodes, which also asserts that nothing outlives them.
 
+use big_cabinet_core::drawer::views::MemberLevel;
+
 use super::harness::Cluster;
 use super::harness::Topology;
-use big_cabinet_core::drawer::views::MemberLevel;
 
 /// Alice and Bob, unconnected.
 async fn alice_and_bob() -> Cluster {

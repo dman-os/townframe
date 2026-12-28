@@ -1,5 +1,3 @@
-use super::*;
-use crate::state::Notice;
 use clay_surface::SurfaceTree;
 use clay_surface::listeners_named;
 use dioxus::html::EventData;
@@ -9,6 +7,9 @@ use dioxus::html::SerializedMouseData;
 use dioxus_core::RenderTargetId;
 use dioxus_core::VirtualDom;
 use dioxus_storm::Storm;
+
+use super::*;
+use crate::state::Notice;
 
 /// What only the forge browser draws, shown or hidden: the field that names its repository.
 const BROWSER: &str = "aria-label=\"Repository\"";

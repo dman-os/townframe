@@ -1,11 +1,11 @@
 //! The browser against a real node: the four-row matrix of ADR 090 §8 over two drawers, what the
 //! pages of that run cost, and a page that arrives after the session has moved on.
 
-use super::BoardRows;
-use super::BrowseError;
-use super::Coverage;
-use super::Session;
-use super::Visit;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
@@ -49,11 +49,13 @@ use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 use tokio::sync::oneshot;
+
+use super::BoardRows;
+use super::BrowseError;
+use super::Coverage;
+use super::Session;
+use super::Visit;
 
 /// Says on stderr what the test does next, and how long after its first phase. nextest shows a
 /// test's output only when it fails, which includes when it is killed for taking too long: the last

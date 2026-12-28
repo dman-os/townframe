@@ -2,9 +2,6 @@
 //! dispatch the way the GUI drives it: `micros.handles` and `micros.awaitHandles`, as the operator,
 //! for a cartridge that ships a micro whose `uses` reach a granted drawer.
 
-use super::nodule_wasm::boot_node;
-use super::nodule_wasm::invoke;
-use super::*;
 use big_cabinet_core::authority::InspectCapability;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::ReadDatums;
@@ -31,6 +28,10 @@ use big_dispatch_core::MintDispatchCapability;
 use method_core::Method;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
+
+use super::nodule_wasm::boot_node;
+use super::nodule_wasm::invoke;
+use super::*;
 
 const GALLERY: &str = example_cartridge!("gallery");
 

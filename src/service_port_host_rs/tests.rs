@@ -1,7 +1,10 @@
 //! The client and the listener over an in-memory channel pair, against a real `XrpcRouter`:
 //! a JSON call, a byte body each way with acks, and a cancel that reaches the handler.
 
-use super::*;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use futures::channel::mpsc;
 use method_core::ByteBody;
 use serde_json::json;
@@ -13,9 +16,8 @@ use service_port_rs::MessagePortTransport;
 use service_utils_rs::xrpc::XrpcFallbackHandler;
 use service_utils_rs::xrpc::XrpcFallbackResponse;
 use service_utils_rs::xrpc::XrpcRouter;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+
+use super::*;
 
 /// Sets the flag when the handler's future is dropped, which is what a cancel does to it.
 struct Dropped(Arc<AtomicBool>);

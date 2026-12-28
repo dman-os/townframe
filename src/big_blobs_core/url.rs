@@ -1,10 +1,11 @@
 //! `dtxt:blob:<multihash>` (ADR 035 §3): content identity only. There is no query, fragment or
 //! locator hint: a blob is reached through its `Blob` datum, not through its URL.
 
-use crate::BlobId;
-use crate::BlobIdDecodeError;
 use std::fmt;
 use std::str::FromStr;
+
+use crate::BlobId;
+use crate::BlobIdDecodeError;
 
 const PREFIX: &str = "dtxt:blob:";
 

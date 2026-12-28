@@ -3,13 +3,11 @@
 //! in [`crate::engine`] apply, with the package source supplying a `clay_rt_wcmp` package
 //! compiled for the active backend (`wcmp-wasm-core-web` in the browser). There is no
 //! instruction-fuel control (ADR 018 §5).
-use crate::engine::Engine;
-use crate::engine::PackageSource;
-use crate::engine::Started;
-use crate::manifest::MicroId;
-use crate::manifest::MicroManifest;
-use crate::native::CollectionBindings;
-use crate::native::Resources;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use clay_guest_session::InitialContext;
 use clay_guest_session::capabilities::CapabilityPublication;
 use clay_guest_session::egress::DispatchEgress;
@@ -23,10 +21,14 @@ use clay_rt_wcmp::WcmpRuntime;
 use clay_surface::PresentationError;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::rc::Rc;
-use std::sync::Arc;
+
+use crate::engine::Engine;
+use crate::engine::PackageSource;
+use crate::engine::Started;
+use crate::manifest::MicroId;
+use crate::manifest::MicroManifest;
+use crate::native::CollectionBindings;
+use crate::native::Resources;
 
 struct Wcmp;
 

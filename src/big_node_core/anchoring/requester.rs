@@ -1,17 +1,19 @@
 //! Each job re-reads the current agreement. No call holds the configuration
 //! lock across a network wait. One slow or unreachable host cannot stall others.
-use super::*;
-use crate::peers::decode_contact_card;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_automata::kit::calls::Pool;
 use big_cabinet::hive::Hive;
 use big_cabinet::keyline_drawers::anchoring::observe_agreements;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_hive::certificates::Touched;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::Duration;
+
+use super::*;
+use crate::peers::decode_contact_card;
 
 type Key = ([u8; 32], [u8; 16]);
 

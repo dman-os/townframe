@@ -654,8 +654,9 @@ macro_rules! impl_wit_sqlite_backend {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Arc;
+
+    use super::*;
 
     struct FakeBackend;
 

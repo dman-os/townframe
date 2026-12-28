@@ -9,13 +9,15 @@
 //! resolve the ones under its own authority and leave the foreign ones to the bundle that binds
 //! providers.
 
+use std::collections::BTreeSet;
+
+use serde_json::Map;
+use serde_json::Value;
+
 use super::grammar::GrammarError;
 use super::grammar::check_position;
 use super::grammar::invalid;
 use super::grammar::parse_ref;
-use serde_json::Map;
-use serde_json::Value;
-use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OperationKind {

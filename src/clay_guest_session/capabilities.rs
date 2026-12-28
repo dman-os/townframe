@@ -11,12 +11,16 @@
 //! duration of one `call`, and for the lifetime of a retained [`CallBinding`] or
 //! [`PresentationComponent`]. Requests and responses are opaque bytes (CBOR by convention).
 
-use crate::collections::CollectionValue;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use clay_collection::LexRef;
 use clay_collection::Nsid;
-use clay_surface::PropsFeed;
-use clay_surface::PropsSnapshot;
-
 use clay_host::AccessError;
 use clay_host::Activator;
 use clay_host::ComponentRef;
@@ -26,19 +30,15 @@ use clay_host::Lease;
 use clay_host::Lifecycle;
 use clay_host::MicroId;
 use clay_host::MicroState;
+use clay_surface::PropsFeed;
+use clay_surface::PropsSnapshot;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+use crate::collections::CollectionValue;
 
 mod inputs;
 pub use inputs::InputContracts;

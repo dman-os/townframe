@@ -1,7 +1,11 @@
 //! A `#net` request through the workload egress, with a scripted destination in place of the
 //! client: what each hop is sent as, and which hops are never sent.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
 use big_cabinet_core::authority::CapId;
 use big_cartridges_core::PermbindNet;
 use big_cartridges_core::example_cartridge;
@@ -11,10 +15,8 @@ use big_nodule_exec::authority::RoutineUses;
 use big_nodule_exec::egress::NetPlatform;
 use http::HeaderValue;
 use service_core_rs::xrpc::NODULE_CAPABILITY_HEADER;
-use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::collections::VecDeque;
-use std::sync::Mutex;
+
+use super::*;
 
 /// One `#net` permbind a routine takes: every port of `host`, `methods` when given, granted or not.
 fn net(host: &str, methods: Option<&[&str]>, browser: bool, granted: bool) -> NetUse {

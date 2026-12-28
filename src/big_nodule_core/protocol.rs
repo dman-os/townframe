@@ -10,10 +10,9 @@
 //! nodules. Nothing here serves a handler; a record reports readiness so a caller can see that
 //! execution is unavailable rather than be told a dispatch succeeded.
 
-use crate::inventory::ArtifactState;
-use crate::inventory::FilledBy;
-use crate::inventory::InventoryError;
-use crate::providers::RequestStatus;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Rights;
@@ -45,8 +44,11 @@ use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
 use service_core_rs::declare_service_protocol;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::inventory::ArtifactState;
+use crate::inventory::FilledBy;
+use crate::inventory::InventoryError;
+use crate::providers::RequestStatus;
 
 /// What a minted management handle may do. `cartridges` names the packages the holder may read, and
 /// whose enablement and grants it may change. `admit` additionally lets it install or upgrade

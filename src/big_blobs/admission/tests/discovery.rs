@@ -1,7 +1,9 @@
-use super::*;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::drawer::MetaRoot;
 use futures::FutureExt;
-use std::collections::BTreeSet;
+
+use super::*;
 
 fn doc(value: u8) -> DocId {
     DocId::new([value; 32])

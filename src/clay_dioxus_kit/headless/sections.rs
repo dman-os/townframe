@@ -39,11 +39,13 @@
 //!
 //! Public parts: sections-gesture sections-grip sections-handle sections-pane state-open state-collapsed
 //! Public parts: state-idle state-dragging
-use super::part;
-use dioxus::html::input_data::MouseButton;
-use dioxus::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
+
+use dioxus::html::input_data::MouseButton;
+use dioxus::prelude::*;
+
+use super::part;
 
 /// One pane's size limits, in logical px along the split axis.
 ///

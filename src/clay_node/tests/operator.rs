@@ -1,8 +1,6 @@
 //! Fixture setup uses the operator's XRPC client. Calls being tested go through the
 //! micro's own egress, never through this transport.
 
-use crate::NodeComposition;
-use crate::OperatorTransport;
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_blobs_core::PutBlob;
@@ -31,6 +29,9 @@ use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::Body;
 use service_core_rs::Envelope;
 use service_core_rs::RequestContext;
+
+use crate::NodeComposition;
+use crate::OperatorTransport;
 
 pub(super) struct Operator(Client<Xrpc<OperatorTransport>>);
 

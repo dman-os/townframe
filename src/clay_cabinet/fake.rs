@@ -15,8 +15,13 @@
 //! granted, or on a document such a drawer lists, as the node requires below node-wide
 //! authority. `InDrawer` ignores `transitive` and `at_least`: the fake has no child drawers.
 
-use crate::CabinetDocs;
-use crate::PollFailure;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -31,13 +36,10 @@ use big_cabinet_core::query::Anchor;
 use big_cabinet_core::query::IndexFacts;
 use big_cabinet_core::query::Predicate;
 use futures::future::BoxFuture;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 use tokio::sync::watch;
+
+use crate::CabinetDocs;
+use crate::PollFailure;
 
 #[derive(Clone, Debug)]
 enum Fact {

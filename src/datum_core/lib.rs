@@ -31,12 +31,11 @@ mod shape;
 pub use shape::DatumShape;
 pub use shape::Openness;
 pub use shape::Shape;
-pub use shape::Tagging;
-
 #[cfg(feature = "schemars")]
 pub use shape::ShapeError;
 #[cfg(feature = "schemars")]
 pub use shape::ShapeFlag;
+pub use shape::Tagging;
 #[cfg(feature = "schemars")]
 pub use shape::check_shape;
 
@@ -46,15 +45,14 @@ pub use value::Extra;
 mod wire;
 pub use wire::KnownString;
 pub use wire::Member;
+#[cfg(feature = "schemars")]
+pub use wire::MemberSchema;
 pub use wire::UnionLayout;
 pub use wire::UnknownMember;
 pub use wire::deserialize_closed_str;
 pub use wire::deserialize_known_str;
 pub use wire::deserialize_union;
 pub use wire::serialize_member;
-
-#[cfg(feature = "schemars")]
-pub use wire::MemberSchema;
 #[cfg(feature = "schemars")]
 pub use wire::string_schema;
 #[cfg(feature = "schemars")]
@@ -62,9 +60,10 @@ pub use wire::union_schema;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde::Deserialize;
     use serde::Serialize;
+
+    use super::*;
 
     const AUTHORITY: &str = "org.example.runtime";
 

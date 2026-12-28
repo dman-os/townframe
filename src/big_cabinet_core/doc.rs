@@ -1,3 +1,13 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+pub use automerge::ChangeHash;
+use method_core::ContextError;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value as Json;
+use service_core_rs::declare_service_protocol;
+
 use crate::DatumKey;
 use crate::DatumTag;
 use crate::authority::AuthorityServiceError;
@@ -11,14 +21,6 @@ use crate::drawer::DrawerAccess;
 use crate::drawer::node::DrawerId;
 use crate::query::DatumSelection;
 use crate::query::Predicate;
-pub use automerge::ChangeHash;
-use method_core::ContextError;
-use serde::Deserialize;
-use serde::Serialize;
-use serde_json::Value as Json;
-use service_core_rs::declare_service_protocol;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 mod availability;
 pub use availability::DocAvailability;

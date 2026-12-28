@@ -236,11 +236,12 @@ async fn membership_annotations_guard_and_roll_back_the_plan() {
 /// Read or Admin on the document, can reverse the exact judgment; reissuing it is fresh.
 #[tokio::test]
 async fn membership_annotations_sync_cross_curator_reversals_without_plaintext() {
+    use std::collections::BTreeSet;
+    use std::convert::Infallible;
+
     use crate::certificates::Annotation;
     use crate::tests::nodes::Node;
     use crate::tests::nodes::link;
-    use std::collections::BTreeSet;
-    use std::convert::Infallible;
 
     async fn annotate(
         node: &Node,

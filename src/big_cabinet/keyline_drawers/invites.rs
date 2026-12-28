@@ -3,14 +3,13 @@
 //! per-invitee bid drawers with fresh unbound target proxies (`G''`), and reviewing/admitting bids
 //! in `ManagerMeta`.
 
-use big_cabinet_core::anchoring::AnchorOffer;
-use big_cabinet_core::anchoring::NodeAddress;
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use big_cabinet_core::anchoring::AnchorOffer;
+use big_cabinet_core::anchoring::NodeAddress;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;

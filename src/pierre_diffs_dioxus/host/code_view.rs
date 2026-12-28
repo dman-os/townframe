@@ -33,12 +33,11 @@ use pierre_diffs::document::Document;
 use pierre_diffs::document::NodeKey;
 use pierre_diffs::utils::dom::platform::PlatformInfo;
 
-use crate::code_view::ScrollMode;
-use crate::scroll_root::ScrollRoot;
-
 use super::DioxusHost;
 use super::Scroller;
 use super::SleepFuture;
+use crate::code_view::ScrollMode;
+use crate::scroll_root::ScrollRoot;
 
 /// What only the platform knows and standard Dioxus cannot ask: the embedder passes it in and
 /// it is read fresh on every call, so a monitor switch or a zoom is seen.

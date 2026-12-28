@@ -1,4 +1,3 @@
-use crate::tests::*;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::WriteDatums;
@@ -7,6 +6,8 @@ use big_cabinet_core::drawer::DrawerAccess as Access;
 use big_cabinet_core::drawer::MetaRoot;
 use big_cabinet_core::drawer::protocol::*;
 use service_utils_rs::ClientError;
+
+use crate::tests::*;
 
 async fn drawer_capability(node: &BigNode, scope: DrawerScope) -> CapId {
     node.drawers

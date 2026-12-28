@@ -3,6 +3,25 @@
 //! finishes and waits for what the handler holds to be dropped; a regression hangs the test until
 //! the runner's timeout.
 
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::Poll;
+
+use futures::FutureExt as _;
+use method_core::ContextError;
+use method_core::EventStream;
+use method_core::Method;
+use method_core::Subscription;
+use method_core::XrpcMethod;
+use serde::Deserialize;
+use serde::Serialize;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+use tokio::sync::oneshot;
+
 use super::wait_for_activity;
 use crate::Admission;
 use crate::CallOrigin;
@@ -16,23 +35,6 @@ use crate::ResponseEnvelope;
 use crate::Route;
 use crate::StopToken;
 use crate::XrpcRouter;
-use futures::FutureExt as _;
-use method_core::ContextError;
-use method_core::EventStream;
-use method_core::Method;
-use method_core::Subscription;
-use method_core::XrpcMethod;
-use serde::Deserialize;
-use serde::Serialize;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::task::Poll;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
-use tokio::sync::Notify;
-use tokio::sync::oneshot;
 
 /// A long poll that never answers.
 #[derive(Debug, Serialize, Deserialize)]

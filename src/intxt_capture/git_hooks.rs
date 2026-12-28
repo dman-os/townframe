@@ -3,13 +3,15 @@
 //! `post-commit` observes ordinary commits; `post-rewrite` supplies exact amend or rebase pairs
 //! (`parse_post_rewrite`). A foreign hook is never overwritten, chained or removed.
 
-use crate::Error;
-use crate::git::Git;
+use std::path::Path;
+use std::path::PathBuf;
+
 use intxt_core::capture::RewritePair;
 use serde::Deserialize;
 use serde::Serialize;
-use std::path::Path;
-use std::path::PathBuf;
+
+use crate::Error;
+use crate::git::Git;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Hook {

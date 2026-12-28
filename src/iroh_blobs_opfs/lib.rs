@@ -15,8 +15,6 @@
 //! `dropped` lists the entries whose files were missing or short at open (evicted storage, a lost
 //! file): they are gone from the store and the caller re-fetches what it still wants.
 
-use sqlite_rs as sqlite_rs_alias;
-
 use std::io;
 use std::sync::Arc;
 
@@ -24,6 +22,7 @@ use iroh_blobs::Hash;
 use iroh_blobs::store::mem::MemStore;
 use iroh_blobs::store::mem::Options;
 use iroh_blobs::store::virtual_blob::VirtualProviders;
+use sqlite_rs as sqlite_rs_alias;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Db = sqlite_rs::Database;

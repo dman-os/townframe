@@ -8,7 +8,6 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::dmeta::MultibaseKey;
 use automerge::ChangeHash;
 use big_sync_core::ObjKey;
 use serde::Deserialize;
@@ -17,6 +16,8 @@ use serde::Serialize;
 use serde::Serializer;
 use unicode_properties::GeneralCategory;
 use unicode_properties::UnicodeGeneralCategory;
+
+use crate::dmeta::MultibaseKey;
 
 pub const REFERENCE_SCHEME: &str = "dtxt";
 const DATUM_KIND: &str = "datum";
@@ -815,12 +816,13 @@ pub fn parse_head(value: &str) -> Result<ChangeHash, ReferenceError> {
 
 /// Serde for a list of heads: an array of [`head_text`] strings.
 pub mod head_list {
-    use super::ChangeHash;
-    use super::head_text;
-    use super::parse_head;
     use serde::Deserialize;
     use serde::Deserializer;
     use serde::Serializer;
+
+    use super::ChangeHash;
+    use super::head_text;
+    use super::parse_head;
 
     pub fn serialize<S: Serializer>(
         heads: &[ChangeHash],

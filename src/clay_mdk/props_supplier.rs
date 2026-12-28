@@ -1,4 +1,6 @@
 //! Supplier fixture. Only the collection row knows where to find a card.
+use std::rc::Rc;
+
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::Link;
@@ -7,8 +9,6 @@ use clay_mdk::PropValue;
 use clay_mdk::hooks::PresentationSlot;
 use clay_mdk::hooks::use_rows;
 use dioxus::prelude::*;
-
-use std::rc::Rc;
 
 pub mod props_manifest;
 use props_manifest::Board;

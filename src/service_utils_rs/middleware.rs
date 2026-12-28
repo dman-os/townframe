@@ -1,7 +1,9 @@
-use crate::operation::Envelope;
-use method_core::Method;
 use std::future::Future;
 use std::sync::Arc;
+
+use method_core::Method;
+
+use crate::operation::Envelope;
 
 /// Serves one operation, including its native envelope and response metadata.
 pub trait Handler<P: Method>: Send + Sync + 'static {
@@ -90,14 +92,16 @@ impl<L> ServiceBuilder<L> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::RequestContext;
-    use crate::ResponseEnvelope;
+    use std::sync::Mutex;
+
     use method_core::ContextError;
     use method_core::XrpcMethod;
     use serde::Deserialize;
     use serde::Serialize;
-    use std::sync::Mutex;
+
+    use super::*;
+    use crate::RequestContext;
+    use crate::ResponseEnvelope;
 
     #[derive(Serialize, Deserialize)]
     struct Query;

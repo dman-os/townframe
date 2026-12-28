@@ -8,6 +8,9 @@
 //! (2) the NSID resolves to a provider that is ready, (3) the provider is called under the
 //! caller's deadline. Nothing is persisted and the routing lookup touches no database or disk.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet::authority::DomainAuthority;
 use big_cabinet::capability::DomainCapabilities;
 use big_cabinet::capability::Invocation;
@@ -51,8 +54,6 @@ use service_utils_rs::Host;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
-use std::sync::Arc;
-use std::time::Duration;
 
 mod xrpc;
 pub use xrpc::Anonymous;

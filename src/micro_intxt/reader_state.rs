@@ -4,12 +4,14 @@
 //! thing that changes one: a press or an answer from the node goes in as an [`Event`], and what
 //! has to be asked of the node comes out as [`Effect`]s. No transition touches a signal, a task
 //! or the node, so the workflow is tested here without one.
-use crate::state::Notice;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DocId;
 use pierre_diffs_dioxus::DiffStyle;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::state::Notice;
 
 /// One intxt index a granted drawer lists, named by what its title record says.
 #[derive(Debug, Clone, PartialEq)]

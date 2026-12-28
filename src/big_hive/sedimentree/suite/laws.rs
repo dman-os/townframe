@@ -1,7 +1,7 @@
 //! The laws of `sedimentree.rs`, one named test each: what a hand-built history does to the
 //! rows, the `rev` and the caller's transaction.
 
-use super::TestDb;
+use big_automata::rev::RevSource;
 use future_form::Sendable;
 use futures::executor::block_on;
 use sedimentree_core::loose_commit::id::CommitId;
@@ -14,6 +14,7 @@ use subduction_core::storage::traits::Storage;
 
 use super::Spec;
 use super::Store;
+use super::TestDb;
 use super::entries_after;
 use super::fresh_db;
 use super::pooled;
@@ -21,7 +22,6 @@ use super::seal;
 use super::store_on;
 use super::tree_id;
 use crate::sedimentree::Mutation;
-use big_automata::rev::RevSource;
 
 /// Heads of the pool by role: commits 0, 1 and 3 are ordinary, 2 is a boundary (depth 1), 4 is
 /// deeper (depth 2).

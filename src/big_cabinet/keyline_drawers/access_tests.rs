@@ -1,7 +1,8 @@
+use big_hive::NewDoc;
+
 use super::*;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::node;
-use big_hive::NewDoc;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn drawer_steward_scoped_docs_enumerate_drawers_and_read_only_real_roots() {

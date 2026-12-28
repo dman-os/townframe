@@ -1,9 +1,8 @@
 //! A profile owns its arrangement, not the locations it names (ADR 092).
 
-use crate::location::Location;
-use crate::location::LocationError;
-use crate::query::FixedDrawer;
-use crate::typed;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DatumReference;
@@ -17,8 +16,11 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::location::Location;
+use crate::location::LocationError;
+use crate::query::FixedDrawer;
+use crate::typed;
 
 const VERSION: u64 = 1;
 

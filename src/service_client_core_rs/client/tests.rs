@@ -1,10 +1,6 @@
-use super::*;
-use crate::xrpc::HttpTransport;
-use crate::xrpc::HttpTransportError;
-use crate::xrpc::Xrpc;
-use crate::xrpc::XrpcBody;
-use crate::xrpc::XrpcRequest;
-use crate::xrpc::XrpcResponse;
+use std::sync::Mutex;
+
+use futures::StreamExt;
 use http::HeaderMap;
 use http::Method;
 use http::StatusCode;
@@ -12,9 +8,14 @@ use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
 use service_core_rs::ResponseMetadata;
-use std::sync::Mutex;
 
-use futures::StreamExt;
+use super::*;
+use crate::xrpc::HttpTransport;
+use crate::xrpc::HttpTransportError;
+use crate::xrpc::Xrpc;
+use crate::xrpc::XrpcBody;
+use crate::xrpc::XrpcRequest;
+use crate::xrpc::XrpcResponse;
 
 mod uploads;
 

@@ -1,7 +1,6 @@
 //! Schema admission is outside the renderer and never fetches definitions at use time.
-use crate::LexRef;
-use crate::LinkContract;
-use crate::ValueSchema;
+use std::collections::BTreeMap;
+
 use big_cabinet_core::datum::PositionValidator;
 use big_cabinet_core::datum::compile_position;
 use ciborium::Value;
@@ -11,7 +10,10 @@ use clay_guest_session::collections::CAPABILITY_ATTACHMENT_TAG;
 use clay_guest_session::values::ValueValidator;
 use serde_json::Value as Json;
 use serde_json::json;
-use std::collections::BTreeMap;
+
+use crate::LexRef;
+use crate::LinkContract;
+use crate::ValueSchema;
 
 struct Position {
     shape: PositionValidator,

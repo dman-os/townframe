@@ -12,11 +12,12 @@
 //! query). Keeping the sample-then-open order inside `open` is what makes the
 //! race guarantee un-botchable by callers.
 
+use std::future::Future;
+
 use crate::revisioned_store::RevisionRead;
 use crate::revisioned_store::RevisionReadLimits;
 use crate::revisioned_store::RevisionedStore;
 use crate::revisioned_store::RevisionedStoreReader;
-use std::future::Future;
 
 pub struct LiveRevisionWatch<'a, S>
 where

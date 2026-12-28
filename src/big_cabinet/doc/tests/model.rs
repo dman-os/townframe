@@ -1,7 +1,9 @@
-use super::*;
+use std::sync::atomic::AtomicUsize;
+
 use proptest::collection::vec as prop_vec;
 use proptest::prelude::*;
-use std::sync::atomic::AtomicUsize;
+
+use super::*;
 
 const SLOTS: [&str; 3] = ["a", "b", "c"];
 

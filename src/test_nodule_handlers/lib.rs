@@ -52,6 +52,9 @@
 //! - Any other `/xrpc/` operation answers 404 `{ "error": "UnknownOperation" }` and any other
 //!   path answers 404 `{ "error": "NotFound" }`.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_ndk::Cx;
 use big_ndk::Handler;
 use big_ndk::Nodule;
@@ -70,15 +73,11 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use service_client_core_rs::xrpc::HttpTransport;
-
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
 use service_client_core_rs::xrpc::write_context_headers;
-
 use service_core_rs::HttpMetadata;
 use service_core_rs::xrpc::bearer_header_value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 #[derive(Debug, Serialize, Deserialize)]
 enum FixtureError {

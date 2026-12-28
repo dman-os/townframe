@@ -1,16 +1,9 @@
 //! Structural storage traversal and hydration for a compiled datum schema.
 
-use super::Codec;
-use super::CodecError;
-use super::JS_SAFE_INTEGER_MAX;
-use super::KEYWORD;
-use super::bytes_value;
-use super::declared_member;
-use super::instant_string;
-use super::kind;
-use super::target::Plan;
-use super::validation::CompiledSchema;
-use super::validation::ValidationProof;
+use std::borrow::Cow;
+use std::fmt::Display;
+use std::fmt::{self};
+
 use automerge::ObjId;
 use automerge::ObjType;
 use automerge::ReadDoc;
@@ -23,9 +16,18 @@ use autosurgeon::reconcile::MapReconciler;
 use autosurgeon::reconcile::NoKey;
 use autosurgeon::reconcile::SeqReconciler;
 use serde_json::Value;
-use std::borrow::Cow;
-use std::fmt::Display;
-use std::fmt::{self};
+
+use super::Codec;
+use super::CodecError;
+use super::JS_SAFE_INTEGER_MAX;
+use super::KEYWORD;
+use super::bytes_value;
+use super::declared_member;
+use super::instant_string;
+use super::kind;
+use super::target::Plan;
+use super::validation::CompiledSchema;
+use super::validation::ValidationProof;
 
 const HOPS: usize = 16;
 

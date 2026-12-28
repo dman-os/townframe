@@ -1,6 +1,7 @@
 //! Local no-subject launch contracts. Bind against the admitted catalog, not the projected
 //! winner: a panel key is a registration id, not evidence of who supplied its content.
-use crate::InstalledMicro;
+use std::rc::Rc;
+
 use clay_mdk::Access;
 use clay_mdk::Endpoint;
 use clay_mdk::Link;
@@ -11,7 +12,8 @@ use daytxt_views::location::ToolLocation;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::Socket;
 use serde::Deserialize;
-use std::rc::Rc;
+
+use crate::InstalledMicro;
 
 /// The library of themes, and what shows a theme that has an address of its own.
 pub(crate) const THEMES: &str = "org.example.dayframe.themes.open.v1";

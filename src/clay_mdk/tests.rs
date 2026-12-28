@@ -9,6 +9,19 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+
+use blitz_dom::BaseDocument;
+use blitz_dom::DocumentConfig;
+use blitz_dom::LocalName;
+use blitz_dom::NodeId;
+use blitz_dom::QualName;
+use blitz_dom::ns;
+use clay_surface::AttributeValue;
+use clay_surface::Mutation;
+use dioxus_core::BorrowedAttributeValue;
+use dioxus_core::ElementId;
+use dioxus_core::WriteMutations;
+use dioxus_native_dom::DioxusState;
 // Wasmtime reaches this test rig only through wash-runtime's re-export, so the
 // host and the runtime can never resolve to two wasmtime copies. The
 // `wasmtime_crate` option below points the generated bindings at the same path.
@@ -24,19 +37,6 @@ use wasmtime::component::ResourceTable;
 use wasmtime_wasi::WasiCtx;
 use wasmtime_wasi::WasiCtxView;
 use wasmtime_wasi::WasiView;
-
-use blitz_dom::BaseDocument;
-use blitz_dom::DocumentConfig;
-use blitz_dom::LocalName;
-use blitz_dom::NodeId;
-use blitz_dom::QualName;
-use blitz_dom::ns;
-use clay_surface::AttributeValue;
-use clay_surface::Mutation;
-use dioxus_core::BorrowedAttributeValue;
-use dioxus_core::ElementId;
-use dioxus_core::WriteMutations;
-use dioxus_native_dom::DioxusState;
 
 /// An engine whose store admits component-model async, which WASI p3's `wait-for` import forces.
 fn engine() -> wasmtime::Result<Engine> {
@@ -941,9 +941,10 @@ fn sdk_click(dom: &mut crate::GuestDom, target: dioxus_core::RenderTargetId) {
 
 #[test]
 fn sdk_each_mount_runs_its_own_render_scope_and_mounting_one_does_not_rerun_another() {
-    use dioxus::prelude::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use dioxus::prelude::*;
 
     /// Runs once per render of a mount's scope, so it counts how often any mount re-rendered.
     fn counter(renders: Rc<Cell<usize>>) -> Element {
@@ -1044,9 +1045,10 @@ fn sdk_colliding_element_ids_dispatch_only_to_the_selected_target_scope() {
 
 #[test]
 fn sdk_external_updates_render_into_live_mounts_and_later_mounts() {
-    use dioxus::prelude::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use dioxus::prelude::*;
 
     /// What the guest runtime provides at the root of a presentation, as its change tick.
     #[derive(Clone, Copy)]
@@ -1942,9 +1944,10 @@ fn sdk_document_style_sets_the_stylesheet_and_stylesheet_links_are_refused() {
 /// `GuestDom::render` then sends to each mount. The theme lab's draft preview depends on it.
 #[test]
 fn a_changed_guest_stylesheet_replaces_the_head_sheet() {
-    use dioxus::prelude::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use dioxus::prelude::*;
 
     fn app() -> Element {
         let css = use_context::<Signal<&'static str>>();

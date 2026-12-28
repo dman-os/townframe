@@ -1,5 +1,6 @@
-use super::*;
 use std::cell::Cell;
+
+use super::*;
 
 fn route() -> documents::FacetRoute {
     documents::FacetRoute {

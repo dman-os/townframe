@@ -2,6 +2,8 @@
 //! failure, a retry that encrypts only the document whose epoch moved, and a refusal that
 //! releases every document.
 
+use sqlite_rs::Sql;
+
 use super::hub_driver::entry;
 use super::*;
 use crate::coordinator::PlanError;
@@ -9,7 +11,6 @@ use crate::document::Rejected;
 use crate::document::Work;
 use crate::executor::frontier_part;
 use crate::executor::suite::dump;
-use sqlite_rs::Sql;
 
 fn put_in(key: &'static str, val: &'static str) -> Work<Out> {
     Work::Op(put(key, val))
@@ -228,9 +229,10 @@ fn a_plan_a_parked_document_refuses_aborts_whole_and_releases_the_rest() {
 /// A table of the caller's own, in the hive's database, and the rows a plan writes into it: a
 /// closure that inserts `key`, counts its runs, and fails afterwards if `fail`.
 mod caller {
+    use sqlite_rs::SqliteDb as _;
+
     use super::*;
     use crate::executor::Rows;
-    use sqlite_rs::SqliteDb as _;
 
     pub(super) async fn table(db: &Database) {
         db.write(|tx| {
@@ -406,14 +408,15 @@ fn a_plans_rows_run_in_the_attempt_that_commits_after_an_epoch_moved() {
 // facade only wraps it, and the sim has no keyhive to move the epoch of).
 fn a_founding_plan_whose_edited_document_changes_epoch_after_its_encryption_founds_once_under_the_new_one()
  {
+    use keyhive_core::principal::membered::id::MemberedId;
+    use keyline::power::Power;
+
     use crate::cipher::Foundation;
     use crate::cipher::PlanOp;
     use crate::keyhive_driver::Founding;
     use crate::keyhive_driver::Membership;
     use crate::keyhive_driver::tests::world::introduction;
     use crate::keyhive_driver::tests::world::peer;
-    use keyhive_core::principal::membered::id::MemberedId;
-    use keyline::power::Power;
 
     local(async {
         let mut world = World::real_founding(&[0, 1]).await;

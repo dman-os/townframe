@@ -1,6 +1,7 @@
-use crate::Cx;
-use crate::Handler;
-use crate::HttpHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Method;
@@ -18,9 +19,10 @@ use service_client_core_rs::xrpc::XrpcResponse;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
 use service_core_rs::TraceContext;
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::time::Duration;
+
+use crate::Cx;
+use crate::Handler;
+use crate::HttpHandle;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 enum TestError {

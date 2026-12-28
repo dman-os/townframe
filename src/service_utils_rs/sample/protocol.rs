@@ -4,11 +4,12 @@
 //! Nothing here knows how the service is implemented. A consumer that only
 //! talks to the sample over IRPC or HTTP needs exactly this module.
 
-use crate::HttpMetadata;
-use crate::RequestContext;
 use method_core::ContextError;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::HttpMetadata;
+use crate::RequestContext;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValueSnapshot {

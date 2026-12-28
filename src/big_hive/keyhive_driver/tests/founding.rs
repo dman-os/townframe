@@ -2,11 +2,14 @@
 //! or group made by one locked operation, with its coparents and members, named and usable at once,
 //! and either all committed or nothing. No peer keyhive founds anything here.
 
-use crate::keyhive_driver::Roots;
+use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::principal::document::id::DocumentId;
 use keyline::contract::Keyline;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::FaultyDb;
+use sqlite_rs::SqliteDb;
+use sqlite_rs::Statement;
 
 use super::locked::epoch;
 use super::world::Author;
@@ -27,10 +30,7 @@ use crate::keyhive_driver::Founding;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Notice;
 use crate::keyhive_driver::Ref;
-use keyhive_core::content::heads::ContentHeads;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::SqliteDb;
-use sqlite_rs::Statement;
+use crate::keyhive_driver::Roots;
 
 async fn members<D: SqliteDb>(
     world: &World<D>,

@@ -1,20 +1,9 @@
 //! The browser in the real shell, over a real node: what is on screen, what a press does, and what
 //! the node was asked for on the way.
 
-use crate::CompositionRuntime;
-use crate::HostInputs;
-use crate::Insets;
-use crate::Renderer;
-use crate::browser::micro::ID;
-use crate::browser::tests::Fixture;
-use crate::browser::tests::Rig;
-use crate::browser::tests::fixture;
-use crate::browser::tests::note;
-use crate::browser::tests::note_key;
-use crate::browser::tests::phase;
-use crate::tests::call_publication;
-use crate::tests::served;
-use crate::tests::shell_micro;
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
@@ -30,9 +19,22 @@ use dioxus_html::EventData;
 use dioxus_html::SerializedFormData;
 use dioxus_html::SerializedMouseData;
 use micro_shell_manifest::NavigateRequest;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::watch;
+
+use crate::CompositionRuntime;
+use crate::HostInputs;
+use crate::Insets;
+use crate::Renderer;
+use crate::browser::micro::ID;
+use crate::browser::tests::Fixture;
+use crate::browser::tests::Rig;
+use crate::browser::tests::fixture;
+use crate::browser::tests::note;
+use crate::browser::tests::note_key;
+use crate::browser::tests::phase;
+use crate::tests::call_publication;
+use crate::tests::served;
+use crate::tests::shell_micro;
 
 const WIDE: f64 = 1280.0;
 const COMPACT: f64 = 390.0;

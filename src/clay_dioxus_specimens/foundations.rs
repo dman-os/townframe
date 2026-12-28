@@ -1,12 +1,13 @@
 //! The Tokens and Colors tabs: one section per design-language foundation (typography, spacing,
 //! shape, surfaces, states, colour), each rendered from the live tokens.
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use clay_dioxus_kit::Card;
 use clay_dioxus_kit::CardContent;
 use clay_dioxus_kit::CardHeader;
 use dioxus::prelude::*;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// One design-language foundation, shown as one section of live tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

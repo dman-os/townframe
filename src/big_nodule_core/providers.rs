@@ -13,17 +13,19 @@
 //! not owning (ADR 028 §5). The datums the node itself registers at boot are native offers,
 //! like routes registered straight into dispatch.
 
-use crate::NoduleAdmission;
-use crate::Request;
-use crate::config::NoduleResolution;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::Version;
 use big_dispatch_core::DispatchScope;
 use big_dispatch_core::Route;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::NoduleAdmission;
+use crate::Request;
+use crate::config::NoduleResolution;
 
 /// One provider's claim on a contract, and the lockfile entry a request resolved to it records:
 /// `{contract, provider, version, revision}`.

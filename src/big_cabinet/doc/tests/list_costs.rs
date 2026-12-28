@@ -4,14 +4,15 @@
 //! explicit-heads Automerge read rebuilds a clock the size of the document, so a per-slot `*_at`
 //! read shows up as allocations growing with slots squared.
 
-use super::*;
-use crate::doc::list::list_datums;
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::alloc::System;
 use std::cell::Cell;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+use super::*;
+use crate::doc::list::list_datums;
 
 struct Counting;
 

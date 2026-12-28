@@ -16,10 +16,8 @@
     all(target_os = "wasi", target_env = "p3"),
     feature(asm_experimental_arch)
 )]
-pub use clay_collection::{self as collection};
-
 pub use clay_collection::CollectionId;
-
+pub use clay_collection::{self as collection};
 // What a micro names to call a node method with [`Context::call`]: the method trait and the
 // error a call fails with, the same types a nodule uses.
 pub use method_core;
@@ -44,10 +42,11 @@ mod task_stacks;
 /// when componentizing a core module. See `wit-component`'s `TaskHook` enum.
 #[cfg(all(target_os = "wasi", target_env = "p3"))]
 mod task_hook {
-    use crate::task_stacks::TaskStacks;
     use core::sync::atomic::AtomicBool;
     use core::sync::atomic::AtomicPtr;
     use core::sync::atomic::Ordering;
+
+    use crate::task_stacks::TaskStacks;
 
     pub const SYNC_START: i32 = 0;
     pub const SYNC_FINISH: i32 = 1;

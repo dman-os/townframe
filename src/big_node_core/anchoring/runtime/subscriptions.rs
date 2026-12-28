@@ -1,12 +1,13 @@
 //! Coarse notifications are hints, never instructions to reopen every drawer.
 //! Filter the pair snapshot by session identity, the certificate log by graph
 //! keys and the blob admission counter by comparing whole pin manifests.
-use super::*;
 use big_hive::certificates::Touched;
 use big_sync_core::revisioned_store::RevisionRead;
 use futures::future::select_all;
 use iroh::Watcher;
 use tokio::sync::broadcast;
+
+use super::*;
 
 struct Held {
     _handle: big_hive::BigDocHandle<Database>,

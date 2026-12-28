@@ -1,6 +1,5 @@
-use super::harness::Cluster;
-use super::harness::SharedDrawer;
-use super::*;
+use std::time::Duration;
+
 use big_cabinet::keyline_drawers::anchoring::Phase;
 use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::anchoring::Limits;
@@ -9,7 +8,10 @@ use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use keyhive_crypto::identifier::Identifier;
-use std::time::Duration;
+
+use super::harness::Cluster;
+use super::harness::SharedDrawer;
+use super::*;
 
 mod availability;
 

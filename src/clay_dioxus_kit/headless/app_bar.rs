@@ -16,8 +16,9 @@
 //! arrangement is.
 //!
 //! Public parts: app-bar app-bar-leading app-bar-title app-bar-trailing state-leading state-bare
-use super::part;
 use dioxus::prelude::*;
+
+use super::part;
 
 #[component]
 pub fn AppBar(title: String, leading: Option<Element>, trailing: Option<Element>) -> Element {
@@ -40,9 +41,10 @@ pub fn AppBar(title: String, leading: Option<Element>, trailing: Option<Element>
 
 #[cfg(test)]
 mod tests {
+    use dioxus_storm::Storm;
+
     use super::*;
     use crate::testing::Page;
-    use dioxus_storm::Storm;
 
     fn app(with_slots: bool) -> Element {
         rsx! {

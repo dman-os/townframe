@@ -1,13 +1,15 @@
 //! The call-concurrency scenarios: many calls into one incarnation in flight at once, each a
 //! task of its own, a call that traps the guest, and a forced close with calls in flight.
-use super::*;
-use futures::future::BoxFuture;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+
+use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+use super::*;
 
 /// A host-side call the scenario answers by hand: each call parks until [`Gate::release`] names
 /// its request, then answers with that request. A handler that awaits it is a call suspended on

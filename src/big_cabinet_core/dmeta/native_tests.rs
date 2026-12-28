@@ -1,4 +1,3 @@
-use super::*;
 use automerge::AutoCommit;
 use automerge::Automerge;
 use automerge::ScalarValue;
@@ -6,6 +5,8 @@ use automerge::marks::ExpandMark;
 use automerge::marks::Mark;
 use automerge::transaction::Transactable;
 use ciborium::Value as Cbor;
+
+use super::*;
 
 #[test]
 fn historical_reads_use_one_shared_budget_and_preserve_native_kinds() {

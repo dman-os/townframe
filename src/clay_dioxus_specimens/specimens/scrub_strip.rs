@@ -1,10 +1,12 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::jump_to;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use clay_dioxus_kit::Renderer;
 use clay_dioxus_kit::ScrubStrip;
 use dioxus::prelude::*;
-use std::collections::BTreeMap;
-use std::rc::Rc;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::jump_to;
 
 const LETTERS: [&str; 26] = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",

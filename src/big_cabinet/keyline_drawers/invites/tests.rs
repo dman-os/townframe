@@ -1,5 +1,8 @@
 //! Multi-hive protocol and security-invariant tests for keyhive-native drawer invites (ADR 077).
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -19,8 +22,6 @@ use big_cabinet_core::invite::KnownInviteRecordStatus;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use std::sync::Arc;
-use std::time::Duration;
 
 use super::InviteHostError;
 use super::InviteNetwork;
@@ -454,11 +455,12 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
-    use super::doc_ops::stage_datum;
-    use crate::hive::Founding;
     use big_cabinet_core::invite::InviteBid;
     use big_cabinet_core::invite::InviteKind;
     use big_hive::Principal;
+
+    use super::doc_ops::stage_datum;
+    use crate::hive::Founding;
 
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
@@ -1205,9 +1207,10 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revokes_it() {
+    use big_cabinet_core::profile::Profile;
+
     use super::doc_ops::edit_hydrated;
     use super::doc_ops::write_datum;
-    use big_cabinet_core::profile::Profile;
 
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
@@ -1457,9 +1460,10 @@ async fn interrupt_collection(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
+    use big_cabinet_core::profile::Profile;
+
     use super::doc_ops::edit_hydrated;
     use super::doc_ops::write_datum;
-    use big_cabinet_core::profile::Profile;
 
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;

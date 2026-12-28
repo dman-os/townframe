@@ -16,8 +16,9 @@
 //!
 //! Public parts: nav-button nav-button-bar nav-button-bars nav-button-glyph nav-button-icon nav-button-mark
 //! Public parts: kind-sidebar kind-back kind-forward
-use super::part;
 use dioxus::prelude::*;
+
+use super::part;
 
 /// What a button does, which decides its accessible name and its glyph.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -102,11 +103,13 @@ pub fn NavButton(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::Page;
-    use dioxus_storm::Storm;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    use dioxus_storm::Storm;
+
+    use super::*;
+    use crate::testing::Page;
 
     #[derive(Clone)]
     struct Probe {

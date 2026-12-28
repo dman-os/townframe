@@ -7,6 +7,10 @@
 //! semantic decisions here. Engine types never enter this module (ADR 015 boundary
 //! correction).
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use clay_host::AccessError;
 use clay_host::ComponentRef;
 use clay_host::Host;
@@ -17,9 +21,6 @@ use clay_surface::Mutation;
 use clay_surface::PresentationError;
 use clay_surface::SurfaceSink;
 use clay_surface::SurfaceTree;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 
 /// Host side of one `mount-point` resource: the writer a guest may open exactly
 /// one surface into, plus the revocation flag shared with that surface.

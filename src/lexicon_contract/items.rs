@@ -7,10 +7,12 @@
 //! the ones that do. Paths are sidecar JSON pointers with the union members spelled
 //! `<union>/$union/<member id>`; `$` cannot begin an application key, so the spelling is free.
 
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
 use crate::evolution::Surface;
 use crate::stability::Declared;
-use serde_json::Value;
-use std::collections::BTreeMap;
 
 /// The sidecar with the datum's own definition as its root. The sidecar file renders a datum as a
 /// `$ref` to its definition in `$defs`; the Lexicon calls that definition `main`, and a path in

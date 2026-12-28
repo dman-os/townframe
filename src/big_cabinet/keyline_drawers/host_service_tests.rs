@@ -786,7 +786,6 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
 /// got wrong costs that row or that detail, not the roster.
 #[tokio::test(flavor = "multi_thread")]
 async fn list_members_skips_malformed_rows_and_undecodable_details() {
-    use crate::keyline_drawers::invites::doc_ops;
     use automerge::ReadDoc;
     use automerge::transaction::Transactable;
     use big_cabinet_core::DatumKey;
@@ -797,6 +796,8 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
     use big_cabinet_core::datum::DatumMember;
     use big_cabinet_core::drawer::GroupKey;
     use big_cabinet_core::profile::Profile;
+
+    use crate::keyline_drawers::invites::doc_ops;
 
     let TestHost {
         hive,

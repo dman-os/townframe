@@ -8,8 +8,9 @@
 //! in-process by the shell's details position, so it reads the [`CompositionRuntime`] from the
 //! Dioxus context [`Application`](crate::Application) provides, the same way the shell reads
 //! its `HostInputs`.
-use crate::CompositionRuntime;
-use crate::InstalledMicro;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_host::MicroId as SupervisorId;
@@ -29,8 +30,9 @@ use clay_mdk::Request;
 use clay_mdk::Sidecar;
 use clay_mdk::host::factory;
 use dioxus::prelude::*;
-use std::collections::BTreeSet;
-use std::rc::Rc;
+
+use crate::CompositionRuntime;
+use crate::InstalledMicro;
 
 pub const ID: &str = "dayframe.lifecycle";
 const AUTHORITY: &str = "org.example.dayframe.lifecycle";

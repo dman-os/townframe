@@ -1,7 +1,7 @@
 //! Portable navigation targets. A fragment names a target, not a grant or a local provider.
 
-use crate::navigation::View;
-use crate::query::FixedDrawer;
+use std::fmt::Write;
+
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DocId;
 use big_cabinet_core::Location as CabinetLocation;
@@ -13,7 +13,9 @@ use big_cabinet_core::datum::is_nsid;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
-use std::fmt::Write;
+
+use crate::navigation::View;
+use crate::query::FixedDrawer;
 
 #[macros::datum]
 #[derive(Debug, Clone, PartialEq)]

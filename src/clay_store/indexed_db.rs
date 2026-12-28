@@ -1,7 +1,3 @@
-use crate::BatchOp;
-use crate::OrderedStore;
-use crate::StoreError;
-use crate::prefix_successor;
 use js_sys::Array;
 use js_sys::Promise;
 use js_sys::Uint8Array;
@@ -15,6 +11,11 @@ use web_sys::IdbOpenDbRequest;
 use web_sys::IdbRequest;
 use web_sys::IdbTransaction;
 use web_sys::IdbTransactionMode;
+
+use crate::BatchOp;
+use crate::OrderedStore;
+use crate::StoreError;
+use crate::prefix_successor;
 
 const OBJECT_STORE: &str = "entries";
 

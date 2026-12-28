@@ -1,3 +1,32 @@
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::task::Poll;
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::stream;
+use method_core::ContextError;
+use method_core::EventStream;
+use method_core::Method;
+use method_core::Subscription;
+use method_core::XrpcMethod;
+use opentelemetry::trace::SpanContext;
+use opentelemetry::trace::TraceContextExt;
+use opentelemetry::trace::TracerProvider;
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use opentelemetry_sdk::trace::SpanData;
+use opentelemetry_sdk::trace::SpanExporter;
+use serde::Deserialize;
+use serde::Serialize;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use service_client_native_rs::XrpcClient;
+use tokio::sync::Notify;
+use tracing::Instrument;
+use tracing::instrument::WithSubscriber;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing_subscriber::prelude::*;
+
 use crate::Admission;
 use crate::CallOrigin;
 use crate::ClientError;
@@ -17,33 +46,6 @@ use crate::sample::GetValue;
 use crate::sample::SampleProtocol;
 use crate::sample::SampleService;
 use crate::sample::TEST_TASK_MARKER;
-use futures::StreamExt;
-use futures::stream;
-use method_core::ContextError;
-use method_core::EventStream;
-use method_core::Method;
-use method_core::Subscription;
-use method_core::XrpcMethod;
-use opentelemetry::trace::SpanContext;
-use opentelemetry::trace::TraceContextExt;
-use opentelemetry::trace::TracerProvider;
-use opentelemetry_sdk::trace::SdkTracerProvider;
-use opentelemetry_sdk::trace::SpanData;
-use opentelemetry_sdk::trace::SpanExporter;
-use serde::Deserialize;
-use serde::Serialize;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use service_client_native_rs::XrpcClient;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::task::Poll;
-use std::time::Duration;
-use tokio::sync::Notify;
-use tracing::Instrument;
-use tracing::instrument::WithSubscriber;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
-use tracing_subscriber::prelude::*;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Probe {

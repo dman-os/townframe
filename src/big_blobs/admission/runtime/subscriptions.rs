@@ -1,8 +1,10 @@
-use super::*;
+use std::collections::HashSet;
+
 use big_automata::driver::RouteUpdate;
 use big_automata_rpc_core::PartKey;
 use big_automata_rpc_core::PeerKey;
-use std::collections::HashSet;
+
+use super::*;
 
 /// Where the parts this node wants from a peer are sent: the embedder's per-peer sync drivers
 /// (`big_automata::driver::PeerDriver::routes`), which apply an update incrementally.

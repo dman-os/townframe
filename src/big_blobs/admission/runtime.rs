@@ -1,7 +1,3 @@
-use super::*;
-use crate::parts::Parts;
-use crate::sync::DownloadPeers;
-use crate::work_queue::WorkQueue;
 use big_automata::part_store::PolicyChange;
 use big_cabinet::hive::Acting;
 use big_cabinet::hive::Hive;
@@ -12,6 +8,11 @@ use iroh_blobs::api::TempTag;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
 use tokio::sync::watch;
+
+use super::*;
+use crate::parts::Parts;
+use crate::sync::DownloadPeers;
+use crate::work_queue::WorkQueue;
 
 mod observe;
 

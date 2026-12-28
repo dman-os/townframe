@@ -1,7 +1,8 @@
-use crate::foundations::FoundationSection;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::Status;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
 
 const STATUSES: [(Status, &str); 4] = [
     (Status::Info, "Info"),

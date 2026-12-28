@@ -6,7 +6,10 @@
 //! through the [`watch`] receiver [`GrantRequests::new`] hands out, for its list and its long
 //! polls.
 
-use crate::state::Command;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::drawer::DrawerId;
@@ -29,12 +32,11 @@ use big_nodule_exec::authority::AuthorityHost;
 use big_nodule_exec::authority::MissingAuthorityLookup;
 use big_nodule_exec::egress::NetPlatform;
 use service_core_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
+
+use crate::state::Command;
 
 type Res<T> = Result<T, NodulesError>;
 

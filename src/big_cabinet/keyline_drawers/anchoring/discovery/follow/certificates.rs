@@ -1,7 +1,8 @@
 //! Independent, level-triggered certificate walk. Its output is leases and
 //! dial reasons in memory, so each start pairs a fresh baseline with a new
 //! snapshot instead of persisting a cursor past effects that died on exit.
-use super::*;
+use std::time::Duration;
+
 use big_automata::kit::Instant;
 use big_automata::kit::calls::Pool;
 use big_automata::kit::walk::Batch;
@@ -13,7 +14,8 @@ use big_automata::kit::walk::Page;
 use big_automata::kit::walk::Start;
 use big_automata::kit::walk::Walk;
 use big_hive::certificates::Touched;
-use std::time::Duration;
+
+use super::*;
 
 pub(super) async fn snapshot(hive: &Hive) -> Walk<Identifier> {
     let start = hive.certificates_after(0, 1).await.head;

@@ -23,8 +23,9 @@
 //! compares the files [`crate::datum::Bundle::lexicons`] actually publishes, so a bundle that fails
 //! that gate has no Lexicon to evolve.
 
-use serde_json::Value;
 use std::collections::BTreeMap;
+
+use serde_json::Value;
 
 mod accessors;
 use accessors::Additional;

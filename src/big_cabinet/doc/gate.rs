@@ -22,11 +22,9 @@
 //! arrive later. Missing document metadata or attribution certificates are malformed, not pending.
 //! Checks are datum-local: a forgery in another datum changes nothing here.
 
-use super::claim_history::ClaimHistoryError;
-use super::claim_history::ClaimHistoryResult;
-use super::claim_history::HistoryBudget;
-use super::claim_history::ReconstructedClaim;
-use super::claim_history::reconstruct_current_claims;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use automerge::ActorId;
 use automerge::Automerge;
 use automerge::ChangeHash;
@@ -49,8 +47,12 @@ use big_cabinet_core::dmeta::cid_of;
 use big_cabinet_core::dmeta::encode_native;
 use big_cabinet_core::doc::DatumAuthor;
 use big_cabinet_core::doc::DatumVersion;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use super::claim_history::ClaimHistoryError;
+use super::claim_history::ClaimHistoryResult;
+use super::claim_history::HistoryBudget;
+use super::claim_history::ReconstructedClaim;
+use super::claim_history::reconstruct_current_claims;
 
 pub(super) const DMETA_KEY: &str = "org.example.daybook.dmeta/main";
 

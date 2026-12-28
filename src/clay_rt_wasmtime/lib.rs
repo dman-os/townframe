@@ -5,6 +5,20 @@
 //! `dispatch`, the adapter immediately withdraws the surface and closes the micro's [`Instance`],
 //! which revokes its [`clay_host::ComponentRef`] and any host collections bound to that instance.
 
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
+use std::task::Wake;
+use std::task::Waker;
+
 use clay_guest_session::DocumentSession;
 pub use clay_guest_session::InitialContext;
 pub use clay_guest_session::InitializationFailure;
@@ -38,34 +52,12 @@ use clay_surface::ScrollIntoView;
 use clay_surface::ScrollOffsets;
 use clay_surface::SurfaceSession;
 use clay_surface::SurfaceSink;
-use tokio::sync::oneshot;
-
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
-use std::task::Context;
-use std::task::Poll;
-use std::task::Wake;
-use std::task::Waker;
 use tokio::sync::mpsc;
-use wasmtime_wasi::WasiCtx;
-use wasmtime_wasi::WasiCtxView;
-use wasmtime_wasi::WasiView;
-use wasmtime_wasi_http::WasiHttpCtx;
-use wasmtime_wasi_http::WasiHttpCtxView;
-use wasmtime_wasi_http::WasiHttpView;
-
+use tokio::sync::oneshot;
 /// host and the runtime can never resolve to two wasmtime copies. The
 /// `wasmtime_crate` option below points the generated bindings at the same
 /// path instead of a bare `wasmtime::` dependency.
 pub(crate) use wash_runtime::wasmtime;
-
-use std::path::PathBuf;
-use std::sync::OnceLock;
 use wasmtime::Engine;
 use wasmtime::Store;
 use wasmtime::StoreLimits;
@@ -76,6 +68,12 @@ use wasmtime::component::Linker;
 use wasmtime::component::Resource;
 use wasmtime::component::ResourceAny;
 use wasmtime::component::ResourceTable;
+use wasmtime_wasi::WasiCtx;
+use wasmtime_wasi::WasiCtxView;
+use wasmtime_wasi::WasiView;
+use wasmtime_wasi_http::WasiHttpCtx;
+use wasmtime_wasi_http::WasiHttpCtxView;
+use wasmtime_wasi_http::WasiHttpView;
 
 mod collections;
 mod documents;

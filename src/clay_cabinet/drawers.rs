@@ -6,11 +6,13 @@
 //! [`Projection`] only when rows actually change. Calling `invalidate` wakes a sleeping loop
 //! immediately (or schedules an immediate follow-up poll when a fetch is already in flight).
 
-use crate::CabinetDrawers;
-use crate::FeedError;
-use crate::PollFailure;
-use crate::Sleep;
-use crate::Spawn;
+use std::collections::BTreeMap;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
+use std::time::Duration;
+
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteView;
@@ -25,14 +27,14 @@ use clay_collection::Version;
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use std::collections::BTreeMap;
-use std::pin::pin;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::Weak;
-use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+
+use crate::CabinetDrawers;
+use crate::FeedError;
+use crate::PollFailure;
+use crate::Sleep;
+use crate::Spawn;
 
 #[cfg(test)]
 #[path = "drawers_tests.rs"]

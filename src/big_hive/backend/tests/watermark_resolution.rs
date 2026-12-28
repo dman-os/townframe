@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use sedimentree_core::fragment::checkpoint::Checkpoint;
+use sedimentree_core::loose_commit::id::CommitId;
+
 use crate::backend::Admission;
 use crate::backend::HeadResolution;
 use crate::backend::Skeleton;
 use crate::backend::Standing;
 use crate::sedimentree::Authored;
-use sedimentree_core::fragment::checkpoint::Checkpoint;
-use sedimentree_core::loose_commit::id::CommitId;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 const AUTHOR: [u8; 32] = [7; 32];
 

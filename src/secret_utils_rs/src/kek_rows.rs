@@ -158,9 +158,10 @@ impl<D: SqliteDb, K: KekProvider> KekStore<D, K> {
 
 #[cfg(test)]
 mod tests {
+    use sqlite_rs::test_support::TestDb;
+
     use super::*;
     use crate::MemoryKek;
-    use sqlite_rs::test_support::TestDb;
 
     async fn store() -> (TestDb, KekStore<sqlite_rs::Database, MemoryKek>) {
         let db = sqlite_rs::test_support::db(&[]).expect("the test database opens");

@@ -6,10 +6,8 @@
 //! [`crate::config::NoduleConfig`] resolves, with its enablement, artifact availability, and
 //! readiness.
 
-use crate::Admitted;
-use crate::Nodule;
-use crate::NoduleAdmission;
-use crate::NoduleError;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::dmeta::DocId;
@@ -32,15 +30,16 @@ use big_cartridges_core::config::Component;
 use big_cartridges_core::protocol::AwaitCartridgeGrantRequest;
 use big_cartridges_core::protocol::RequestCartridgeGrant;
 use big_dispatch_core::DispatchScope;
+use big_dispatch_core::Readiness;
 use method_core::HandleNeed;
 use method_core::Method;
-use std::collections::BTreeSet;
-
-use big_dispatch_core::Readiness;
 use serde::Deserialize;
 use serde::Serialize;
 
-use std::collections::BTreeMap;
+use crate::Admitted;
+use crate::Nodule;
+use crate::NoduleAdmission;
+use crate::NoduleError;
 
 /// Availability of an artifact declared in the carrying [`big_cartridges_core::Cartridge`] envelope.
 ///

@@ -7,7 +7,15 @@
 //! history, not the clone's. Refs that moved without moving `HEAD` (`git branch -f`, a fetch)
 //! are found by comparing the refs with the stored ones.
 
-use crate::Error;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+
 use big_cabinet_core::datum::Extra;
 use intxt_core::work::CommitFile;
 use intxt_core::work::FileStatus;
@@ -19,14 +27,8 @@ use intxt_core::work::OpKind;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::btree_map::Entry;
-use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
-use std::process::Command;
-use std::process::Stdio;
+
+use crate::Error;
 
 /// A `git` runner in one directory. Optional locks are off, so observing never makes git rewrite
 /// the index under a running agent.

@@ -369,8 +369,8 @@ pub fn doc_id(document: DocumentId) -> DocId {
 /// individual whose seed the test holds in place of a keyring.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use super::Acting;
-    use super::Hive;
+    use std::sync::Arc;
+
     use big_hive::BigHive;
     use big_hive::Embedder;
     use big_hive::KeyUnavailable;
@@ -380,7 +380,9 @@ pub(crate) mod test_support {
     use keyhive_core::principal::individual::id::IndividualId;
     use keyhive_sqlite::Kek;
     use sqlite_rs::Database;
-    use std::sync::Arc;
+
+    use super::Acting;
+    use super::Hive;
 
     struct Storage {
         db: Database,
@@ -522,9 +524,10 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::TestHive;
     use automerge::ReadDoc;
     use automerge::transaction::Transactable;
+
+    use super::test_support::TestHive;
 
     /// The fixture's raw edits reach the hive's live document: its heads are the ingest's, and
     /// the value is there to read.

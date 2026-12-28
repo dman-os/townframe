@@ -1,7 +1,7 @@
 //! The documents panel as a built-in of the shell: its manifest and activation.
 
-use super::view;
-use crate::InstalledMicro;
+use std::rc::Rc;
+
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::ComponentDecl;
@@ -19,7 +19,9 @@ use micro_shell_manifest::Openers;
 use micro_shell_manifest::Panel;
 use micro_shell_manifest::ShellPanels;
 use micro_shell_manifest::Socket;
-use std::rc::Rc;
+
+use super::view;
+use crate::InstalledMicro;
 
 pub const ID: &str = "dayframe.documents";
 pub const VIEW: &str = "document";

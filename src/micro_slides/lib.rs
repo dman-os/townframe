@@ -15,7 +15,6 @@ use clay_dioxus_kit::PanelPage;
 use clay_mdk::Context;
 use clay_mdk::Error;
 use clay_mdk::hooks::Stylesheet;
-
 use dioxus::prelude::NamedKey;
 use dioxus::prelude::*;
 use micro_slides_manifest::SlidesView;

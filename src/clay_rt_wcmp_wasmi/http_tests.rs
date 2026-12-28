@@ -1,5 +1,10 @@
-use super::WcmpPackage;
-use super::WcmpRuntime;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use bytes::Bytes;
 use clay_guest_session::capabilities::Contract;
 use clay_guest_session::capabilities::DeclaredPublication;
@@ -15,12 +20,9 @@ use clay_surface::PresentationError;
 use clay_surface::SurfaceSink;
 use http_body_util::BodyExt;
 use http_body_util::Full;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use super::WcmpPackage;
+use super::WcmpRuntime;
 
 const ECHO: &str = "org.example.clay.test.dispatch.echo";
 const REVEAL: &str = "org.example.clay.test.dispatch.reveal";

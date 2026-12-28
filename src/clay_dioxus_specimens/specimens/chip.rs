@@ -1,9 +1,10 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::Row;
 use clay_dioxus_kit::Chip;
 use clay_dioxus_kit::ChipVariant;
 use clay_dioxus_kit::Status;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::Row;
 
 /// `Chip`: static labels in both variants and every status, filter chips that toggle, and tags
 /// that can be removed.

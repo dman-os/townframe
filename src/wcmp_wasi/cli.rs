@@ -21,16 +21,15 @@ use wcmp::TupleType;
 use wcmp::Val;
 use wcmp::ValueType;
 
-use super::identifier;
-use super::io;
-use super::unsupported;
-
 // Type constructors named only by #[derive(Lift, Lower)] on SystemInstant etc.
 #[expect(
     unused_imports,
     reason = "option/list/result type constructors are named only by #[derive(Lift, Lower)]"
 )]
 use self::OptionType as _OptionType;
+use super::identifier;
+use super::io;
+use super::unsupported;
 
 pub(super) const CLI_ENVIRONMENT: &str = "wasi:cli/environment@0.3.0";
 pub(super) const CLI_EXIT: &str = "wasi:cli/exit@0.3.0";

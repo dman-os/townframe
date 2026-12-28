@@ -14,7 +14,9 @@
 //! component (ADR 049 §4.1): one grant covers both components, and each component's `uses`
 //! decides what of it the component reaches.
 
-use crate::CartridgeId;
+use std::fmt;
+use std::str::FromStr;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::datum::DatumMember;
@@ -26,8 +28,8 @@ use big_cabinet_core::drawer::DrawerId;
 use big_cabinet_core::drawer::EntryAccess;
 use serde::Deserialize;
 use serde::Serialize;
-use std::fmt;
-use std::str::FromStr;
+
+use crate::CartridgeId;
 
 /// The NSID authority of the install and config-identity datums.
 pub const CONFIG_AUTHORITY: &str = "org.example.daybook.cartridges";

@@ -18,7 +18,6 @@ use super::world::quick;
 use crate::cipher::Cipher;
 use crate::executor::Verdict;
 use crate::executor::suite::fresh_db;
-
 use crate::keyhive_driver::Membership;
 
 /// How many times the loop asked keyhive for an ephemeral key.

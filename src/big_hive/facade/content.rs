@@ -66,7 +66,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::HivePartStore;
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
@@ -101,6 +100,7 @@ use subduction_core::peer::session::Session;
 use super::directory::DocDirectory;
 use super::directory::NodeDocs;
 use super::net::Node;
+use crate::HivePartStore;
 use crate::hub::RoundEnd;
 use crate::hub::Subject;
 use crate::hub::driver::HubHandle;

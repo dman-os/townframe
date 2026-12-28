@@ -1,6 +1,7 @@
-use super::*;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
+
+use super::*;
 
 async fn boot_authority() -> (Authority, StopToken) {
     let keyring = keyring_core::mock::Store::new().expect("mock keyring")

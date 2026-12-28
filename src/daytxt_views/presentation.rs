@@ -1,6 +1,5 @@
 //! `org.example.daytxt.presentation`: how to lay out what a query selects.
 
-use crate::Query;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -13,6 +12,8 @@ use big_cabinet_core::reference::Location;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::Query;
 
 /// The version of the presentation contract this build shows.
 pub const VERSION: u64 = 1;

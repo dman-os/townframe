@@ -1,9 +1,7 @@
-use super::ActivationError;
-use super::WcmpIncarnation;
-use super::WcmpStoreState;
-use super::bindings::exports::townframe::dayframe::micro_lifecycle as lifecycle_wit;
-pub use super::bindings::townframe::dayframe::documents as wit;
-use super::first_poll;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use clay_docs::DocumentSnapshot;
 use clay_docs::FacetMutation;
 use clay_docs::FacetRoute;
@@ -24,11 +22,15 @@ use clay_guest_session::Work;
 use clay_guest_session::capabilities::PublishedCapability;
 use clay_guest_session::capabilities::admit_publications;
 use clay_host::AccessError;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 use wcmp::Resource;
 use wcmp::ResourceAny;
+
+use super::ActivationError;
+use super::WcmpIncarnation;
+use super::WcmpStoreState;
+use super::bindings::exports::townframe::dayframe::micro_lifecycle as lifecycle_wit;
+pub use super::bindings::townframe::dayframe::documents as wit;
+use super::first_poll;
 
 pub(super) fn deliver(
     incarnation: &Rc<RefCell<Option<WcmpIncarnation>>>,

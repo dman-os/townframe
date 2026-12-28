@@ -1,9 +1,11 @@
-use crate::evolution::Surface;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+
+use serde_json::Value;
+
+use crate::evolution::Surface;
 
 /// One published Lexicon and, for a datum, the sidecar JSON Schema that says what a Lexicon cannot.
 ///
@@ -177,8 +179,9 @@ fn write(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn contract(nsid: &str, sidecar: Option<Value>) -> Contract {
         Contract {

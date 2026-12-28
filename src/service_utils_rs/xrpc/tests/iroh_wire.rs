@@ -1,12 +1,13 @@
 //! HTTP/1 over Iroh: the same wire, driven through Iroh endpoints and called through the typed
 //! client over `service_client_iroh_rs`.
 
-use super::*;
 use method_core::ContextError;
 use service_client_core_rs::Client;
 use service_client_iroh_rs::IROH_XRPC_HTTP_ALPN;
 use service_client_iroh_rs::IrohHttp;
 use service_core_rs::ClientError;
+
+use super::*;
 
 /// [`QUERY_OPERATION`] as a typed method.
 #[derive(Debug, Deserialize, Serialize)]
@@ -616,12 +617,13 @@ async fn iroh_http1_shutdown_reaps_pending_exchange() {
 /// service, and a subscription is refused up front, since the iroh transport is unary only.
 #[tokio::test]
 async fn native_transport_calls_a_hosted_protocol_over_iroh() {
+    use service_client_core_rs::transport::Transport;
+
     use crate::Route;
     use crate::sample::GetValue;
     use crate::sample::PutValue;
     use crate::sample::SampleProtocol;
     use crate::sample::SubscribeEvents;
-    use service_client_core_rs::transport::Transport;
     let (sample, stop) = crate::sample::boot("initial");
     let mut router = XrpcRouter::new(1024 * 1024);
     SampleProtocol::mount(&mut router, Arc::clone(&sample.host)).expect("mount sample protocol");

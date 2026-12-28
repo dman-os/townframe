@@ -4,6 +4,8 @@
 //! [`BigHive::open`]; nothing here builds or reaches a piece of them. What a peer delivers is
 //! tested with two real hives, in [`rounds`](super::rounds) and [`content`](super::content).
 
+use std::sync::Arc;
+
 use automerge::ChangeHash;
 use automerge::ROOT;
 use automerge::ReadDoc;
@@ -20,7 +22,6 @@ use sqlite_rs::Database;
 use sqlite_rs::FaultyDb;
 use sqlite_rs::RuntimeConfig;
 use sqlite_rs::SqliteRuntime;
-use std::sync::Arc;
 
 use super::nodes::Acting;
 use super::nodes::ActingHandle;

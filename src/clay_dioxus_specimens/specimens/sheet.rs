@@ -1,13 +1,14 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::COMPACT_PX;
-use crate::specimens::EXPANDED_PX;
-use crate::specimens::Frame;
-use crate::specimens::MEDIUM_PX;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Sheet;
 use clay_dioxus_kit::WidthClass;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::COMPACT_PX;
+use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
+use crate::specimens::MEDIUM_PX;
 
 /// `Sheet`: a bottom sheet on a compact host and a side sheet on a wider one, sized by the width
 /// class; it fills its frame, as it fills the panel that owns it.

@@ -1,8 +1,3 @@
-use super::ActorMetadata;
-use super::Bytes;
-use super::MultibaseKey;
-use super::SignatureBytes;
-use super::Uuid7;
 use ciborium::Value;
 use coset::AsCborValue;
 use coset::CborSerializable;
@@ -12,6 +7,12 @@ use coset::HeaderBuilder;
 use coset::iana;
 use ed25519_dalek::Signature;
 use ed25519_dalek::VerifyingKey;
+
+use super::ActorMetadata;
+use super::Bytes;
+use super::MultibaseKey;
+use super::SignatureBytes;
+use super::Uuid7;
 
 const PRIVATE_UNREGISTERED_MEDIA_TYPE: &str = "application/vnd.daybook.actor-attribution.v1+cwt";
 const PURPOSE: &str = "daybook.actor-attribution";

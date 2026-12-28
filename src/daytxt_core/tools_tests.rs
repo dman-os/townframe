@@ -1,8 +1,5 @@
-use super::*;
-use crate::CompositionRuntime;
-use crate::tests::served;
-use crate::tests::settle;
-use crate::tests::shell_micro;
+use std::sync::Arc;
+
 use clay_host::MicroState;
 use clay_mdk::Collection;
 use clay_mdk::CollectionId;
@@ -13,7 +10,12 @@ use clay_mdk::Necessity;
 use clay_mdk::Sidecar;
 use micro_settings_manifest as settings;
 use micro_shell_manifest::ShellPanels;
-use std::sync::Arc;
+
+use super::*;
+use crate::CompositionRuntime;
+use crate::tests::served;
+use crate::tests::settle;
+use crate::tests::shell_micro;
 
 const SETTINGS: &str = "org.example.dayframe.settings.open.v1";
 const CABINET: &str = "org.example.dayframe.cabinet.open.v1";

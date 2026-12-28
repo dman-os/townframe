@@ -3,20 +3,6 @@
 //! All state here is drawn from [`State`] and changed by dispatching [`Event`]s; live updates come
 //! from the host's `DrawerFeeds`, `MemberFeeds`, and `InviteFeeds` with no manual refresh controls.
 
-use crate::browser::micro::Browser;
-use crate::browser::route::Destination;
-use crate::browser::state::Event;
-use crate::browser::state::InvitesLoad;
-use crate::browser::state::Load;
-use crate::browser::state::Opened;
-use crate::browser::state::PendingRequest;
-use crate::browser::state::PeopleView;
-use crate::browser::state::State;
-use crate::browser::view::Shell;
-use crate::browser::view::drawer_name;
-use crate::browser::view::plural;
-use crate::browser::view::short;
-use crate::browser::view::use_state;
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -37,6 +23,21 @@ use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Chip;
 use clay_dioxus_kit::Status;
 use dioxus::prelude::*;
+
+use crate::browser::micro::Browser;
+use crate::browser::route::Destination;
+use crate::browser::state::Event;
+use crate::browser::state::InvitesLoad;
+use crate::browser::state::Load;
+use crate::browser::state::Opened;
+use crate::browser::state::PendingRequest;
+use crate::browser::state::PeopleView;
+use crate::browser::state::State;
+use crate::browser::view::Shell;
+use crate::browser::view::drawer_name;
+use crate::browser::view::plural;
+use crate::browser::view::short;
+use crate::browser::view::use_state;
 
 pub(super) fn join_sheet(browser: Browser) -> Element {
     rsx! { JoinSheet { browser } }

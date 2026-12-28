@@ -3,6 +3,14 @@
 //! an HTTP server — and talks to it through `Client<SampleProtocol>` the way a
 //! consumer would, so a regression in any adapter shows up as a parity break.
 
+use std::sync::Arc;
+
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::Transport;
+use service_client_native_rs::XrpcClient;
+use tokio::sync::oneshot;
+use url::Url;
+
 use crate::Admission;
 use crate::CallOrigin;
 use crate::IrpcAdapter;
@@ -13,12 +21,6 @@ use crate::sample::Sample;
 use crate::sample::SampleProtocol;
 use crate::sample::boot;
 use crate::xrpc;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::Transport;
-use service_client_native_rs::XrpcClient;
-use std::sync::Arc;
-use tokio::sync::oneshot;
-use url::Url;
 
 mod cancellation;
 mod irpc;

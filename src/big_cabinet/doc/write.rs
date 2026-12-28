@@ -1,16 +1,17 @@
 //! WriteDatums: set and remove whole datum values under an explicit write condition.
 
+use big_hive::DocEdit;
+use big_hive::ReadError;
+use big_hive::coordinator::PlanError;
+use big_hive::document::OpError;
+use big_hive::document::Rejected;
+
 use super::commands::Kind;
 use super::commands::State;
 use super::pipeline::Failure;
 use super::pipeline::Plan;
 use super::pipeline::digest;
 use super::*;
-use big_hive::DocEdit;
-use big_hive::ReadError;
-use big_hive::coordinator::PlanError;
-use big_hive::document::OpError;
-use big_hive::document::Rejected;
 
 impl DocsService {
     async fn write(

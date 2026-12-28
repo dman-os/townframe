@@ -1,5 +1,15 @@
 //! Bootstrap the private configuration drawer, without installing a human realm
 //! or serving either of its principals. Only its locator lives in the keyring.
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::node::DrawerRef;
+use big_hive::Principal;
+use big_hive::Reach;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+
 use super::Error;
 use super::Store;
 use crate::hive::Founding;
@@ -14,15 +24,6 @@ use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
 use crate::keyline_drawers::realm::realm_of;
-use big_cabinet_core::DocId;
-use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
-use big_hive::Principal;
-use big_hive::Reach;
-use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Locator {

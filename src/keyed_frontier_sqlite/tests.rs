@@ -1,4 +1,6 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
 use big_sync_core::keyed_frontier::FrontierRead;
 use big_sync_core::keyed_frontier::FrontierReadLimits;
 use big_sync_core::keyed_frontier::FrontierRevision;
@@ -8,9 +10,9 @@ use big_sync_core::keyed_frontier::KeyedFrontierReader;
 use big_sync_core::keyed_frontier::KeyedFrontierResult;
 use big_sync_core::keyed_frontier::KeyedFrontierTransaction;
 use big_sync_core::keyed_frontier::TransactionIsolation;
-use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use utils_rs::prelude::async_trait;
+
+use super::*;
 
 struct MemoryContractHarness {
     frontier: MemoryKeyedFrontier<u64, u64>,

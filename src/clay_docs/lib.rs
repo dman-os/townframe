@@ -9,6 +9,13 @@
 //! Source cursors and cache policy remain host-owned. Native wrappers use these data values
 //! and handles; the WIT resources in `clay_guest_session` map the same watch/selection/mutation
 //! protocol without transporting callbacks or renderer state.
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use clay_collection::Change;
 use clay_collection::Ledger;
 use clay_collection::OperationId;
@@ -27,12 +34,6 @@ use clay_store::StoreError;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 

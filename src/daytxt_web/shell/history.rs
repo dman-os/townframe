@@ -1,8 +1,9 @@
 //! Only the launcher touches browser history. The shell owns visit and traversal semantics.
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use micro_shell::history::Command;
 use micro_shell::history::History;
-use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;

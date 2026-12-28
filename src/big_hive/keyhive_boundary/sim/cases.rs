@@ -3,13 +3,12 @@
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
+use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::Config as RunnerConfig;
 use proptest::test_runner::RngAlgorithm;
 use proptest::test_runner::TestRng;
 use proptest::test_runner::TestRunner;
-
-use proptest::prelude::*;
 
 use super::*;
 

@@ -2,6 +2,16 @@
 //! test guest) are invoked through the same `Client<DispatchProtocol>`, under the same admission.
 //! Parked until the nodule migration makes the guest cartridge bootable: not in the module list.
 
+use big_cabinet_core::doc::DatumRead;
+use big_cabinet_core::doc::WriteReceipt;
+use big_dispatch_core::DispatchError;
+use big_dispatch_core::DispatchScope;
+use big_dispatch_core::MintDispatchCapability;
+use big_nodule_core::protocol::NoduleRecord;
+use method_core::ByteBody;
+use method_core::Method;
+use service_utils_rs::ClientError;
+
 use super::dispatch::narrowed;
 use super::dispatch::operations;
 use super::nodule_wasm::admit;
@@ -13,15 +23,6 @@ use super::nodule_wasm::invoke;
 use super::nodule_wasm::put;
 use super::nodule_wasm::set_enabled;
 use super::*;
-use big_cabinet_core::doc::DatumRead;
-use big_cabinet_core::doc::WriteReceipt;
-use big_dispatch_core::DispatchError;
-use big_dispatch_core::DispatchScope;
-use big_dispatch_core::MintDispatchCapability;
-use big_nodule_core::protocol::NoduleRecord;
-use method_core::ByteBody;
-use method_core::Method;
-use service_utils_rs::ClientError;
 
 async fn call(
     node: &BigNode,

@@ -1,6 +1,7 @@
+use lexicon_contract::Contract;
+
 use crate::anchoring;
 use crate::datum::Bundle;
-use lexicon_contract::Contract;
 
 #[test]
 fn the_checked_in_contract_is_current() {

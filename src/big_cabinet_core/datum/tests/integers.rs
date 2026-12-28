@@ -1,8 +1,10 @@
-use super::*;
+use std::collections::BTreeMap;
+
 use automerge::Automerge;
 use automerge::ROOT;
 use automerge::ReadDoc;
-use std::collections::BTreeMap;
+
+use super::*;
 
 #[macros::datum(authority = "org.example.daybook")]
 #[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

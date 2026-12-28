@@ -2,6 +2,7 @@
 //! machine against a `ReplayService` over a `MemoryPartStore`, in process and over iroh.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use big_automata::driver::memory::LwwPayload;
 use big_automata::part_store::AccessLevel;
@@ -22,6 +23,12 @@ use big_automata::replay::client::ReplayClient;
 use big_automata::replay::client::RoundOutcome;
 use big_automata::replay::client::TargetOutcome;
 use big_automata::replay::client::UpdateOutcome;
+use big_automata::sync::rpc::BigSyncRpcClient;
+use big_automata_rpc::PeerRpcClient;
+use big_automata_rpc::serve::Replay;
+use big_automata_rpc::serve::ReplayBinding;
+use big_automata_rpc::serve::SyncRpcBinding;
+use big_automata_rpc::serve::boot;
 use big_automata_rpc_core::BuckId;
 use big_automata_rpc_core::Cursor;
 use big_automata_rpc_core::LogKey;
@@ -40,11 +47,17 @@ use big_automata_rpc_core::replay::TargetCursor;
 use big_automata_rpc_core::replay::TargetId;
 use big_automata_rpc_core::replay::UpdateSession;
 use big_automata_rpc_core::sync_rpc::MAX_SUMMARY_PARTS;
+use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
 use big_automata_rpc_core::sync_rpc::bucket::BucketObjPageEntry;
+use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
 use big_automata_rpc_core::sync_rpc::bucket::GetChangedBucketsRequest;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketRequest;
 use big_automata_rpc_core::sync_rpc::bucket::LeafBucketsRequest;
+use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
 use big_automata_rpc_core::sync_rpc::summary::PartSummariesRequest;
+use big_automata_sqlite::SqliteAccessRows;
+use big_automata_sqlite::SqlitePartStore;
+use method_core::ContextError;
 use service_client_core_rs::Client as CoreClient;
 use service_client_core_rs::UnaryTransport;
 use service_client_core_rs::transport::Client;
@@ -56,27 +69,11 @@ use service_utils_rs::ClientError;
 use service_utils_rs::EndpointId;
 use service_utils_rs::RequestContext;
 use service_utils_rs::ServerBinding;
+use service_utils_rs::StopToken;
 use service_utils_rs::TransportContext;
 use service_utils_rs::xrpc::XrpcRouter;
 use service_utils_rs::xrpc::iroh_protocol_handler;
 use utils_rs::prelude::Uuid;
-
-use std::sync::Arc;
-
-use big_automata::sync::rpc::BigSyncRpcClient;
-use big_automata_rpc_core::sync_rpc::SyncRpcProtocol;
-use big_automata_rpc_core::sync_rpc::bucket::BucketsError;
-use big_automata_rpc_core::sync_rpc::summary::PartSummariesError;
-use method_core::ContextError;
-use service_utils_rs::StopToken;
-
-use big_automata_rpc::PeerRpcClient;
-use big_automata_rpc::serve::Replay;
-use big_automata_rpc::serve::ReplayBinding;
-use big_automata_rpc::serve::SyncRpcBinding;
-use big_automata_rpc::serve::boot;
-use big_automata_sqlite::SqliteAccessRows;
-use big_automata_sqlite::SqlitePartStore;
 
 mod service_load;
 

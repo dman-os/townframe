@@ -1,11 +1,12 @@
-use super::*;
-use crate::authority::Authority;
-use crate::authority::Holder;
-use crate::hive::test_support::TestHive;
 use big_cabinet_core::authority::RetractCapability;
 use big_hive::NewDoc;
 use big_hive::Subject;
 use secret_utils_rs::SecretStore;
+
+use super::*;
+use crate::authority::Authority;
+use crate::authority::Holder;
+use crate::hive::test_support::TestHive;
 
 struct ScopeAccess {
     changes: tokio::sync::watch::Sender<u64>,

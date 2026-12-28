@@ -41,7 +41,26 @@
 //! so rather than letting the browser's `TypeError` stand for it, and a routine that needs such
 //! a request states `browser: false`.
 
-use crate::egress::NetTransport;
+use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
+use std::net::Ipv6Addr;
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::SocketAddr;
+#[cfg(not(target_arch = "wasm32"))]
+use std::pin::Pin;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::task::Context;
+#[cfg(not(target_arch = "wasm32"))]
+use std::task::Poll;
+use std::time::Duration;
+
 use async_trait::async_trait;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cartridges_core::config::NetTarget;
@@ -66,25 +85,6 @@ use hyper_util::client::legacy::connect::dns::Name;
 use hyper_util::rt::TokioExecutor;
 #[cfg(not(target_arch = "wasm32"))]
 use hyper_util::rt::TokioTimer;
-use std::fmt;
-#[cfg(not(target_arch = "wasm32"))]
-use std::future::Future;
-#[cfg(not(target_arch = "wasm32"))]
-use std::io;
-use std::net::IpAddr;
-use std::net::Ipv4Addr;
-use std::net::Ipv6Addr;
-#[cfg(not(target_arch = "wasm32"))]
-use std::net::SocketAddr;
-#[cfg(not(target_arch = "wasm32"))]
-use std::pin::Pin;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::task::Context;
-#[cfg(not(target_arch = "wasm32"))]
-use std::task::Poll;
-use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 #[cfg(target_arch = "wasm32")]
@@ -93,6 +93,8 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::JsFuture;
+
+use crate::egress::NetTransport;
 
 /// The connect and the response head together: the 600 s wash gives each when a request sets
 /// none.
@@ -763,6 +765,7 @@ mod tests {
     #[tokio::test]
     async fn the_host_loopback_sentinel_needs_the_nodes_switch() {
         use std::str::FromStr as _;
+
         use tower::Service as _;
         let name = || Name::from_str(NetTarget::HOST_LOOPBACK).unwrap();
         let mut on = CheckedResolver {

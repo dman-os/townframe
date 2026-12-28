@@ -137,6 +137,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
 
+use automerge::ChangeHash;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::individual::id::IndividualId;
+
 use crate::document::CallId;
 use crate::document::Draft;
 use crate::document::EncryptedBatch;
@@ -150,9 +154,6 @@ use crate::document::Rejected;
 use crate::document::Ticket;
 use crate::document::Work;
 use crate::document::Written;
-use automerge::ChangeHash;
-use keyhive_core::principal::document::id::DocumentId;
-use keyhive_core::principal::individual::id::IndividualId;
 
 pub mod driver;
 #[cfg(test)]

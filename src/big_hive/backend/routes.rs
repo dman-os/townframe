@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use crate::cipher::Ref;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
@@ -16,6 +15,8 @@ use keyline::power::Power;
 use keyline::revocation::Revocation;
 use keyline::revocation::RevocationId;
 use keyline_memory::state::State;
+
+use crate::cipher::Ref;
 
 type Grant = Digest<Delegation>;
 

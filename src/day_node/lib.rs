@@ -12,6 +12,10 @@
 //! Every other secret a node keeps is in the platform keyring, under entries that carry the node
 //! id too.
 
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+
 use big_node::BigNode;
 use big_node::Listeners;
 #[cfg(target_os = "linux")]
@@ -20,9 +24,6 @@ use secret_utils_rs::SecretStore;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::SqliteRuntime;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::WrapErr;
 use utils_rs::prelude::default;

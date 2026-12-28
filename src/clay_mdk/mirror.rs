@@ -8,7 +8,6 @@
 //! `document-events` callbacks (routed through [`DocumentMirror::changed`] and friends) are the
 //! only thing that moves it forward. Every such move runs the mirror's one change notifier, so a
 //! presentation layer can observe "the mirror changed" without each watch knowing about it.
-use crate::documents;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -18,6 +17,7 @@ use std::task::Poll;
 use std::task::Waker;
 
 use crate::FacetState;
+use crate::documents;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MirrorStatus {

@@ -21,11 +21,13 @@
 
 //! Rendered-line model: line info, hunk data, expansion regions and the plain-text force options.
 
-use crate::types::view::DiffLineAnnotation;
-use serde::Deserialize;
-use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde::Serialize;
+
+use crate::types::view::DiffLineAnnotation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,4 +1,6 @@
-use super::*;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DocsMessage;
@@ -12,8 +14,8 @@ use serde_json::json;
 use service_client_core_rs::transport::InlineRoute;
 use service_client_core_rs::transport::Transport;
 use service_utils_rs::CallOrigin;
-use std::sync::Arc;
-use std::sync::Mutex;
+
+use super::*;
 
 fn accepted(value: Json) -> DatumRead {
     DatumRead::Accepted {

@@ -129,8 +129,9 @@ impl schemars::JsonSchema for DnodeAddress {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn iroh_addresses_round_trip() {

@@ -2,12 +2,12 @@
 //! says what this worktree observed; the branch reflog independently accounts for every move of
 //! the named ref, including moves while this worktree was on another branch.
 
-use super::*;
-use crate::git::parse_reflog_entry;
 use big_cabinet_core::dmeta::Uuid7;
 use intxt_core::work::WorktreeOp;
 
+use super::*;
 use crate::git::ReflogEntry;
+use crate::git::parse_reflog_entry;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Continuity {

@@ -10,8 +10,8 @@
 //! entry is a hint (nothing here applies its content), so the feed is followed with a plain
 //! [`Tail`] whose position is stored after a page's hints are acted on.
 
-use crate::tail::Tail;
-use crate::work_queue::WorkQueue;
+use std::sync::Arc;
+
 use big_automata::part_store::PartStoreRead as _;
 use big_cabinet::hive::Hive;
 use big_cabinet_core::DocId;
@@ -19,8 +19,10 @@ use big_hive::access_feed::AccessDelta;
 use big_hive::access_feed::SubjectKind;
 use big_hive::access_feed::access_selector;
 use big_hive::access_feed::access_subject;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
+
+use crate::tail::Tail;
+use crate::work_queue::WorkQueue;
 
 /// The queue progress key the ingress's position is stored under.
 const SOURCE: &str = "access";

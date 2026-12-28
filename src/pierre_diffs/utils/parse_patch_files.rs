@@ -12,6 +12,12 @@
 // units (`crate::utf16`). Integers in hunk headers that overflow `usize` make
 // the header invalid where JavaScript would round to a double.
 
+use self::hunk_split::ParsedHunkHeader;
+use self::hunk_split::parse_hunk_header;
+use self::hunk_split::split_at_line_prefix;
+use self::hunk_split::split_git_diff_files;
+use self::hunk_split::split_unified_diff_files;
+use self::hunk_split::starts_with_unified_diff_file_header;
 use crate::js_text;
 use crate::scanners::has_git_diff_file_break;
 use crate::scanners::match_filename_header;
@@ -37,13 +43,6 @@ use crate::utils::get_hunk_side_boundaries::get_hunk_side_start_boundary;
 use crate::utils::parse_line_type::ParsedLineType;
 use crate::utils::parse_quoted_diff_file_name::parse_quoted_diff_file_name;
 use crate::utils::realign_change_content::realign_change_content_by_similarity;
-
-use self::hunk_split::ParsedHunkHeader;
-use self::hunk_split::parse_hunk_header;
-use self::hunk_split::split_at_line_prefix;
-use self::hunk_split::split_git_diff_files;
-use self::hunk_split::split_unified_diff_files;
-use self::hunk_split::starts_with_unified_diff_file_header;
 
 /// The error `throwOnError` turns upstream's recoverable problems into.
 #[derive(Debug, Clone, PartialEq, Eq)]

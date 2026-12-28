@@ -5,27 +5,27 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::HiveNamespaces as _;
 use big_automata::part_store::PartStoreRead as _;
 use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sqlite_rs::Database;
+use sqlite_rs::FaultyDb;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::SqliteDb;
+use sqlite_rs::Statement;
 
 use super::Doc;
 use super::Rig;
 use super::fresh_db;
 use super::plan;
 use super::tree;
+use crate::HiveNamespaces as _;
 use crate::sedimentree::Mutation;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::arrival_obj;
 use crate::sedimentree::arrivals_part;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::Statement;
 
 async fn parts_over<D: SqliteDb>(db: D) -> crate::HivePartStore<D> {
     crate::declared::open_parts(

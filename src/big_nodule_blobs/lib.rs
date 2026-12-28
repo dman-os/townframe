@@ -12,6 +12,12 @@
 //! The service follows the handle while the mount lives, which is how a retracted handle unlinks
 //! its files. Boot the wasmtime backend with `WorkingMounts::root()` as its mount root.
 
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use big_blobs::BlobService;
 use big_blobs_core::BlobId;
@@ -40,11 +46,6 @@ use futures::FutureExt as _;
 #[cfg(not(target_arch = "wasm32"))]
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
-use std::collections::BTreeMap;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::Mutex;
 use utils_rs::prelude::Res;
 
 type Arrivals = Mutex<BTreeMap<BlobId, BTreeMap<CartridgeId, Reensure>>>;

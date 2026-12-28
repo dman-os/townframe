@@ -40,17 +40,6 @@
 //!   scale test's tenths were. Both are also separate bench targets, which cannot reach this
 //!   `cfg(test)` harness.
 
-use super::harness::Cluster;
-use super::harness::Topology;
-use super::listeners::MAX_RESPONSE;
-use super::listeners::post;
-use super::listeners::tcp_client;
-use super::*;
-use big_cabinet_core::doc::WriteDatums;
-use big_cabinet_core::doc::WriteMode;
-use big_cabinet_core::drawer::views::MemberLevel;
-use method_core::Method;
-use service_client_native_rs::XrpcClient;
 use std::alloc::GlobalAlloc;
 use std::alloc::Layout;
 use std::alloc::System;
@@ -60,6 +49,19 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use std::time::Instant;
+
+use big_cabinet_core::doc::WriteDatums;
+use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::drawer::views::MemberLevel;
+use method_core::Method;
+use service_client_native_rs::XrpcClient;
+
+use super::harness::Cluster;
+use super::harness::Topology;
+use super::listeners::MAX_RESPONSE;
+use super::listeners::post;
+use super::listeners::tcp_client;
+use super::*;
 
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator;

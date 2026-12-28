@@ -33,9 +33,10 @@
 //! ledger).
 //!
 //! Public parts: drawer drawer-panel drawer-scrim state-open placement-leading
+use dioxus::prelude::*;
+
 use super::part;
 use crate::WidthClass;
-use dioxus::prelude::*;
 
 #[component]
 pub fn Drawer(
@@ -81,11 +82,13 @@ pub fn Drawer(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::Page;
-    use dioxus_storm::Storm;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    use dioxus_storm::Storm;
+
+    use super::*;
+    use crate::testing::Page;
 
     #[derive(Clone)]
     struct Probe {

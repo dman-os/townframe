@@ -1,12 +1,13 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::EXPANDED_PX;
-use crate::specimens::Frame;
 use clay_dioxus_kit::ListDetails;
 use clay_dioxus_kit::ListRow;
 use clay_dioxus_kit::SizeRule;
 use clay_dioxus_kit::Split;
 use clay_dioxus_kit::WidthClass;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 
 const ROWS: [&str; 4] = ["Appearance", "Sync", "Micros", "About"];
 

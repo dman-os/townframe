@@ -1,15 +1,6 @@
 //! What a write inside a base-selected transaction keeps, converges and takes: the evidence for
 //! native preservation, skipped unchanged values, checked counter deltas and omission at the base.
 
-use super::datum;
-use super::shape;
-use crate::datum::Bundle;
-use crate::datum::Declaration;
-use crate::datum::Extra;
-use crate::datum::Universe;
-use crate::datum::codec::hydrate_value;
-use crate::datum::codec::reconcile_json;
-use crate::datum::codec::reconcile_json_atomic;
 use automerge::ActorId;
 use automerge::Automerge;
 use automerge::ObjType;
@@ -22,6 +13,16 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as Json;
 use serde_json::json;
+
+use super::datum;
+use super::shape;
+use crate::datum::Bundle;
+use crate::datum::Declaration;
+use crate::datum::Extra;
+use crate::datum::Universe;
+use crate::datum::codec::hydrate_value;
+use crate::datum::codec::reconcile_json;
+use crate::datum::codec::reconcile_json_atomic;
 
 /// An open datum: its title is what it declares, and everything else is what a peer's version
 /// carried that this schema does not name.

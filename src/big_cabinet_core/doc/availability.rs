@@ -1,8 +1,9 @@
+use serde::Deserialize;
+use serde::Serialize;
+
 use super::DocsError;
 use crate::authority::CapId;
 use crate::dmeta::DocId;
-use serde::Deserialize;
-use serde::Serialize;
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

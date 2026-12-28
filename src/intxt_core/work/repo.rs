@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use big_cabinet_core::ActorUrl;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::Location;
@@ -6,7 +8,6 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 /// A project, as far as recorders can tell (`gitRepo/<uuid>`): git has no repository identity,
 /// so the first recorder mints a UUID. Shared root commits only suggest that two clones are one

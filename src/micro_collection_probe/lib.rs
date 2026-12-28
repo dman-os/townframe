@@ -1,5 +1,9 @@
 #![cfg(target_arch = "wasm32")]
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use clay_collection::Change;
 use clay_collection::Cursor;
 use clay_collection::Mirror;
@@ -23,9 +27,6 @@ use clay_mdk::registration::RegistrationWriter;
 use clay_mdk::wire::WireMutations;
 use dioxus_core::ElementId;
 use dioxus_core::WriteMutations;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
 
 struct GuestValue {
     body: Vec<u8>,

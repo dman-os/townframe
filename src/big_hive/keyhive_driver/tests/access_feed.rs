@@ -2,7 +2,6 @@
 //! the admission or not at all, that a consumer's own cursor walks it exactly once across a
 //! restart, and that no principal is served it.
 
-use crate::keyhive_driver::Roots;
 use std::collections::BTreeMap;
 
 use big_automata::part_store::LogKey;
@@ -18,6 +17,7 @@ use big_automata_rpc_core::Rev;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use sqlite_rs::SqliteDb;
 
 use super::world::DOC;
 use super::world::Scene;
@@ -38,7 +38,7 @@ use crate::executor::suite::dump;
 use crate::executor::suite::fresh_db;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
-use sqlite_rs::SqliteDb;
+use crate::keyhive_driver::Roots;
 
 const SOURCE: u64 = 7;
 

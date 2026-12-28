@@ -1,5 +1,9 @@
 //! Lazy references against a real supervisor: activation, retention, and revocation.
-use super::*;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
+
 use clay_host::ConfiguredMicro;
 use clay_host::Factory;
 use clay_host::Initialized;
@@ -7,11 +11,9 @@ use clay_host::LocalFuture;
 use clay_host::Root;
 use clay_host::StartError;
 use clay_host::Supervisor;
-use std::collections::BTreeMap;
-use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicUsize;
 use tokio::sync::Notify;
+
+use super::*;
 
 /// What the one fake provider did, and the gates that park it mid-initialization, mid-call
 /// or mid-close.

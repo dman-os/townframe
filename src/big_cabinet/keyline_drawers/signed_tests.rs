@@ -1,3 +1,6 @@
+use big_cabinet_core::anchoring::NodeAddress;
+use big_cabinet_core::datum::DatumMember;
+
 use super::*;
 use crate::doc::ClaimHistoryResult;
 use crate::doc::reconstruct_current_claims;
@@ -6,8 +9,6 @@ use crate::hive::doc_id;
 use crate::hive::test_support::TestHive;
 use crate::keyline_drawers::invites::doc_ops::read_datum;
 use crate::keyline_drawers::test_hive;
-use big_cabinet_core::anchoring::NodeAddress;
-use big_cabinet_core::datum::DatumMember;
 
 fn value(slot: &str, route: &str) -> (DatumKey, serde_json::Value) {
     (
@@ -144,12 +145,13 @@ async fn matching_unsigned_content_is_not_a_successful_no_op() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_index_follows_a_signed_anchor_to_the_selected_devices_address() {
-    use crate::index::datum_ref::DatumRefQuery;
-    use crate::index::datum_set::DatumSetQuery;
     use big_cabinet_core::DatumReference;
     use big_cabinet_core::ReferenceDocId;
     use big_cabinet_core::anchoring::DrawerAnchor;
     use big_cabinet_core::drawer::GroupKey;
+
+    use crate::index::datum_ref::DatumRefQuery;
+    use crate::index::datum_set::DatumSetQuery;
 
     let (hive, db, people) = test_hive::hive_with_db(&[11, 22]).await;
     let device = people[1];

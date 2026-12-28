@@ -1,16 +1,17 @@
 //! End to end: a declaration, the wire form it produces, and the schema it publishes.
 
+use schemars::JsonSchema;
+use schemars::schema_for;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::json;
+
 use super::*;
 use crate::datum::Bundle;
 use crate::datum::DatumDecl;
 use crate::datum::Declaration;
 use crate::datum::Universe;
 use crate::datum::UniverseError;
-use schemars::JsonSchema;
-use schemars::schema_for;
-use serde::Deserialize;
-use serde::Serialize;
-use serde_json::json;
 
 mod integers;
 mod string_vocabulary;

@@ -1,5 +1,6 @@
-use super::*;
 use serde_json::json;
+
+use super::*;
 
 /// A datum whose one property is `property`; plain strings stand for the property's schema.
 fn datum(property: Value) -> Value {

@@ -12,9 +12,10 @@
 //! drops it, so a non-monotonic source loses data without an error — the
 //! source owns this invariant.
 
-use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+
+use async_trait::async_trait;
 
 use crate::keyed_frontier::FrontierEntry;
 use crate::keyed_frontier::FrontierRead;

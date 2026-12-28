@@ -14,6 +14,8 @@
 //! back button, which Settings requires from it ([`SHELL_OPENED`], [`SHELL_NAVIGATION_RACK`]). Opening
 //! a row is the list scaffold's `ListRow`, which reaches the shell's navigation through the
 //! scaffold, so Settings never calls `navigate` itself.
+use std::collections::BTreeSet;
+
 use clay_mdk::CollectionCapability;
 use clay_mdk::CollectionDecl;
 use clay_mdk::ComponentDecl;
@@ -29,7 +31,6 @@ use micro_shell_manifest::ShellPanels;
 use micro_shell_manifest::Socket;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeSet;
 
 pub const ID: &str = "dayframe.settings";
 pub const PACKAGE_VERSION: u32 = 1;
@@ -193,8 +194,9 @@ pub fn sidecar() -> Sidecar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clay_mdk::host::declared_rows;
+
+    use super::*;
 
     // The manifest is wire data (ADR 030 §11); the snapshot follows the current shape so drift
     // is a reviewable diff.

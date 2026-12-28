@@ -6,6 +6,9 @@
 //! The whole exchange is one future, with no spawned tasks, so the embedder decides where it
 //! runs (a browser worker polls it with `spawn_local`).
 
+use std::collections::HashMap;
+use std::io;
+
 use axum::body::Body;
 use bytes::Bytes;
 use futures::FutureExt;
@@ -22,8 +25,6 @@ use http::Request;
 use service_port_rs::Down;
 use service_port_rs::Up;
 use service_port_rs::headers_of;
-use std::collections::HashMap;
-use std::io;
 use tower::ServiceExt;
 
 /// What the loop keeps of one request in flight.

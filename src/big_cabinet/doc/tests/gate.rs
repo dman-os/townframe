@@ -4,7 +4,6 @@
 //! does not search history for unsigned operations that are invisible at the requested heads
 //! (ADR 020 §6, ledger D27). These tests pin both sides of that line.
 
-use super::*;
 use automerge::ActorId;
 use automerge::ObjId;
 use automerge::ObjType;
@@ -21,6 +20,8 @@ use big_cabinet_core::dmeta::NativeValue;
 use big_cabinet_core::dmeta::SignatureBytes;
 use big_cabinet_core::dmeta::cid_of;
 use big_cabinet_core::dmeta::encode_native;
+
+use super::*;
 
 const DMETA: &str = "org.example.daybook.dmeta/main";
 

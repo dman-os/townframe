@@ -7,11 +7,9 @@
 //! Every event is stamped with the revision of the page it came from; the server keeps no
 //! state between polls.
 
-use super::*;
-use crate::index::datum_set::DatumMembership;
-use crate::index::datum_set::DatumRoute;
-use crate::index::datum_set::DatumSetStore;
-use crate::index::datum_set::LISTING_TAG;
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumPage;
@@ -24,8 +22,12 @@ use big_sync_core::keyed_frontier::FrontierEntry;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
-use std::num::NonZeroUsize;
-use std::time::Duration;
+
+use super::*;
+use crate::index::datum_set::DatumMembership;
+use crate::index::datum_set::DatumRoute;
+use crate::index::datum_set::DatumSetStore;
+use crate::index::datum_set::LISTING_TAG;
 
 /// The page size a request that names none asks for.
 const DEFAULT_PAGE: u32 = 256;

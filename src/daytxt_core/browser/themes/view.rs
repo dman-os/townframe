@@ -1,11 +1,6 @@
 //! What Themes draws: the library, or the one theme its address names.
-use super::Shelves;
-use super::StoredTheme;
-use super::micro::Library;
-use super::micro::Seed;
-use super::preview::Preview;
-use crate::browser::BrowseError;
-use crate::tools;
+use std::rc::Rc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
@@ -34,7 +29,14 @@ use micro_shell::locations::Place;
 use micro_theme_lab_manifest::EditorInputs;
 use micro_theme_lab_manifest::SAVE;
 use micro_theme_lab_manifest::SaveRequest;
-use std::rc::Rc;
+
+use super::Shelves;
+use super::StoredTheme;
+use super::micro::Library;
+use super::micro::Seed;
+use super::preview::Preview;
+use crate::browser::BrowseError;
+use crate::tools;
 
 const STYLES: &str = include_str!("styles.css");
 

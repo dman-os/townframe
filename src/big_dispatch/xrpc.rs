@@ -224,8 +224,9 @@ fn refusal(error: ClientError<DispatchError>) -> XrpcHandlerError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use service_utils_rs::xrpc::DOMAIN_ERROR_FIELD;
+
+    use super::*;
 
     /// A refusal for want of a grant reaches an HTTP caller with its fields intact under
     /// `operationError`, where a typed client decodes it, and not as a denial or a string.

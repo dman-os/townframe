@@ -162,9 +162,10 @@ fn framed(body: Element) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dioxus_core::Mutation;
     use dioxus_core::VirtualDom;
+
+    use super::*;
 
     // The pane's rack is rendered beside the body whatever the body is, which is what keeps the
     // `Loading layout…` state from being a dead end on a compact host.

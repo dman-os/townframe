@@ -95,6 +95,7 @@
 //! their encryptions are prepared before either commits, so the second could not find the first's
 //! keys), are a programming error and panic when the second is added.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -102,7 +103,14 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use automerge::ChangeHash;
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyline::power::Power;
+use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::depth::DepthMetric;
 use sqlite_rs::SqliteDb;
 
 use super::BigDocHandle;
@@ -131,14 +139,6 @@ use crate::keyhive_driver::Principal;
 use crate::keyhive_driver::Resource;
 use crate::keyhive_driver::Roots;
 use crate::translate::Genesis;
-use futures::channel::oneshot;
-use futures::future::BoxFuture;
-use keyhive_core::principal::group::id::GroupId;
-use keyhive_core::principal::individual::id::IndividualId;
-use keyline::power::Power;
-use sedimentree_core::depth::CountLeadingZeroBytes;
-use sedimentree_core::depth::DepthMetric;
-use std::collections::BTreeMap;
 
 /// Where the output of one entry of a plan is, once the plan committed: what the entry's closure
 /// answered with ([`PlanOutputs::take`]).

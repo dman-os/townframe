@@ -256,12 +256,13 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
 
 #[tokio::test(flavor = "multi_thread")]
 async fn activation_requires_exact_grant_and_service_identity() {
-    use crate::keyline_drawers::anchoring::Hosting;
-    use crate::keyline_drawers::anchoring::Phase;
-    use crate::keyline_drawers::anchoring::Store;
     use big_cabinet_core::anchoring::Limits;
     use big_cabinet_core::anchoring::RequestAnchoring;
     use keyline::power::Power;
+
+    use crate::keyline_drawers::anchoring::Hosting;
+    use crate::keyline_drawers::anchoring::Phase;
+    use crate::keyline_drawers::anchoring::Store;
     let test = node(2).await;
     let drawers = Arc::new(service(&test).await);
     let (reference, owner) = founded_by_a_person(&test, 0).await;

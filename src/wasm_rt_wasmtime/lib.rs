@@ -18,13 +18,6 @@
 //! lands): `materialize` working mounts of blob content; a plain `working_mount` directory is
 //! supported.
 
-pub use wash_runtime::wasmtime;
-
-use async_trait::async_trait;
-use bytes::Bytes;
-use http_body_util::BodyExt;
-use http_body_util::Full;
-use http_body_util::Limited;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -32,6 +25,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use http_body_util::Full;
+use http_body_util::Limited;
 use wash_runtime::engine::Engine;
 use wash_runtime::engine::workload::ResolvedWorkload;
 use wash_runtime::host::Host;
@@ -55,6 +54,7 @@ use wash_runtime::types::VolumeType;
 use wash_runtime::types::Workload;
 use wash_runtime::types::WorkloadStartRequest;
 use wash_runtime::types::WorkloadStopRequest;
+pub use wash_runtime::wasmtime;
 use wash_runtime::wasmtime::WasmBacktrace;
 use wash_runtime::wit::WitInterface;
 use wasm_rt::Egress as RtEgress;

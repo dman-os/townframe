@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use web_time::Instant;
 
 use big_automata::long_poll::RuntimeTimer;
 use big_automata::part_store::PartStoreHost;
@@ -45,6 +44,7 @@ use service_utils_rs::RequestContext;
 use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::StopToken;
 use service_utils_rs::TransportContext;
+use web_time::Instant;
 
 /// The embedder's mapping from a request to the principal it acts as.
 type PrincipalOf = dyn Fn(&RequestContext, &TransportContext) -> Result<PeerKey, ContextError>

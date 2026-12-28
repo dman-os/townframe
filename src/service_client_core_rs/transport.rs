@@ -1,9 +1,6 @@
-use crate::Subscribed;
-use crate::SubscriptionTransport;
-use crate::UnaryTransport;
-use crate::xrpc::HttpTransportError;
-use crate::xrpc::XrpcRequest;
-use crate::xrpc::XrpcResponse;
+use std::future::Future;
+use std::sync::Arc;
+
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use irpc::Channels;
@@ -24,8 +21,13 @@ use service_core_rs::Reply;
 use service_core_rs::RequestContext;
 use service_core_rs::ResponseEnvelope;
 use service_core_rs::TransportContext;
-use std::future::Future;
-use std::sync::Arc;
+
+use crate::Subscribed;
+use crate::SubscriptionTransport;
+use crate::UnaryTransport;
+use crate::xrpc::HttpTransportError;
+use crate::xrpc::XrpcRequest;
+use crate::xrpc::XrpcResponse;
 
 /// The client service code stores: the core client over the [`Transport`] of `Proto`.
 pub type Client<Proto> = crate::Client<Transport<Proto>>;
@@ -288,7 +290,6 @@ fn frames<P: Subscription>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use futures::future::BoxFuture;
     use method_core::ContextError;
     use method_core::Method;
@@ -298,6 +299,8 @@ mod tests {
     use service_core_rs::HttpMetadata;
     use service_core_rs::RequestContext;
     use service_core_rs::ResponseMetadata;
+
+    use super::*;
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct SampleEvent {

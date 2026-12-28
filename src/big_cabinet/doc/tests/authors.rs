@@ -1,7 +1,8 @@
 //! Attribution on reads and listings: who wrote the accepted version of a datum.
 
-use super::*;
 use big_cabinet_core::doc::DatumAuthor;
+
+use super::*;
 
 /// The author a read reports for `actor`: its id and the URL it was opened with.
 pub(super) fn author(actor: &OpenedActor) -> DatumAuthor {

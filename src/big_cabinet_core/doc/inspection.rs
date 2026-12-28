@@ -1,3 +1,7 @@
+use automerge::ChangeHash;
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::DatumKey;
 use crate::authority::CapId;
 use crate::dmeta::Bytes;
@@ -5,9 +9,6 @@ use crate::dmeta::DatumClaim;
 use crate::dmeta::DatumSignature;
 use crate::dmeta::DocId;
 use crate::dmeta::MultibaseKey;
-use automerge::ChangeHash;
-use serde::Deserialize;
-use serde::Serialize;
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

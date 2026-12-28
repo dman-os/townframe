@@ -2,11 +2,13 @@
 //! validity are checked against a model-DOM oracle, every model-accepted batch must replay
 //! identically through the trusted writer path, and unfiltered mutation streams must never
 //! panic — only fail terminally (cleared tree, pinned error, permanent revocation).
-use crate::replay::replay;
-use crate::tree::*;
-use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+
+use proptest::prelude::*;
+
+use crate::replay::replay;
+use crate::tree::*;
 
 type SurfaceTree = crate::tree::SurfaceTree<()>;
 type Mutation = crate::tree::Mutation<()>;

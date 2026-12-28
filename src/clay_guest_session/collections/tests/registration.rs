@@ -1,8 +1,9 @@
-use super::*;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
 use std::task::Waker;
+
+use super::*;
 
 struct OnceOnWake(Mutex<Option<Box<dyn FnOnce() + Send>>>);
 

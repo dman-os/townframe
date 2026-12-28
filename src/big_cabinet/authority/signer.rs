@@ -5,11 +5,12 @@
 //! actor's sealed key, opened for this one signature and checked against the
 //! registered public identity.
 
+use big_cabinet_core::dmeta::DatumClaim;
+use big_cabinet_core::dmeta::SignedDatumClaim;
+
 use super::AuthorityError;
 use super::actor;
 use super::store::ActorRow;
-use big_cabinet_core::dmeta::DatumClaim;
-use big_cabinet_core::dmeta::SignedDatumClaim;
 
 pub(super) fn sign_claim(
     wrapping: &[u8; 32],

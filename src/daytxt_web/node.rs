@@ -1,5 +1,8 @@
 //! The browser's read-only Node section. Only the in-process presentation holds the operator
 //! port. Its Settings row contains a title and a view link, never a snapshot of the node.
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::Standing;
@@ -21,8 +24,6 @@ use daytxt_core::InstalledMicro;
 use dioxus::prelude::*;
 use micro_settings_manifest::Section;
 use micro_settings_manifest::SettingsSections;
-use std::collections::BTreeMap;
-use std::time::Duration;
 
 struct Node;
 

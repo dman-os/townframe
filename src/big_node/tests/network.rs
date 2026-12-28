@@ -2,9 +2,10 @@
 //! would: the dialer holds the listener's node ticket, and the listener, which is only dialed, is
 //! introduced to the dialer's contact card so it can run a keyhive round back.
 
-use super::*;
 use big_node_core::peers::PeersConfig;
 use keyhive_crypto::identifier::Identifier;
+
+use super::*;
 
 /// The network attachment of an e2e node: loopback only and no dial list, so nodes meet only when
 /// a test links them. The node binds `port` for as long as its directory exists, so an address a

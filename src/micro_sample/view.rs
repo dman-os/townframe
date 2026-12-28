@@ -1,5 +1,4 @@
 //! Contributor-owned native presentation; Settings mounts it without reading its document.
-use super::SampleConfig;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_mdk::Facet;
@@ -9,6 +8,8 @@ use clay_mdk::OperationReceipt;
 use clay_mdk::hooks::Stylesheet;
 use clay_mdk::hooks::use_facet;
 use dioxus::prelude::*;
+
+use super::SampleConfig;
 
 /// The sample's own stylesheet: the layout of its parts and the look of its text field, which
 /// the kit has no component for. It names no colour that is not a kit token.

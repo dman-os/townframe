@@ -2,11 +2,14 @@
 //! that is the store's ends the driver.
 
 use future_form::Sendable;
+use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyline::contract::Keyline;
 use keyline::power::Power;
 use keyline_sqlite::SqliteKeyline;
+use sqlite_rs::FaultyDb;
 use sqlite_rs::SqliteDb;
+use sqlite_rs::Statement;
 
 use super::world::DOC;
 use super::world::Scene;
@@ -22,9 +25,6 @@ use crate::keyhive_driver::Exit;
 use crate::keyhive_driver::Membership;
 use crate::keyhive_driver::MembershipError;
 use crate::keyhive_driver::Ref;
-use keyhive_core::content::heads::ContentHeads;
-use sqlite_rs::FaultyDb;
-use sqlite_rs::Statement;
 
 const SOURCE: u64 = 7;
 
@@ -98,11 +98,12 @@ async fn ingested_events_make_us_an_admin_and_a_membership_change_commits_everyt
 /// the driver actually runs out of work and waits for a timer.
 #[tokio::test(start_paused = true)]
 async fn a_queued_decrypt_runs_on_lock_release_without_another_wake() {
-    use crate::cipher::Cipher;
-    use crate::cipher::Opened;
     use sqlite_rs::Execution;
     use sqlite_rs::RuntimeConfig;
     use sqlite_rs::SqliteRuntime;
+
+    use crate::cipher::Cipher;
+    use crate::cipher::Opened;
 
     let runtime = SqliteRuntime::new(RuntimeConfig {
         execution: Execution::Inline,

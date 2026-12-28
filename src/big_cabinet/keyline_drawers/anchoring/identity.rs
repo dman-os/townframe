@@ -1,5 +1,15 @@
 //! A hosted realm is not installed in the human realm table. Its durable binding
 //! lives with the commitment; boot must not start the ordinary drawer follower.
+use std::sync::Arc;
+
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::node::RoleKind;
+use big_hive::Plan;
+use big_hive::Reach;
+use big_hive::coordinator::PlanError;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+
 use super::Enrollment;
 use super::Error;
 use super::Phase;
@@ -15,14 +25,6 @@ use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
 use crate::keyline_drawers::realm::realm_of;
-use big_cabinet_core::DocId;
-use big_cabinet_core::drawer::node::RoleKind;
-use big_hive::Plan;
-use big_hive::Reach;
-use big_hive::coordinator::PlanError;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
-use std::sync::Arc;
 
 /// The node's hosting actor owns this coordinator and serializes provisioning.
 /// Conditional rows also fence retries against another process or withdrawal.

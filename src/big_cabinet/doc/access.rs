@@ -11,11 +11,12 @@
 //! `create document in <placement>`). It is a complete policy for an embedding without drawers and
 //! for tests, not a stand-in.
 
-use crate::authority::DomainAuthority;
-use crate::authority::Holder;
-use crate::doc::DocsService;
-use crate::grants::GrantError;
-use crate::grants::Grants;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Namespace;
@@ -30,11 +31,12 @@ use service_utils_rs::ClientError;
 use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
+
+use crate::authority::DomainAuthority;
+use crate::authority::Holder;
+use crate::doc::DocsService;
+use crate::grants::GrantError;
+use crate::grants::Grants;
 
 pub type AccessFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AccessError>> + Send + 'a>>;
 

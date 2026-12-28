@@ -6,13 +6,14 @@
 //! separately. Nothing here substitutes another revision for one that is absent, because a pin that
 //! silently means different bytes is exactly what the revision scheme exists to prevent.
 
+use std::collections::BTreeMap;
+
 use crate::Cartridge;
 use crate::CartridgeError;
 use crate::CartridgeId;
 use crate::Revision;
 use crate::Version;
 use crate::VersionReq;
-use std::collections::BTreeMap;
 
 /// Every revision imported into this node.
 ///

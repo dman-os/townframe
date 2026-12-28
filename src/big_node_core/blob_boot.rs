@@ -24,7 +24,8 @@
 //! nothing over it. So the caller is not one individual per node: it is the local end of the
 //! session ([`BlobTransfer::connected`]).
 
-use super::*;
+use std::collections::HashMap;
+
 use big_automata::driver::DriverConfig;
 use big_automata::driver::Facts;
 use big_automata::driver::PeerDriver;
@@ -43,9 +44,10 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_hive_iroh::IrohHive;
 use big_hive_iroh::PartStoreClient;
 use keyhive_crypto::identifier::Identifier;
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
+
+use super::*;
 
 /// The mint the workers hold: the node's blobs actor mints docs capabilities for the scopes it
 /// asks, which the docs service checks against the node individual's own standing (Keyline), so

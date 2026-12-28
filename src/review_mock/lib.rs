@@ -8,11 +8,10 @@
 //! threads are its `render_annotation` content, and nothing in this crate knows Clay's guest
 //! surface exists. Two embedders render [`MockReview`]: the lab micro (a Clay guest) and the theme
 //! lab's Diffs tab (a plain Dioxus desktop app), so a difference between the two is the runtime's.
-use clay_dioxus_kit::AppBar;
-use clay_dioxus_kit::WidthClass;
-
 use std::borrow::Cow;
 
+use clay_dioxus_kit::AppBar;
+use clay_dioxus_kit::WidthClass;
 use dioxus::prelude::*;
 use pierre_diffs_dioxus::AnnotationSide;
 use pierre_diffs_dioxus::DiffInput;

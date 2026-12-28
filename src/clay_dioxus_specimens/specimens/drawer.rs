@@ -1,13 +1,14 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::COMPACT_PX;
-use crate::specimens::EXPANDED_PX;
-use crate::specimens::Frame;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonVariant;
 use clay_dioxus_kit::Drawer;
 use clay_dioxus_kit::WidthClass;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::COMPACT_PX;
+use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 
 /// `Drawer`: the compact host's sidebar. A wide host has room for the sidebar beside its content,
 /// so its frame stays empty on purpose (`KIT-101`).

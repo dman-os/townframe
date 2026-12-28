@@ -4,8 +4,9 @@
 //! revision is how this service learns an answer it gave may be stale. The other direction, the
 //! nodules' own registrations, is withdrawn here at stop.
 
-use super::*;
 use tokio::sync::watch;
+
+use super::*;
 
 /// The state actor's view of the router's claims revision.
 ///

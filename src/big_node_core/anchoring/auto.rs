@@ -3,9 +3,9 @@
 //! `big_cabinet.configuration` drawer) gets a durable `Anchorship { status: Requested }`
 //! written locally. The existing [`super::requester`] worker drives enrollment and retries.
 
-use super::Store;
-use super::now_ms;
-use crate::peers::DefaultMotherConfig;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_cabinet::hive::Hive;
 use big_cabinet::keyline_drawers::anchoring::Error as StoreError;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
@@ -16,10 +16,12 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::Standing;
 use service_utils_rs::StopToken;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
 use utils_rs::prelude::Res;
+
+use super::Store;
+use super::now_ms;
+use crate::peers::DefaultMotherConfig;
 
 /// 30-day term keeps agreements well within `HostLimits::DEFAULT_LIMITS.max_term_ms` (365 days)
 /// and avoids clock-skew rejections at admission.

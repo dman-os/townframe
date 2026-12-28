@@ -1,10 +1,11 @@
+use sqlite_rs::Database;
+use sqlite_rs::SqlError;
+
 use crate::BatchOp;
 use crate::OrderedStore;
 use crate::StoreError;
 use crate::prefix_successor;
 use crate::sqlite::queries;
-use sqlite_rs::Database;
-use sqlite_rs::SqlError;
 
 /// Native store over one `clay_store_entry` table in a `sqlite_rs` database.
 #[derive(Clone)]

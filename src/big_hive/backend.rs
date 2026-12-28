@@ -78,8 +78,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::HiveNamespaces as _;
-use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead;
 use big_automata::rev::RevSource;
 use big_automata_rpc_core::Rev;
@@ -101,6 +99,8 @@ use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::SqliteDb;
 use subduction_crypto::signer::Signer;
 
+use crate::HiveNamespaces as _;
+use crate::HivePartStore;
 use crate::cipher::Kind;
 use crate::cipher::Ref;
 use crate::cipher::Sealed;

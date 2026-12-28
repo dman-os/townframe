@@ -132,8 +132,6 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::sync::Arc;
 
-use crate::HiveNamespaces as _;
-use crate::HivePartStore;
 use automerge::ChangeHash;
 use beekem::operation::CgkaOperation;
 use big_automata::part_store::PartStoreWrite;
@@ -167,6 +165,8 @@ use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use tokio::sync::mpsc;
 
+use crate::HiveNamespaces as _;
+use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::document::Epoch;
 use crate::document::Landed;

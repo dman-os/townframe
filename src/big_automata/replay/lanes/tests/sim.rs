@@ -2,12 +2,12 @@
 //! calls), failures, resets, time and flushes against [`Lanes`] and the [`Oracle`], with the
 //! per-step properties checked on the way.
 
-use super::*;
 use big_automata_rpc_core::replay::TargetCursor;
+use proptest::prelude::*;
 
+use super::*;
 use crate::replay::lanes::oracle::ORound;
 use crate::replay::lanes::oracle::Oracle;
-use proptest::prelude::*;
 
 const ROUTES: usize = 5;
 

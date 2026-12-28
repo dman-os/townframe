@@ -1,8 +1,9 @@
+#[cfg(target_os = "linux")]
+use secret_utils_rs::LinuxBackend;
+
 use super::*;
 use crate::BlobSettings;
 use crate::PeerSettings;
-#[cfg(target_os = "linux")]
-use secret_utils_rs::LinuxBackend;
 
 fn no_schemas() -> Arc<big_cabinet::SchemaRepo> {
     Arc::new(big_cabinet::SchemaRepo::open(std::iter::empty()).unwrap())

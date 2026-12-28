@@ -5,11 +5,13 @@
 //! `tool_response` after the call, which is carried, not read). Fields and events this crate does
 //! not know are carried, not errors, so a newer Claude Code does not break capture.
 
-use crate::Error;
-use serde::Deserialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::Error;
 
 /// The hook events of ADR intxt-capture-adapter §4's table, and any other name as it came.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -88,8 +90,9 @@ impl Hook {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
 
     fn base(event: &str) -> Value {
         json!({

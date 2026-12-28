@@ -2,6 +2,9 @@
 //! carries extensions the reader does not need; enums are read as their strings so a newer
 //! vocabulary value is still shown rather than refusing the whole record.
 
+use big_cabinet_core::DatumReference;
+use serde::Deserialize;
+
 use crate::reader_state::DiffView;
 use crate::reader_state::MessageView;
 use crate::reader_state::ToolCallView;
@@ -10,8 +13,6 @@ use crate::reader_state::TurnView;
 use crate::reader_state::input_fields;
 use crate::reader_state::took;
 use crate::reader_state::when;
-use big_cabinet_core::DatumReference;
-use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct TitleRecord {

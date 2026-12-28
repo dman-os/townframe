@@ -4,6 +4,13 @@
 //! file lives and where package bytes come from (a scanned directory on desktop, the APK's
 //! assets on Android).
 
+use std::future::Future;
+use std::path::Path;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use clay_dioxus_kit::ThemeMode;
 use clay_dioxus_kit::ThemeRoot;
 use clay_docs::FacetRoute;
@@ -13,6 +20,8 @@ use clay_mdk::host::CapabilityPublication;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::Resources;
 use clay_mdk::host::factory;
+/// Where Wasmtime keeps compiled guests; see `clay_rt_wasmtime::set_component_cache_directory`.
+pub use clay_mdk::host::set_component_cache_directory;
 use clay_store::OrderedStore;
 #[cfg(any(feature = "blitz", feature = "wry"))]
 use daytxt_core::Application;
@@ -23,15 +32,6 @@ use daytxt_core::HostInputs;
 use daytxt_core::Insets;
 use daytxt_core::InstalledMicro;
 use dioxus::prelude::*;
-use std::future::Future;
-use std::path::Path;
-use std::path::PathBuf;
-use std::pin::Pin;
-use std::rc::Rc;
-use std::sync::Arc;
-
-/// Where Wasmtime keeps compiled guests; see `clay_rt_wasmtime::set_component_cache_directory`.
-pub use clay_mdk::host::set_component_cache_directory;
 
 /// One package as the shell found it: the `<name>.manifest.json` sidecar text and the guest
 /// component bytes it describes.

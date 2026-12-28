@@ -1,18 +1,10 @@
 //! Server side: route `/xrpc/{nsid}` to a mounted operation.
 
-use super::DOMAIN_ERROR_STATUS;
-use super::PeerCredentials;
-use super::REQUEST_ID_HEADER;
-use super::XrpcErrorEnvelope;
-use super::XrpcFallbackRequest;
-use super::XrpcFallbackResponse;
-use super::XrpcHandlerError;
-use super::XrpcRequest;
-use crate::context::HttpMetadata;
-use crate::context::RequestContext;
-use crate::host::Host;
-use crate::middleware::Handler;
-use crate::operation::Envelope;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use async_lock::Semaphore;
 use axum::Router;
 use axum::extract::Path;
@@ -39,11 +31,21 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
 use thiserror::Error;
+
+use super::DOMAIN_ERROR_STATUS;
+use super::PeerCredentials;
+use super::REQUEST_ID_HEADER;
+use super::XrpcErrorEnvelope;
+use super::XrpcFallbackRequest;
+use super::XrpcFallbackResponse;
+use super::XrpcHandlerError;
+use super::XrpcRequest;
+use crate::context::HttpMetadata;
+use crate::context::RequestContext;
+use crate::host::Host;
+use crate::middleware::Handler;
+use crate::operation::Envelope;
 
 /// A registered operation handler. [`XrpcRouter::mount`] builds one from a
 /// hosted [`Handler`]; [`XrpcMethodHandler::typed`] is the escape hatch for

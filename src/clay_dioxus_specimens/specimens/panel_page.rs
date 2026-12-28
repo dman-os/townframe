@@ -1,13 +1,14 @@
-use crate::foundations::FoundationSection;
-use crate::specimens::COMPACT_PX;
-use crate::specimens::EXPANDED_PX;
-use crate::specimens::Frame;
 use clay_dioxus_kit::AppBar;
 use clay_dioxus_kit::NavButton;
 use clay_dioxus_kit::NavButtonKind;
 use clay_dioxus_kit::NavRack;
 use clay_dioxus_kit::PanelPage;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
+use crate::specimens::COMPACT_PX;
+use crate::specimens::EXPANDED_PX;
+use crate::specimens::Frame;
 
 /// `PanelPage`: the bar stays where it is while a body taller than the frame scrolls under it.
 #[component]

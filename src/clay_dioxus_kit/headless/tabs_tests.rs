@@ -1,6 +1,7 @@
+use dioxus_storm::Storm;
+
 use super::*;
 use crate::testing::Page;
-use dioxus_storm::Storm;
 
 fn items() -> Vec<TabItem> {
     vec![

@@ -1,12 +1,14 @@
-use crate::context::HttpMetadata;
-use crate::context::RequestContext;
+use std::fmt;
+
 use method_core::ByteBody;
 use method_core::ContextError;
 use method_core::Method;
 use method_core::Subscription;
 use serde::Deserialize;
 use serde::Serialize;
-use std::fmt;
+
+use crate::context::HttpMetadata;
+use crate::context::RequestContext;
 
 /// An iroh endpoint's 32-byte public key, as the iroh server boundary reads it off the
 /// authenticated connection. It names the endpoint that carried a request and nothing more: which

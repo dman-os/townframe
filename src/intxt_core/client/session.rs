@@ -1,12 +1,13 @@
 //! Private session reading for explicit publication. The capability this caller holds must reach
 //! only the capture drawer and the session record kinds.
 
-use super::*;
-use crate::work::AgentSession;
-use crate::work::PromptTurn;
 use big_cabinet_core::doc::ListDatums;
 use big_cabinet_core::drawer::node::DrawerId;
 use serde::Serialize;
+
+use super::*;
+use crate::work::AgentSession;
+use crate::work::PromptTurn;
 
 /// One recorded session header: the private document that owns its turns and header.
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -19,6 +19,10 @@ fn main() {
 
 #[cfg(target_os = "android")]
 mod android {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::OnceLock;
+
     use daytxt_native::PackageFiles;
     use daytxt_native::Shell;
     use daytxt_native::WryApplication;
@@ -26,9 +30,6 @@ mod android {
     use jni::JNIEnv;
     use jni::objects::JObject;
     use jni::objects::JValue;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::OnceLock;
 
     /// The activity's `getFilesDir()`, captured in [`main`]. App-private storage that needs no
     /// permission and is removed with the app.

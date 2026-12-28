@@ -1,10 +1,6 @@
-use super::IncarnationWake;
-use super::WasmComponentRef;
-use super::WasmStoreState;
-use super::bindings::townframe::dayframe::capability_bank as cap_wit;
-use super::bindings::townframe::dayframe::collection_registration as registration_wit;
-use super::bindings::townframe::dayframe::collections as wit;
-use super::wasmtime;
+use std::sync::Arc;
+use std::time::Duration;
+
 use clay_collection::AcquireError;
 use clay_collection::Change;
 use clay_collection::Cursor;
@@ -30,11 +26,17 @@ use clay_guest_session::collections::ProjectionReader;
 use clay_guest_session::collections::ReadFailure;
 use clay_guest_session::collections::RegistrationWriter;
 use clay_guest_session::collections::WriteFailure;
-use std::sync::Arc;
-use std::time::Duration;
 use wasmtime::component::Accessor;
 use wasmtime::component::HasSelf;
 use wasmtime::component::Resource;
+
+use super::IncarnationWake;
+use super::WasmComponentRef;
+use super::WasmStoreState;
+use super::bindings::townframe::dayframe::capability_bank as cap_wit;
+use super::bindings::townframe::dayframe::collection_registration as registration_wit;
+use super::bindings::townframe::dayframe::collections as wit;
+use super::wasmtime;
 
 impl wit::Host for WasmStoreState {}
 

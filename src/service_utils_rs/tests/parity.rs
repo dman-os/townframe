@@ -2,6 +2,10 @@
 //! typed result: outputs, domain errors, host-side context rejection, and the
 //! metadata the handler observes.
 
+use std::time::Duration;
+
+use method_core::ContextError;
+
 use super::Stack;
 use crate::ClientError;
 use crate::Envelope;
@@ -11,8 +15,6 @@ use crate::sample::GetValue;
 use crate::sample::PutValue;
 use crate::sample::SampleError;
 use crate::sample::SubscribeEvents;
-use method_core::ContextError;
-use std::time::Duration;
 
 #[tokio::test]
 async fn query_and_procedure_agree_across_transports() {

@@ -1,6 +1,8 @@
-use super::*;
-use proptest::prelude::*;
 use std::collections::BTreeMap;
+
+use proptest::prelude::*;
+
+use super::*;
 
 const INVENTORY_COUNT: usize = 2;
 const DIGEST_COUNT: usize = 2;

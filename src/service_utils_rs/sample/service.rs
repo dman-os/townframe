@@ -1,6 +1,16 @@
 //! The sample implementation: a source revision, an owned projector that
 //! interprets it, and the four handlers that read, write, and observe it.
 
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+
+use method_core::ContextError;
+use method_core::EventStream;
+use method_core::Method;
+use tokio::sync::broadcast;
+use tokio::sync::watch;
+
 use super::protocol::GetValue;
 use super::protocol::GetValueOutput;
 use super::protocol::PutValue;
@@ -18,14 +28,6 @@ use crate::Layer;
 use crate::ServiceBuilder;
 use crate::Spawner;
 use crate::StopToken;
-use method_core::ContextError;
-use method_core::EventStream;
-use method_core::Method;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::RwLock;
-use tokio::sync::broadcast;
-use tokio::sync::watch;
 
 /// Events a slow subscriber may fall behind by before it is told to reread.
 const EVENT_REPLAY_WINDOW: usize = 64;

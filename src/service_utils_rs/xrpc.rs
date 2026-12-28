@@ -1,10 +1,7 @@
-use crate::context::HttpMetadata;
-use crate::context::RequestContext;
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use thiserror::Error;
-
 pub use service_core_rs::xrpc::AUTHORIZATION_HEADER;
 pub use service_core_rs::xrpc::DOMAIN_ERROR_FIELD;
 pub use service_core_rs::xrpc::DOMAIN_ERROR_STATUS;
@@ -16,6 +13,10 @@ pub use service_core_rs::xrpc::XrpcDomainDetailsError;
 pub use service_core_rs::xrpc::XrpcErrorEnvelope;
 pub use service_core_rs::xrpc::domain_error_envelope;
 pub use service_core_rs::xrpc::error_name;
+use thiserror::Error;
+
+use crate::context::HttpMetadata;
+use crate::context::RequestContext;
 
 #[cfg(feature = "iroh-http")]
 mod iroh;

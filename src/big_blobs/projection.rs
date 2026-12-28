@@ -1,3 +1,7 @@
+use std::future::Future;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
 use big_blobs_core::Blob;
 use big_blobs_core::BlobId;
 use big_cabinet::index::DatumMembership;
@@ -32,9 +36,6 @@ use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::Tx;
-use std::future::Future;
-use std::ops::ControlFlow;
-use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use utils_rs::prelude::Res;

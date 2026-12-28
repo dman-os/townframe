@@ -1,6 +1,8 @@
 //! Native intxt authoring: the node's operator installs intxt's records, creates an intxt and finds
 //! the intxts the node holds, over the node's own XRPC surface.
 
+use std::collections::BTreeMap;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -71,7 +73,6 @@ use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
-use std::collections::BTreeMap;
 
 mod association;
 pub use association::Association;

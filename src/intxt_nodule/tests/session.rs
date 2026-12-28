@@ -1,16 +1,6 @@
 //! Publishing one explicit session excerpt: only the selected public turn and commit are shared,
 //! the private capture stays denied, and an intxt-only reader reads the exact patch bytes.
 
-use super::installed;
-use super::record::capture_drawer;
-use super::record::doc;
-use super::record::first_batch;
-use super::record::read_datum;
-use super::*;
-use crate::CommitExcerpt;
-use crate::Native;
-use crate::SessionExcerpt;
-use crate::TurnExcerpt;
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
@@ -37,6 +27,17 @@ use intxt_core::work::SessionEntry;
 use intxt_core::work::Withheld;
 use serde_json::json;
 use service_core_rs::ClientError;
+
+use super::installed;
+use super::record::capture_drawer;
+use super::record::doc;
+use super::record::first_batch;
+use super::record::read_datum;
+use super::*;
+use crate::CommitExcerpt;
+use crate::Native;
+use crate::SessionExcerpt;
+use crate::TurnExcerpt;
 
 const PRIVATE_CWD: &str = "/home/private/repo";
 const PRIVATE_SESSION: &str = "private-session-xyz";

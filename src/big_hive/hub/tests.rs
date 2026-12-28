@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::document::tests::writer;
 use big_automata::sessions::interest::Tier;
 
 use super::*;
+use crate::document::tests::writer;
 
 type H = Hub<u8, u8>;
 

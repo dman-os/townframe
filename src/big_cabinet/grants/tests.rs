@@ -1,12 +1,14 @@
-use super::*;
-use crate::authority::Authority;
-use crate::authority::{self};
-use crate::capability::DomainCapabilities;
+use std::sync::Arc;
+
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::Capability;
 use secret_utils_rs::SecretStore;
 use service_utils_rs::StopToken;
-use std::sync::Arc;
+
+use super::*;
+use crate::authority::Authority;
+use crate::authority::{self};
+use crate::capability::DomainCapabilities;
 
 struct Fixture {
     sql: Database,

@@ -1,10 +1,9 @@
 //! Ephemeral projection. Subscribe before taking the graph snapshot, then walk
 //! from its lower bound. Neither the listing cursor nor opening a document is a
 //! cause to rejudge a supply. The datum frontier replays and then stays open.
-use super::*;
-use crate::index::datum_ref::DatumRefQuery;
-use crate::keyline_drawers::members::DrawerError;
-use crate::keyline_drawers::realm::RealmEntry;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -15,9 +14,12 @@ use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_core::principal::document::id::DocumentId;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use tokio::sync::broadcast::error::RecvError;
+
+use super::*;
+use crate::index::datum_ref::DatumRefQuery;
+use crate::keyline_drawers::members::DrawerError;
+use crate::keyline_drawers::realm::RealmEntry;
 
 mod certificates;
 

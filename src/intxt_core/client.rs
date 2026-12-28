@@ -1,8 +1,7 @@
 //! Read intxt content and private capture through narrowly scoped Cabinet handles.
 
-use crate::generic::Body;
-use crate::generic::Intxt;
-use crate::generic::Title;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::CapId;
@@ -29,7 +28,10 @@ use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::ClientError;
 use service_core_rs::RequestContext;
-use std::collections::BTreeSet;
+
+use crate::generic::Body;
+use crate::generic::Intxt;
+use crate::generic::Title;
 
 mod recent;
 pub use recent::Activity;

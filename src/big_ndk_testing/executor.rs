@@ -11,6 +11,11 @@
 //! thread running a current-thread runtime and a `LocalSet`. Calls reach it over a channel and
 //! answer through a oneshot.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
+
 use async_trait::async_trait;
 use big_cabinet_core::authority::CapId;
 use big_cartridges_core::CartridgeId;
@@ -45,10 +50,6 @@ use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::thread::JoinHandle;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::LocalSet;

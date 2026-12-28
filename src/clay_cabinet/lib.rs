@@ -13,6 +13,9 @@
 //! A poll reads the node's datum-set index, so a row carries a version, never a value: no feed
 //! hydrates a document.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::PollDatums;
@@ -22,8 +25,6 @@ use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use futures::future::BoxFuture;
-use std::sync::Arc;
-use std::time::Duration;
 
 mod datums;
 pub use datums::Authority;

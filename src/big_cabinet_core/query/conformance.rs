@@ -8,14 +8,15 @@
 //! links in the index, so transitive and direct queries match the same roster. Access attenuation
 //! and self-doc drawers are facts only the node holds, so they are tested against the node alone.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use super::IndexFacts;
 use super::Predicate;
 use crate::DatumKey;
 use crate::DatumTag;
 use crate::DocId;
 use crate::drawer::DrawerAccess;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 pub const NOTE: &str = "org.example.note";
 pub const BLOB: &str = "org.example.blob";

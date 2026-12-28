@@ -31,6 +31,7 @@ use sqlite_rs::QueryExecutor;
 use sqlite_rs::Reader;
 use sqlite_rs::SharedTx;
 use sqlite_rs::Sql;
+use sqlite_rs::SqliteDb;
 
 use crate::closure;
 use crate::error::Error;
@@ -42,7 +43,6 @@ use crate::rows;
 use crate::sqlite::queries;
 use crate::write;
 use crate::write::Staged;
-use sqlite_rs::SqliteDb;
 
 /// How many subjects one statement of [`SqliteKeyline::closures`] names: the list is bound four
 /// times, under SQLite's default limit of 32766 variables.

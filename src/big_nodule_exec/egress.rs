@@ -37,8 +37,6 @@
 //! all: a request is answered as if the routine took only its browser-workable permbinds, and is
 //! refused as unperformable when it takes none that match.
 
-use crate::authority::MissingAuthorityLookup;
-use crate::authority::NetRefusal;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
@@ -80,6 +78,9 @@ use service_core_rs::xrpc::bearer_token;
 use service_core_rs::xrpc::domain_error_envelope;
 use service_core_rs::xrpc::request_context;
 use url::Url;
+
+use crate::authority::MissingAuthorityLookup;
+use crate::authority::NetRefusal;
 
 /// Message bodies larger than this fail the call, in both directions: a handler's response and a
 /// guest's outgoing request into dispatch. Either is a JSON value held in memory (several times

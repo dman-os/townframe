@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
 use super::Findings;
 use super::SchemaBundle;
-use serde_json::Value;
-use std::collections::BTreeSet;
 
 pub(super) fn resolve<'a>(
     bundle: &'a SchemaBundle,

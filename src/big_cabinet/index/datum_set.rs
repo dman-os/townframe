@@ -1,3 +1,9 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
 use automerge::Automerge;
 use automerge::ChangeHash;
 use automerge::ObjId;
@@ -29,11 +35,6 @@ use serde::Serialize;
 use sqlite_rs::Database;
 use sqlite_rs::Row;
 use sqlite_rs::Sql;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
 use tokio::sync::Notify;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::async_trait;

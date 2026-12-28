@@ -2,8 +2,9 @@
 //! `material-theme.json`. A showcase-only view; the library's `ColorFoundation` shows the live
 //! `--ct-color-*` tokens instead.
 
-use super::MaterialTheme;
 use dioxus::prelude::*;
+
+use super::MaterialTheme;
 
 #[component]
 pub(crate) fn ColorFoundation(theme: MaterialTheme) -> Element {

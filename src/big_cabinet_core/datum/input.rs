@@ -1,3 +1,11 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
+
 use super::Bundle;
 use super::CodecError;
 use super::CompiledSchema;
@@ -18,12 +26,6 @@ use super::value::record_key;
 use super::value::valid_tag;
 use super::value::validate_data_model;
 use crate::reference::LEXICON_REF;
-use serde_json::Map;
-use serde_json::Value;
-use serde_json::json;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashMap;
 
 mod integers;
 

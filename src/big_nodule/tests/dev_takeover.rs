@@ -2,14 +2,8 @@
 //! grants, lockfile and dispatch registrations while the fork's code and manifest run in it. It
 //! is explicit and gated by `dev.allow_slot_takeover`. Against the fake executor, with no sleeps.
 
-use super::Node;
-use super::executor::FakeExecutor;
-use super::id;
-use super::init::PING;
-use super::init::Probe;
-use super::init::init_cartridge;
-use super::init::necessity;
-use super::init::with_requests;
+use std::sync::Arc;
+
 use big_cabinet_core::datum::operation::OperationKind;
 use big_cartridges_core::Digest;
 use big_cartridges_core::config::Component;
@@ -29,7 +23,15 @@ use big_nodule_core::protocol::NodulesError;
 use big_nodule_core::protocol::SetNoduleDevTakeover;
 use big_nodule_core::providers::LockedProvider;
 use big_nodule_core::providers::RequestStatus;
-use std::sync::Arc;
+
+use super::Node;
+use super::executor::FakeExecutor;
+use super::id;
+use super::init::PING;
+use super::init::Probe;
+use super::init::init_cartridge;
+use super::init::necessity;
+use super::init::with_requests;
 
 const ALPHA: &str = example_cartridge!("alpha");
 const BETA: &str = example_cartridge!("beta");

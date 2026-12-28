@@ -1,6 +1,7 @@
-use super::*;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+
+use super::*;
 
 const MAIN: &str = include_str!("fixtures/main.jsonl");
 const SUB: &str = include_str!("fixtures/sub.jsonl");

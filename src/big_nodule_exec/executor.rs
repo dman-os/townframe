@@ -11,22 +11,22 @@
 //! back). The executor does not touch the router: it calls [`Reensure::request`] on the handle
 //! in the spec and the state actor runs the reconcile that calls `ensure` again.
 
-use crate::authority::MissingAuthorityLookup;
-use async_trait::async_trait;
-use big_cabinet_core::authority::CapId;
-use big_cabinet_core::authority::OpenedActor;
-
-use big_cartridges_core::CartridgeId;
-use big_cartridges_core::Component as ManifestComponent;
-
-use big_cartridges_core::Revision;
-use big_dispatch_core::Readiness;
-use big_dispatch_router::Provider;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+
+use async_trait::async_trait;
+use big_cabinet_core::authority::CapId;
+use big_cabinet_core::authority::OpenedActor;
+use big_cartridges_core::CartridgeId;
+use big_cartridges_core::Component as ManifestComponent;
+use big_cartridges_core::Revision;
+use big_dispatch_core::Readiness;
+use big_dispatch_router::Provider;
 use tokio::sync::Notify;
+
+use crate::authority::MissingAuthorityLookup;
 
 /// A routine's executable export and the component that contains it.
 #[derive(Clone)]

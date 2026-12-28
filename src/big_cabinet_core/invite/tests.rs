@@ -1,7 +1,8 @@
+use serde_json::json;
+
 use super::*;
 use crate::datum::DatumMember;
 use crate::dnode::DnodeAddress;
-use serde_json::json;
 
 fn group(byte: u8) -> GroupKey {
     GroupKey([byte; 32])
@@ -401,6 +402,11 @@ fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
 
 #[cfg(feature = "schemars")]
 mod declaration {
+    use std::collections::BTreeMap;
+
+    use automerge::Automerge;
+    use automerge::ROOT;
+
     use super::*;
     use crate::anchoring;
     use crate::datum::Bundle;
@@ -424,9 +430,6 @@ mod declaration {
     use crate::drawer::node::DrawerDescriptor;
     use crate::profile::Profile;
     use crate::reference::node_type_libraries;
-    use automerge::Automerge;
-    use automerge::ROOT;
-    use std::collections::BTreeMap;
 
     fn full_core_universe() -> Universe {
         let core = [

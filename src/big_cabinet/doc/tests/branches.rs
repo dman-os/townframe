@@ -2,11 +2,6 @@
 //! Automerge's merge of one history-sharing document into another. Nothing is copied by value, so
 //! every signature verifies wherever its change travels.
 
-use super::*;
-use crate::doc::commands::Commands;
-use crate::doc::commands::Detail;
-use crate::doc::commands::Kind;
-use crate::doc::commands::State;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_cabinet_core::DatumReference;
@@ -14,6 +9,12 @@ use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::dmeta::BranchPath;
 use big_cabinet_core::doc::DatumKinds;
 use big_cabinet_core::reference::head_text;
+
+use super::*;
+use crate::doc::commands::Commands;
+use crate::doc::commands::Detail;
+use crate::doc::commands::Kind;
+use crate::doc::commands::State;
 
 fn command(text: &str) -> CommandId {
     CommandId::try_from(text.to_owned()).unwrap()

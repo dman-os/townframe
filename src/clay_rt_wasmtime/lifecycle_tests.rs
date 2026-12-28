@@ -1,5 +1,5 @@
-use super::tests::RecordingSink;
-use super::*;
+use std::rc::Rc;
+
 use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::lifecycle_conformance;
 use clay_guest_session::lifecycle_conformance::GuestIncarnations;
@@ -7,7 +7,9 @@ use clay_guest_session::lifecycle_conformance::GuestResidue;
 use clay_guest_session::lifecycle_conformance::Incarnations;
 use clay_host::LocalFuture;
 use clay_surface::SurfaceTree;
-use std::rc::Rc;
+
+use super::tests::RecordingSink;
+use super::*;
 
 /// A prepared fixture component, incarnated by this engine.
 struct Wasmtime(WasmPackage);

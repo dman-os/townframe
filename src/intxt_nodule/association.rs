@@ -1,7 +1,6 @@
 //! Publish a clean projection and then append its addresses to the intxt's Body. Original capture
 //! data is not an input to these writes.
 
-use super::*;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::Location;
@@ -12,6 +11,8 @@ use big_cabinet_core::reference::ReferenceDocId;
 use intxt_core::work::GitCommitEntry;
 use intxt_core::work::GitCommitResult;
 use intxt_core::work::SessionEntry;
+
+use super::*;
 
 /// The deliberately public inputs to an association. The capture selector, source location and
 /// local Git verification never enter this type.

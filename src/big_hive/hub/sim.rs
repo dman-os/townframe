@@ -45,7 +45,6 @@
 //!
 //! `SIM_TRACE=1` prints each op.
 
-use crate::document::Draft;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -64,6 +63,7 @@ use crate::coordinator;
 use crate::coordinator::Coordinator;
 use crate::document;
 use crate::document::Document;
+use crate::document::Draft;
 use crate::document::Edit;
 use crate::document::EncryptedBatch;
 use crate::document::Landed;

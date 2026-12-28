@@ -1,23 +1,23 @@
 //! The command ledger: replays, reuse, and what the boot pass settles after a crash.
 
-use super::*;
-use crate::doc::commands::Commands;
-use crate::doc::commands::Detail;
-use crate::doc::commands::Kind;
-use crate::doc::commands::State;
 use automerge::transaction::CommitOptions;
 use automerge::transaction::Transactable;
-
-use crate::keyline_drawers::access::KeylineAccess;
-use crate::keyline_drawers::access::editor_fixture;
-use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::members::OpenDrawer;
 use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+
+use super::*;
+use crate::doc::commands::Commands;
+use crate::doc::commands::Detail;
+use crate::doc::commands::Kind;
+use crate::doc::commands::State;
+use crate::keyline_drawers::access::KeylineAccess;
+use crate::keyline_drawers::access::editor_fixture;
+use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::members::OpenDrawer;
 
 fn command(text: &str) -> CommandId {
     CommandId::try_from(text.to_owned()).unwrap()

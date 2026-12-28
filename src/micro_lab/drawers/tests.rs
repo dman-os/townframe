@@ -1,9 +1,3 @@
-use super::state::Effect;
-use super::state::Event;
-use super::state::Notice;
-use super::state::State;
-use super::state::note_text;
-use super::*;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::doc;
 use big_cabinet_core::doc::DatumEvent;
@@ -23,6 +17,13 @@ use dioxus_storm::Storm;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+
+use super::state::Effect;
+use super::state::Event;
+use super::state::Notice;
+use super::state::State;
+use super::state::note_text;
+use super::*;
 
 fn drawer(n: u8) -> DrawerRef {
     DrawerRef {

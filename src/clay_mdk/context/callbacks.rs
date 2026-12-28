@@ -1,17 +1,19 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::rc::Weak;
+
+use clay_collection::Nsid;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use super::Backend;
 use super::Capability;
 use super::Context;
 use super::Error;
 use super::RawHandler;
 use super::encode;
-use clay_collection::Nsid;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use std::cell::Cell;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::rc::Rc;
-use std::rc::Weak;
 
 /// One dispatch namespace per incarnation, served on its local executor. A queued request
 /// carries only its name, so retiring an action before dispatch makes the lookup fail.

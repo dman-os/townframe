@@ -19,14 +19,13 @@
 //! however long its path, and two nodes on a machine never share a socket. Every other secret a
 //! node keeps is in the platform keyring under entries that carry the node id too.
 
-use crate::HeldNode;
-use crate::NodeSettings;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
+
 use big_node::BigNode;
 use big_node::Listeners;
 use secret_utils_rs::SecretStore;
 use sqlite_rs::SqliteRuntime;
-use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::fs::PermissionsExt;
 use utils_rs::prelude::Arc;
 use utils_rs::prelude::ERROR_TOKIO;
 use utils_rs::prelude::Path;
@@ -35,6 +34,9 @@ use utils_rs::prelude::Res;
 use utils_rs::prelude::WrapErr;
 use utils_rs::prelude::default;
 use utils_rs::prelude::eyre;
+
+use crate::HeldNode;
+use crate::NodeSettings;
 
 /// `sockaddr_un.sun_path` holds 108 bytes on Linux (104 on the BSDs and macOS) including the
 /// terminator; refuse a socket path that cannot fit instead of failing in `bind`.

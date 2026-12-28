@@ -10,13 +10,15 @@
 //! clause refuses the request instead of ignoring the clause, because ignoring one silently
 //! widens or narrows the answer.
 
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::DatumKey;
 use crate::DatumTag;
 use crate::DocId;
 use crate::drawer::DrawerAccess;
-use serde::Deserialize;
-use serde::Serialize;
-use std::collections::BTreeSet;
 
 /// One clause of a document predicate.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

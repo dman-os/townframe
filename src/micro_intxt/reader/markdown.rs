@@ -5,7 +5,6 @@
 //! shown inline as inert text and the exact target is listed under the message as authored text.
 //! Images and raw HTML are rendered as plain text, never loaded or injected.
 
-use crate::reader_state::AuthoredLink;
 use clay_dioxus_kit::Separator;
 use dioxus::prelude::*;
 use pulldown_cmark::CodeBlockKind;
@@ -15,6 +14,8 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use pulldown_cmark::TagEnd;
+
+use crate::reader_state::AuthoredLink;
 
 /// Parsed Markdown blocks and every authored link found inside them, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]

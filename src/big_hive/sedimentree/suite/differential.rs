@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 
-use super::TestDb;
 use big_automata::rev::Cursor;
 use big_automata::rev::Entry;
 use big_automata::rev::Limits;
@@ -31,6 +30,7 @@ use subduction_core::storage::traits::Storage;
 
 use super::Spec;
 use super::Store;
+use super::TestDb;
 use super::fresh_db;
 use super::oracle::Oracle;
 use super::pooled;

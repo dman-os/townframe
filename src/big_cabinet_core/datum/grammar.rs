@@ -6,10 +6,12 @@
 //! A check here is one position deep — recursion, depth limits and resource limits belong to the
 //! caller, which owns the file it walks.
 
-use super::is_nsid;
+use std::collections::BTreeSet;
+
 use serde_json::Map;
 use serde_json::Value;
-use std::collections::BTreeSet;
+
+use super::is_nsid;
 
 /// A schema position that departs from the Lexicon grammar.
 #[derive(Debug, thiserror::Error)]

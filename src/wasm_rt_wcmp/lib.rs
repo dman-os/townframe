@@ -11,12 +11,13 @@
 //! with no sink to hook, so a capture would first need that crate to take a writer per workload.
 //! The wasmtime backend fills them (`wasm_rt_wasmtime`'s stdio capture).
 
-use async_trait::async_trait;
-use bytes::Bytes;
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+
+use async_trait::async_trait;
+use bytes::Bytes;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use wasm_rt::Fault;

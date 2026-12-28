@@ -18,6 +18,8 @@
 //! admitted by `datum::operation::validate`, the frame check a nodule's own operation Lexicons
 //! pass. Nothing datum-specific (declarations, `Extra`, Automerge storage) applies here.
 
+use std::collections::BTreeMap;
+
 use big_cabinet_core::datum::LexiconAdmissionError;
 use big_cabinet_core::datum::PositionValidator;
 use big_cabinet_core::datum::compile_position;
@@ -33,7 +35,6 @@ use method_core::schema::MethodSchemas;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MethodLexiconError {

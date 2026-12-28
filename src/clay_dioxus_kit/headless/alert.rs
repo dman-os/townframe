@@ -8,9 +8,10 @@
 //!
 //! Public parts: alert alert-body alert-content alert-dismiss alert-icon alert-title status-info status-success
 //! Public parts: status-warning status-danger
+use dioxus::prelude::*;
+
 use super::Status;
 use super::part;
-use dioxus::prelude::*;
 
 #[component]
 pub fn Alert(
@@ -52,11 +53,13 @@ pub fn Alert(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::testing::Page;
-    use dioxus_storm::Storm;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    use dioxus_storm::Storm;
+
+    use super::*;
+    use crate::testing::Page;
 
     #[derive(Clone)]
     struct Probe {

@@ -9,13 +9,9 @@
 //! enablement: it versions what is published and keeps a published version immutable, and each
 //! runtime decides for itself what to enable from it.
 
-use crate::Cartridge;
-use crate::CartridgeId;
-use crate::Component;
-use crate::ResolvedCartridge;
-use crate::Revision;
-use crate::Version;
-use crate::signature::SignatureError;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::authority::Capability;
@@ -31,8 +27,14 @@ use serde::Serialize;
 use serde_json::Value;
 use service_core_rs::declare_service_protocol;
 use service_core_rs::service_method;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::Cartridge;
+use crate::CartridgeId;
+use crate::Component;
+use crate::ResolvedCartridge;
+use crate::Revision;
+use crate::Version;
+use crate::signature::SignatureError;
 
 /// What a minted registry handle may do. Without `publish` it reads the registry (list, get,
 /// watch); with it, it also publishes and removes. `namespaces` narrows publishing and removal to

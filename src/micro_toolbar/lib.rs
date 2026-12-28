@@ -3,7 +3,7 @@
 //! host kernel. Each button is a row of the buttons collection with a lazy reference to the
 //! call it performs, so the toolbar renders while every contributor is stopped and only a press
 //! starts one (ADR 031 §13).
-pub use micro_toolbar_manifest as contract;
+use std::collections::BTreeSet;
 
 use clay_mdk::Capability;
 use clay_mdk::Collection;
@@ -14,7 +14,7 @@ use clay_mdk::hooks::use_ref_status;
 use clay_mdk::hooks::use_rows;
 use contract::Button;
 use dioxus::prelude::*;
-use std::collections::BTreeSet;
+pub use micro_toolbar_manifest as contract;
 
 /// The toolbar's own stylesheet: the layout of its parts, which the kit has no component for.
 const STYLES: &str = include_str!("styles.css");

@@ -57,12 +57,11 @@ use keyline_sqlite::SqliteKeyline;
 use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqliteDb;
 
+use super::ActorBase;
 use crate::coordinator::DocId;
 use crate::sqlite::queries;
 use crate::translate::Directory;
 use crate::translate::DocNames;
-
-use super::ActorBase;
 
 /// The part-store object of a keyhive document: the object whose group-part membership the keyhive
 /// driver maintains from the document's readers, and whose payload is the tree's sedimentree heads.

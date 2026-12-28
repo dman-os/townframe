@@ -1,4 +1,7 @@
-use crate::authority::DomainAuthority;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
+
 use big_cabinet_core::authority::Actor;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
@@ -23,9 +26,8 @@ use service_utils_rs::ClientError;
 use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use service_utils_rs::StopToken;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::Weak;
+
+use crate::authority::DomainAuthority;
 
 type Error = ClientError<AuthorityServiceError>;
 
@@ -545,13 +547,15 @@ impl DomainCapabilities {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::authority::Authority;
-    use crate::authority::{self};
+    use std::sync::Arc;
+
     use big_cabinet_core::authority::AttenuateCapability;
     use big_cabinet_core::authority::OpenActor;
     use secret_utils_rs::SecretStore;
-    use std::sync::Arc;
+
+    use super::*;
+    use crate::authority::Authority;
+    use crate::authority::{self};
 
     /// A domain recognizes the operator by the root capability alone: an actor under the operator
     /// holding every right is an ordinary identity, and a capability derived from the root is

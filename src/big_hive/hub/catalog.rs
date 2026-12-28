@@ -68,7 +68,6 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use crate::HivePartStore;
 use big_automata::part_store::PartStoreRead as _;
 use keyhive_core::content::heads::ContentHeads;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -79,6 +78,7 @@ use sqlite_rs::SqliteDb;
 
 use super::Name;
 use super::driver::Catalog;
+use crate::HivePartStore;
 use crate::coordinator::DocId;
 use crate::keyhive_driver::Handle;
 use crate::keyhive_driver::Ref;

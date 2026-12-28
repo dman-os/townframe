@@ -11,6 +11,9 @@
 //! user bound it) and holds only for requests that grant still covers (ADR 028 §3): a package
 //! update that widens a request under the same binding name must be configured again, not
 //! inherit the old consent.
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use clay_docs::FacetRoute;
 use clay_mdk::Access;
 use clay_mdk::BindingResolution;
@@ -23,8 +26,6 @@ use clay_mdk::Request;
 use clay_mdk::host::BoundCollection;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 /// The binding datum shares the install datum's document, one facet per micro.
 pub(crate) const BINDINGS_TAG: &str = "clay/micro-bindings";

@@ -1,6 +1,7 @@
-use super::*;
 use serde_json::Value;
 use serde_json::json;
+
+use super::*;
 
 fn repo() -> Value {
     json!({

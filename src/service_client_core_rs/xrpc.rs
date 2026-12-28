@@ -3,7 +3,8 @@
 //! [`HttpTransport`] only moves the bytes; everything about the wire format lives here, in the
 //! same shape as the host's XRPC router.
 
-use crate::client::UnaryTransport;
+use std::future::Future;
+
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Method;
@@ -33,8 +34,9 @@ use service_core_rs::xrpc::REQUEST_ID_HEADER;
 use service_core_rs::xrpc::TIMEOUT_HEADER;
 use service_core_rs::xrpc::TRACEPARENT_HEADER;
 use service_core_rs::xrpc::XrpcErrorEnvelope;
-use std::future::Future;
 use thiserror::Error;
+
+use crate::client::UnaryTransport;
 
 #[derive(Debug, Error)]
 pub enum XrpcClientError<E> {

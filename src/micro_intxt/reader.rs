@@ -5,20 +5,8 @@
 //! (title and body order), and the public session/commit/record datums the body references. It
 //! writes nothing, edits nothing and holds no capability; a missing grant is shown as missing
 //! authority and a record that has not arrived or cannot be decoded is shown as a gap.
-use crate::protocol::ListDatums;
-use crate::protocol::ReadDatums;
-use crate::reader_state::CommitMeta;
-use crate::reader_state::CommitView;
-use crate::reader_state::Effect;
-use crate::reader_state::EntryView;
-use crate::reader_state::Event;
-use crate::reader_state::IntxtSummary;
-use crate::reader_state::LoadedIntxt;
-use crate::reader_state::ReaderState;
-use crate::reader_state::SessionView;
-use crate::reader_state::SourceRecord;
-use crate::reader_state::when;
-use crate::state::Notice;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
@@ -43,7 +31,21 @@ use micro_intxt_manifest::RECORD_INTXT;
 use micro_intxt_manifest::RECORD_SESSION_ENTRY;
 use micro_intxt_manifest::RECORD_TITLE;
 use micro_intxt_manifest::RECORD_TURN;
-use std::collections::BTreeSet;
+
+use crate::protocol::ListDatums;
+use crate::protocol::ReadDatums;
+use crate::reader_state::CommitMeta;
+use crate::reader_state::CommitView;
+use crate::reader_state::Effect;
+use crate::reader_state::EntryView;
+use crate::reader_state::Event;
+use crate::reader_state::IntxtSummary;
+use crate::reader_state::LoadedIntxt;
+use crate::reader_state::ReaderState;
+use crate::reader_state::SessionView;
+use crate::reader_state::SourceRecord;
+use crate::reader_state::when;
+use crate::state::Notice;
 
 mod diff;
 mod markdown;

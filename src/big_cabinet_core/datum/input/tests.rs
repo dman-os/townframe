@@ -1,12 +1,13 @@
+use automerge::Automerge;
+use automerge::ROOT;
+use automerge::ReadDoc;
+
 use super::*;
 use crate::datum::DatumDecl;
 use crate::datum::Stored;
 use crate::datum::Universe;
 use crate::datum::hydrate_value;
 use crate::datum::reconcile_json_atomic;
-use automerge::Automerge;
-use automerge::ROOT;
-use automerge::ReadDoc;
 
 const TAG: &str = "org.example.authored";
 const CID: &str = "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a";

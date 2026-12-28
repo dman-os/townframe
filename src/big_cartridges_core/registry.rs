@@ -13,9 +13,6 @@
 //! - `org.example.daybook.blob/cartridge.artifact/<version>/<artifactKey>` ([`artifact_key`]) is a
 //!   [`Blob`] reference per component, which is what makes big_blobs retain, inventory and fetch the bytes.
 
-use crate::Cartridge;
-use crate::CartridgeId;
-use crate::Version;
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumPin;
@@ -29,6 +26,10 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::Cartridge;
+use crate::CartridgeId;
+use crate::Version;
 
 /// `org.example.daybook.cartridge.identity/main`: the cartridge id a registry document is for. Written once
 /// when the document is created and removed with the cartridge, so a document without it is not a
@@ -125,6 +126,8 @@ pub fn artifact_slot_version(key: &DatumKey) -> Option<String> {
 /// identity. The `Blob` Lexicon is registered by big_blobs.
 #[cfg(feature = "schemars")]
 pub fn registry_universe() -> big_cabinet_core::datum::Universe {
+    use big_cabinet_core::datum::Declaration;
+
     use crate::Cartridge;
     use crate::ComponentExport;
     use crate::MicroContribution;
@@ -135,8 +138,6 @@ pub fn registry_universe() -> big_cabinet_core::datum::Universe {
     use crate::PermbindNet;
     use crate::PermbindUnstableDrawerSteward;
     use crate::WasmComponent;
-
-    use big_cabinet_core::datum::Declaration;
     big_cabinet_core::datum::Universe::collect([
         Declaration::of::<Cartridge>().expect("Cartridge declaration is valid"),
         Declaration::of::<PermbindDatum>().expect("PermbindDatum declaration is valid"),

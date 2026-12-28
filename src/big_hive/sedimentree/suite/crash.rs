@@ -3,15 +3,14 @@
 
 use std::path::Path;
 
-use super::TestDb;
+use big_automata::rev::RevSource;
 use futures::executor::block_on;
 use sqlite_rs::MigrationState;
-
-use big_automata::rev::RevSource;
 
 use super::RUNTIME;
 use super::Spec;
 use super::Store;
+use super::TestDb;
 use super::invariants::assert_invariants;
 use super::invariants::dump;
 use super::seal;

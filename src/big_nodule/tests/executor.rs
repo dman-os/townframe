@@ -2,12 +2,12 @@
 //! executor (no Wasm): what `ensure` and `retire` are asked, when, and what dispatch and the
 //! nodule record report as a result.
 
-use super::Node;
-use super::dispatch::Echo;
-use super::dispatch::not_ready;
-use super::dispatch::serving_cartridge;
-use super::dispatch::serving_cartridge_of;
-use super::id;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use big_blobs_core::Blob;
 use big_cabinet_core::DatumKey;
@@ -43,13 +43,15 @@ use big_nodule_exec::executor::Reensure;
 use big_nodule_exec::executor::RoutineCapabilities;
 use serde_json::json;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+
+use super::Node;
+use super::dispatch::Echo;
+use super::dispatch::not_ready;
+use super::dispatch::serving_cartridge;
+use super::dispatch::serving_cartridge_of;
+use super::id;
 
 mod routines;
 

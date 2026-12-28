@@ -1,13 +1,7 @@
-use super::ActivationError;
-use super::WasmIncarnation;
-use super::WasmStoreState;
-use super::bindings::exports::townframe::dayframe::micro_lifecycle as lifecycle_wit;
-use super::bindings::townframe::dayframe::collection_registration as registration_wit;
-use super::bindings::townframe::dayframe::collections as collection_wit;
-use super::bindings::townframe::dayframe::documents as wit;
-use super::first_poll;
-use super::trap_reason;
-use super::wasmtime;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use clay_docs::DocumentSnapshot;
 use clay_docs::FacetMutation;
 use clay_docs::FacetRoute;
@@ -27,11 +21,19 @@ use clay_guest_session::Work;
 use clay_guest_session::capabilities::PublishedCapability;
 use clay_guest_session::capabilities::admit_publications;
 use clay_host::AccessError;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::Mutex;
 use wasmtime::component::Resource;
 use wasmtime::component::ResourceAny;
+
+use super::ActivationError;
+use super::WasmIncarnation;
+use super::WasmStoreState;
+use super::bindings::exports::townframe::dayframe::micro_lifecycle as lifecycle_wit;
+use super::bindings::townframe::dayframe::collection_registration as registration_wit;
+use super::bindings::townframe::dayframe::collections as collection_wit;
+use super::bindings::townframe::dayframe::documents as wit;
+use super::first_poll;
+use super::trap_reason;
+use super::wasmtime;
 
 pub(super) fn deliver(
     incarnation: &Arc<Mutex<Option<WasmIncarnation>>>,

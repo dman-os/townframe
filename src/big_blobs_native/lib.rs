@@ -5,6 +5,9 @@
 //! `big_blobs` is the portable core and never names this crate: a composition builds its
 //! [`big_blobs::Storage`] and hands it to [`big_blobs::boot`].
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use big_blobs::Storage;
 use big_blobs_core::BlobsError;
 use big_blobs_core::MAX_PUT_OCTETS;
@@ -14,8 +17,6 @@ use futures::stream;
 use method_core::ByteBody;
 use rustix::fs::FileType;
 use rustix::fs::fstat;
-use std::path::PathBuf;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::eyre;
 

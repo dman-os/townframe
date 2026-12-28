@@ -4,10 +4,12 @@
 //! the explicit-basis writer sequence (compare-and-set, observed supersession, tombstones) is
 //! the registration writer's own, covered at its layer (`collection_probe_registration_writers_*`),
 //! because the authoring `Registration` derives every basis from its mirror.
-use super::*;
+use std::collections::BTreeSet;
+
 use clay_collection::Change;
 use clay_collection::ReadLimits;
-use std::collections::BTreeSet;
+
+use super::*;
 
 /// The host's row `key` with the text `value`, written by `seeder`.
 fn seed(

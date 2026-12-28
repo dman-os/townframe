@@ -1,10 +1,12 @@
 //! A CSS part map belongs to a shadow boundary, not to a capability or renderer registry.
-use super::MountTemplate;
-use dioxus::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use dioxus::prelude::*;
+
+use super::MountTemplate;
 
 /// One live host. Aliases travel up this mount's actual ancestor chain; siblings and unrelated
 /// roots never inherit the map. Count contributors so removing one of two equivalent mounts

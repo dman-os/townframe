@@ -1,11 +1,12 @@
 //! Typed ingress. The host supplies the compiled definitions; this crate owns wire limits.
+use clay_collection::LexRef;
+use clay_host::CollectionContract;
+
 use crate::capabilities::RowAttachment;
 use crate::collections::CollectionLimits;
 use crate::collections::CollectionValue;
 use crate::collections::WriteFailure;
 use crate::collections::check_body;
-use clay_collection::LexRef;
-use clay_host::CollectionContract;
 
 pub trait ValueValidator: Send + Sync {
     /// The tag operands still denote attachments. Do not validate a JSON lookalike instead.

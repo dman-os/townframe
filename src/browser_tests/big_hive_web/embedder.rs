@@ -27,7 +27,6 @@
 //! passkey to gate it is a later step. What changed is only this module, as the first version of
 //! it promised.
 
-use crate::secrets as secrets_unit;
 use big_automata::kit::Clock;
 use big_hive::BigHive;
 use big_hive::Embedder;
@@ -46,6 +45,8 @@ use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use sqlite_rs::WebDb;
 use zeroize::Zeroizing;
+
+use crate::secrets as secrets_unit;
 
 /// The databases the node keeps in the pool: its hive, and its secrets.
 pub(crate) const HIVE_DATABASE: &str = "hive";

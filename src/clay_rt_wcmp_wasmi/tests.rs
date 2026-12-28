@@ -1,5 +1,8 @@
-use super::WcmpPackage;
-use super::WcmpRuntime;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use clay_collection::WriteBasis;
 use clay_guest_session::Limits as DocumentLimits;
 use clay_guest_session::capabilities::RowAttachment;
@@ -18,11 +21,10 @@ use clay_surface::NodeId;
 use clay_surface::PresentationError;
 use clay_surface::SurfaceSink;
 use clay_surface::SurfaceTree;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use wcmp::Resource;
+
+use super::WcmpPackage;
+use super::WcmpRuntime;
 
 pub(super) struct RecordingSink {
     tree: Mutex<Option<SurfaceTree<clay_surface::MountTarget<ComponentRef>>>>,
@@ -325,12 +327,13 @@ async fn close_before_mount_revokes_the_incarnation() {
 
 #[tokio::test]
 async fn document_driver_delivers_neutral_updates() {
-    use clay_docs::DocumentGrant;
-    use clay_docs::DocumentService;
-    use clay_docs::FacetRoute;
     use std::future::Future;
     use std::task::Context;
     use std::task::Waker;
+
+    use clay_docs::DocumentGrant;
+    use clay_docs::DocumentService;
+    use clay_docs::FacetRoute;
 
     let host = Host::new();
     let owner = host.start("counter");
@@ -416,12 +419,13 @@ async fn document_driver_delivers_neutral_updates() {
 
 #[tokio::test]
 async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() {
+    use std::num::NonZeroUsize;
+
     use clay_collection::Change;
     use clay_collection::RowEvidence;
     use clay_collection::Version;
     use clay_guest_session::collections::BytesProjection;
     use clay_guest_session::collections::BytesSource;
-    use std::num::NonZeroUsize;
 
     fn cbor(value: &str) -> Vec<u8> {
         let mut encoded = Vec::new();
@@ -540,10 +544,11 @@ async fn collection_probe_bootstraps_polls_replays_resumes_resets_and_revokes() 
 
 #[tokio::test]
 async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_and_withdrawn() {
+    use std::num::NonZeroUsize;
+
     use clay_collection::Change;
     use clay_collection::ReadLimits;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
 
     fn removals(page: &clay_guest_session::collections::BytesPage) -> Vec<usize> {
         page.transactions
@@ -666,8 +671,9 @@ async fn collection_probe_registration_writers_are_owner_scoped_compare_and_set_
 
 #[tokio::test]
 async fn collection_probe_capability_publication_redemption_and_closure_cross_the_boundary() {
-    use clay_guest_session::collections::bytes_registrations;
     use std::num::NonZeroUsize;
+
+    use clay_guest_session::collections::bytes_registrations;
 
     let host = Host::new();
     let owner = host.start("collection-probe");
@@ -842,13 +848,14 @@ fn stamped(
 
 #[test]
 fn registration_writer_resources_release_budget_and_reuse_table_slots() {
+    use std::num::NonZeroUsize;
+
     use clay_collection::WriteBasis;
     use clay_guest_session::collections::CollectionLimits;
     use clay_guest_session::collections::CollectionSession;
     use clay_guest_session::collections::RegistrationWriter;
     use clay_guest_session::collections::WriteFailure;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
     use wcmp::ResourceAny;
 
     let host = Host::new();
@@ -977,8 +984,9 @@ fn registration_writer_resources_release_budget_and_reuse_table_slots() {
 
 #[test]
 fn registration_writer_table_capacity_failure_releases_its_permit() {
-    use clay_guest_session::collections::bytes_registrations;
     use std::num::NonZeroUsize;
+
+    use clay_guest_session::collections::bytes_registrations;
     use wcmp::ResourceTableError;
 
     let host = Host::new();
@@ -1036,12 +1044,13 @@ fn registration_writer_table_capacity_failure_releases_its_permit() {
 
 #[test]
 fn registration_writer_table_entries_revoke_without_affecting_other_instances() {
+    use std::num::NonZeroUsize;
+
     use clay_guest_session::collections::CollectionLimits;
     use clay_guest_session::collections::CollectionSession;
     use clay_guest_session::collections::RegistrationWriter;
     use clay_guest_session::collections::WriteFailure;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
 
     let host = Host::new();
     let owner = host.start("revoked-writer");
@@ -1324,11 +1333,12 @@ fn retained_surface_handles_are_bounded_and_release_capacity() {
 
 #[tokio::test]
 async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers() {
+    use std::num::NonZeroUsize;
+
     use clay_guest_session::capabilities::CapabilityLimits;
     use clay_guest_session::capabilities::CapabilitySession;
     use clay_guest_session::collections::CollectionValue;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
 
     let host = Host::new();
     let provider_instance = host.start("provider");
@@ -1506,12 +1516,13 @@ async fn capability_row_mints_distinct_recipient_local_refs_for_two_wcmp_readers
 #[tokio::test]
 async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_lease_drop_and_provider_closure()
  {
+    use std::num::NonZeroUsize;
+
     use clay_guest_session::capabilities::CapabilityFailure;
     use clay_guest_session::capabilities::CapabilityLimits;
     use clay_guest_session::capabilities::CapabilitySession;
     use clay_guest_session::collections::CollectionValue;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
 
     let host = Host::new();
     let provider_instance = host.start("provider");
@@ -1666,13 +1677,14 @@ async fn retained_presentation_proxy_survives_row_removal_but_goes_inert_on_leas
 
 #[tokio::test]
 async fn writer_rejects_fabricated_attachment_indices_and_accepts_only_attached_publications() {
+    use std::num::NonZeroUsize;
+
     use clay_guest_session::capabilities::CapabilityLimits;
     use clay_guest_session::capabilities::CapabilityRef;
     use clay_guest_session::capabilities::CapabilitySession;
     use clay_guest_session::collections::CollectionValue;
     use clay_guest_session::collections::WriteFailure;
     use clay_guest_session::collections::bytes_registrations;
-    use std::num::NonZeroUsize;
 
     let host = Host::new();
     let provider_instance = host.start("provider");

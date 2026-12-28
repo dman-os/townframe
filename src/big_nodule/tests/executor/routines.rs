@@ -2,16 +2,10 @@
 //! capabilities its `ensure` is handed and the ones a call is delivered with) and through the
 //! real docs, dispatch and authority services those handles are enforced by.
 
-use super::FakeExecutor;
-use crate::tests::Node;
-use crate::tests::dispatch::Echo;
-use crate::tests::id;
-use crate::tests::init::Probe;
-use crate::tests::init::init_cartridge;
-use crate::tests::init::necessity;
-use crate::tests::init::with_requests;
-use crate::tests::lexicon;
-use crate::tests::nodule_mut;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
@@ -56,9 +50,17 @@ use big_nodule_exec::executor::NoduleExecutor;
 use serde_json::json;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+
+use super::FakeExecutor;
+use crate::tests::Node;
+use crate::tests::dispatch::Echo;
+use crate::tests::id;
+use crate::tests::init::Probe;
+use crate::tests::init::init_cartridge;
+use crate::tests::init::necessity;
+use crate::tests::init::with_requests;
+use crate::tests::lexicon;
+use crate::tests::nodule_mut;
 
 const ALPHA: &str = example_cartridge!("alpha");
 const PING: &str = "org.example.alpha.ping";
@@ -1110,7 +1112,6 @@ async fn a_routine_reaches_granted_drawers_only_for_its_datum_kinds() {
 /// Runtime grant requests (ADR 049 §4.2): a routine files a request through the cartridges
 /// service presenting its dispatch handle, a person answers, and the routine's handles follow.
 mod grant_requests {
-    use super::*;
     use big_cabinet_core::drawer::DrawerId;
     use big_cartridges_core::config::GrantBody;
     use big_cartridges_core::config::GrantKey;
@@ -1129,6 +1130,8 @@ mod grant_requests {
     use big_cartridges_core::protocol::SetCartridgeGrant;
     use big_dispatch_core::DispatchError;
     use big_dispatch_core::DispatchScope;
+
+    use super::*;
 
     const BETA: &str = example_cartridge!("beta");
 
@@ -2317,7 +2320,6 @@ async fn every_routine_is_delivered_its_nodules_actor_capability() {
 /// fixture's methods are optional requests because the nodule service's own methods are
 /// registered after it boots (see `BigNode::register_late_built_ins`).
 mod core_like {
-    use super::*;
     use big_cabinet_core::authority::AttenuateCapability;
     use big_cabinet_core::authority::OpenActor;
     use big_cartridges_core::protocol::AwaitCartridgeGrants;
@@ -2327,6 +2329,8 @@ mod core_like {
     use big_cartridges_core::protocol::ResolveCartridgePin;
     use big_dispatch_router::ServiceProvider;
     use method_core::Method;
+
+    use super::*;
 
     const CORE: &str = example_cartridge!("core");
     const TICK: &str = "org.example.core.tick";

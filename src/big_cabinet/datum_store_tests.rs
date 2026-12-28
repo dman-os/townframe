@@ -1,16 +1,8 @@
-use super::*;
-use crate::authority::Authority;
-use crate::doc::AccessRequest;
-use crate::doc::DocAccess;
-use crate::doc::DocsConfig;
-use crate::doc::DocsRepo;
-use crate::doc::LedgerAccess;
-use crate::doc::boot as boot_docs;
-use crate::hive::test_support::TestHive;
-use crate::index::DatumSetStore;
-use crate::schema::SchemaRegistration;
-use crate::schema::SchemaRegistrationGroup;
-use crate::schema::SchemaRepo;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
 use automerge::Automerge;
 use automerge::ROOT;
 use automerge::ReadDoc;
@@ -29,10 +21,20 @@ use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::time::Duration;
+
+use super::*;
+use crate::authority::Authority;
+use crate::doc::AccessRequest;
+use crate::doc::DocAccess;
+use crate::doc::DocsConfig;
+use crate::doc::DocsRepo;
+use crate::doc::LedgerAccess;
+use crate::doc::boot as boot_docs;
+use crate::hive::test_support::TestHive;
+use crate::index::DatumSetStore;
+use crate::schema::SchemaRegistration;
+use crate::schema::SchemaRegistrationGroup;
+use crate::schema::SchemaRepo;
 
 const CFG_TAG: &str = "org.example.cfg";
 const OTHER_TAG: &str = "org.example.other";

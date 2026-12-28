@@ -2,7 +2,13 @@
 //! The docs call goes through the typed `Client<DocsProtocol>::xrpc`; the nodule half is
 //! `listeners_nodules.rs`.
 
-use super::*;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+
 use big_blobs_core::BlobId;
 use big_blobs_core::MAX_PUT_OCTETS;
 use big_cabinet_core::datum::operation::OperationKind;
@@ -25,15 +31,11 @@ use service_client_native_rs::XrpcClient;
 use service_utils_rs::Envelope;
 use service_utils_rs::HttpMetadata;
 use service_utils_rs::descriptor;
-use std::io::Seek;
-use std::io::SeekFrom;
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::path::PathBuf;
 use tokio::io::AsyncReadExt;
 use tokio::io::Interest;
 use tokio::net::UnixStream;
+
+use super::*;
 
 pub(super) const MAX_RESPONSE: usize = 1 << 20;
 

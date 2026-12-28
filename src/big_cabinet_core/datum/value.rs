@@ -1,6 +1,14 @@
 //! The value a datum holds that its own schema does not describe, and the shared Lexicon
 //! object-schema and value validators.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::DatumShape;
 use super::Shape;
 use super::grammar::GrammarError;
@@ -9,12 +17,6 @@ use super::grammar::invalid;
 use super::grammar::names;
 use super::grammar::parse_ref;
 use super::is_nsid;
-use serde_json::Map;
-use serde_json::Value;
-use serde_json::json;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use unicode_segmentation::UnicodeSegmentation;
 
 type Result<T> = std::result::Result<T, GrammarError>;
 

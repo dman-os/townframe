@@ -1,10 +1,11 @@
 //! Agreement projections are ephemeral. Boot replays the compact keyed frontier,
 //! not the history of local requests. The same walk then consumes live revisions.
-use super::Error;
-use super::Store;
-use crate::index::datum_ref::DatumRefQuery;
-use crate::index::datum_set::DatumRoute;
-use crate::keyline_drawers::host::KeylineDrawers;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Duration;
+
 use big_automata::kit::Instant;
 use big_automata::kit::calls::Pool;
 use big_automata::kit::walk::Batch;
@@ -25,12 +26,13 @@ use big_cabinet_core::datum::DatumMember;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::mpsc;
+
+use super::Error;
+use super::Store;
+use crate::index::datum_ref::DatumRefQuery;
+use crate::index::datum_set::DatumRoute;
+use crate::keyline_drawers::host::KeylineDrawers;
 
 #[derive(Debug)]
 pub struct AgreementChange {

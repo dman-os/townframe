@@ -1,7 +1,6 @@
 //! A bulletin and a bid each carry their referenced datums in the same document.
 //! Resolve against one snapshot: a link holder must not be able to turn a foreign
 //! reference into a read of unrelated local data.
-use super::*;
 use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
@@ -12,6 +11,8 @@ use big_cabinet_core::anchoring::NodeAddress;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::profile::Profile;
 use serde::de::DeserializeOwned;
+
+use super::*;
 
 pub(super) fn reference<T: DatumMember>(slot: &str) -> DatumReference {
     DatumReference::new(

@@ -3,13 +3,14 @@
 //! survives. Native authority coverage isn't the moderation rule: check both signers in
 //! Curators, even when the original edge conveys nothing or the reversal is authority-inert.
 
-use super::*;
 use big_hive::MembershipBatch;
 use big_hive::certificates::AfterMembership;
 use big_hive::certificates::Annotation;
 use keyhive_crypto::digest::Digest;
 use keyline::contract::Version;
 use keyline::delegation::Delegation;
+
+use super::*;
 
 #[derive(Clone, Copy)]
 struct Roles {

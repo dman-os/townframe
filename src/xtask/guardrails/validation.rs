@@ -253,12 +253,17 @@ pub fn doctor(root: &Path, json: bool) -> Res<bool> {
         }
     }
     let rustfmt_path = root.join("rustfmt.toml");
-    if !rustfmt_path.is_file() {
-        issues.push("rustfmt.toml is missing `imports_granularity = \"Item\"`".into());
+    let fmt_text = if rustfmt_path.is_file() {
+        std::fs::read_to_string(&rustfmt_path)?
     } else {
-        let fmt_text = std::fs::read_to_string(&rustfmt_path)?;
-        if !fmt_text.contains("imports_granularity") {
-            issues.push("rustfmt.toml is missing `imports_granularity = \"Item\"`".into());
+        String::new()
+    };
+    for setting in [
+        "imports_granularity = \"Item\"",
+        "group_imports = \"StdExternalCrate\"",
+    ] {
+        if !fmt_text.contains(setting) {
+            issues.push(format!("rustfmt.toml is missing `{setting}`"));
         }
     }
     let flake_path = root.join("flake.nix");

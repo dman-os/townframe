@@ -10,10 +10,9 @@ use utils_rs::prelude::eyre;
 
 use crate::Res;
 use crate::SecretsError;
-use crate::validate_name;
-
 #[cfg(target_os = "linux")]
 use crate::systemd_credentials;
+use crate::validate_name;
 
 /// Durable Linux keyrings only. Neither the session keyring nor the test mock can be pinned.
 #[cfg(target_os = "linux")]

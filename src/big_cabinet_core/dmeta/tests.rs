@@ -1,14 +1,14 @@
+use ed25519_dalek::Signer;
+use ed25519_dalek::SigningKey;
+
 use super::*;
+use crate::DatumReference;
+use crate::ReferenceDocId;
+use crate::ReferenceError;
 #[cfg(feature = "schemars")]
 use crate::datum::DatumMember;
 #[cfg(feature = "schemars")]
 use crate::datum::DatumShape;
-use ed25519_dalek::Signer;
-use ed25519_dalek::SigningKey;
-
-use crate::DatumReference;
-use crate::ReferenceDocId;
-use crate::ReferenceError;
 
 mod verification;
 

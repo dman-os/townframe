@@ -26,16 +26,10 @@
 //! an unregistered branch never leaves this node, and branch recovery rolls forward instead of
 //! back. Add document deletion to BigRepo before exposing Delete or branch rollback.
 
-use crate::authority::DomainAuthority;
-use crate::capability::DomainCapabilities;
-use crate::capability::Invocation;
-use crate::hive::Acting;
-use crate::hive::DocHandle;
-use crate::hive::Hive;
-use crate::index::datum_ref::DatumRefStore;
-use crate::index::datum_set::DatumSetStore;
-use crate::schema::SchemaHandle;
-use crate::schema::SchemaRepo;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use automerge::Automerge;
 use automerge::ChangeHash;
 use automerge::ObjId;
@@ -132,9 +126,17 @@ use service_utils_rs::ResponseEnvelope;
 use service_utils_rs::Spawner;
 use service_utils_rs::StopToken;
 use sqlite_rs::Database;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+
+use crate::authority::DomainAuthority;
+use crate::capability::DomainCapabilities;
+use crate::capability::Invocation;
+use crate::hive::Acting;
+use crate::hive::DocHandle;
+use crate::hive::Hive;
+use crate::index::datum_ref::DatumRefStore;
+use crate::index::datum_set::DatumSetStore;
+use crate::schema::SchemaHandle;
+use crate::schema::SchemaRepo;
 
 pub mod access;
 pub use self::access::AccessError;

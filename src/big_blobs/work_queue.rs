@@ -1,7 +1,8 @@
-use big_cabinet_core::DocId;
-use sqlite_rs::Database;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+
+use big_cabinet_core::DocId;
+use sqlite_rs::Database;
 use tokio::sync::Notify;
 use utils_rs::prelude::Res;
 

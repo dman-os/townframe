@@ -22,16 +22,9 @@
 //! are never owned documents of an intxt (the redaction rule), and the capture drawer is the node's
 //! own, synced to no one until the operator shares from it.
 
-use crate::capture::Batch;
-use crate::capture::Cause;
-use crate::capture::CauseBackfill;
-use crate::capture::Imported;
-use crate::capture::RecordedIds;
-use crate::capture::RecordedWorktree;
-use crate::capture::WorktreeBatch;
-use crate::capture::WorktreeDocs;
-use crate::client::IntxtError;
-use crate::work;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::ActorUrl;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
@@ -59,8 +52,17 @@ use service_client_core_rs::Client;
 use service_client_core_rs::xrpc::HttpTransport;
 use service_client_core_rs::xrpc::Xrpc;
 use service_core_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use crate::capture::Batch;
+use crate::capture::Cause;
+use crate::capture::CauseBackfill;
+use crate::capture::Imported;
+use crate::capture::RecordedIds;
+use crate::capture::RecordedWorktree;
+use crate::capture::WorktreeBatch;
+use crate::capture::WorktreeDocs;
+use crate::client::IntxtError;
+use crate::work;
 
 /// Ops per op-log document (ADR work-capture-datums §3).
 const OPS_PER_LOG: u64 = 256;

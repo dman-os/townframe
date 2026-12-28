@@ -9,17 +9,15 @@
 //! `micros.awaitHandles`, refines missing authority, grants newly created drawers at `Admin`, and
 //! injects live `drawers` and `docs` handles on each micro's [`MicroEgress`].
 
-use big_cabinet_core::authority::CapId;
-use big_cartridges_core::Revision;
-use clay_guest_session::egress::DispatchEgress;
-use service_client_core_rs::transport::Client;
-use service_client_core_rs::transport::RemoteXrpc;
-use service_client_core_rs::transport::Transport;
-use service_core_rs::HttpMetadata;
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use utils_rs::prelude::Res;
 
 #[cfg(not(target_arch = "wasm32"))]
 use big_blobs_core::BlobsProtocol;
@@ -31,6 +29,7 @@ use big_blobs_core::MintBlobsCapability;
 use big_cabinet_core::authority::AuthorityProtocol;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cabinet_core::authority::Authorization;
+use big_cabinet_core::authority::CapId;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cabinet_core::authority::OpenActor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -49,6 +48,7 @@ use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::drawer::DrawerAccess;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cabinet_core::drawer::DrawerId;
+use big_cartridges_core::Revision;
 #[cfg(not(target_arch = "wasm32"))]
 use big_cartridges_core::protocol::CartridgesProtocol;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +57,7 @@ use big_dispatch_core::DispatchProtocol;
 use big_dispatch_core::DispatchScope;
 #[cfg(not(target_arch = "wasm32"))]
 use big_nodule_core::protocol::NodulesProtocol;
+use clay_guest_session::egress::DispatchEgress;
 #[cfg(not(target_arch = "wasm32"))]
 use day_node::Booted;
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,6 +70,9 @@ use day_node::NodeSettings;
 use futures::StreamExt;
 #[cfg(not(target_arch = "wasm32"))]
 use method_core::ByteBody;
+use service_client_core_rs::transport::Client;
+use service_client_core_rs::transport::RemoteXrpc;
+use service_client_core_rs::transport::Transport;
 #[cfg(not(target_arch = "wasm32"))]
 use service_client_core_rs::xrpc::HttpTransport;
 #[cfg(not(target_arch = "wasm32"))]
@@ -79,18 +83,14 @@ use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 #[cfg(not(target_arch = "wasm32"))]
 use service_client_core_rs::xrpc::XrpcResponse;
+use service_core_rs::HttpMetadata;
 #[cfg(not(target_arch = "wasm32"))]
 use service_utils_rs::RequestContext;
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
 #[cfg(not(target_arch = "wasm32"))]
 use tower::ServiceExt;
 #[cfg(not(target_arch = "wasm32"))]
 use utils_rs::prelude::ERROR_TOKIO;
+use utils_rs::prelude::Res;
 #[cfg(not(target_arch = "wasm32"))]
 use utils_rs::prelude::WrapErr;
 #[cfg(not(target_arch = "wasm32"))]

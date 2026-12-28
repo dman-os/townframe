@@ -72,7 +72,6 @@
 
 use std::sync::Arc;
 
-use crate::HivePartStore;
 use big_automata_rpc_core::Rev;
 use keyhive_crypto::identifier::Identifier;
 use keyline_sqlite::SqliteKeyline;
@@ -82,6 +81,8 @@ use sedimentree_core::id::SedimentreeId;
 use sqlite_rs::SqlError;
 use sqlite_rs::SqliteDb;
 use tokio::sync::watch;
+
+use crate::HivePartStore;
 
 mod rev;
 

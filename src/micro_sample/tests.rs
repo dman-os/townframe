@@ -1,4 +1,6 @@
-use super::*;
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
 use clay_dioxus::NativeComponents;
 use clay_guest_session::capabilities::RowAttachment;
 use clay_guest_session::collections::bytes_registrations;
@@ -8,7 +10,6 @@ use clay_host::Host;
 use clay_host::MicroState;
 use clay_host::Supervisor;
 use clay_mdk::LexRef;
-
 use clay_mdk::host::BoundCollection;
 use clay_mdk::host::CollectionBindings;
 use clay_mdk::host::CollectionRegistry;
@@ -16,8 +17,8 @@ use clay_mdk::host::ReplicaId;
 use clay_mdk::host::Resources;
 use clay_mdk::host::factory;
 use micro_settings_manifest::SECTIONS;
-use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+
+use super::*;
 
 // The greeting field clamps what the viewer types. A cut through a multi-byte character panicked
 // the browser build's event listener (found by Bombadil typing "🀃|Ä0RｒbE…" into the field).

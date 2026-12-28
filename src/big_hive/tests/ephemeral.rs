@@ -17,7 +17,6 @@
 
 use std::time::Duration;
 
-use super::hub_keyhive::Db;
 use future_form::Sendable;
 use futures::FutureExt;
 use keyhive_core::principal::document::id::DocumentId;
@@ -36,6 +35,7 @@ use subduction_ephemeral::policy::EphemeralPolicy;
 use tokio::time::timeout;
 
 use super::TestDirectory;
+use super::hub_keyhive::Db;
 use super::nodes::Node;
 use super::nodes::introduce;
 use super::nodes::link;

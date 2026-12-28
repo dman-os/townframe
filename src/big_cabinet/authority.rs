@@ -1,6 +1,8 @@
 //! Actor identities, capabilities, and signing for Cabinet, exposed as a
 //! `service_utils_rs` service.
 
+use std::sync::Arc;
+
 use big_cabinet_core::authority::Actor;
 use big_cabinet_core::authority::AttenuateCapability;
 use big_cabinet_core::authority::AuthorityMessage;
@@ -43,7 +45,6 @@ use sqlite_rs::Database;
 use sqlite_rs::QueryExecutor;
 use sqlite_rs::ReadTx;
 use sqlite_rs::Tx;
-use std::sync::Arc;
 use thiserror::Error;
 use zeroize::Zeroizing;
 

@@ -30,12 +30,12 @@ use keyhive_crypto::digest::Digest;
 use keyhive_crypto::identifier::Identifier;
 use keyhive_crypto::symmetric_key::SymmetricKey;
 use keyline::power::Power;
+use sedimentree_core::loose_commit::id::CommitId;
 
 use super::Ref;
 use super::hive::Decrypted;
 use crate::cipher::Opened;
 use crate::cipher::Plain;
-use sedimentree_core::loose_commit::id::CommitId;
 
 mod batch;
 pub(crate) use batch::Batch;

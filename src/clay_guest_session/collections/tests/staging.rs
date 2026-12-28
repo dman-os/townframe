@@ -1,12 +1,14 @@
 //! Staged initialization (ADR 030 §5) as seen through a collection session: rows and capability
 //! publications made while an incarnation initializes are invisible until it commits, appear
 //! together when it does, vanish unseen when it fails, and are withdrawn when it is torn down after closing.
+use std::task::Poll;
+
+use futures::FutureExt as _;
+
 use super::*;
 use crate::capabilities::CapabilityFailure;
 use crate::capabilities::CapabilityLimits;
 use crate::capabilities::CapabilitySession;
-use futures::FutureExt as _;
-use std::task::Poll;
 
 fn registrations(epoch: u64) -> BytesRegistrations {
     bytes_registrations(NonZeroUsize::new(8).unwrap(), [epoch, 1])

@@ -12,20 +12,20 @@
 //! runtime that consumes the contribution (ADR 027 §4), and a catalog boolean that claimed to
 //! summarize both consumers would state a fact neither owns.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
+
 use big_cabinet_core::datum::DatumShape;
 use big_cabinet_core::datum::Extra;
 use big_cabinet_core::datum::Nsid;
 use big_cabinet_core::datum::Shape;
-
 use big_cabinet_core::datum::is_nsid_authority;
 use big_cabinet_core::reference::DatumPin;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::fmt;
-use std::str::FromStr;
 
 pub mod catalog;
 pub mod config;
@@ -595,6 +595,13 @@ macro_rules! example_cartridge {
 /// Cartridge ids for tests across the crates that consume them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
+    use std::collections::BTreeMap;
+
+    use big_cabinet_core::datum::Nsid;
+    use big_cabinet_core::reference::DatumPin;
+    use big_cabinet_core::reference::Location;
+    use indexmap::IndexMap;
+
     use super::Cartridge;
     use super::CartridgeId;
     use super::Component;
@@ -602,11 +609,6 @@ pub mod test_support {
     use super::ResolvedCartridge;
     use super::WasmComponent;
     use super::protocol;
-    use big_cabinet_core::datum::Nsid;
-    use big_cabinet_core::reference::DatumPin;
-    use big_cabinet_core::reference::Location;
-    use indexmap::IndexMap;
-    use std::collections::BTreeMap;
 
     pub const EXAMPLE_NAMESPACE: &str = example_namespace!();
 

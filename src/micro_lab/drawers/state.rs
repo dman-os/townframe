@@ -4,6 +4,9 @@
 //! changes one: a press or an answer from the node goes in as an [`Event`], and what has to be
 //! asked of the node comes out as [`Effect`]s. No transition touches a signal, a task or the
 //! node, so the whole workflow is tested here without one.
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::DatumEvent;
 use big_cabinet_core::doc::DatumPage;
@@ -20,8 +23,6 @@ use big_cabinet_core::drawer::views::Standing;
 use clay_dioxus_kit::Status;
 use clay_mdk::ClientError;
 use clay_mdk::method_core::ContextError;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 /// Only these display strings reach the panel. A transport or domain error can carry an
 /// untrusted reply body, so neither its Display nor its Debug form is suitable for the view.

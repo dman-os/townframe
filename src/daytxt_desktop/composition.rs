@@ -1,13 +1,13 @@
 //! Desktop composition root: native built-ins linked by this shell plus every package in
 //! the package directory, read statically (manifest and digest from the component bytes,
 //! never by running the guest) and activated on Wasmtime (ADR 018 §7).
-pub use daytxt_core::CompositionRuntime;
-
-use clay_store::OrderedStore;
-use daytxt_native::PackageFiles;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use clay_store::OrderedStore;
+pub use daytxt_core::CompositionRuntime;
+use daytxt_native::PackageFiles;
 
 /// The app's data directory: `$XDG_DATA_HOME/daytxt` (falling back to `~/.local/share`).
 fn data_directory() -> Option<PathBuf> {
@@ -184,12 +184,13 @@ pub(crate) async fn assemble<St: OrderedStore + Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clay_guest_session::capabilities::RowAttachment;
     use clay_host::MicroState;
     use clay_mdk::Collection;
     use clay_mdk::MicroId;
     use micro_settings_manifest::Section;
+
+    use super::*;
 
     // The package directory must install the Wasmtime counter (and the lab, layout and theme-lab packages)
     // beside the shell's native built-ins, and its manifest-declared section must be there before the

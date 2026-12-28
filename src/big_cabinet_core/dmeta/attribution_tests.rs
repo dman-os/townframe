@@ -1,6 +1,7 @@
-use super::*;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
+
+use super::*;
 
 fn fixture() -> (Attribution, ActorMetadata, SigningKey) {
     let seed = data_encoding::HEXLOWER

@@ -7,6 +7,8 @@
 //! back out of the transaction and passes the bytes to [`super::cid_of`]. The result is a CIDv1
 //! raw/BLAKE3 over private-tag CBOR, not DRISL or DAG-CBOR.
 
+use std::collections::BTreeMap;
+
 use automerge::ChangeHash;
 use automerge::ObjId;
 use automerge::ObjType;
@@ -18,7 +20,6 @@ use automerge::Value;
 use automerge::ValueRef;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 /// A binary64 with canonical NaN bits and distinct signed zeros.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -18,8 +18,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use crate::HiveNamespaces as _;
-use crate::HivePartStore;
 use beekem::error::CgkaError;
 use beekem::operation::CgkaOperation;
 use big_automata::part_store::PolicyChange;
@@ -83,6 +81,8 @@ use super::Ref;
 use super::codec;
 use super::codec::Founded;
 use super::codec::Membership;
+use crate::HiveNamespaces as _;
+use crate::HivePartStore;
 use crate::cipher::Plain;
 use crate::coordinator::DocId;
 use crate::document::Epoch;

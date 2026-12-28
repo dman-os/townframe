@@ -1,3 +1,14 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use automerge::ObjId;
+use automerge::ObjType;
+use automerge::ReadDoc;
+use automerge::ScalarValue;
+use automerge::transaction::Transactable;
+use automerge::transaction::Transaction;
+use serde_json::Value;
+
 use super::ActorMetadata;
 use super::DatumMetadata;
 use super::Dmeta;
@@ -8,15 +19,6 @@ use crate::datum::CodecError;
 use crate::datum::CompiledSchema;
 use crate::datum::hydrate_value;
 use crate::datum::reconcile_json_in;
-use automerge::ObjId;
-use automerge::ObjType;
-use automerge::ReadDoc;
-use automerge::ScalarValue;
-use automerge::transaction::Transactable;
-use automerge::transaction::Transaction;
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {

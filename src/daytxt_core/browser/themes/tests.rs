@@ -1,14 +1,16 @@
+use std::collections::BTreeSet;
+use std::future::Future;
+
+use daytxt_views::location::Location;
+use serde_json::json;
+use tokio::sync::watch;
+
 use super::Shelf;
 use super::Shelves;
 use crate::browser::BrowseError;
 use crate::browser::tests::Rig;
 use crate::browser::tests::note;
 use crate::browser::tests::note_key;
-use daytxt_views::location::Location;
-use serde_json::json;
-use std::collections::BTreeSet;
-use std::future::Future;
-use tokio::sync::watch;
 
 /// Runs `test` beside a follower of the themes, giving it what the follower last showed.
 async fn following<F: Future<Output = ()>>(

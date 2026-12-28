@@ -1,10 +1,12 @@
-use super::*;
+use std::num::NonZeroUsize;
+use std::task::Poll;
+
 use clay_collection::ReplicaId;
 use clay_collection::RowEvidence;
 use clay_collection::Version;
 use clay_collection::WriterId;
-use std::num::NonZeroUsize;
-use std::task::Poll;
+
+use super::*;
 
 fn projection() -> BytesProjection {
     Projection::with_source(BytesSource, NonZeroUsize::new(8).unwrap(), [1, 2])

@@ -506,7 +506,6 @@ use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::depth::Depth;
 use sedimentree_core::depth::DepthMetric;
 use sedimentree_core::loose_commit::id::CommitId;
-
 pub use web_time::Instant;
 
 mod draft;

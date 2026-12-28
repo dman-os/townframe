@@ -1,4 +1,6 @@
-use crate::*;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
+
 use big_automata_rpc_core::ObjKey;
 use big_cabinet_core::datum::Bundle;
 use big_cabinet_core::datum::CompiledSchema;
@@ -11,8 +13,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeSet;
-use std::collections::HashSet;
+
+use crate::*;
 
 #[test]
 fn digest_spellings_name_the_same_bytes_and_object() {

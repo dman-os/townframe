@@ -1,11 +1,12 @@
-use super::*;
-use crate::config::NetTarget;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::reference::DatumPin;
 use big_cabinet_core::reference::Location;
 use serde_json::json;
+
+use super::*;
+use crate::config::NetTarget;
 
 fn cartridge() -> Cartridge {
     Cartridge::new(
@@ -340,9 +341,10 @@ fn a_net_permbind_states_browser_only_when_it_is_not_the_default() {
 
 #[test]
 fn unstable_drawer_steward_is_presence_only_and_its_grant_lives_at_main() {
+    use big_cabinet_core::DatumKey;
+
     use crate::config::GrantKey;
     use crate::config::UnstableDrawerStewardGrant;
-    use big_cabinet_core::DatumKey;
 
     let mut cartridge = cartridge();
     cartridge.permbinds.insert(

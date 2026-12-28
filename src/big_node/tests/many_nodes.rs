@@ -1,10 +1,11 @@
 //! Many nodes in one process (ADR 033 section 8): a node is a value, so twenty can be booted
 //! from bindings, stopped, and some booted again from those bindings, leaving nothing behind.
 
+use std::path::PathBuf;
+
 use super::listeners::owner_only_directory;
 use super::listeners::unix;
 use super::*;
-use std::path::PathBuf;
 
 const NODES: usize = 20;
 /// Nodes `0..SHARED_RUNTIME` share one `SqliteRuntime`; the rest each have their own.

@@ -724,13 +724,15 @@ mod rendered {
     //! The component rendered into the harness's retained DOM, as the lab drives it: one
     //! `ScrubStrip` whose items the parent swaps when the tab changes, and the vocabulary a
     //! stylesheet keys on.
-    use super::*;
-    use crate::testing::Page;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use dioxus::html::geometry::PixelsRect;
     use dioxus::html::geometry::euclid::Point2D;
     use dioxus::html::geometry::euclid::Size2D;
-    use std::cell::RefCell;
-    use std::rc::Rc;
+
+    use super::*;
+    use crate::testing::Page;
 
     const TABS: [&[&str]; 3] = [
         &["Component kit"],

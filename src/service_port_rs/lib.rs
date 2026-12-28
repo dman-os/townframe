@@ -14,6 +14,12 @@
 //! `service_client_core_rs::xrpc::Xrpc` turns into the unary transport of every method, and the
 //! driver future that reads the channel. Nothing here spawns: the embedder polls the driver.
 
+use std::collections::HashMap;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use bytes::Bytes;
 use futures::FutureExt;
 use futures::Sink;
@@ -34,11 +40,6 @@ use service_client_core_rs::xrpc::HttpTransportError;
 use service_client_core_rs::xrpc::XrpcBody;
 use service_client_core_rs::xrpc::XrpcRequest;
 use service_client_core_rs::xrpc::XrpcResponse;
-use std::collections::HashMap;
-use std::io;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 #[cfg(target_arch = "wasm32")]
 pub mod web;

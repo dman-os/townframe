@@ -1,7 +1,6 @@
-use super::*;
-use crate::tree::SurfaceTree;
-use crate::wire::EventResponse;
-use crate::wire::Mutation;
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use dioxus_html::Code;
 use dioxus_html::EventData;
 use dioxus_html::Key;
@@ -9,8 +8,11 @@ use dioxus_html::Location;
 use dioxus_html::Modifiers;
 use dioxus_html::SerializedKeyboardData;
 use dioxus_html::SerializedMouseData;
-use std::cell::RefCell;
-use std::rc::Rc;
+
+use super::*;
+use crate::tree::SurfaceTree;
+use crate::wire::EventResponse;
+use crate::wire::Mutation;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 

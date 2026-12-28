@@ -6,7 +6,8 @@
 //! socket that an embedder reads in process through [`crate::BigNode::node_id`] and
 //! [`crate::BigNode::peers`].
 
-use crate::peers::Peers;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use big_cabinet::keyline_drawers::anchoring::Error as AnchoringStoreError;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
@@ -27,7 +28,8 @@ use big_dispatch_router::Router;
 use serde_json::Value;
 use serde_json::json;
 use service_utils_rs::RequestContext;
-use std::sync::Arc;
+
+use crate::peers::Peers;
 
 struct NodeInfoProvider {
     node_id: String,

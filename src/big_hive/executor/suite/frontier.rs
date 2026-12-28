@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use big_automata::part_store::PartStoreRead as _;
 use big_automata::part_store::PartStoreWrite as _;
+use big_automata::rev::RevSource;
 use big_automata_rpc_core::ObjKey;
 use big_automata_sqlite::keys::BlobKey as _;
 use futures::executor::block_on;
@@ -28,7 +29,6 @@ use crate::scope::ScopeCell;
 use crate::scope::ScopeWatch;
 use crate::sedimentree::SedimentreeStore;
 use crate::sedimentree::suite::pooled;
-use big_automata::rev::RevSource;
 
 fn written(heads: &[u8], rev: u64) -> Option<Frontier> {
     Some(Frontier {

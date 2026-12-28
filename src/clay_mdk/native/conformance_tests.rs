@@ -11,13 +11,13 @@
 //! Every scenario that needs only `Incarnations` runs here. The three over the raw-WIT
 //! `lifecycle` fixture (`guest_trap_*`, `sync_exports_*`, `dropped_call_*`) need
 //! `GuestIncarnations` (see its docs), which an in-process micro cannot offer.
-use super::*;
 use clay_guest_session::InitialContext;
 use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::lifecycle_conformance;
 use clay_guest_session::lifecycle_conformance::GuestResidue;
 use clay_guest_session::lifecycle_conformance::Incarnations;
 
+use super::*;
 use crate::context_micro as micro;
 
 /// The in-process engine: stateless, since each incarnation brings its own grants.

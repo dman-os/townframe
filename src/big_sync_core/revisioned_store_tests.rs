@@ -1,6 +1,7 @@
+use std::collections::VecDeque;
+
 use super::*;
 use crate::live_revision_watch::LiveRevisionWatch;
-use std::collections::VecDeque;
 
 #[derive(Debug, thiserror::Error)]
 #[error("script exhausted")]

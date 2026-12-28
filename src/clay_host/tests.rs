@@ -1,10 +1,12 @@
-use super::*;
-use clay_collection::ReplicaId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+
+use clay_collection::ReplicaId;
 use tokio::sync::watch;
+
+use super::*;
 
 #[test]
 fn instance_values_do_not_retain_host_or_owned_services() {

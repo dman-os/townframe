@@ -1,11 +1,9 @@
 //! Snapshots pinning the serde wire form of every public DTO in [`super::protocol`], so a wire
 //! change shows up as a reviewable snapshot diff. Fixtures are deterministic byte patterns.
 
-use super::NOTE;
-use super::PLACEMENT;
-use super::datum_map;
-use super::key;
-use super::note;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use automerge::ChangeHash;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -26,8 +24,12 @@ use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use method_core::ContextError;
 use serde_json::json;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+
+use super::NOTE;
+use super::PLACEMENT;
+use super::datum_map;
+use super::key;
+use super::note;
 
 fn hash(byte: u8) -> ChangeHash {
     ChangeHash([byte; 32])

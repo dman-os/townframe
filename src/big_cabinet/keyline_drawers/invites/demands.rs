@@ -1,7 +1,8 @@
 //! Derive connectivity from local replicas, never addresses saved with custody.
+use big_cabinet_core::DocId;
+
 use super::*;
 use crate::keyline_drawers::realm::UnboundRealm;
-use big_cabinet_core::DocId;
 
 async fn routes(drawers: &KeylineDrawers, doc: &DocId) -> Result<Option<Routes>, HostError> {
     let resolved = read_hydrated(drawers.hive(), doc, |snapshot| {

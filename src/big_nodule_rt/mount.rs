@@ -9,14 +9,15 @@
 //!
 //! The blob service's adapter is `big_nodule_blobs`.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use big_blobs_core::BlobId;
 use big_blobs_core::BlobInfo;
 use big_blobs_core::BlobsError;
 use big_cabinet_core::authority::Authorization;
 use service_utils_rs::RequestContext;
-use std::path::Path;
-use std::sync::Arc;
 
 /// What a mount made readable.
 #[derive(Debug, Clone, PartialEq, Eq)]

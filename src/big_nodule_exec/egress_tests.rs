@@ -1,14 +1,16 @@
-use super::*;
-use crate::authority::AuthorityHost;
-use crate::authority::NetUse;
-use crate::authority::RoutineUses;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use big_cabinet_core::drawer::DrawerId;
 use big_cartridges_core::CartridgeId;
 use big_cartridges_core::example_cartridge;
 use big_nodule_core::protocol::NodulesError;
-use std::collections::BTreeMap;
-use std::collections::HashMap;
-use std::sync::Arc;
+
+use super::*;
+use crate::authority::AuthorityHost;
+use crate::authority::NetUse;
+use crate::authority::RoutineUses;
 
 /// An authority host with nothing to say: no request is pending and no drawer is reported.
 struct Silent;

@@ -1,10 +1,10 @@
 //! What the shell does with one document on purpose: list what it holds, read one value, write a
 //! note. A board does none of this.
 
-use crate::browser::BrowseError;
-use crate::browser::Session;
-use crate::browser::session::Visit;
-use crate::browser::session::node;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
@@ -54,9 +54,11 @@ use clay_cabinet::RowKey;
 use daytxt_views::Note;
 use serde_json::Value;
 use service_core_rs::ClientError;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::rc::Rc;
+
+use crate::browser::BrowseError;
+use crate::browser::Session;
+use crate::browser::session::Visit;
+use crate::browser::session::node;
 
 /// A document at one set of heads: every datum it holds and its version, and the value of the one
 /// that was asked for, if one was.

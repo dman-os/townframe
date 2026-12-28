@@ -16,9 +16,10 @@
 //! and cannot mark the open row until the shell can report the open row reactively.
 //!
 //! Public parts: list-row state-current state-idle
+use dioxus::prelude::*;
+
 use super::list_details::use_list_details;
 use super::part;
-use dioxus::prelude::*;
 
 #[component]
 pub fn ListRow(
@@ -46,13 +47,14 @@ pub fn ListRow(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
     use crate::WidthClass;
     use crate::headless::list_details::ListDetails;
     use crate::headless::sections::Split;
     use crate::testing::Page;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     #[derive(Clone)]
     struct Probe {

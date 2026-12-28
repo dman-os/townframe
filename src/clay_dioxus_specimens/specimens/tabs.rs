@@ -1,10 +1,11 @@
-use crate::foundations::FoundationSection;
 use clay_dioxus_kit::Orientation;
 use clay_dioxus_kit::Renderer;
 use clay_dioxus_kit::TabItem;
 use clay_dioxus_kit::TabPanel;
 use clay_dioxus_kit::Tabs;
 use dioxus::prelude::*;
+
+use crate::foundations::FoundationSection;
 
 fn sections() -> Vec<TabItem> {
     vec![

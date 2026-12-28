@@ -1,6 +1,7 @@
-use super::WcmpPackage;
-use super::WcmpRuntime;
-use super::tests::RecordingSink;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use clay_guest_session::capabilities::CapabilityPublication;
 use clay_guest_session::capabilities::InFlightCalls;
 use clay_guest_session::lifecycle_conformance;
@@ -13,9 +14,10 @@ use clay_host::LocalFuture;
 use clay_rt_wcmp::InitialContext;
 use clay_rt_wcmp::test_utils::close_inspecting;
 use clay_surface::SurfaceTree;
-use std::collections::BTreeMap;
-use std::rc::Rc;
-use std::sync::Arc;
+
+use super::WcmpPackage;
+use super::WcmpRuntime;
+use super::tests::RecordingSink;
 
 /// A prepared fixture component, incarnated by the `wcmp` engine over Wasmi.
 struct Wasmi(WcmpPackage);

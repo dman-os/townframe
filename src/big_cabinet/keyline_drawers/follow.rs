@@ -467,9 +467,10 @@ async fn drive(
 #[cfg(test)]
 #[tokio::test(flavor = "multi_thread")]
 async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() {
-    use super::test_hive;
     use big_hive::NewDoc;
     use keyline::power::Power;
+
+    use super::test_hive;
 
     let (hive, people) = test_hive::hive(&[11, 22, 33]).await;
     let (alice, bob, other) = (people[0], people[1], people[2]);

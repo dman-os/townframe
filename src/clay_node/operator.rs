@@ -7,6 +7,9 @@
 //! guest. A guest reaches the node only through its [`crate::MicroEgress`], whose handles follow
 //! the grants changed here.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use big_blobs_core::BlobsScope;
 use big_blobs_core::MintBlobsCapability;
 use big_blobs_core::PutBlob;
@@ -73,8 +76,6 @@ use service_core_rs::Body;
 use service_core_rs::ClientError;
 use service_core_rs::Envelope;
 use service_core_rs::RequestContext;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::WrapErr;
 use utils_rs::prelude::ferr;

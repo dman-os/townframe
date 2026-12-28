@@ -1,21 +1,8 @@
 //! What the storage codec has to get right: a value sits in a document the way its *schema* says,
 //! whichever field holds it, and what a peer's document holds comes back as the JSON it was.
 
-use super::Bytes;
-use super::Codec;
-use super::CompiledSchema;
-use super::Counter;
-use super::F64;
-use super::Stored;
-use super::Text;
-use super::hydrate_value;
-use super::reconcile_json;
-use super::reconcile_json_atomic;
+use std::borrow::Cow;
 
-use crate::datum::Bundle;
-use crate::datum::Declaration;
-use crate::datum::Extra;
-use crate::datum::Universe;
 use automerge::AutoCommit;
 use automerge::Automerge;
 use automerge::ObjType;
@@ -28,7 +15,21 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
-use std::borrow::Cow;
+
+use super::Bytes;
+use super::Codec;
+use super::CompiledSchema;
+use super::Counter;
+use super::F64;
+use super::Stored;
+use super::Text;
+use super::hydrate_value;
+use super::reconcile_json;
+use super::reconcile_json_atomic;
+use crate::datum::Bundle;
+use crate::datum::Declaration;
+use crate::datum::Extra;
+use crate::datum::Universe;
 
 mod atomic;
 mod authoring;

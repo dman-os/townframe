@@ -1,6 +1,3 @@
-use super::*;
-use crate::executor::suite::doc_key;
-use crate::executor::suite::secret;
 use beekem::operation::CitationId;
 use beekem::tree::PathChange;
 use ed25519_dalek::SigningKey;
@@ -8,6 +5,10 @@ use keyhive_codec::traits::Encode;
 use keyhive_content::encrypted::EncryptedContent;
 use keyhive_content::padding::PaddedBody;
 use keyhive_crypto::symmetric_key::SymmetricKey;
+
+use super::*;
+use crate::executor::suite::doc_key;
+use crate::executor::suite::secret;
 
 type Op = Arc<Verified<CgkaOperation>>;
 
@@ -119,14 +120,15 @@ fn missing_foreign_or_ambiguous_ancestry_is_not_evidence() {
 
 #[test]
 fn only_an_independent_edit_episode_can_pass_a_silent_group_cut() {
-    use crate::backend::Standing;
-    use crate::backend::routes::Routes;
     use keyhive_core::content::heads::ContentHeads;
     use keyline::power::Power;
     use keyline::test_utils::delegation;
     use keyline::test_utils::id;
     use keyline::test_utils::revocation;
     use keyline::test_utils::signed;
+
+    use crate::backend::Standing;
+    use crate::backend::routes::Routes;
 
     let (doc, group, author) = (id(1), id(2), id(3));
     let grant = delegation(group, author, group, Power::Edit);

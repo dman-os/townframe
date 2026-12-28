@@ -1,7 +1,8 @@
-use super::*;
 use sqlite_rs::QueryExecutor;
 use wflow_core::kvstore::tests::test_kv_store_concurrency;
 use wflow_core::kvstore::tests::test_kv_store_impl;
+
+use super::*;
 
 #[tokio::test]
 async fn test_sqlite_kvstore() -> Res<()> {
