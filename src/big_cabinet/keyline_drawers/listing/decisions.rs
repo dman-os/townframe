@@ -152,7 +152,7 @@ fn editors(keys: &[Identifier], powers: Vec<Option<Power>>) -> BTreeSet<Identifi
 }
 
 impl Decisions {
-    fn verdict(self, drawer: &[u8], curators: Identifier) -> Verdict {
+    fn verdict(self, drawer: &[u8]) -> Verdict {
         let rooted = self.root.is_some();
         let kind = if rooted {
             EntryKind::Owned
@@ -161,7 +161,6 @@ impl Decisions {
         };
         Verdict {
             drawer: drawer.to_vec(),
-            curators,
             doc: self.doc,
             rooted,
             shared: self.shared,
@@ -305,13 +304,22 @@ impl Listing {
             .observe(&self.hive, docs)
             .await
             .into_iter()
-            .map(|d| d.verdict(drawer, roles.curators))
+            .map(|d| d.verdict(drawer))
             .collect())
     }
 
     pub(super) async fn judge_drawer(&self, drawer: &[u8]) -> Result<Vec<Verdict>, ListingError> {
-        let nodes = self.nodes(drawer).await?;
-        let Some(roles) = Roles::tracked(&nodes) else {
+        self.judge_drawer_by(drawer, &self.nodes(drawer).await?)
+            .await
+    }
+
+    /// Judge the drawer by `nodes`, which may not be the ones it is followed by yet.
+    pub(super) async fn judge_drawer_by(
+        &self,
+        drawer: &[u8],
+        nodes: &BTreeMap<String, Identifier>,
+    ) -> Result<Vec<Verdict>, ListingError> {
+        let Some(roles) = Roles::tracked(nodes) else {
             return Ok(Vec::new());
         };
         let mut docs = roles.supplies(&self.hive).await;
@@ -325,7 +333,7 @@ impl Listing {
             .observe(&self.hive, docs)
             .await
             .into_iter()
-            .map(|d| d.verdict(drawer, roles.curators))
+            .map(|d| d.verdict(drawer))
             .collect())
     }
 }

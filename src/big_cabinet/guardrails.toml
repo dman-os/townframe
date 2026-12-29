@@ -77,6 +77,8 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/014_unbound_invite_doc.sql" = "a7d92cfeda2fbb7953407a9df3dd0813fe45737c049c5cb45d5f3227988e247f"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/015_own_profile.sql" = "02529c184f858bf4ddd263e98a3be7a66ca8c2044e76a9e0d02da5bab77eb24a"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/016_submitted_bids.sql" = "2f2d5d4b84ed7433a676594004a316b30babe6956b1f821350ac627136d4eef9"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/017_system_drawer.sql" = "19fef771841cf5100ecbeb2d1a8634cb2028fa99c266de46793ec5d54aed2fbf"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/018_follow_generation.sql" = "d85762620d68360481d496946b9de2fbbc3725089dc2ab804beac4eda8bda96a"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"
