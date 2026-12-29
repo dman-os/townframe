@@ -40,6 +40,7 @@ fn listed(n: u8, standing: Standing) -> DrawerView {
         standing,
         permitted: Default::default(),
         realm_default: false,
+        system: false,
         docs: vec![],
     }
 }

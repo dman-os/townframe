@@ -285,7 +285,8 @@ pub struct CoreNode {
     pub docs: DocsRepo,
     /// The drawer service on Keyline, with the acting individual's default drawer.
     pub drawers: Drawers,
-    /// The default drawer of the node's own realm, which its own docs are written through.
+    /// The default drawer of the node's own realm, the one loose docs go to. The node's own docs are
+    /// in its system drawer.
     pub default_drawer: DrawerRef,
     pub dispatch: Dispatch,
     /// Hosts the nodules' handlers: the wasm executor on a production node, or whatever
@@ -865,7 +866,7 @@ fn spawn_drawer_follower(
 }
 
 /// Boots the cartridge registry and the nodule service, the two consumers of the acting
-/// individual's default drawer (ADR 073): the registry's documents, the node's config document and
+/// individual's system drawer (ADR 073): the registry's documents, the node's config document and
 /// each cartridge's config document are owned docs in it, and a drawer grant to a cartridge is a
 /// recorded policy plus handle scopes, so no actor is made a member of anything.
 ///
@@ -894,10 +895,7 @@ async fn boot_consumers(
     sql: Database,
     stop: &mut StopToken,
 ) -> Res<(Cartridges, Arc<dyn NoduleExecutor>, Nodules)> {
-    let placement = Placement::new(
-        Arc::clone(&drawers.drawers),
-        drawers.node_default_drawer().await?,
-    );
+    let placement = Placement::system(Arc::clone(&drawers.drawers)).await?;
     let (cartridges, cartridges_stop) = big_cartridges::boot(CartridgesConfig {
         authority: authority.client.clone(),
         docs: docs.client.clone(),
@@ -966,11 +964,13 @@ async fn boot_consumers(
     // may only name a descendant of the delegator's subject. So its routine handles are minted
     // from delegators the operator introduces to `micros`, as it introduces the nodule service's
     // to `nodules` ([`boot_dispatch`] for dispatch, above for blobs): the blobs one for the
-    // operation-level flags, and a docs one that reaches the documents of the default drawer, the
+    // operation-level flags, and a docs one that reaches the documents of the default and system drawers, the
     // most a routine's docs handle can name. (A drawers handle is minted by the `micros` actor's
     // identity capability, as the nodule service's are by its own.)
     let micros_blobs_delegator =
         mint_blobs_delegator(blobs, authority, micros_actor.actor.actor_id).await?;
+    let default_drawer =
+        big_cabinet_core::DocId::new(drawers.node_default_drawer().await?.drawer.node().0);
     let micros_docs_delegator = docs
         .client
         .call_with(
@@ -979,12 +979,15 @@ async fn boot_consumers(
             big_cabinet_core::doc::MintDocCapability {
                 capability: None,
                 scope: big_cabinet_core::doc::DocScope {
-                    drawers: std::collections::BTreeMap::from([(
-                        placement.drawer_doc(),
-                        big_cabinet_core::doc::DrawerReach::all_kinds(
-                            big_cabinet_core::drawer::DrawerAccess::Write,
-                        ),
-                    )]),
+                    drawers: [placement.drawer_doc(), default_drawer]
+                        .into_iter()
+                        .map(|drawer| {
+                            let reach = big_cabinet_core::doc::DrawerReach::all_kinds(
+                                big_cabinet_core::drawer::DrawerAccess::Write,
+                            );
+                            (drawer, reach)
+                        })
+                        .collect(),
                     ..Default::default()
                 },
                 rights: Rights::USE | Rights::NARROW | Rights::DELEGATE,

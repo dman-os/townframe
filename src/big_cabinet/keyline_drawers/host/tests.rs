@@ -19,10 +19,13 @@ use crate::keyline_drawers::found::NewDrawer;
 use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
 use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::realm::DrawerUse;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::node;
+use crate::keyline_drawers::titles::DrawerText;
 
 async fn service(test: &TestNode) -> KeylineDrawers {
     KeylineDrawers::open(
@@ -106,7 +109,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
                     reference.drawer,
                     reserved.proxy(),
                     &reference.descriptor,
-                    false,
+                    DrawerUse::Ordinary,
                 )
                 .await
                 .unwrap();
@@ -165,6 +168,9 @@ async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_foun
     let drawers = service(&test).await;
     let first = drawers.default_drawer().await.unwrap();
     assert_eq!(drawers.default_drawer().await.unwrap(), first, "stable");
+    let text = drawers.drawer_text(first.drawer).await.unwrap();
+    assert_eq!(text.title.as_deref(), Some("Main drawer"));
+    assert!(text.description.is_some());
     let entry = drawers
         .realms()
         .realm_entry(first.drawer)
@@ -553,7 +559,15 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
-    let by_curator = drawers.create_owned(curated.drawer).await.unwrap();
+    let by_curator = drawers
+        .create_owned(curated.drawer, "What it is for")
+        .await
+        .unwrap();
+    let text = read_hydrated(hive, &by_curator, |doc| Ok(DrawerText::read(doc)));
+    assert_eq!(
+        text.await.unwrap().unwrap().title.as_deref(),
+        Some("What it is for")
+    );
 
     let device = drawers.realm(curated.drawer).await.unwrap().device;
     let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();

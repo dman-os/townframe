@@ -100,6 +100,10 @@ pub struct DrawerView {
     pub permitted: Permitted,
     /// The realm's default drawer, the one loose docs go to.
     pub realm_default: bool,
+    /// The drawer holds this node's own documents: its cartridges, their settings and grants, and
+    /// which are installed. Nobody can be let into it. A node made before they had a drawer of their
+    /// own keeps them in its default drawer, which is then both.
+    pub system: bool,
     /// What the drawer lists, delisted entries left out.
     pub docs: Vec<ListedDoc>,
 }

@@ -3,10 +3,16 @@
 use std::time::Duration;
 
 use big_blobs_core::BlobInfo;
+use big_cabinet::keyline_drawers::host::HostError;
+use big_cabinet::keyline_drawers::realm::RealmError;
 use big_cabinet_core::DatumPin;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::drawer::service::IssueInvite;
+use big_cabinet_core::invite::InviteNotice;
+use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::reference::DatumReference;
 use big_cabinet_core::reference::Location;
 use big_cabinet_core::reference::ReferenceDocId;
@@ -150,7 +156,7 @@ async fn write_version_datum(node: &BigNode, doc_id: &DocId, envelope: &Cartridg
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: node.core.default_drawer.drawer,
+                drawer: node.core.drawers.node_system_drawer().await.unwrap().drawer,
                 capability: capability(
                     node,
                     DocScope {
@@ -768,6 +774,41 @@ async fn the_registry_is_rebuilt_from_its_drawer_after_a_restart() {
         .await
         .unwrap();
     let drawer = default_drawer(&node).await;
+    // Nothing of the node's own is in the drawer a person may share, and its own drawer is refused.
+    let drawers = &node.core.drawers.drawers;
+    let views = drawers.list_drawers().await.unwrap();
+    let view = |doc: &DocId| {
+        views
+            .iter()
+            .find(|view| DocId::new(view.drawer.node().0) == *doc)
+            .unwrap()
+    };
+    assert_eq!(view(&drawer).docs, []);
+    assert!(view(&drawer).realm_default && !view(&drawer).system);
+    let system = view(&system_drawer(&node).await);
+    assert!(system.system && !system.realm_default);
+    assert!(system.docs.len() > 1, "{:?}", system.docs);
+    assert_eq!(system.permitted.grant, []);
+    let refused = drawers
+        .issue_invite(IssueInvite {
+            capability: None,
+            drawer: system.drawer,
+            grant_role: KnownInviteGrantRole::MemberEdit,
+            notice: InviteNotice {
+                tier: KnownInviteNoticeTier::Minimal.into(),
+                title: None,
+                summary: None,
+                extra: Default::default(),
+            },
+            expires_at: None,
+            base_url: None,
+            host: None,
+        })
+        .await;
+    assert!(
+        matches!(&refused, Err(HostError::Realm(RealmError::System(drawer))) if *drawer == system.drawer),
+        "{refused:?}"
+    );
     let before = list(&node).await;
     shutdown(node, stop).await;
 
@@ -1638,7 +1679,7 @@ async fn author_document(
     versions: &[FixtureCartridge],
     sign: impl Fn(usize, Cartridge) -> Cartridge,
 ) -> (DocId, Vec<Cartridge>) {
-    let placement = format!("drawer {}", default_drawer(node).await);
+    let placement = format!("drawer {}", system_drawer(node).await);
     let (doc, envelopes) = write_registry_doc(node, placement, command, id, versions, sign).await;
     (doc, envelopes)
 }
@@ -1756,7 +1797,7 @@ pub(super) async fn write_registry_doc(
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: node.core.default_drawer.drawer,
+                    drawer: node.core.drawers.node_system_drawer().await.unwrap().drawer,
                     capability: write_capability,
                     command: None,
                     doc_id: doc.clone(),
@@ -1983,7 +2024,7 @@ async fn an_author_document_is_imported_and_each_version_is_verified_as_it_is_fo
             .call(
                 RequestContext::root(),
                 WriteDatums {
-                    drawer: node.core.default_drawer.drawer,
+                    drawer: node.core.drawers.node_system_drawer().await.unwrap().drawer,
                     capability: capability(
                         &node,
                         DocScope {
@@ -2202,7 +2243,7 @@ async fn an_installed_cartridge_is_ready_after_a_restart_with_its_settings_intac
         .call(
             RequestContext::root(),
             WriteDatums {
-                drawer: node.core.default_drawer.drawer,
+                drawer: node.core.drawers.node_system_drawer().await.unwrap().drawer,
                 capability: capability(
                     &node,
                     DocScope {

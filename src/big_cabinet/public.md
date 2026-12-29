@@ -1139,6 +1139,7 @@ pub struct Drawers {
 }
 impl Drawers {
     pub async fn node_default_drawer(&self) -> Result<DrawerRef, DrawersError>;
+    pub async fn node_system_drawer(&self) -> Result<DrawerRef, DrawersError>;
     pub async fn mint_capability(
         &self,
         context: &RequestContext,
@@ -1300,6 +1301,7 @@ impl OpenDrawer {
     pub fn acting(&self) -> &Realm;
     pub fn hive(&self) -> &Arc<Hive>;
     pub fn manager_meta_doc(&self) -> &big_cabinet_core::DocId;
+    pub fn member_list_doc(&self) -> &big_cabinet_core::DocId;
     pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId>;
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError>;
     pub async fn require_manager(&self) -> Result<GroupKey, DrawerError>;
@@ -1356,10 +1358,11 @@ impl OpenDrawer {
 pub struct Placement { /* private fields */ }
 impl Placement {
     pub fn new(drawers: Arc<KeylineDrawers>, reference: DrawerRef) -> Self;
+    pub async fn system(drawers: Arc<KeylineDrawers>) -> Result<Self, HostError>;
     pub fn reference(&self) -> &DrawerRef;
     pub fn drawer_doc(&self) -> DocId;
     pub fn drawers(&self) -> &Arc<KeylineDrawers>;
-    pub async fn create_doc(&self) -> Result<DocId, HostError>;
+    pub async fn create_doc(&self, title: &str) -> Result<DocId, HostError>;
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError>;
     pub async fn listed(&self) -> Result<BTreeSet<DocId>, ListingError>;
 }
@@ -1375,6 +1378,13 @@ pub enum BidOutcome {
     Joined(DrawerId),
     AlreadyHeld(DrawerId),
     Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerUse {
+    Ordinary,
+    Default,
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1397,6 +1407,7 @@ pub struct RealmEntry {
     pub realm: Realm,
     pub descriptor: DocId,
     pub realm_default: bool,
+    pub system: bool,
     pub lapsed_at: Option<u64>,
 }
 impl RealmEntry {
@@ -1409,6 +1420,7 @@ pub enum RealmError {
     Keyring(SecretsError),
     Held,
     Expired,
+    System(DrawerId),
     NotUnbound(GroupKey),
     Unavailable,
 }
@@ -1430,7 +1442,7 @@ impl Realms {
         drawer: DrawerId,
         group: GroupKey,
         descriptor: &DocId,
-        realm_default: bool,
+        used_as: DrawerUse,
     ) -> Result<Realm, RealmError>;
     pub async fn get(&self, drawer: DrawerId) -> Result<Option<Realm>, RealmError>;
     pub async fn realm_entry(
@@ -1439,6 +1451,7 @@ impl Realms {
     ) -> Result<Option<RealmEntry>, RealmError>;
     pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, RealmError>;
     pub async fn default_entries(&self) -> Result<Vec<RealmEntry>, RealmError>;
+    pub async fn system_entries(&self) -> Result<Vec<RealmEntry>, RealmError>;
     pub async fn set_standing(
         &self,
         drawer: DrawerId,

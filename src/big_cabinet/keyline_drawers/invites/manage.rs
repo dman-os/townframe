@@ -546,7 +546,10 @@ impl KeylineDrawers {
                 invite_drawer,
                 invite_realm,
                 grant_role,
-            } => (invite_drawer, invite_realm, Decision::Admit(grant_role)),
+            } => {
+                self.realms().require_shareable(drawer).await?;
+                (invite_drawer, invite_realm, Decision::Admit(grant_role))
+            }
             InviteAction::RejectBid {
                 invite_drawer,
                 invite_realm,

@@ -204,7 +204,7 @@ pub type NodeSigner = Arc<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
 pub struct CartridgesConfig {
     pub authority: Client<AuthorityProtocol>,
     pub docs: Client<DocsProtocol>,
-    /// The drawer the registry's documents live in (the acting individual's default drawer) and
+    /// The drawer the registry's documents live in (the acting individual's system drawer) and
     /// how they are put there.
     pub placement: Placement,
     pub actor: OpenedActor,

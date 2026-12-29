@@ -15,8 +15,11 @@ use keyhive_crypto::identifier::Identifier;
 use super::Error;
 use super::Phase;
 use super::Store;
+use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::invites::NoopInviteNetwork;
+use crate::keyline_drawers::placement::Placement;
+use crate::keyline_drawers::realm::RealmError;
 use crate::keyline_drawers::test_hive;
 use crate::keyline_drawers::test_hive::TestNode;
 
@@ -441,7 +444,7 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     let key = Store::key(row.id, caller, Side::Host);
     assert_eq!(Store::parse_key(&key), Some((row.id, caller, Side::Host)));
     record.status = Status::Ended;
-    let decoy = drawers.create_owned(default.drawer).await.unwrap();
+    let decoy = drawers.create_owned(default.drawer, "Decoy").await.unwrap();
     crate::keyline_drawers::signed::edit(
         &node.hive,
         drawers.realm(default.drawer).await.unwrap().device,
@@ -727,5 +730,42 @@ async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() 
         .await
         .unwrap();
     drop(store);
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_is_not_asked_to_keep_the_nodes_own_drawer() {
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let placement = Placement::system(Arc::clone(&drawers)).await.unwrap();
+    let system = placement.reference().clone();
+    let device = drawers.realm(system.drawer).await.unwrap().device;
+    let store = Store::for_drawers(&drawers);
+    let host = node
+        .hive
+        .local_keyhive_contact_card(node.people[0].device)
+        .await;
+    let asked = store
+        .request(
+            &host,
+            DnodeAddress::iroh("host").unwrap(),
+            RequestAnchoring {
+                reference: system.clone(),
+                introducer: Identifier::from(device).to_bytes(),
+                expires_at_ms: Timestamp::now().as_millisecond() + 600_000,
+                ..request(1)
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            &asked,
+            Err(Error::Host(error))
+                if matches!(**error, HostError::Realm(RealmError::System(drawer)) if drawer == system.drawer)
+        ),
+        "{asked:?}"
+    );
+    assert!(store.records().await.unwrap().is_empty());
+    drop((placement, store, drawers));
     node.hive.shutdown().await;
 }

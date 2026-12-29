@@ -972,16 +972,7 @@ impl Registry {
                 (doc, read.heads)
             }
             None => {
-                let receipt = self
-                    .create(BTreeMap::from([(
-                        identity_key(),
-                        serde_json::to_value(CartridgeIdentity {
-                            id: id.clone(),
-                            extra: Default::default(),
-                        })
-                        .expect("an identity serializes"),
-                    )]))
-                    .await?;
+                let receipt = self.create(&id).await?;
                 // The registry's projection follows its drawer: wait until it serves the new
                 // document, so a publish that follows this stage finds its cartridge.
                 let created = id.clone();
@@ -1575,17 +1566,25 @@ impl Registry {
             .map_err(docs_error)
     }
 
-    /// A new document in the registry drawer carrying `datums`: it is rooted in the drawer (owned,
+    /// A new document in the registry drawer that names the cartridge `id`: it is rooted in the drawer (owned,
     /// listed at once because the registry is its curator) and then written, so it is part of the
     /// registry from its first write. A crash between the two leaves an empty listed document,
     /// which the follower ignores until it carries a cartridge identity.
     async fn create(
         &self,
-        datums: BTreeMap<DatumKey, Json>,
+        id: &CartridgeId,
     ) -> Result<big_cabinet_core::doc::WriteReceipt, CartridgesError> {
+        let datums = BTreeMap::from([(
+            identity_key(),
+            serde_json::to_value(CartridgeIdentity {
+                id: id.clone(),
+                extra: Default::default(),
+            })
+            .expect("an identity serializes"),
+        )]);
         let doc = self
             .placement
-            .create_doc()
+            .create_doc(&format!("Cartridge {id}"))
             .await
             .map_err(|error| CartridgesError::Storage(error.to_string()))?;
         let receipt = self.write(&doc, datums, BTreeSet::new()).await?;

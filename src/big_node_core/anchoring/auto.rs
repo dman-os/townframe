@@ -1,5 +1,5 @@
 //! Auto-anchor policy: when a node configures a default ciphertext-hosting mother node,
-//! every drawer it owns at startup or creates later (except `default_drawer` and the private
+//! every drawer it owns at startup or creates later (except `default_drawer`, the system drawer and the private
 //! `big_cabinet.configuration` drawer) gets a durable `Anchorship { status: Requested }`
 //! written locally. The existing [`super::requester`] worker drives enrollment and retries.
 
@@ -112,6 +112,7 @@ impl Worker {
             .into_iter()
             .filter(|entry| {
                 !entry.realm_default
+                    && !entry.system
                     && entry.lapsed_at.is_none()
                     && !self.known.contains(&entry.realm.drawer)
             })

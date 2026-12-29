@@ -70,7 +70,11 @@ async fn ls(as_json: bool) -> Res<ExitCode> {
     }
     for view in drawers {
         let id = DocId::new(view.drawer.node().0);
-        let default = if view.realm_default { "  default" } else { "" };
+        let default = match (view.realm_default, view.system) {
+            (true, _) => "  default",
+            (false, true) => "  this node's own",
+            (false, false) => "",
+        };
         // Anyone who owns a shared drawer writes its title, so it must not break the line or drive
         // the terminal.
         let title = view.title.map_or_else(String::new, |title| {

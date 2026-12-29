@@ -187,7 +187,11 @@ fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
                 } else {
                     EntryAccess::Read
                 };
-                for view in drawers {
+                // A cartridge that could edit the node's own documents could grant itself the rest.
+                for view in drawers
+                    .iter()
+                    .filter(|view| view.realm_default || !view.system)
+                {
                     // A drawer grant names the drawer by its node key as a document id.
                     let drawer = DocId::new(view.drawer.node().0);
                     let whole = view.drawer.to_string();

@@ -182,6 +182,12 @@ async fn default_drawer(node: &BigNode) -> DocId {
     )
 }
 
+/// The drawer the node keeps its cartridges and its configuration in, as [`default_drawer`] names one.
+async fn system_drawer(node: &BigNode) -> DocId {
+    let drawer = node.core.drawers.node_system_drawer().await.unwrap().drawer;
+    DocId::new(drawer.node().0)
+}
+
 /// The operator's credential, which the node presents on calls made as the operator.
 fn operator(node: &BigNode) -> Authorization {
     Authorization::identity(node.core.authority.root)

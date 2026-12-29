@@ -114,6 +114,12 @@ impl Store {
                 return Err(Error::Conflict);
             }
         } else {
+            // An agreement made before the drawer was the node's own stands until it is ended.
+            self.drawers
+                .realms()
+                .require_shareable(request.reference.drawer)
+                .await
+                .map_err(|error| Error::Host(Box::new(error.into())))?;
             let record = Anchorship {
                 side: Side::Requester,
                 contact: contact.clone(),

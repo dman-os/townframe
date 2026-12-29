@@ -142,7 +142,7 @@ pub(crate) struct Stores {
     /// The blobs service and the delegator handle routine blobs handles are minted from.
     pub(crate) blobs: Client<big_blobs_core::BlobsProtocol>,
     pub(crate) blobs_capability: CapId,
-    /// The default drawer the cartridge config documents live in.
+    /// The system drawer the cartridge config documents live in.
     pub(crate) placement: Placement,
     pub(crate) parent: OpenedActor,
     pub(crate) parent_path: String,

@@ -127,6 +127,8 @@ What building §1-§8 settled where the text left it open:
 - **`NoduleSettings.values` and its schema go.** A nodule's manifest lists its settings NSIDs (`Nodule.settings`), each a datum it declares under its own authority. The old `config` schema and `configureNodule` are removed with it.
 - **Access to the cartridge config document.** A docs capability scopes to whole documents, never to datum tags or keys, so "the nodule reads and writes its settings datums but not its grant datums" (§6) cannot be minted today. See the report that came with this change for what was built in its place.
 
+- **Which drawer these documents are in (2026-12-29).** They were in the default drawer, along with the node's own config document and the cartridges themselves. An invitation to that drawer therefore shared every cartridge's grants, and a member with Edit could change them and so decide what runs on the node. They now go to the node's system drawer, which the drawer service refuses to share. A node made before this keeps them in its default drawer, which can't be shared either.
+
 ## Consequences
 
 - `big_nodule_core::config` breaks: `NoduleSettings.values`, `NoduleGrants` as one datum, and `NoduleInstall.envelope`/`revision` go. There's no migration: pre-release, and no node with nodules has shipped.

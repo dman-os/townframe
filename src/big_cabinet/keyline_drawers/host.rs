@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -17,6 +19,8 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::text::TITLE;
+use big_cabinet_core::text::TextDatum;
 use big_hive::Interest;
 use big_hive::MembershipBatch;
 use big_hive::Principal;
@@ -42,10 +46,13 @@ use super::listing::ListingError;
 use super::listing::Verdict;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
+use super::realm::DrawerUse;
 use super::realm::Realm;
 use super::realm::RealmEntry;
 use super::realm::RealmError;
 use super::realm::Realms;
+use super::signed;
+use super::titles::DrawerText;
 use crate::hive::Founding;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
@@ -374,7 +381,12 @@ impl KeylineDrawers {
         accepts: Vec<DocKind>,
         realm_default: bool,
     ) -> Result<DrawerRef, HostError> {
-        self.create_reserved(Reserved::new(&self.hive), accepts, realm_default)
+        let used_as = if realm_default {
+            DrawerUse::Default
+        } else {
+            DrawerUse::Ordinary
+        };
+        self.create_reserved(Reserved::new(&self.hive), accepts, used_as)
             .await
     }
 
@@ -382,17 +394,12 @@ impl KeylineDrawers {
         &self,
         reserved: Reserved,
         accepts: Vec<DocKind>,
-        realm_default: bool,
+        used_as: DrawerUse,
     ) -> Result<DrawerRef, HostError> {
         let drawer = reserved.drawer();
         let realm = self
             .realms
-            .mint(
-                drawer,
-                reserved.proxy(),
-                &reserved.descriptor(),
-                realm_default,
-            )
+            .mint(drawer, reserved.proxy(), &reserved.descriptor(), used_as)
             .await?;
         self.register_steward(realm.steward);
         let founded = async {
@@ -404,7 +411,7 @@ impl KeylineDrawers {
                     reserved,
                     &realm,
                     NewDrawer {
-                        realm_default,
+                        realm_default: used_as == DrawerUse::Default,
                         accepts,
                     },
                     descriptor_doc::stage,
@@ -434,7 +441,12 @@ impl KeylineDrawers {
         let group = super::found::key(reservation.id());
         let realm = self
             .realms
-            .mint(reference.drawer, group, &reference.descriptor, false)
+            .mint(
+                reference.drawer,
+                group,
+                &reference.descriptor,
+                DrawerUse::Ordinary,
+            )
             .await?;
         self.register_steward(realm.steward);
         let founded = async {
@@ -599,7 +611,8 @@ impl KeylineDrawers {
         }
     }
 
-    /// The default drawer of this node's realm.
+    /// The default drawer of this node's realm, made the first time it is asked for. It is titled only
+    /// then, so a title its owner removed stays removed.
     pub async fn default_drawer(&self) -> Result<DrawerRef, HostError> {
         self.listing.catch_up().await?;
         for entry in self.realms.default_entries().await? {
@@ -607,7 +620,15 @@ impl KeylineDrawers {
                 return Ok(entry.reference());
             }
         }
-        self.create(DocKind::everything(), true).await
+        let made = self.create(DocKind::everything(), true).await?;
+        let text = DrawerText {
+            title: Some("Main drawer".into()),
+            description: Some(
+                "Made by this node for documents that were given no other drawer.".into(),
+            ),
+        };
+        self.change_text(made.drawer, text, false).await?;
+        Ok(made)
     }
 
     /// The drawers this node's realms know, without their titles, and with all that the node itself
@@ -653,7 +674,11 @@ impl KeylineDrawers {
                 _ => {
                     let group = Identifier::from_bytes(entry.realm.group.0)
                         .expect("a realm's group is a key");
-                    self.listing.permitted(group, drawer, standing).await?
+                    let mut permitted = self.listing.permitted(group, drawer, standing).await?;
+                    if entry.system {
+                        permitted.grant.clear();
+                    }
+                    permitted
                 }
             };
             views.push(DrawerView {
@@ -662,6 +687,7 @@ impl KeylineDrawers {
                 standing,
                 permitted,
                 realm_default: entry.realm_default,
+                system: entry.system,
                 docs,
             });
         }
@@ -714,18 +740,35 @@ impl KeylineDrawers {
         Ok(OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await?)
     }
 
-    /// Internal services create empty owned documents in their own default drawer.
-    pub(super) async fn create_owned(&self, drawer: DrawerId) -> Result<DocId, HostError> {
+    /// Internal services create owned documents in their own default drawer. `title` is all that is
+    /// in one, and says what it is for wherever the drawer's documents are listed.
+    pub(super) async fn create_owned(
+        &self,
+        drawer: DrawerId,
+        title: &str,
+    ) -> Result<DocId, HostError> {
         let open = self.for_placement(drawer).await?;
         open.require_curator().await?;
         let root = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
+        let device = open.acting().device;
+        let reservation = self.hive.reserve_doc();
+        let doc = crate::hive::doc_id(reservation.id());
+        let title = (
+            DatumKey::from_text(TextDatum::ID, TITLE).expect("the title key is well formed"),
+            serde_json::to_value(TextDatum::plain(title)).expect("a text serializes"),
+        );
+        let history = signed::stage(&self.hive, device, &doc, vec![title])
+            .await
+            .map_err(InviteHostError::Failed)?;
         let document = Founding::new()
             .rooted(vec![(Principal::Id(root), Power::Edit)])
-            .found(&self.hive, open.acting().device)
+            .with_history(history)
+            .reserved(&reservation)
+            .found(&self.hive, device)
             .await?;
         open.attest(document).await?;
         self.listing.catch_up().await?;
-        Ok(crate::hive::doc_id(document))
+        Ok(doc)
     }
 
     /// Add an existing document as a curator. Return what the listing actually shows:

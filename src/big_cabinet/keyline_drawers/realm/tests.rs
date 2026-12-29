@@ -19,6 +19,7 @@ use sqlite_rs::Database;
 use sqlite_rs::test_support;
 
 use super::BidOutcome;
+use super::DrawerUse;
 use super::RealmError;
 use super::Realms;
 
@@ -81,11 +82,21 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
 
     let (first, second) = (
         realms
-            .mint(drawer(1), GroupKey([11; 32]), &DocId::new([21; 32]), false)
+            .mint(
+                drawer(1),
+                GroupKey([11; 32]),
+                &DocId::new([21; 32]),
+                DrawerUse::Ordinary,
+            )
             .await
             .unwrap(),
         realms
-            .mint(drawer(2), GroupKey([12; 32]), &DocId::new([22; 32]), true)
+            .mint(
+                drawer(2),
+                GroupKey([12; 32]),
+                &DocId::new([22; 32]),
+                DrawerUse::Default,
+            )
             .await
             .unwrap(),
     );
@@ -96,7 +107,12 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
     );
     assert!(matches!(
         realms
-            .mint(drawer(1), GroupKey([13; 32]), &DocId::new([23; 32]), false)
+            .mint(
+                drawer(1),
+                GroupKey([13; 32]),
+                &DocId::new([23; 32]),
+                DrawerUse::Ordinary
+            )
             .await,
         Err(RealmError::Held)
     ));
@@ -326,7 +342,12 @@ async fn a_node_whose_keyring_lost_a_realms_seed_cannot_open_its_individual() {
         .await
         .unwrap();
     let realm = realms
-        .mint(drawer(4), GroupKey([14; 32]), &DocId::new([24; 32]), false)
+        .mint(
+            drawer(4),
+            GroupKey([14; 32]),
+            &DocId::new([24; 32]),
+            DrawerUse::Ordinary,
+        )
         .await
         .unwrap();
     let (service, name) = realms.keyring_entry("seed", "device", &drawer(4).node().0);

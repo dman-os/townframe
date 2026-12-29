@@ -136,7 +136,7 @@ pub fn schema_group() -> SchemaRegistrationGroup<'static> {
 }
 
 /// What the embedder hands the service: the authority it provisions actors from, the docs and
-/// drawer-host services it reads config from and mints routine handles through, the default drawer
+/// drawer-host services it reads config from and mints routine handles through, the system drawer
 /// ([`Placement`]) that holds the node's config document and each cartridge's config document and
 /// whose other documents (the registry's) installs pin, the subsystem actor it provisions nodule actors under and that actor's registry path, the
 /// namespace it mints management handles in,
@@ -152,7 +152,7 @@ pub struct NodulesConfig {
     pub docs: Client<DocsProtocol>,
     /// The drawer host a routine's drawers handle is minted through.
     pub drawers: Client<DrawersProtocol>,
-    /// The acting individual's default drawer: the node's config document, the cartridge config
+    /// The acting individual's system drawer: the node's config document, the cartridge config
     /// documents and the registry's documents live in it.
     pub placement: Placement,
     pub actor: OpenedActor,
@@ -1012,13 +1012,13 @@ pub struct Nodules {
 /// reconcile its inventory, and host it.
 pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), NodulesError> {
     store::migrate(&config.sql).await?;
-    // The node's own config document: made once, owned, in the default drawer.
+    // The node's own config document: made once, owned, in the system drawer.
     let config_doc = match store::config_doc(&config.sql).await? {
         Some(doc) => doc,
         None => {
             let doc = config
                 .placement
-                .create_doc()
+                .create_doc("This node's nodules: installs, routes and takeovers")
                 .await
                 .map_err(|error| NodulesError::Storage(error.to_string()))?;
             store::set_config_doc(&config.sql, &doc).await?;
@@ -1038,7 +1038,7 @@ pub async fn boot(config: NodulesConfig) -> Result<(Nodules, StopToken), Nodules
                         config_doc.clone(),
                         big_cabinet_core::doc::DatumKinds::All,
                     )]),
-                    // The default drawer holds the cartridge config documents, which are created,
+                    // The system drawer holds the cartridge config documents, which are created,
                     // read and written, and the registry's documents, which installs pin and the
                     // service only reads (the registry writes them; one drawer, so one reach).
                     drawers: BTreeMap::from([(

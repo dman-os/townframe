@@ -149,7 +149,7 @@ async fn snapshot(operator: &Operator) -> Result<Snapshot, ()> {
             .map_err(|_| ())?
             .drawers
             .into_iter()
-            .filter(|d| !d.realm_default && d.standing == Standing::Owner)
+            .filter(|d| !d.realm_default && !d.system && d.standing == Standing::Owner)
             .map(|d| d.drawer)
             .collect();
         for entry in records.anchorships {

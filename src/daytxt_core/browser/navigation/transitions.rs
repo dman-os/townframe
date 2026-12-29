@@ -413,13 +413,14 @@ fn a_new_note_is_retried_in_the_document_that_was_made_for_it() {
 /// The node lists drawers by id, and an id is random. The default drawer leads whatever the others'
 /// came out as, and they keep the node's order.
 #[test]
-fn the_default_drawer_is_listed_first() {
+fn the_default_drawer_is_listed_first_and_the_nodes_own_not_at_all() {
     let view = |name| DrawerView {
         drawer: drawer(name),
         title: None,
         standing: Standing::Owner,
         permitted: Default::default(),
         realm_default: name == 3,
+        system: name == 5,
         docs: Vec::new(),
     };
     let (state, effects) = State::default().next(Event::Shown(Opened::Nothing));
@@ -428,7 +429,7 @@ fn the_default_drawer_is_listed_first() {
     };
     let (state, _) = state.next(Event::DrawersListed {
         generation,
-        result: Ok(vec![view(1), view(2), view(3), view(4)]),
+        result: Ok(vec![view(1), view(2), view(3), view(4), view(5)]),
     });
     let listed: Vec<_> = state
         .drawers
@@ -601,6 +602,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
                 standing: Standing::Owner,
                 permitted: Default::default(),
                 realm_default: true,
+                system: false,
                 docs: Vec::new(),
             },
             DrawerView {
@@ -609,6 +611,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
                 standing: Standing::Owner,
                 permitted: Default::default(),
                 realm_default: false,
+                system: false,
                 docs: Vec::new(),
             },
         ]),
