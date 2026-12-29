@@ -15,6 +15,7 @@ use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::profile::VerificationStatus;
 use clay_dioxus_kit::Alert;
 use clay_dioxus_kit::Button;
 use clay_dioxus_kit::ButtonSize;
@@ -27,6 +28,7 @@ use crate::browser::micro::Browser;
 use crate::browser::route::Destination;
 use crate::browser::state::Event;
 use crate::browser::state::InvitesLoad;
+use crate::browser::state::JoinAs;
 use crate::browser::state::Load;
 use crate::browser::state::Opened;
 use crate::browser::state::PendingRequest;
@@ -284,6 +286,9 @@ fn PendingRequestRow(
                     }
                 }
             }
+            if request.bid.verification == Some(VerificationStatus::Verified) {
+                Chip { label: "Verified", status: Status::Success }
+            }
             div { "part": "drawers-actions",
                 Button {
                     size: ButtonSize::Sm,
@@ -352,6 +357,9 @@ fn MemberRow(browser: Browser, member: MemberEntry) -> Element {
                 } else if secondary != name {
                     span { "part": "drawers-detail", "{secondary}" }
                 }
+            }
+            if member.verification == Some(VerificationStatus::Verified) {
+                Chip { label: "Verified", status: Status::Success }
             }
             Chip {
                 label: role,
@@ -652,6 +660,7 @@ fn BidDetailView(
             Some(req) => {
                 let name = bid_name(&req.bid);
                 let did = bid_did(&req.bid);
+                let offered_group = req.bid.offered_group;
                 rsx! {
                     div { "part": "people-card",
                         div { "part": "people-row", style: "border: none; padding: 0;",
@@ -668,6 +677,12 @@ fn BidDetailView(
                                     dd { "{did}" }
                                 }
                             }
+                            if let Some(status) = req.bid.verification {
+                                div {
+                                    dt { "Profile" }
+                                    dd { {verification_label(status, state.people.fetching.contains(&offered_group))} }
+                                }
+                            }
                             div {
                                 dt { "Offered key" }
                                 dd { "{req.bid.offered_group}" }
@@ -675,6 +690,26 @@ fn BidDetailView(
                             div {
                                 dt { "Access level" }
                                 dd { "{grant_role_label(&req.grant_role)}" }
+                            }
+                        }
+                        if req.bid.verification == Some(VerificationStatus::Unavailable)
+                            && !state.people.fetching.contains(&offered_group)
+                        {
+                            div { "part": "drawers-actions",
+                                Button {
+                                    variant: ButtonVariant::Outline,
+                                    size: ButtonSize::Sm,
+                                    onclick: {
+                                        let browser = browser.clone();
+                                        move |()| {
+                                            browser.dispatch(Event::FetchProfile {
+                                                drawer,
+                                                proxy: offered_group,
+                                            });
+                                        }
+                                    },
+                                    "Fetch profile"
+                                }
                             }
                         }
                         div { "part": "drawers-actions",
@@ -770,9 +805,35 @@ fn MemberDetailView(
                                     dd { "{did}" }
                                 }
                             }
+                            if let Some(status) = member.verification {
+                                div {
+                                    dt { "Profile" }
+                                    dd { {verification_label(status, state.people.fetching.contains(&proxy))} }
+                                }
+                            }
                             div {
                                 dt { "Member key" }
                                 dd { "{member.proxy}" }
+                            }
+                        }
+                        if member.verification == Some(VerificationStatus::Unavailable)
+                            && !state.people.fetching.contains(&proxy)
+                        {
+                            div { "part": "drawers-actions",
+                                Button {
+                                    variant: ButtonVariant::Outline,
+                                    size: ButtonSize::Sm,
+                                    onclick: {
+                                        let browser = browser.clone();
+                                        move |()| {
+                                            browser.dispatch(Event::FetchProfile {
+                                                drawer,
+                                                proxy,
+                                            });
+                                        }
+                                    },
+                                    "Fetch profile"
+                                }
                             }
                         }
                         if standing == MemberStanding::Relay {
@@ -896,20 +957,12 @@ fn JoinSheet(browser: Browser) -> Element {
                                         p { "part": "drawers-detail", "{summary}" }
                                     }
                                     if open {
-                                        label { "part": "people-field-label",
-                                            span { "Your name (optional)" }
-                                            input {
-                                                "part": "people-input",
-                                                r#type: "text",
-                                                "aria-label": "Your name",
-                                                placeholder: "How they'll see you",
-                                                readonly: join.submitting,
-                                                value: "{join.display_name}",
-                                                oninput: {
-                                                    let browser = browser.clone();
-                                                    move |event| browser.dispatch(Event::JoinNameTyped(event.value()))
-                                                },
-                                            }
+                                        JoinName {
+                                            browser: browser.clone(),
+                                            profile: state.profile_name().map(str::to_owned),
+                                            join_as: join.join_as,
+                                            name: join.display_name.clone(),
+                                            busy: join.submitting,
                                         }
                                         div { "part": "drawers-actions",
                                             Button {
@@ -935,6 +988,73 @@ fn JoinSheet(browser: Browser) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Whom the request is from: this node's own profile, or a name for this drawer alone.
+#[component]
+fn JoinName(
+    browser: Browser,
+    profile: Option<String>,
+    join_as: JoinAs,
+    name: String,
+    busy: bool,
+) -> Element {
+    let own = join_as == JoinAs::Profile;
+    let choice = |to: JoinAs, label: &'static str| {
+        let browser = browser.clone();
+        rsx! {
+            Button {
+                variant: ButtonVariant::Outline,
+                size: ButtonSize::Sm,
+                pressed: Some(join_as == to),
+                disabled: busy,
+                onclick: move |()| browser.dispatch(Event::JoinAs(to)),
+                "{label}"
+            }
+        }
+    };
+    rsx! {
+        div { "part": "drawers-actions", role: "group", "aria-label": "Join as",
+            {choice(JoinAs::Profile, "My profile")}
+            {choice(JoinAs::Stated, "Just a name")}
+        }
+        if let Some(profile) = profile.filter(|_| own) {
+            p { "part": "people-name", "Joining as {profile}" }
+        } else {
+            label { "part": "people-field-label",
+                span { "Your name (optional)" }
+                input {
+                    "part": "people-input",
+                    r#type: "text",
+                    "aria-label": "Your name",
+                    placeholder: "How they'll see you",
+                    readonly: busy,
+                    value: "{name}",
+                    oninput: {
+                        let browser = browser.clone();
+                        move |event| browser.dispatch(Event::JoinNameTyped(event.value()))
+                    },
+                }
+            }
+        }
+        p { "part": "drawers-detail",
+            if own {
+                "Your profile has its own key, so managers can check that it's you. Whoever manages two of your drawers can tell you're the same person."
+            } else {
+                "Managers see this name for this drawer only, and nothing proves it."
+            }
+        }
+    }
+}
+
+/// How far a name is proven, as it is told to a manager.
+fn verification_label(status: VerificationStatus, fetching: bool) -> &'static str {
+    match status {
+        VerificationStatus::Verified => "Verified. The profile's key signed for this person",
+        VerificationStatus::ProfileOnly | VerificationStatus::Claimed => "Not verified",
+        VerificationStatus::Unavailable if fetching => "Fetching…",
+        VerificationStatus::Unavailable => "Couldn't be read yet",
     }
 }
 

@@ -1233,7 +1233,20 @@ enum Stage {
     },
 }
 
+/// How long a stage takes to stop before the log names it.
+const SLOW_STOP: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl Stage {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Service(_) => "service",
+            Self::Indexes(_) => "indexes",
+            Self::Hive(_) => "hive",
+            Self::Peers(_) => "peers",
+            Self::BuiltIns { .. } => "built-in providers",
+        }
+    }
+
     async fn stop(self) -> Res<()> {
         match self {
             Self::Service(stop) => stop.stop().await,
@@ -1268,7 +1281,20 @@ impl StopToken {
         let mut failure: Option<utils_rs::prelude::eyre::Report> = None;
         let mut panic = None;
         while let Some(stage) = self.stages.pop() {
-            match AssertUnwindSafe(stage.stop()).catch_unwind().await {
+            // Everything after a stage that hangs is still up, and a stopping node says nothing else
+            // of where it is.
+            let (kind, left) = (stage.kind(), self.stages.len());
+            let stopping = AssertUnwindSafe(stage.stop()).catch_unwind();
+            let mut stopping = std::pin::pin!(stopping);
+            let stopped = loop {
+                match n0_future::time::timeout(SLOW_STOP, &mut stopping).await {
+                    Ok(stopped) => break stopped,
+                    Err(_) => {
+                        tracing::warn!(stage = kind, left, "still stopping a stage of the node")
+                    }
+                }
+            };
+            match stopped {
                 Ok(Ok(())) => (),
                 Ok(Err(error)) => {
                     failure = Some(match failure {

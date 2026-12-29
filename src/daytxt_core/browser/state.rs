@@ -10,6 +10,7 @@
 //! ([`Effect::Show`]).
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use big_cabinet_core::DatumKey;
@@ -25,6 +26,7 @@ use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::MemberEntry;
 use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -32,6 +34,7 @@ use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::profile::VerificationStatus;
 use daytxt_views::presentation::Layout;
 use daytxt_views::presentation::RowText;
 use serde_json::Value;
@@ -237,6 +240,8 @@ pub struct PeopleUi {
     pub created_invite: Option<IssuedInvite>,
     pub copied_invite: bool,
     pub busy: bool,
+    /// Whose profiles are being fetched.
+    pub fetching: BTreeSet<PrincipalKey>,
     pub error: Option<BrowseError>,
 }
 
@@ -252,9 +257,32 @@ impl Default for PeopleUi {
             created_invite: None,
             copied_invite: false,
             busy: false,
+            fetching: BTreeSet::new(),
             error: None,
         }
     }
+}
+
+/// How a join request names whoever makes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JoinAs {
+    /// With this node's own profile, whose key signs for the request.
+    #[default]
+    Profile,
+    /// With a name for this drawer alone, which nothing proves.
+    Stated,
+}
+
+/// What a join request is sent with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bidder {
+    /// This node's own profile, given this name first if there is one.
+    Profile {
+        name: Option<String>,
+    },
+    Stated {
+        name: Option<String>,
+    },
 }
 
 /// Local UI state for the "Join a drawer" sheet.
@@ -263,6 +291,7 @@ pub struct JoinDraft {
     pub link: String,
     pub opening: bool,
     pub preview: Option<Result<Box<OpenedInvite>, BrowseError>>,
+    pub join_as: JoinAs,
     pub display_name: String,
     pub submitting: bool,
     pub submitted: Option<SubmittedInviteBid>,
@@ -327,6 +356,15 @@ pub enum Event {
         invite_realm: DrawerId,
     },
     PeopleOpenMember(PrincipalKey),
+    /// Ask again for a profile that could not be read.
+    FetchProfile {
+        drawer: DrawerId,
+        proxy: PrincipalKey,
+    },
+    ProfileFetched {
+        proxy: PrincipalKey,
+        result: Result<(), BrowseError>,
+    },
     SetInviteRole(KnownInviteGrantRole),
     SetInviteNote(String),
     CreateInvite {
@@ -353,6 +391,9 @@ pub enum Event {
     OpenInitialInvite(String),
     JoinLinkTyped(String),
     JoinNameTyped(String),
+    JoinAs(JoinAs),
+    /// This node's own profile, if it has one.
+    ProfileLoaded(Result<Option<OwnProfile>, BrowseError>),
     PreviewInvite,
     InviteOpened {
         generation: u64,
@@ -430,9 +471,14 @@ pub enum Effect {
         generation: u64,
         link: String,
     },
+    LoadProfile,
     SubmitInviteBid {
         link: String,
-        display_name: Option<String>,
+        bidder: Bidder,
+    },
+    FetchProfile {
+        drawer: DrawerId,
+        proxy: PrincipalKey,
     },
 }
 
@@ -459,6 +505,8 @@ pub struct State {
     watched_invites: Vec<DrawerId>,
     pub people: PeopleUi,
     pub join: JoinDraft,
+    /// The profile of this node's own person, as it was when an invite was last opened.
+    pub own_profile: Option<OwnProfile>,
     pub dismissing: Option<DrawerId>,
     pub dismiss_error: Option<BrowseError>,
 }
@@ -494,6 +542,7 @@ impl Default for State {
             watched_invites: Vec::new(),
             people: PeopleUi::default(),
             join: JoinDraft::default(),
+            own_profile: None,
             dismissing: None,
             dismiss_error: None,
         }
@@ -720,21 +769,25 @@ impl State {
             | Event::OpenInviteSheet
             | Event::PeopleOpenBid { .. }
             | Event::PeopleOpenMember(_)
+            | Event::FetchProfile { .. }
+            | Event::ProfileFetched { .. }
             | Event::SetInviteRole(_)
             | Event::SetInviteNote(_)
             | Event::CreateInvite { .. }
             | Event::InviteCreated(_)
-            | Event::CopyInviteLink
-            | Event::ManageInvite { .. }
+            | Event::CopyInviteLink) => self.apply_people(event, effects),
+            event @ (Event::ManageInvite { .. }
             | Event::InviteManaged(_)
             | Event::RemoveMember { .. }
             | Event::MemberRemoved(_)
             | Event::DismissDrawer(_)
-            | Event::DrawerDismissed(_, _)) => self.apply_people(event, effects),
+            | Event::DrawerDismissed(_, _)) => self.apply_access(event, effects),
             event @ (Event::OpenJoinSheet
             | Event::OpenInitialInvite(_)
             | Event::JoinLinkTyped(_)
             | Event::JoinNameTyped(_)
+            | Event::JoinAs(_)
+            | Event::ProfileLoaded(_)
             | Event::PreviewInvite
             | Event::InviteOpened { .. }
             | Event::SubmitJoinBid
@@ -783,10 +836,42 @@ impl State {
                     invite_realm,
                 };
                 self.people.error = None;
+                // Fetching dials the nodes the bidder named, so it waits for somebody to look.
+                let unread = self.all_pending_requests().into_iter().find(|request| {
+                    request.invite_drawer == invite_drawer
+                        && request.bid.invite_realm == invite_realm
+                        && request.bid.verification == Some(VerificationStatus::Unavailable)
+                });
+                if let Some(request) = unread {
+                    self.fetch_profile(request.drawer, request.bid.offered_group, effects);
+                }
             }
             Event::PeopleOpenMember(proxy) => {
                 self.people.view = PeopleView::MemberDetail { proxy };
                 self.people.error = None;
+                let Some(drawer) = self.opened_drawer() else {
+                    return;
+                };
+                // Only a manager is told that there is a profile it has not read.
+                let unread = self.members_for(drawer).ready().is_some_and(|members| {
+                    members.iter().any(|member| {
+                        member.proxy == proxy
+                            && member.verification == Some(VerificationStatus::Unavailable)
+                    })
+                });
+                if unread {
+                    self.fetch_profile(drawer, proxy, effects);
+                }
+            }
+            Event::FetchProfile { drawer, proxy } => {
+                self.people.error = None;
+                self.fetch_profile(drawer, proxy, effects);
+            }
+            Event::ProfileFetched { proxy, result } => {
+                self.people.fetching.remove(&proxy);
+                if let Err(error) = result {
+                    self.people.error = Some(error);
+                }
             }
             Event::SetInviteRole(role) => self.people.grant_role = role,
             Event::SetInviteNote(note) => self.people.invite_note = note,
@@ -825,6 +910,13 @@ impl State {
                     effects.push(Effect::CopyText(text));
                 }
             }
+            _ => unreachable!("non-people event routed to apply_people"),
+        }
+    }
+
+    /// Decisions on who gets in or stays, and leaving a drawer oneself.
+    fn apply_access(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        match event {
             Event::ManageInvite { drawer, action } => {
                 if !self.people.busy {
                     self.people.busy = true;
@@ -891,7 +983,31 @@ impl State {
                     Err(error) => self.dismiss_error = Some(error),
                 }
             }
-            _ => unreachable!("non-people event routed to apply_people"),
+            _ => unreachable!("non-access event routed to apply_access"),
+        }
+    }
+
+    /// The name the join sheet shows in place of asking for one.
+    pub fn profile_name(&self) -> Option<&str> {
+        self.own_profile.as_ref()?.display_name.as_deref()
+    }
+
+    fn bidder(&self) -> Bidder {
+        let name = non_empty(&self.join.display_name);
+        match self.join.join_as {
+            JoinAs::Stated => Bidder::Stated { name },
+            JoinAs::Profile if self.profile_name().is_some() => Bidder::Profile { name: None },
+            // Nobody who leaves the name out wants a profile made for them.
+            JoinAs::Profile if name.is_none() && self.own_profile.is_none() => {
+                Bidder::Stated { name }
+            }
+            JoinAs::Profile => Bidder::Profile { name },
+        }
+    }
+
+    fn fetch_profile(&mut self, drawer: DrawerId, proxy: PrincipalKey, effects: &mut Vec<Effect>) {
+        if self.people.fetching.insert(proxy) {
+            effects.push(Effect::FetchProfile { drawer, proxy });
         }
     }
 
@@ -910,6 +1026,7 @@ impl State {
                     ..JoinDraft::default()
                 };
                 effects.push(Effect::ShowJoin);
+                effects.push(Effect::LoadProfile);
                 effects.push(Effect::OpenInvite { generation, link });
             }
             Event::JoinLinkTyped(link) => {
@@ -919,6 +1036,11 @@ impl State {
                 self.join.error = None;
             }
             Event::JoinNameTyped(name) => self.join.display_name = name,
+            Event::JoinAs(join_as) => self.join.join_as = join_as,
+            Event::ProfileLoaded(result) => match result {
+                Ok(profile) => self.own_profile = profile,
+                Err(error) => self.join.error = Some(error),
+            },
             Event::PreviewInvite => {
                 let link = self.join.link.trim().to_owned();
                 if !link.is_empty() && !self.join.opening {
@@ -928,6 +1050,7 @@ impl State {
                     self.join.preview = None;
                     self.join.submitted = None;
                     self.join.error = None;
+                    effects.push(Effect::LoadProfile);
                     effects.push(Effect::OpenInvite { generation, link });
                 }
             }
@@ -942,8 +1065,8 @@ impl State {
                 if !link.is_empty() && !self.join.submitting && self.join.submitted.is_none() {
                     self.join.submitting = true;
                     self.join.error = None;
-                    let display_name = non_empty(&self.join.display_name);
-                    effects.push(Effect::SubmitInviteBid { link, display_name });
+                    let bidder = self.bidder();
+                    effects.push(Effect::SubmitInviteBid { link, bidder });
                 }
             }
             Event::JoinBidSubmitted(result) => {

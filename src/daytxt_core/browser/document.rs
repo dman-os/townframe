@@ -30,9 +30,12 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DescribeProfile;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
@@ -43,6 +46,7 @@ use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
+use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
@@ -58,6 +62,7 @@ use crate::browser::BrowseError;
 use crate::browser::Session;
 use crate::browser::session::Visit;
 use crate::browser::session::node;
+use crate::browser::state::Bidder;
 
 /// A document at one set of heads: every datum it holds and its version, and the value of the one
 /// that was asked for, if one was.
@@ -420,16 +425,61 @@ impl Session {
             .map_err(drawers_err)
     }
 
+    /// The profile of this node's own person, if it has made one.
+    pub async fn own_profile(&self) -> Result<Option<OwnProfile>, BrowseError> {
+        let described = self
+            .operator()
+            .call(DescribeProfile { capability: None })
+            .await
+            .map_err(drawers_err)?;
+        Ok(described.profile)
+    }
+
+    /// Bring the profile that `proxy` presented to `drawer` here, which can take a minute.
+    pub async fn fetch_profile(
+        &self,
+        drawer: DrawerId,
+        proxy: PrincipalKey,
+    ) -> Result<(), BrowseError> {
+        self.operator()
+            .call(FetchProfile {
+                capability: None,
+                drawer,
+                proxy,
+            })
+            .await
+            .map_err(drawers_err)?;
+        self.invalidate_invites(drawer);
+        self.invalidate_members(drawer);
+        Ok(())
+    }
+
     /// Submits a join request (bid) for an invite link.
     pub async fn submit_invite_bid(
         &self,
         invite_link: String,
-        display_name: Option<String>,
+        bidder: Bidder,
     ) -> Result<SubmittedInviteBid, BrowseError> {
+        let (present_profile, display_name) = match bidder {
+            Bidder::Stated { name } => (false, name),
+            Bidder::Profile { name } => {
+                if name.is_some() {
+                    self.operator()
+                        .call(ChangeProfile {
+                            capability: None,
+                            display_name: name,
+                            description: None,
+                        })
+                        .await
+                        .map_err(drawers_err)?;
+                }
+                (true, None)
+            }
+        };
         let submitted = self
             .operator()
             .call(SubmitInviteBid {
-                present_profile: false,
+                present_profile,
                 capability: None,
                 invite_link,
                 display_name,

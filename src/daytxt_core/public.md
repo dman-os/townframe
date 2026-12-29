@@ -186,10 +186,16 @@ impl Session {
         &self,
         invite_link: String,
     ) -> Result<OpenedInvite, BrowseError>;
+    pub async fn own_profile(&self) -> Result<Option<OwnProfile>, BrowseError>;
+    pub async fn fetch_profile(
+        &self,
+        drawer: DrawerId,
+        proxy: PrincipalKey,
+    ) -> Result<(), BrowseError>;
     pub async fn submit_invite_bid(
         &self,
         invite_link: String,
-        display_name: Option<String>,
+        bidder: Bidder,
     ) -> Result<SubmittedInviteBid, BrowseError>;
     pub async fn manage_invite(
         &self,
