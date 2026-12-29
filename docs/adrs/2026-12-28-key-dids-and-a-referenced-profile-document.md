@@ -391,6 +391,36 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
 | Non-`did:key` DID (e.g. `did:plc`) | Carried untouched; renders as `Claimed` until another verification method is added. |
 
+### 9. Ticket lifetime, sticky bootstrap and anchor refresh (deferred)
+
+The founder of an invite or profile drawer is disposable; the drawer is not. An invite drawer lives
+as long as its invite — weeks or months — and a profile drawer lives as long as the person. The
+`found_temporary` / `host_temporary` names describe the founding ceremony, not the drawer's lifetime.
+
+A ticket's `via` is a **bootstrap snapshot**. Its `nodeTicket` datums sit beside the ticket in the
+referencing drawer (§4), copied there when the ticket is written. The serving node keeps its own
+announcement fresh in the *target* drawer's identity document (`announce` / `announce_hosted` in
+`src/big_cabinet/keyline_drawers/anchoring/discovery/publish.rs`, refreshable in place), but it holds
+no Edit on the referencing drawer and cannot update the copy. The first dial therefore depends on the
+snapshot: a serving node that changes its endpoint strands tickets naming the old one until they are
+rewritten. A mother that serves tickets ought to keep its endpoint stable for their lifetime. Once a
+reader has synced the target drawer it can read the current announcement there; the snapshot is only
+the bootstrap.
+
+Hosting is term-limited: an agreement expires with the invite (`expires_at`), and the host retires the
+drawer when no live reason remains. Sound for an invite's bids, but questionable for a long-lived
+cross-drawer link such as a profile, which outlives any one invite's term. Durable anchor enrollment
+for profile drawers is named in §1 and not built.
+
+**Direction (deferred; big to-do in the ledger).** Expand `docTicket.via` to name serving nodes across
+multiple drawers — the equivalent of Nostr's "publication relays" — so a ticket survives any one anchor
+going away. Unlike Nostr, a change to the serving set means rewriting the ticket in every referencing
+drawer that holds it: barely better than a profile copy per drawer, except that it can be done
+eventually while at least one anchor is reachable. The rewrite need not be the creator's: member
+managers hold Edit on the realm's `ManagerMeta` proxy document, so they can keep its tickets fresh
+when a profile refresh shows the anchorship changed. This `docTicket` update routine is future work,
+not part of this ADR's implemented surface.
+
 ## Verification chain (when implemented)
 
 Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `DocTicket` and
