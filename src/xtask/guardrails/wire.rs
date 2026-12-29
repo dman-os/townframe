@@ -62,10 +62,12 @@ pub fn bless(root: &Path, package: Option<&str>) -> Res<()> {
         .values()
         .filter(|owner| {
             package.is_none_or(|name| owner.name == name)
-                && owner.dependencies.iter().any(|dependency| {
-                    dependency.name == "lexicon_contract"
-                        && dependency.kind.as_deref() == Some("dev")
-                })
+                // Not only a dev-dependency: a crate can build contracts outside its tests too.
+                && owner
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.name == "lexicon_contract")
+                && owner.manifest_path.with_file_name("contract.rs").is_file()
         })
         .map(|owner| owner.name.as_str())
         .collect();
