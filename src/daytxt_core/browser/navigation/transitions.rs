@@ -418,6 +418,7 @@ fn the_default_drawer_is_listed_first() {
         drawer: drawer(name),
         title: None,
         standing: Standing::Owner,
+        permitted: Default::default(),
         realm_default: name == 3,
         docs: Vec::new(),
     };
@@ -598,6 +599,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
                 drawer: d1,
                 title: None,
                 standing: Standing::Owner,
+                permitted: Default::default(),
                 realm_default: true,
                 docs: Vec::new(),
             },
@@ -605,6 +607,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
                 drawer: d2,
                 title: None,
                 standing: Standing::Owner,
+                permitted: Default::default(),
                 realm_default: false,
                 docs: Vec::new(),
             },

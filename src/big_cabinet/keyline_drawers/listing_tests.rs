@@ -340,3 +340,80 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
     drop((open, as_alice, listing));
     hive.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_role_is_permitted_what_it_can_do() {
+    use KnownInviteGrantRole as Role;
+    let test = test_node(6).await;
+    let (hive, db) = (test.hive, test.db);
+    let reserved = Reserved::new(&hive);
+    let owner = test.people[0].founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &owner,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    let drawer = founded.reference.drawer;
+    let open = OpenDrawer::open(&hive, owner, founded.reference.clone())
+        .await
+        .unwrap();
+    let listing = Listing::open(
+        &hive,
+        db.clone(),
+        crate::keyline_drawers::test_hive::index(&db).await,
+    )
+    .await
+    .unwrap();
+    listing.track(&open).await.unwrap();
+    let permitted = async |realm: &Realm| {
+        let who = Identifier::from_bytes(realm.group.0).unwrap();
+        let standing = listing.standing(who, drawer).await.unwrap().unwrap();
+        let permitted = listing.permitted(who, drawer, standing).await.unwrap();
+        (
+            permitted.edit,
+            permitted.publish,
+            permitted.grant,
+            permitted.remove,
+        )
+    };
+    let all = Role::ALL.to_vec();
+    assert_eq!(permitted(&owner).await, (true, true, all.clone(), all));
+    let content = [Role::MemberRead, Role::MemberEdit, Role::Curator];
+    for (person, role, edit, publish) in [
+        (1, Role::MemberManager, true, true),
+        (2, Role::Curator, true, true),
+        (3, Role::MemberEdit, true, false),
+        (4, Role::MemberRead, false, false),
+        (5, Role::Relay, false, false),
+    ] {
+        let realm = test.people[person].invitee(&hive, drawer).await;
+        let who = Identifier::from_bytes(realm.group.0).unwrap();
+        match role {
+            Role::MemberManager => open.add_member_manager(who).await,
+            Role::Curator => open.add_curator(who).await,
+            Role::MemberEdit => open.add_member(who, Level::Edit).await,
+            Role::MemberRead => open.add_member(who, Level::Read).await,
+            Role::Relay => open.add_relay(who).await,
+        }
+        .unwrap();
+        let (mut grant, mut remove) = (Vec::new(), Vec::new());
+        if role == Role::MemberManager {
+            remove = content.to_vec();
+            grant = [&content[..], &[Role::MemberManager]].concat();
+        }
+        assert_eq!(
+            permitted(&realm).await,
+            (edit, publish, grant, remove),
+            "{role:?}"
+        );
+    }
+    drop((open, listing));
+    hive.shutdown().await;
+}

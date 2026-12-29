@@ -22,6 +22,10 @@
           ],
           "type": "string"
         },
+        "permitted": {
+          "ref": "#Permitted",
+          "type": "ref"
+        },
         "realmDefault": {
           "type": "boolean"
         },
@@ -41,6 +45,7 @@
       "required": [
         "standing",
         "drawer",
+        "permitted",
         "realmDefault",
         "docs"
       ],
@@ -102,6 +107,49 @@
         "doc",
         "kind",
         "state"
+      ],
+      "type": "object"
+    },
+    "Permitted": {
+      "properties": {
+        "edit": {
+          "type": "boolean"
+        },
+        "grant": {
+          "items": {
+            "enum": [
+              "memberRead",
+              "memberEdit",
+              "curator",
+              "memberManager",
+              "relay"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "publish": {
+          "type": "boolean"
+        },
+        "remove": {
+          "items": {
+            "enum": [
+              "memberRead",
+              "memberEdit",
+              "curator",
+              "memberManager",
+              "relay"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "edit",
+        "publish",
+        "grant",
+        "remove"
       ],
       "type": "object"
     },

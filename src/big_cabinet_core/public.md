@@ -281,6 +281,7 @@ struct DrawerInvites {
 struct DrawerMembers {
     drawer: String,
     members: Vec<MemberEntry>,
+    you: String,
 }
 
 struct DrawerMetadata {
@@ -302,6 +303,7 @@ struct DrawerView {
     docs: Vec<ListedDoc>,
     drawer: String,
     level?: "read" | "edit",
+    permitted: Permitted,
     realmDefault: bool,
     standing: "owner" | "member" | "relay" | "lapsed",
     title?: Option<String>,
@@ -515,6 +517,13 @@ struct OwnProfile {
     did: String,
     displayName?: Option<String>,
     doc: String,
+}
+
+struct Permitted {
+    edit: bool,
+    grant: Vec<"memberRead" | "memberEdit" | "curator" | "memberManager" | "relay">,
+    publish: bool,
+    remove: Vec<"memberRead" | "memberEdit" | "curator" | "memberManager" | "relay">,
 }
 
 struct PollDatums {
@@ -3039,6 +3048,7 @@ pub struct DrawerHandle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerMembers {
     pub drawer: DrawerId,
+    pub you: PrincipalKey,
     pub members: Vec<MemberEntry>,
 }
 
@@ -3371,6 +3381,7 @@ pub struct DrawerView {
     pub drawer: DrawerId,
     pub title: Option<String>,
     pub standing: Standing,
+    pub permitted: Permitted,
     pub realm_default: bool,
     pub docs: Vec<ListedDoc>,
 }
@@ -3410,6 +3421,14 @@ pub struct ListedDoc {
 pub enum MemberLevel {
     Read,
     Edit,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permitted {
+    pub edit: bool,
+    pub publish: bool,
+    pub grant: Vec<KnownInviteGrantRole>,
+    pub remove: Vec<KnownInviteGrantRole>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

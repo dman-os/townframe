@@ -60,6 +60,7 @@ use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::AddedDoc;
+use big_cabinet_core::drawer::views::Permitted;
 use keyhive_crypto::identifier::Identifier;
 use secret_utils_rs::SecretStore;
 use service_client_core_rs::transport::Client;
@@ -247,6 +248,17 @@ impl Caller {
         }
     }
 
+    /// Cut what this node may do in `drawer` down to what the caller may ask of it.
+    fn narrow(&self, drawer: DrawerId, permitted: &mut Permitted) {
+        if self.names(drawer, DrawerAccess::Admin).is_err() {
+            permitted.grant.clear();
+            permitted.remove.clear();
+        }
+        if self.names(drawer, DrawerAccess::Write).is_err() {
+            *permitted = Permitted::default();
+        }
+    }
+
     /// Whether the caller may show and change who this node's person is. The profile is one for all
     /// drawers, so a handle to some of them does not cover it.
     fn speaks_for_the_person(&self) -> Result<(), DrawersError> {
@@ -378,6 +390,7 @@ impl DrawersService {
             drawers.retain(|view| scope.drawer_steward || scope.drawers.contains_key(&view.drawer));
         }
         for view in &mut drawers {
+            caller.narrow(view.drawer, &mut view.permitted);
             view.title = self
                 .drawers
                 .drawer_text(view.drawer)
@@ -438,8 +451,15 @@ impl DrawersService {
             .list_members(params.drawer)
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
+        let you = self
+            .drawers
+            .realm(params.drawer)
+            .await
+            .map_err(|error| host_error(error, Some(params.drawer)))?
+            .group;
         Ok(DrawerMembers {
             drawer: params.drawer,
+            you,
             members,
         })
     }

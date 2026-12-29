@@ -38,6 +38,7 @@ fn drawer_view(byte: u8, standing: Standing, doc_bytes: &[u8]) -> DrawerView {
         drawer: drawer_id(byte),
         title: None,
         standing,
+        permitted: Default::default(),
         realm_default: false,
         docs: doc_bytes
             .iter()
@@ -278,11 +279,13 @@ impl CabinetDrawers for FakeDrawers {
             match guard.members.get(&drawer) {
                 Some(Ok(members)) => Ok(DrawerMembers {
                     drawer,
+                    you: GroupKey([0; 32]),
                     members: members.clone(),
                 }),
                 Some(Err(err)) => Err(err.to_poll_failure()),
                 None => Ok(DrawerMembers {
                     drawer,
+                    you: GroupKey([0; 32]),
                     members: Vec::new(),
                 }),
             }

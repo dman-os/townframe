@@ -21,7 +21,9 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use secret_utils_rs::SecretStore;
@@ -1169,6 +1171,110 @@ async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
     assert_eq!(stored.extra["language"], "en");
 
     drop(open);
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+/// What this node may do is cut down to the caller's own grant, and the roster says who this node
+/// is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_is_told_only_what_it_may_do_and_who_it_is() {
+    let TestHost {
+        hive,
+        people: _,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let drawer = client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            CreateDrawer {
+                command: CommandId::try_from("mine".to_owned()).unwrap(),
+                capability: None,
+                accepts: None,
+            },
+        )
+        .await
+        .unwrap()
+        .drawer;
+    let permitted = async |access: Option<DrawerAccess>| {
+        let capability = match access {
+            Some(access) => Some(
+                client
+                    .call_with(
+                        RequestContext::root(),
+                        operator.metadata(),
+                        MintHostCapability {
+                            capability: None,
+                            scope: HostScope {
+                                drawers: [(drawer, access)].into(),
+                                ..Default::default()
+                            },
+                            rights: Rights::USE,
+                            subject: None,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .capability_id,
+            ),
+            None => None,
+        };
+        let identity = Authorization::identity(capability.unwrap_or(authority.root));
+        let listed = client
+            .call_with(
+                RequestContext::root(),
+                identity.metadata(),
+                ListDrawers { capability },
+            )
+            .await
+            .unwrap()
+            .drawers;
+        assert_eq!(listed.len(), 1);
+        listed[0].permitted.clone()
+    };
+    let owner = Permitted {
+        edit: true,
+        publish: true,
+        grant: KnownInviteGrantRole::ALL.to_vec(),
+        remove: KnownInviteGrantRole::ALL.to_vec(),
+    };
+    assert_eq!(permitted(None).await, owner);
+    assert_eq!(permitted(Some(DrawerAccess::Admin)).await, owner);
+    assert_eq!(
+        permitted(Some(DrawerAccess::Write)).await,
+        Permitted {
+            edit: true,
+            publish: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        permitted(Some(DrawerAccess::Read)).await,
+        Permitted::default()
+    );
+
+    let roster = client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            ListMembers {
+                capability: None,
+                drawer,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(roster.members.len(), 1);
+    assert_eq!(roster.members[0].proxy, roster.you);
+
     drop(service);
     stop.stop().await;
     authority_stop.stop().await;

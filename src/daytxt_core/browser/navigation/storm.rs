@@ -101,6 +101,7 @@ impl Held {
             drawer: drawer(name),
             title: None,
             standing,
+            permitted: Default::default(),
             realm_default: name == 1,
             docs: docs.clone(),
         };
@@ -205,6 +206,7 @@ impl Held {
             "listMembers" => {
                 serde_json::to_value(big_cabinet_core::drawer::service::DrawerMembers {
                     drawer: drawer(1),
+                    you: GroupKey([1; 32]),
                     members: vec![big_cabinet_core::drawer::service::MemberEntry {
                         proxy: GroupKey([1; 32]),
                         role: big_cabinet_core::anchoring::MemberRole::Owner,

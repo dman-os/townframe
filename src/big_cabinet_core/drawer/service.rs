@@ -284,6 +284,8 @@ pub struct MemberEntry {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerMembers {
     pub drawer: DrawerId,
+    /// This node's own `proxy` in the drawer. A list that has not caught up yet can lack its row.
+    pub you: PrincipalKey,
     pub members: Vec<MemberEntry>,
 }
 
@@ -696,7 +698,9 @@ mod tests {
     #[test]
     fn lapsed_drawer_round_trips_without_a_position() {
         let wire = json!({
-            "drawer": drawer(), "standing": "lapsed", "realmDefault": false, "docs": []
+            "drawer": drawer(), "standing": "lapsed", "realmDefault": false,
+            "permitted": { "edit": false, "publish": false, "grant": [], "remove": [] },
+            "docs": []
         });
         let view: DrawerView = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(view).unwrap(), wire);

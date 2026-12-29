@@ -11,10 +11,14 @@
             "type": "ref"
           },
           "type": "array"
+        },
+        "you": {
+          "type": "string"
         }
       },
       "required": [
         "drawer",
+        "you",
         "members"
       ],
       "type": "object"

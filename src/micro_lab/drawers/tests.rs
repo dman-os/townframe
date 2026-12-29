@@ -38,6 +38,7 @@ fn listed(n: u8, standing: Standing) -> DrawerView {
         drawer: drawer(n),
         title: None,
         standing,
+        permitted: Default::default(),
         realm_default: false,
         docs: vec![],
     }

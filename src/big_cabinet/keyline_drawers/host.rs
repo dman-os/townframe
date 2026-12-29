@@ -15,6 +15,7 @@ use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
+use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::Interest;
 use big_hive::MembershipBatch;
@@ -607,7 +608,8 @@ impl KeylineDrawers {
         self.create(DocKind::everything(), true).await
     }
 
-    /// The drawers this node's realms know, without their titles. The node's own passes call this
+    /// The drawers this node's realms know, without their titles, and with all that the node itself
+    /// is permitted there. The node's own passes call this
     /// often, and a title costs opening the descriptor: [`KeylineDrawers::drawer_text`] reads it.
     pub async fn list_drawers(&self) -> Result<Vec<DrawerView>, HostError> {
         self.listing.catch_up().await?;
@@ -644,10 +646,19 @@ impl KeylineDrawers {
                     })
                     .collect(),
             };
+            let permitted = match standing {
+                Standing::Lapsed => Permitted::default(),
+                _ => {
+                    let group = Identifier::from_bytes(entry.realm.group.0)
+                        .expect("a realm's group is a key");
+                    self.listing.permitted(group, drawer, standing).await?
+                }
+            };
             views.push(DrawerView {
                 drawer,
                 title: None,
                 standing,
+                permitted,
                 realm_default: entry.realm_default,
                 docs,
             });
