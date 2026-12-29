@@ -335,7 +335,7 @@ Use `day invite issue DRAWER --output private.link` and share the file privately
 
 Issue a drawer invite and write the bearer link to a new private file
 
-Use a trusted directory and share the file privately. Only the invite id goes to stdout. Anyone with the file can preview the notice and bid, not join automatically. Keep the issuing node serving with peers enabled so invitees can reach it.
+Use a trusted directory and share the file privately. Only the invite id goes to stdout. Anyone with the file can preview the notice and bid, not join automatically. The node's default mother keeps the invite, for 30 days unless `--expires-at` says otherwise, and issuing fails if it does not answer. Without one, keep the issuing node serving with peers enabled so invitees can reach it.
 
 **Usage:** `day invite issue [OPTIONS] --output <FILE> <DRAWER>`
 
@@ -362,7 +362,7 @@ Use a trusted directory and share the file privately. Only the invite id goes to
 
 Preview the invite without bidding: `day invite open < private.link`
 
-Reads one bare link or fragment URL from non-terminal stdin. Never paste it into a command line. The issuer must be reachable for the initial sync.
+Reads one bare link or fragment URL from non-terminal stdin. Never paste it into a command line. The issuer, or the mother node that keeps the invite, must be reachable for the initial sync.
 
 **Usage:** `day invite open`
 
