@@ -531,7 +531,8 @@ pub enum Command {
     /// an event this individual learned is one every sibling with sessions may owe its peers. No
     /// answer.
     Told { events: Vec<EventId> },
-    /// Abort a call in flight. Its outcome is still reported.
+    /// Abort a call in flight. Its outcome is still reported. Never issued for a call whose outcome
+    /// was reported before the cancel was taken.
     Cancel { call: CallId },
     /// The answer to a [`KeyhiveBoundary::prepare_encrypt`].
     Encrypted {
