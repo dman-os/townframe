@@ -1,3 +1,5 @@
+// FIXME: lets split this out to clay_mdk_dioxus, what if we want to add support for leptos yeah?
+
 //! The view-side half of the authoring surface: Dioxus hooks that bind the handles a micro's
 //! `activate` captured to reactivity, and the slot components that mount another micro's
 //! published component into this micro's tree: in-process *through the installed renderer*, in a

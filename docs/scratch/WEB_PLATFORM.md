@@ -1,5 +1,10 @@
 # Web-platform/component notes
 
+Status: working notes
+Owner: claytxt lane
+Updated: 2026-12-26
+Scope: source-backed Web IDL, component and browser notes behind the `clay_mdk` boundary.
+
 These are source-backed working notes, not an adopted browser API specification. They inform
 small boundary changes; they do not replace the Dioxus implementation baseline.
 

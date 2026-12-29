@@ -24,6 +24,13 @@ use crate::wire::Mutation;
 use crate::wire::NodeId;
 use crate::wire::PresentationError;
 
+mod outline;
+mod validate;
+mod write;
+
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SurfaceNodeId(usize, pub(crate) u64);
 
@@ -600,10 +607,3 @@ pub fn listeners_named<C: Clone>(tree: &SurfaceTree<C>, name: &str, event: &str)
     }
     found
 }
-
-mod outline;
-mod validate;
-mod write;
-
-#[cfg(test)]
-mod tests;

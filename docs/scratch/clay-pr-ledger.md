@@ -602,6 +602,10 @@ Questions still open for the operator:
 - **Web components: embrace fully, soon** (11-19). Details below.
 - **A view's stylesheet signal is written during render** (`use_mount_stylesheet`, layer 07): revisit with the
   custom-element mounts.
+- **Swipe engine recovery deferred** (2026-12-28): the swipe work on `origin/wip/claytxt/feat/dayframe-kit-swipe`
+  (`src/clay_dioxus_kit/swipe/`, ~2,200 lines plus tests, never connected to a host) was not carried into the
+  flashpoint stack and is not lost; it stays on that branch for a future claytxt flashpoint. Deferred by the
+  operator, 2026-12-28.
 
 # History
 
