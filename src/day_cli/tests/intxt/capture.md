@@ -61,15 +61,15 @@ $ sh -c 'cd repo && "$DAY" intxt capture status | grep "^ops"'
 ops       2
 
 $ sh -c '"$DAY" drawers ls | grep -c owner'
-2
+3
 
 $ day intxt capture recent --limit 1
 [..]  [..]:1  amend  [..]/repo[..]
 
-$ sh -c 'drawer=$("$DAY" drawers ls | grep -v default | cut -d" " -f1); "$DAY" dump drawer "$drawer" | grep -c "work.worktreeOp/"'
+$ sh -c 'drawer=$("$DAY" drawers ls | grep -v -e default -e "This node" | cut -d" " -f1); "$DAY" dump drawer "$drawer" | grep -c "work.worktreeOp/"'
 2
 
-$ sh -c 'drawer=$("$DAY" drawers ls | grep -v default | cut -d" " -f1); "$DAY" dump drawer "$drawer" | grep -c "work.rewrite/"'
+$ sh -c 'drawer=$("$DAY" drawers ls | grep -v -e default -e "This node" | cut -d" " -f1); "$DAY" dump drawer "$drawer" | grep -c "work.rewrite/"'
 1
 
 $ day intxt record pause

@@ -10,7 +10,7 @@ initialized node [..] at [..]/node
 $ day node start --bg
 node serving in the background (pid [..]) on [..]/run/day/[..].sock
 
-$ sh -c 'drawer=$("$DAY" drawers ls | cut -d" " -f1); "$DAY" drawers describe "$drawer" | grep -E "owned|managedLinks|roles|managerMeta"'
+$ sh -c 'drawer=$("$DAY" drawers ls | grep "  default" | cut -d" " -f1); "$DAY" drawers describe "$drawer" | grep -E "owned|managedLinks|roles|managerMeta"'
     "owned",
   "managedLinks": false,
 

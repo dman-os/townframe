@@ -20,7 +20,8 @@ pub enum DrawersCommands {
     ///
     /// One drawer per line: its id, how this node stands in it (`owner`, `member read`,
     /// `member edit`, `relay`, or `lapsed` once it lost standing), `default` for the node's
-    /// default drawer, and its title if it has one. A drawer whose admission has not arrived yet is not listed.
+    /// default drawer or `this node's own` for the one with its own documents, and its title if it
+    /// has one. A drawer whose admission has not arrived yet is not listed.
     Ls {
         /// Print JSON instead of text
         #[arg(long)]

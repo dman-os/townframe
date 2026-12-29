@@ -286,7 +286,7 @@ The drawers this node holds a realm in
 
 List the drawers this node holds a realm in
 
-One drawer per line: its id, how this node stands in it (`owner`, `member read`, `member edit`, `relay`, or `lapsed` once it lost standing), `default` for the node's default drawer, and its title if it has one. A drawer whose admission has not arrived yet is not listed.
+One drawer per line: its id, how this node stands in it (`owner`, `member read`, `member edit`, `relay`, or `lapsed` once it lost standing), `default` for the node's default drawer or `this node's own` for the one with its own documents, and its title if it has one. A drawer whose admission has not arrived yet is not listed.
 
 **Usage:** `day drawers ls [OPTIONS]`
 

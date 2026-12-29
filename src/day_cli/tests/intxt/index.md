@@ -17,8 +17,9 @@ $ day intxt new "Port the sync"
 ? 1
 Error: intxt's records are not installed on this node; run `day intxt install`
 
-$ day drawers ls
-[..]  owner  default
+$ sh -c '"$DAY" drawers ls | cut -d" " -f3- | sort'
+owner  default  Main drawer
+owner  this node's own  This node
 
 $ day intxt install
 intxt's records are installed and enabled ([..]/intxt)
@@ -35,7 +36,7 @@ $ day intxt ls
 [..]  Port the sync
 
 $ sh -c '"$DAY" drawers ls | grep -c owner'
-2
+3
 
 $ sh -c '"$DAY" intxt show "$("$DAY" intxt ls | cut -d" " -f1)"'
 Port the sync
