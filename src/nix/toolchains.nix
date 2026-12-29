@@ -5,7 +5,7 @@
 # rust-docs (about 0.7 GiB per toolchain), which nothing here reads.
 { pkgs }:
 let
-  rustVersion = "2026-09-17";
+  rustVersion = "2026-12-25";
   androidTargets = [
     "armv7-linux-androideabi"
     "aarch64-linux-android"
