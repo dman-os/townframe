@@ -107,6 +107,10 @@
           "name": "AmbiguousInviteBid"
         },
         {
+          "description": "The mother node that was to keep an invite, its drawer or a presented profile did not answer\nin time. Nothing was made, and the call can be repeated.",
+          "name": "MotherUnavailable"
+        },
+        {
           "description": "The hive did not commit the change, or the service's storage failed; nothing the caller\nnamed is at fault.",
           "name": "Failed"
         }

@@ -33,11 +33,13 @@ pub struct IssueInvite {
     /// What an invitee sees before joining. If it states no title, a `titled` or `detailed` notice
     /// takes the drawer's own.
     pub notice: InviteNotice,
+    /// If absent, a hosted invite is open for 30 days, and any other one until it is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Explicitly selected public admin endpoint for hosting; absent for direct invites.
+    /// The node that keeps the invite, so that it works while this one is offline. If absent, this
+    /// node's default mother, and without one this node alone serves the invite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<NodeTicket>,
 }

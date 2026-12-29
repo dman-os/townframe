@@ -596,11 +596,14 @@ fn InviteRow(browser: Browser, drawer: DrawerId, invite: InviteView, busy: bool)
     let open = invite.status == InviteRecordStatus::Open;
     let role = grant_role_label(&invite.grant_role);
     let invite_drawer = invite.invite_drawer;
-    let detail = format!(
+    let mut detail = format!(
         "{} admitted · {} waiting",
         invite.admitted_count,
         invite.pending_bids.len()
     );
+    if let Some(expiry) = invite.expires_at.filter(|_| open) {
+        detail = format!("{detail} · until {}", expiry.strftime("%Y-%m-%d"));
+    }
     rsx! {
         div { "part": "people-row",
             div { "part": "people-main",

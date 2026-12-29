@@ -151,6 +151,11 @@ impl Notice {
         "Access ended",
         "This device was removed from the drawer. What it already has stays until you remove it.",
     );
+    pub(super) const NO_MOTHER: Self = Self::new(
+        Status::Warning,
+        "The mother node did not answer",
+        "Nothing was sent or made. Try again when it is online.",
+    );
     pub(super) const NOT_LISTED: Self = Self::new(
         Status::Warning,
         "Drawer not listed",
@@ -172,6 +177,7 @@ impl From<ClientError<DrawersError>> for Notice {
                 Self::INVITE_OVER
             }
             ClientError::Method(DrawersError::DuplicateInviteBid) => Self::ALREADY_DECIDED,
+            ClientError::Method(DrawersError::MotherUnavailable) => Self::NO_MOTHER,
             ClientError::Method(_) => Self::FAILED,
         }
     }

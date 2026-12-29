@@ -195,6 +195,7 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         HostError::Invite(InviteHostError::AmbiguousBid(id)) => {
             DrawersError::AmbiguousInviteBid(*id)
         }
+        HostError::Invite(InviteHostError::MotherUnavailable) => DrawersError::MotherUnavailable,
         HostError::Invite(InviteHostError::Failed(msg)) => DrawersError::Failed(msg.clone()),
         HostError::Commands(big_cabinet_core::doc::DocsError::CommandInFlight { command }) => {
             DrawersError::CommandInFlight {

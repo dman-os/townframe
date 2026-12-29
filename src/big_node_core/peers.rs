@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use big_cabinet::hive::Hive;
+use big_cabinet_core::dnode::DnodeAddress;
 use big_hive::ServingNode;
 use big_hive_iroh::IrohConnection;
 use big_hive_iroh::IrohHive;
@@ -229,6 +230,16 @@ pub(crate) fn decode_contact_card(card: &str) -> Res<ContactCard> {
         .decode(card.to_uppercase().as_bytes())
         .wrap_err("the contact card is not base32")?;
     ContactCard::from_bytes(&bytes).wrap_err("the contact card is invalid")
+}
+
+impl NodeTicket {
+    /// Where this node is dialed, as documents name it.
+    pub(crate) fn dnode_address(&self) -> DnodeAddress {
+        DnodeAddress::iroh(
+            iroh_tickets::endpoint::EndpointTicket::from(self.addr.clone()).to_string(),
+        )
+        .expect("an iroh endpoint ticket formats as printable ASCII")
+    }
 }
 
 impl std::fmt::Display for NodeTicket {

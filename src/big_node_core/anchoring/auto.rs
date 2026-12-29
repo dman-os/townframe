@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use big_cabinet::hive::Hive;
+use big_cabinet::keyline_drawers::anchoring::DEFAULT_TERM;
 use big_cabinet::keyline_drawers::anchoring::Error as StoreError;
 use big_cabinet::keyline_drawers::host::KeylineDrawers;
 use big_cabinet_core::anchoring::Limits;
@@ -22,10 +23,6 @@ use utils_rs::prelude::Res;
 use super::Store;
 use super::now_ms;
 use crate::peers::DefaultMotherConfig;
-
-/// 30-day term keeps agreements well within `HostLimits::DEFAULT_LIMITS.max_term_ms` (365 days)
-/// and avoids clock-skew rejections at admission.
-const DEFAULT_AUTO_ANCHOR_TERM_MS: i64 = 30 * 86_400_000;
 
 /// Conservative per-drawer reservation (~256 drawers fit inside `mother-beta`'s 4 GiB total cap).
 const DEFAULT_AUTO_ANCHOR_LIMITS: Limits = Limits {
@@ -52,10 +49,7 @@ pub(crate) fn start_auto_anchor(
     mother: DefaultMotherConfig,
 ) -> StopToken {
     let host = mother.ticket.card.id().to_bytes();
-    let address = DnodeAddress::iroh(
-        iroh_tickets::endpoint::EndpointTicket::from(mother.ticket.addr).to_string(),
-    )
-    .expect("a parsed node ticket produces a valid iroh dnode address");
+    let address = mother.ticket.dnode_address();
     let worker = Worker {
         drawers: Arc::clone(node.drawers),
         hive: Arc::clone(node.hive),
@@ -149,7 +143,7 @@ impl Worker {
                 request: request_id_for(drawer),
                 reference: entry.reference(),
                 introducer: entry.realm.device.to_bytes(),
-                expires_at_ms: now_ms().saturating_add(DEFAULT_AUTO_ANCHOR_TERM_MS),
+                expires_at_ms: now_ms() + DEFAULT_TERM.as_millis() as i64,
                 limits: DEFAULT_AUTO_ANCHOR_LIMITS,
             };
             match self

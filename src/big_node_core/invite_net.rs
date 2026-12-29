@@ -7,6 +7,7 @@ use big_cabinet::keyline_drawers::invites::InviteFuture;
 use big_cabinet::keyline_drawers::invites::InviteNetwork;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::invite::encode_b64url;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -47,6 +48,22 @@ impl InviteNetwork for PeersInviteNetwork {
                     .expect("an iroh endpoint ticket formats as printable ASCII"),
             ]
         })
+    }
+
+    fn default_host(&self) -> Option<big_cabinet_core::anchoring::NodeTicket> {
+        let mother = &self.peers.get()?.default_mother()?.ticket;
+        Some(big_cabinet_core::anchoring::NodeTicket {
+            contact_card: encode_b64url(&mother.card.to_bytes()),
+            addresses: vec![mother.dnode_address().to_string()],
+            extra: Default::default(),
+        })
+    }
+
+    fn keeps_owned_drawers(&self) -> bool {
+        self.peers
+            .get()
+            .and_then(Peers::default_mother)
+            .is_some_and(|mother| mother.auto_anchor)
     }
 
     fn connect_individual<'a>(

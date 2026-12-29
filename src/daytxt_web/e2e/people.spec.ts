@@ -333,12 +333,18 @@ async function share(
     await assertNoBearerLeak(peerPage);
 
     // 3. Owner sees Bob's pending request appear live without any Refresh button, and admits Bob.
-    const admitBob = people.getByRole("button", {
-      name: "Admit Bob",
-      exact: true,
+    //    Bob's name is in the profile his request presents, which is fetched only once somebody
+    //    looks at the request. Until then it goes by a key.
+    const request = people.getByRole("button", {
+      name: /^Inspect request from /,
     });
-    await expect(admitBob).toBeVisible({ timeout: 60_000 });
-    await admitBob.click();
+    await expect(request).toBeVisible({ timeout: 60_000 });
+    await request.click();
+    await expect(people.getByText("Bob", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(people.getByText(/^Verified\./)).toBeVisible();
+    await people.getByRole("button", { name: /^Admit/ }).click();
     const viewBob = people.getByRole("button", {
       name: "View Bob",
       exact: true,
