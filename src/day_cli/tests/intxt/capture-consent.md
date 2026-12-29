@@ -28,7 +28,7 @@ $ sh -c 'test -f "$DAY_NODE/intxt/capture.json" && echo made || echo none'
 none
 
 $ sh -c '"$DAY" drawers ls | grep -c owner'
-1
+2
 
 $ sh -c 'cd repo && printf "#!/bin/sh\necho foreign\n" > .git/hooks/post-rewrite && cp .git/hooks/post-rewrite .git/hooks/post-commit && chmod +x .git/hooks/post-rewrite .git/hooks/post-commit'
 

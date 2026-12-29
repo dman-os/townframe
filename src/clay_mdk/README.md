@@ -198,4 +198,4 @@ composed DOM harness exercise those distinct rendering paths; neither substitute
 window, layout, or accessibility verification.
 
 Source-backed Web IDL/component/browser notes and their scoped implications are in
-[WEB_PLATFORM.md](WEB_PLATFORM.md). These are working notes, not full web-compatibility claims.
+[WEB_PLATFORM.md](../../docs/scratch/WEB_PLATFORM.md). These are working notes, not full web-compatibility claims.
