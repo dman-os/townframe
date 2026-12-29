@@ -1018,6 +1018,7 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
                     drawer: titled.drawer,
                     title: title.map(Into::into),
                     description: description.map(Into::into),
+                    sensitive: false,
                 },
             )
             .await
@@ -1156,7 +1157,7 @@ async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
         description: Some("*Plans*".into()),
     };
     drawers
-        .change_text(drawer.drawer, change.clone())
+        .change_text(drawer.drawer, change.clone(), false)
         .await
         .unwrap();
     assert_eq!(drawers.drawer_text(drawer.drawer).await.unwrap(), change);
@@ -1274,6 +1275,139 @@ async fn a_caller_is_told_only_what_it_may_do_and_who_it_is() {
         .unwrap();
     assert_eq!(roster.members.len(), 1);
     assert_eq!(roster.members[0].proxy, roster.you);
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+/// A private title lives on the member-only root, never on the relay-readable descriptor, and is
+/// preferred over a public one while it can be read. A drawer without that root refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
+    use big_cabinet_core::drawer::node::DocKind;
+    use big_cabinet_core::text::TextDatum;
+
+    use crate::keyline_drawers::descriptor_doc;
+    use crate::keyline_drawers::host::HostError;
+    use crate::keyline_drawers::invites::doc_ops;
+    use crate::keyline_drawers::titles::DrawerText;
+
+    let TestHost {
+        hive,
+        service,
+        stop,
+        authority_stop,
+        ..
+    } = boot_test_host().await;
+    let drawers = &service.drawers;
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+    let open = drawers.get(drawer.clone()).await.unwrap();
+    let sensitive = open
+        .sensitive_meta_doc()
+        .expect("a new drawer has a member-only root")
+        .clone();
+    let descriptor = drawer.descriptor.clone();
+    drop(open);
+
+    let private = DrawerText {
+        title: Some("Kitchen".into()),
+        description: Some("Secret plans".into()),
+    };
+    drawers
+        .change_text(drawer.drawer, private.clone(), true)
+        .await
+        .unwrap();
+
+    // The text is on the member-only doc, and not on the descriptor a relay syncs.
+    let on_sensitive = doc_ops::read_hydrated(&hive, &sensitive, |doc| {
+        doc_ops::read_datum::<TextDatum>(doc, "title")
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(on_sensitive.value, "Kitchen");
+    let on_descriptor = doc_ops::read_hydrated(&hive, &descriptor, |doc| {
+        doc_ops::read_datum::<TextDatum>(doc, "title")
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        on_descriptor.is_none(),
+        "a private title must not reach the descriptor"
+    );
+    assert_eq!(drawers.drawer_text(drawer.drawer).await.unwrap(), private);
+
+    // A public title is kept separately, and the private one wins while it can be read.
+    drawers
+        .change_text(
+            drawer.drawer,
+            DrawerText {
+                title: Some("Public name".into()),
+                description: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        drawers.drawer_text(drawer.drawer).await.unwrap().title,
+        Some("Kitchen".into())
+    );
+
+    // Removing the private title falls back to the public one.
+    drawers
+        .change_text(
+            drawer.drawer,
+            DrawerText {
+                title: Some("".into()),
+                description: Some("".into()),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        drawers.drawer_text(drawer.drawer).await.unwrap().title,
+        Some("Public name".into())
+    );
+
+    // A drawer founded before the member-only root existed refuses a private title, and writes
+    // nothing publicly. Simulate one by dropping the pointer from its descriptor.
+    let open = drawers.get(drawer.clone()).await.unwrap();
+    let mut stripped = open.descriptor().clone();
+    stripped.sensitive_meta = None;
+    doc_ops::edit_hydrated(&hive, &descriptor, open.acting().steward, move |tx| {
+        descriptor_doc::write(tx, &stripped)
+    })
+    .await
+    .unwrap();
+    drop(open);
+    let refused = drawers
+        .change_text(
+            drawer.drawer,
+            DrawerText {
+                title: Some("Mine".into()),
+                description: None,
+            },
+            true,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(HostError::NoSensitiveRoot(_))),
+        "{refused:?}"
+    );
+    let still_public = doc_ops::read_hydrated(&hive, &descriptor, |doc| {
+        doc_ops::read_datum::<TextDatum>(doc, "title")
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(still_public.value, "Public name");
 
     drop(service);
     stop.stop().await;
