@@ -5,6 +5,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::invite::InviteNotice;
 use big_hive::KeyUnavailable;
 use big_hive::PrekeyBundle;
 use jiff::Timestamp;
@@ -42,6 +43,44 @@ pub struct UnboundRealm {
     pub expires_at: Option<Timestamp>,
     pub nonce: [u8; 32],
     pub invite_commitment: [u8; 32],
+}
+
+/// A bid this node made, as it is kept after the attempt's keys are gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubmittedBid {
+    pub group: GroupKey,
+    pub invite_drawer: DrawerId,
+    pub submitted_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
+    pub notice: InviteNotice,
+    /// Absent while the attempt is unbound.
+    pub outcome: Option<BidOutcome>,
+}
+
+/// How an attempt ended on this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BidOutcome {
+    Joined(DrawerId),
+    AlreadyHeld(DrawerId),
+    Invalid,
+}
+
+impl BidOutcome {
+    async fn store(self, db: &impl sqlite_rs::Executor, group: GroupKey) -> Result<(), RealmError> {
+        let (outcome, drawer) = match self {
+            Self::Joined(drawer) => ("joined", Some(drawer)),
+            Self::AlreadyHeld(drawer) => ("alreadyHeld", Some(drawer)),
+            Self::Invalid => ("invalid", None),
+        };
+        sqlite::end_submitted_bid(
+            db,
+            outcome.into(),
+            drawer.map(|drawer| drawer.node().0.to_vec()),
+            group.0.to_vec(),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 /// A standalone or throwaway individual held by the invite subsystem.
@@ -146,6 +185,7 @@ pub(super) async fn delete_all_invite_entries(
         }
         sqlite::delete_unbound_realm(db, row.group_id).await?;
     }
+    sqlite::delete_submitted_bids(db).await?;
     // It refers to the individuals.
     sqlite::delete_own_profile(db).await?;
     for row in sqlite::invite_individuals(db).await? {
@@ -333,6 +373,51 @@ impl Realms {
         })
     }
 
+    /// Keep what a person needs to recognise the bid of the unbound proxy `attempt` later.
+    pub async fn record_submission(
+        &self,
+        attempt: &UnboundRealm,
+        notice: &InviteNotice,
+    ) -> Result<(), RealmError> {
+        sqlite::put_submitted_bid(
+            &self.db,
+            attempt.group.0.to_vec(),
+            attempt.invite_drawer.node().0.to_vec(),
+            Timestamp::now().as_millisecond(),
+            attempt.expires_at.map(|at| at.as_millisecond()),
+            serde_json::to_string(notice).expect("a notice serializes"),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Every bid this node made, newest first.
+    pub async fn submitted_bids(&self) -> Result<Vec<SubmittedBid>, RealmError> {
+        let at = |ms| Timestamp::from_millisecond(ms).expect("a stored time is valid");
+        Ok(sqlite::submitted_bids(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let drawer = || drawer_of(row.drawer.as_ref().expect("this outcome has a drawer"));
+                let outcome = match row.outcome.as_deref() {
+                    Some("joined") => Some(BidOutcome::Joined(drawer())),
+                    Some("alreadyHeld") => Some(BidOutcome::AlreadyHeld(drawer())),
+                    Some("invalid") => Some(BidOutcome::Invalid),
+                    Some(other) => unreachable!("the schema has no outcome {other}"),
+                    None => None,
+                };
+                SubmittedBid {
+                    group: GroupKey(row.group_id.try_into().expect("a stored group is 32 bytes")),
+                    invite_drawer: drawer_of(&row.invite_drawer),
+                    submitted_at: at(row.submitted_at_ms),
+                    expires_at: row.expires_at_ms.map(at),
+                    notice: serde_json::from_str(&row.notice).expect("we wrote the notice"),
+                    outcome,
+                }
+            })
+            .collect())
+    }
+
     /// Every unbound target realm proxy awaiting admission verification.
     pub async fn unbound_realms(&self) -> Result<Vec<UnboundRealm>, RealmError> {
         Ok(sqlite::unbound_realms(&self.db)
@@ -408,6 +493,7 @@ impl Realms {
         )
         .await?;
         sqlite::delete_unbound_realm(&tx, group.0.to_vec()).await?;
+        BidOutcome::Joined(drawer).store(&tx, group).await?;
         tx.commit().await?;
 
         for role in ["steward", "device"] {
@@ -429,9 +515,13 @@ impl Realms {
     pub async fn discard_unbound(
         &self,
         group: GroupKey,
+        outcome: BidOutcome,
     ) -> Result<Option<UnboundRealm>, RealmError> {
         let existing = self.unbound_realm(group).await?;
-        sqlite::delete_unbound_realm(&self.db, group.0.to_vec()).await?;
+        let tx = self.db.begin_write().await?;
+        sqlite::delete_unbound_realm(&tx, group.0.to_vec()).await?;
+        outcome.store(&tx, group).await?;
+        tx.commit().await?;
         for role in ["steward", "device"] {
             for kind in ["seed", "kek"] {
                 let (service, name) = self.unbound_entry(kind, role, &group.0);

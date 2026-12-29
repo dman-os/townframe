@@ -9,6 +9,8 @@ use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
+use big_cabinet_core::drawer::service::SubmittedBidState;
+use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
@@ -1902,4 +1904,130 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
 
     alice.shutdown().await;
     bob.shutdown().await;
+}
+
+/// The bidder's own list says what the bidder can know and no more: it finds the drawer it joined
+/// under the ID it was given, and a rejection looks like silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let target = alice
+        .drawers
+        .create(DocKind::everything(), false)
+        .await
+        .unwrap();
+    let issue = async |title: &str, expires_at| {
+        alice
+            .drawers
+            .issue_invite(IssueInvite {
+                host: None,
+                capability: None,
+                drawer: target.drawer,
+                grant_role: KnownInviteGrantRole::MemberEdit,
+                notice: InviteNotice {
+                    tier: KnownInviteNoticeTier::Titled.into(),
+                    title: Some(title.into()),
+                    summary: None,
+                    extra: Default::default(),
+                },
+                expires_at,
+                base_url: None,
+            })
+            .await
+            .unwrap()
+    };
+    let ask = async |link: &str| {
+        bob.drawers
+            .submit_invite_bid(SubmitInviteBid {
+                present_profile: false,
+                capability: None,
+                invite_link: link.to_owned(),
+                display_name: None,
+                identity: None,
+            })
+            .await
+            .unwrap()
+    };
+    let decide = async |bid: &SubmittedInviteBid, admit: bool| {
+        until("alice sees the bid", || async {
+            let listed = alice.drawers.list_invites(target.drawer).await.unwrap();
+            listed
+                .invites
+                .iter()
+                .flat_map(|invite| &invite.pending_bids)
+                .any(|pending| pending.invite_realm == bid.invite_realm)
+        })
+        .await;
+        let (invite_drawer, invite_realm) = (bid.invite_drawer, bid.invite_realm);
+        let action = if admit {
+            InviteAction::AdmitBid {
+                invite_drawer,
+                invite_realm,
+                grant_role: None,
+            }
+        } else {
+            InviteAction::RejectBid {
+                invite_drawer,
+                invite_realm,
+            }
+        };
+        alice
+            .drawers
+            .manage_invite(target.drawer, action)
+            .await
+            .unwrap();
+    };
+    let state = async |bid: &SubmittedInviteBid| {
+        let bids = bob.drawers.submitted_bids().await.unwrap();
+        let mut found = bids
+            .into_iter()
+            .filter(|listed| listed.offered_group == bid.offered_group);
+        let listed = found.next().expect("every bid is listed");
+        assert!(found.next().is_none());
+        assert_eq!(listed.invite_drawer, bid.invite_drawer);
+        (listed.notice.title.unwrap(), listed.state)
+    };
+
+    let cedar = issue("Cedar", None).await;
+    let rejected = ask(&cedar.invite_link).await;
+    let admitted = ask(&cedar.invite_link).await;
+    assert_eq!(
+        state(&admitted).await,
+        ("Cedar".into(), SubmittedBidState::Waiting)
+    );
+    decide(&rejected, false).await;
+    decide(&admitted, true).await;
+    let joined = SubmittedBidState::Joined {
+        drawer: target.drawer,
+    };
+    until("bob joins", || async { state(&admitted).await.1 == joined }).await;
+    let you = bob.drawers.realm(target.drawer).await.unwrap().group;
+    assert_eq!(you, admitted.offered_group);
+    assert_eq!(state(&rejected).await.1, SubmittedBidState::Waiting);
+
+    // a second way into the same drawer changes nothing, and says so
+    let birch = issue("Birch", None).await;
+    let again = ask(&birch.invite_link).await;
+    decide(&again, true).await;
+    until("the second admission is dropped", || async {
+        state(&again).await.1
+            == SubmittedBidState::AlreadyHeld {
+                drawer: target.drawer,
+            }
+    })
+    .await;
+    assert_eq!(state(&admitted).await.1, joined);
+
+    let end = Timestamp::now() + Duration::from_secs(3);
+    let expiring = ask(&issue("Elm", Some(end)).await.invite_link).await;
+    until("the invite runs out", || async {
+        state(&expiring).await == ("Elm".into(), SubmittedBidState::Expired)
+    })
+    .await;
+
+    bob.shutdown().await;
+    alice.shutdown().await;
+    mesh.shutdown().await;
 }

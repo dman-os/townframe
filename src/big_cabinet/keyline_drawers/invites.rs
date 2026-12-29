@@ -20,6 +20,8 @@ use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
+use big_cabinet_core::drawer::service::SubmittedBidState;
+use big_cabinet_core::drawer::service::SubmittedBidView;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::invite::Invite;
@@ -62,6 +64,7 @@ use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
+use super::realm::BidOutcome;
 use super::realm::Realm;
 use super::shared_reader::FetchError;
 use super::shared_reader::SharedDoc;
@@ -560,6 +563,7 @@ impl KeylineDrawers {
         let nonce = decode_b64url_32(&opened.invite.nonce).map_err(failed)?;
         let commitment = decode_b64url_32(&opened.invite.target_commitment).map_err(failed)?;
         let invite = opened.invite;
+        let notice = invite.notice.clone();
         let expires_at = invite.expires_at;
         let routes = read_hydrated(self.hive(), &opened.invite_doc, move |doc| {
             Routes::read(doc, &invite)
@@ -660,6 +664,8 @@ impl KeylineDrawers {
             &addresses,
         )
         .map_err(failed)?;
+        // Before the bid exists, so that nobody can answer one that is not on record.
+        self.realms().record_submission(&unbound, &notice).await?;
         let bid_document = Founding::new()
             .rooted(vec![(
                 Principal::Id(
@@ -694,6 +700,31 @@ impl KeylineDrawers {
 }
 
 impl KeylineDrawers {
+    /// The bids this node made, newest first, with what it can know of each.
+    pub async fn submitted_bids(&self) -> Result<Vec<SubmittedBidView>, HostError> {
+        let mut views = Vec::new();
+        for bid in self.realms().submitted_bids().await? {
+            let state = match bid.outcome {
+                Some(BidOutcome::Joined(drawer)) => SubmittedBidState::Joined { drawer },
+                Some(BidOutcome::AlreadyHeld(drawer)) => SubmittedBidState::AlreadyHeld { drawer },
+                Some(BidOutcome::Invalid) => SubmittedBidState::Invalid,
+                None if bid.expires_at.is_some_and(|end| Timestamp::now() >= end) => {
+                    SubmittedBidState::Expired
+                }
+                None => SubmittedBidState::Waiting,
+            };
+            views.push(SubmittedBidView {
+                offered_group: bid.group,
+                invite_drawer: bid.invite_drawer,
+                notice: bid.notice,
+                submitted_at: bid.submitted_at,
+                expires_at: bid.expires_at,
+                state,
+            });
+        }
+        Ok(views)
+    }
+
     /// Explicit checks use the same scoped contacts as automatic collection.
     /// A successful dial is not a receipt; only the follower can bind the proxy.
     pub async fn collect_pending_admissions(&self) -> Result<usize, HostError> {
