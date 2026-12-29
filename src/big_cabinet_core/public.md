@@ -7,7 +7,7 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
+// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
@@ -136,9 +136,10 @@ struct ChangeListing {
 
 struct ChangeMembers {
     capability: String,
-    change: "addMember" | "inviteProvisionally" | "removeMember" | "setLevel" | "addCurator" | "removeCurator" | "addMemberManager" | "removeMemberManager" | "addRelay" | "removeRelay",
+    change: "addMember" | "inviteProvisionally" | "removeMember" | "setRole" | "addCurator" | "removeCurator" | "addMemberManager" | "removeMemberManager" | "addRelay" | "removeRelay",
     drawer: String,
     level?: "read" | "edit",
+    role?: ContentRole,
     who?: String,
 }
 
@@ -161,6 +162,8 @@ struct CompleteAnchoring {
     id: [u8; 16],
     wait_ms?: u32,
 }
+
+type ContentRole = "memberRead" | "memberEdit" | "curator";
 
 struct CreateDoc {
     capability: String,
@@ -2997,6 +3000,13 @@ pub struct ChangeText {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContentRole {
+    MemberRead,
+    MemberEdit,
+    Curator,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateDrawer {
     pub command: crate::doc::CommandId,
@@ -3060,6 +3070,7 @@ pub enum DrawersError {
     OperationUnavailable,
     UnknownDrawer(DrawerId),
     InvalidKey(PrincipalKey),
+    NotAMember(PrincipalKey),
     InvalidDoc(DocId),
     InvalidInviteLink(String),
     InviteNotFound(DrawerId),
@@ -3122,7 +3133,7 @@ pub enum MemberChange {
     AddMember { who: PrincipalKey, level: MemberLevel },
     InviteProvisionally { who: PrincipalKey, level: MemberLevel },
     RemoveMember { who: PrincipalKey },
-    SetLevel { who: PrincipalKey, level: MemberLevel },
+    SetRole { who: PrincipalKey, role: ContentRole },
     AddCurator { who: PrincipalKey },
     RemoveCurator { who: PrincipalKey },
     AddMemberManager { who: PrincipalKey },

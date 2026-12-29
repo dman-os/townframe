@@ -110,6 +110,9 @@ pub enum DrawersError {
     /// A request named a key that is not a valid public key.
     #[error("{0} is not a valid key")]
     InvalidKey(PrincipalKey),
+    /// The named key has no membership of the drawer that this change could move.
+    #[error("{0} is neither a member nor a curator of this drawer")]
+    NotAMember(PrincipalKey),
     /// A request named a value that is not a doc id.
     #[error("{0} is not a doc id")]
     InvalidDoc(DocId),
@@ -217,6 +220,19 @@ pub struct ListMembers {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
+}
+
+/// The roles a member manager moves people between.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentRole {
+    /// Reads the drawer's documents.
+    MemberRead,
+    /// Also edits the documents that exist.
+    MemberEdit,
+    /// Also creates documents the drawer owns, and decides what it lists.
+    Curator,
 }
 
 /// Live Keyline standing held by a realm proxy in this drawer.
@@ -379,9 +395,14 @@ pub enum MemberChange {
     RemoveMember {
         who: PrincipalKey,
     },
-    SetLevel {
+    /// Move someone who is already in the drawer to another of these roles, in one step: nobody
+    /// ever sees them with both roles or with neither. Requires a member manager or owner.
+    ///
+    /// A curator who becomes a member keeps nothing listed by their word alone: documents the
+    /// drawer owns stay listed, and those they shared from elsewhere lapse from the listing.
+    SetRole {
         who: PrincipalKey,
-        level: MemberLevel,
+        role: ContentRole,
     },
     AddCurator {
         who: PrincipalKey,

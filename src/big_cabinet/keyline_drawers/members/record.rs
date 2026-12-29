@@ -24,7 +24,7 @@ pub(in crate::keyline_drawers) enum Change {
         profile: DatumReference,
         identity: Option<DatumReference>,
     },
-    Level(MemberRole),
+    Role(MemberRole),
     Remove(MemberRole),
 }
 
@@ -59,8 +59,8 @@ impl Change {
                 record.removed_at = Some(Timestamp::now());
                 record
             }
-            Self::Level(role) => {
-                // A level change is not readmission. Preserve a concurrent removal,
+            Self::Role(role) => {
+                // A role change is not readmission. Preserve a concurrent removal,
                 // as well as the participant references and any unknown fields.
                 if let Some(record) = previous {
                     DrawerMember { role, ..record }

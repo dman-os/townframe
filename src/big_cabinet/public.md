@@ -1276,6 +1276,7 @@ pub enum DrawerError {
     MemberList(String),
     NoRole(RoleKind),
     UnknownRotationRole(String),
+    NotAMember(GroupKey),
     Denied { needs: RoleKind },
     Plan(PlanError<Infallible, Infallible>),
     InventoryExists(String),
@@ -1310,10 +1311,10 @@ impl OpenDrawer {
     pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError>;
     pub async fn add_relay(&self, who: Identifier) -> Result<(), DrawerError>;
     pub async fn remove_relay(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn set_level(
+    pub async fn set_role(
         &self,
         who: Identifier,
-        level: Level,
+        role: ContentRole,
     ) -> Result<(), DrawerError>;
     pub async fn invite_provisionally(
         &self,

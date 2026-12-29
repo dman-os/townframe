@@ -90,6 +90,10 @@
           "name": "InvalidKey"
         },
         {
+          "description": "The named key has no membership of the drawer that this change could move.",
+          "name": "NotAMember"
+        },
+        {
           "description": "A request named a value that is not a doc id.",
           "name": "InvalidDoc"
         },

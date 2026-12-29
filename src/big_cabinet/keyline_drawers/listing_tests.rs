@@ -1,6 +1,8 @@
 use std::convert::Infallible;
 
+use big_cabinet_core::anchoring::MemberRole;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::service::ContentRole;
 use big_cabinet_core::drawer::views::MemberLevel as Level;
 use big_hive::MembershipBatch;
 use big_hive::NewDoc;
@@ -231,5 +233,110 @@ async fn a_doc_is_listed_by_its_curators_hidden_by_a_delisting_and_lapses_with_i
 
     // The walk is durable: a second listing over the same database resumes at the cursor.
     drop((open, as_alice, as_carla, carla_signs, listing));
+    hive.shutdown().await;
+}
+
+/// A curator who becomes a member keeps their access and their place in the member list. What they
+/// listed of the drawer's own stays listed, and what they shared from elsewhere lapses from the
+/// listing with the seat, though the members still reach it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_curator_becomes_a_member_and_back_in_one_step() {
+    let test = test_node(3).await;
+    let (hive, db) = (test.hive, test.db);
+    let reserved = Reserved::new(&hive);
+    let owner = test.people[0].founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &owner,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    let reference = founded.reference;
+    let open = OpenDrawer::open(&hive, owner, reference.clone())
+        .await
+        .unwrap();
+    let alice = test.people[1].invitee(&hive, reference.drawer).await;
+    let bob = test.people[2].invitee(&hive, reference.drawer).await;
+    let who = Identifier::from_bytes(alice.group.0).unwrap();
+    let reader = Identifier::from_bytes(bob.group.0).unwrap();
+    // both seats at once, as the two separate grants leave somebody
+    open.add_member(who, Level::Edit).await.unwrap();
+    open.add_curator(who).await.unwrap();
+    open.add_member(reader, Level::Read).await.unwrap();
+
+    let listing = Listing::open(
+        &hive,
+        db.clone(),
+        crate::keyline_drawers::test_hive::index(&db).await,
+    )
+    .await
+    .unwrap();
+    listing.track(&open).await.unwrap();
+    let drawer_node = node(reference.drawer.node());
+    let shared = open.descriptor().role(&RoleKind::Shared).unwrap();
+    let hers = doc(&hive, alice.device, &[]).await;
+    supply(&hive, alice.device, shared, hers).await;
+    let owned = doc(&hive, owner.device, &[drawer_node]).await;
+    let as_alice = OpenDrawer::open(&hive, alice, reference.clone())
+        .await
+        .unwrap();
+    as_alice.attest(owned).await.unwrap();
+    let states = async || {
+        listing.catch_up().await.unwrap();
+        let entries = listed(&listing, reference.drawer).await;
+        [owned, hers].map(|doc| {
+            let doc = crate::hive::doc_id(doc);
+            entries.iter().find(|(id, ..)| *id == doc).unwrap().2
+        })
+    };
+    assert_eq!(states().await, [EntryState::Listed; 2]);
+
+    let seats = async || {
+        let node_of = |role| node(open.role_node(role).unwrap());
+        let mut seats = Vec::new();
+        for role in [RoleKind::Members, RoleKind::Curators] {
+            seats.push(hive.agent_access_on(who, node_of(role)).await);
+        }
+        let row = open
+            .list_members()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.proxy == alice.group)
+            .unwrap();
+        assert_eq!(row.removed_at, None);
+        (seats, row.role)
+    };
+    open.set_role(who, ContentRole::MemberRead).await.unwrap();
+    assert_eq!(
+        seats().await,
+        (vec![Some(Power::Read), None], MemberRole::MemberRead)
+    );
+    assert_eq!(states().await, [EntryState::Listed, EntryState::Lapsed]);
+    assert!(
+        hive.agent_access_on(reader, Identifier::from(hers))
+            .await
+            .is_some()
+    );
+    assert!(!as_alice.is_curator().await.unwrap());
+
+    // the same role again writes nothing
+    let version = hive.certificate_version().await;
+    open.set_role(who, ContentRole::MemberRead).await.unwrap();
+    assert_eq!(hive.certificate_version().await, version);
+
+    open.set_role(who, ContentRole::Curator).await.unwrap();
+    assert_eq!(
+        seats().await,
+        (vec![None, Some(Power::Edit)], MemberRole::Curator)
+    );
+    assert!(as_alice.is_curator().await.unwrap());
+    drop((open, as_alice, listing));
     hive.shutdown().await;
 }
