@@ -194,9 +194,9 @@ pub(super) async fn admitted_profile_docs(
 }
 
 impl KeylineDrawers {
-    /// Both drawers have a disposable founder and one isolated reader. The founder is throwaway;
-    /// the drawer is not — it lives as long as the invite (weeks or months) or the profile (indefinitely).
-    /// Neither is a user drawer, even after the host acquires a restricted seat.
+    /// An invite, bid or profile drawer: a disposable founder and one isolated reader. The drawer
+    /// itself may last. An invite can be open for months, and a profile has no end date.
+    /// None is a user drawer, even after the host acquires a restricted seat.
     pub(super) async fn found_temporary(
         &self,
         owner_steward: keyhive_core::principal::individual::id::IndividualId,

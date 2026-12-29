@@ -391,35 +391,30 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
 | Non-`did:key` DID (e.g. `did:plc`) | Carried untouched; renders as `Claimed` until another verification method is added. |
 
-### 9. Ticket lifetime, sticky bootstrap and anchor refresh (deferred)
+### 9. Ticket lifetime and keeping anchors fresh (deferred)
 
-The founder of an invite or profile drawer is disposable; the drawer is not. An invite drawer lives
-as long as its invite — weeks or months — and a profile drawer lives as long as the person. The
-`found_temporary` / `host_temporary` names describe the founding ceremony, not the drawer's lifetime.
+Invite drawers can be open for weeks or months, and a profile drawer has no end date. Only the
+individuals that found them are disposable. `found_temporary` and `host_temporary` are named for the
+invite case and do not describe a profile drawer.
 
-A ticket's `via` is a **bootstrap snapshot**. Its `nodeTicket` datums sit beside the ticket in the
-referencing drawer (§4), copied there when the ticket is written. The serving node keeps its own
-announcement fresh in the *target* drawer's identity document (`announce` / `announce_hosted` in
-`src/big_cabinet/keyline_drawers/anchoring/discovery/publish.rs`, refreshable in place), but it holds
-no Edit on the referencing drawer and cannot update the copy. The first dial therefore depends on the
-snapshot: a serving node that changes its endpoint strands tickets naming the old one until they are
-rewritten. A mother that serves tickets ought to keep its endpoint stable for their lifetime. Once a
-reader has synced the target drawer it can read the current announcement there; the snapshot is only
-the bootstrap.
+**A ticket's addresses are a copy.** The `nodeTicket` datums that `via` names sit beside the ticket in
+the referencing drawer. An anchor keeps its own announcement fresh in an identity document in the
+*target* drawer, and has no `Edit` on the referencing one. When its endpoint changes, the copy is
+wrong until somebody rewrites it. A reader has nothing else to go on: the fetch in §6 brings the
+descriptor and the profile document, not the anchors' announcements. So an anchor should keep its
+endpoint for as long as it can.
 
-Hosting is term-limited: an agreement expires with the invite (`expires_at`), and the host retires the
-drawer when no live reason remains. Sound for an invite's bids, but questionable for a long-lived
-cross-drawer link such as a profile, which outlives any one invite's term. Durable anchor enrollment
-for profile drawers is named in §1 and not built.
+**Hosting ends with the invite.** A profile drawer is hosted only when the bidder answers an invite
+that names a host, and only until that invite expires. Otherwise the owner's node alone serves it.
+The lasting anchor that §1 allows for is not built.
 
-**Direction (deferred; big to-do in the ledger).** Expand `docTicket.via` to name serving nodes across
-multiple drawers — the equivalent of Nostr's "publication relays" — so a ticket survives any one anchor
-going away. Unlike Nostr, a change to the serving set means rewriting the ticket in every referencing
-drawer that holds it: barely better than a profile copy per drawer, except that it can be done
-eventually while at least one anchor is reachable. The rewrite need not be the creator's: member
-managers hold Edit on the realm's `ManagerMeta` proxy document, so they can keep its tickets fresh
-when a profile refresh shows the anchorship changed. This `docTicket` update routine is future work,
-not part of this ADR's implemented surface.
+**Direction.** A ticket names every anchor of its drawer, like Nostr's publication relays. `via` is
+already a list and is read in order, but the writer puts at most one node in it. Unlike Nostr, a
+changed list has to be rewritten in every drawer that holds the ticket. That is little better than a
+copy of the profile in each, except that it can happen late, for as long as one listed anchor still
+answers. The owner need not do it: owners and member managers can edit the `ManagerMeta` document that
+holds an admitted member's ticket, and can update it when they refresh the profile. That needs lasting
+anchors, a refresh, and a fetch that brings the anchors' announcements. None of the three is built.
 
 ## Verification chain (when implemented)
 
