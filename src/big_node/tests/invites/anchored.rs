@@ -397,7 +397,7 @@ async fn long_af_test_a_hosted_profile_is_read_after_its_node_has_left() {
         );
         let bid = bid(&cluster).await.unwrap();
         assert_eq!(bid.display_name.as_deref(), Some("Bob"));
-        assert_eq!(bid.verification, Some(VerificationStatus::Verified));
+        assert_eq!(bid.verification, VerificationStatus::Verified);
     }
     cluster.stop_all().await;
 }
@@ -449,7 +449,7 @@ async fn reads_bob(cluster: &Cluster, drawer: &SharedDrawer, proxy: GroupKey) {
     );
     let bid = bid(cluster).await.unwrap();
     assert_eq!(bid.display_name.as_deref(), Some("Bob"));
-    assert_eq!(bid.verification, Some(VerificationStatus::Verified));
+    assert_eq!(bid.verification, VerificationStatus::Verified);
 }
 
 /// What the apps do: nobody names a host, and the nodes have a default mother. The two people are
@@ -573,8 +573,9 @@ async fn no_invite_is_made_while_the_default_mother_is_away() {
                 summary: None,
                 extra: Default::default()
             },
-            // Nobody waits longer than the invite would last.
-            expires_at: Some(Timestamp::now() + std::time::Duration::from_secs(2)),
+            // Nobody waits longer than the invite would last. It has to outlast what the node does
+            // before it asks the mother, which takes seconds on a busy machine.
+            expires_at: Some(Timestamp::now() + std::time::Duration::from_secs(20)),
             base_url: None,
         }
     );

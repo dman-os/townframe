@@ -6,10 +6,9 @@ use std::collections::BTreeSet;
 
 use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
-use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
-use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::anchoring::Identity;
+use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
@@ -21,6 +20,7 @@ use big_cabinet_core::drawer::service::InviteAdmissionView;
 use big_cabinet_core::drawer::service::InviteBidView;
 use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::service::MemberEntry;
+use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteAdmissionStatus;
@@ -36,8 +36,8 @@ use big_cabinet_core::invite::decode_b64url_32;
 use big_cabinet_core::profile::IdentityScope;
 use big_cabinet_core::profile::Profile;
 use big_cabinet_core::profile::ProxyClaim;
+use big_cabinet_core::profile::VerificationStatus;
 use big_hive::Plan;
-use big_hive::Principal;
 use big_hive::coordinator::PlanError;
 use big_hive::document::Rejected;
 use jiff::Timestamp;
@@ -55,11 +55,13 @@ use super::doc_ops::write_datum;
 use super::usher::DiscoveredBid;
 use super::usher::OfferedProfile;
 use super::usher::ResolvedBid;
-use crate::hive::Founding;
+use crate::keyline_drawers::doc_ticket;
 use crate::keyline_drawers::doc_ticket::ProfileReading;
 use crate::keyline_drawers::doc_ticket::Reach;
+use crate::keyline_drawers::doc_ticket::Unread;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::member_profile;
 use crate::keyline_drawers::members::Change;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
@@ -115,15 +117,12 @@ async fn commit_admission(
     bid: &ResolvedBid,
 ) -> Result<(), HostError> {
     let identity = bid.identity.as_ref();
-    let device = open.acting().device;
     let steward = open.acting().steward;
     let who = Identifier::from_bytes(admission.offered_group.0).expect("validated bid proxy");
     let (mut batch, role) = open.prepare_grant(who, role).await?;
     // Found the placeholder ourselves, never grant Edit over a bidder-supplied ID.
     // The drawer root, curator attestation and direct grant make it reachable
     // immediately and editable even while the admitting manager is offline.
-    let reservation = open.hive().reserve_doc();
-    let profile = crate::hive::doc_id(reservation.id());
     // A member who can't read the ticket still sees the name it led to when they were admitted. It
     // is the admitting manager's word and carries no attestation.
     let details = match &bid.profile {
@@ -134,46 +133,18 @@ async fn commit_admission(
             extra: Default::default(),
         },
     };
-    let mut values = vec![(
-        DatumKey::from_text(Profile::ID, "main").unwrap(),
-        serde_json::to_value(details).unwrap(),
-    )];
-    if let Some(identity) = identity {
-        values.push((
-            DatumKey::from_text(Identity::ID, "main").unwrap(),
-            serde_json::to_value(identity).unwrap(),
-        ));
-    }
-    let history = signed::stage(open.hive(), device, &profile, values)
-        .await
-        .map_err(InviteHostError::Failed)?;
-    let drawer =
-        Identifier::from_bytes(open.reference().drawer.node().0).expect("valid drawer key");
-    let founding = Founding::new()
-        .rooted(vec![(Principal::Id(drawer), Power::Edit)])
-        .with_history(history)
-        .reserved(&reservation);
     let mut plan = Plan::<_, InviteHostError>::new(open.hive());
-    let document = plan
-        .found(steward, founding.into_new_doc())
-        .map_err(|e| InviteHostError::Failed(format!("profile founding: {e}")))?;
-    batch
-        .add(who, document, Power::Edit)
-        .add(drawer, document, Power::Relay);
+    let (profile, document) =
+        member_profile::found(open, &mut plan, &mut batch, details, identity).await?;
+    batch.add(who, document, Power::Edit);
     admission.profile_doc = Some(profile.clone());
-    let reference = |tag| {
-        DatumReference::new(
-            ReferenceDocId::Concrete(profile.clone()),
-            DatumKey::from_text(tag, "main").unwrap(),
-        )
-    };
     open.record_change(
         &mut plan,
         who,
         Change::Admission {
             role,
-            profile: reference(Profile::ID),
-            identity: identity.map(|_| reference(Identity::ID)),
+            profile: member_profile::reference::<Profile>(&profile),
+            identity: identity.map(|_| member_profile::reference::<Identity>(&profile)),
         },
     )
     .await?;
@@ -183,13 +154,7 @@ async fn commit_admission(
     let slot = admission.offered_group.to_string();
     let mut presented = Vec::new();
     if let OfferedProfile::Ticket { ticket, nodes, .. } = &bid.profile {
-        presented = ticket_datums(&slot, ticket.clone(), nodes);
-        if let Some(identity) = identity {
-            presented.push((
-                DatumKey::from_text(Identity::ID, &slot).unwrap(),
-                serde_json::to_value(identity).unwrap(),
-            ));
-        }
+        presented = ticket_datums(&slot, ticket.clone(), nodes, identity);
     }
     commit_decision(open, plan, steward, heads, expires_at, admission, presented).await
 }
@@ -233,6 +198,7 @@ async fn commit_decision(
         writer,
         open.manager_meta_doc(),
         std::iter::once(decision).chain(presented).collect(),
+        Default::default(),
     )
     .await
     .map_err(InviteHostError::Failed)?
@@ -320,12 +286,15 @@ impl KeylineDrawers {
                     }
                     let profile = self
                         .bid_profile(&record, &bid_doc, &bid, Reach::Held)
-                        .await?;
+                        .await?
+                        .map(|read| read.unwrap_or_else(ProfileReading::from));
                     pending_bids.push(InviteBidView {
                         invite_realm,
                         bid_doc,
                         offered_group: bid.offered_group,
-                        verification: profile.as_ref().map(|profile| profile.status),
+                        verification: profile
+                            .as_ref()
+                            .map_or(VerificationStatus::NotPresented, |profile| profile.status),
                         display_name: profile.and_then(|profile| profile.display_name),
                         identity: bid.identity,
                     });
@@ -391,10 +360,11 @@ impl KeylineDrawers {
         bid_doc: &DocId,
         bid: &ResolvedBid,
         reach: Reach,
-    ) -> Result<Option<ProfileReading>, HostError> {
+    ) -> Result<Option<Result<ProfileReading, Unread>>, HostError> {
         let slot = match &bid.profile {
             OfferedProfile::Stated(profile) => {
-                return Ok(profile.display_name.clone().map(ProfileReading::claimed));
+                let name = profile.display_name.clone();
+                return Ok(name.map(|name| Ok(ProfileReading::claimed(name))));
             }
             OfferedProfile::Ticket { slot, .. } => slot,
         };
@@ -415,19 +385,25 @@ impl KeylineDrawers {
 
     /// Fetch the profiles that `proxy` presented to `drawer`, as a member of it or in a bid, so that
     /// the lists can show them.
-    pub async fn fetch_profile(&self, drawer: DrawerId, proxy: GroupKey) -> Result<(), HostError> {
+    pub async fn fetch_profile(
+        &self,
+        drawer: DrawerId,
+        proxy: GroupKey,
+    ) -> Result<ProfileFetch, HostError> {
         let open = self.open_drawer(drawer).await?;
         open.require_manager().await?;
         if let Some(claim) = self.presented_members(&open).await?.get(&proxy) {
-            self.member_profile(&open, proxy, claim, Reach::Fetch)
-                .await?;
-            return Ok(());
+            return Ok(doc_ticket::fetched(
+                self.member_profile(&open, proxy, claim, Reach::Fetch)
+                    .await?,
+            ));
         }
         let records = read_hydrated(self.hive(), open.manager_meta_doc(), |doc| {
             read_all_datums::<InviteRecord>(doc)
         })
         .await?
         .unwrap_or_default();
+        let mut outcome = ProfileFetch::NotPresented;
         for (_, record) in records {
             if record.status.known() != Some(KnownInviteRecordStatus::Open) {
                 continue;
@@ -435,20 +411,25 @@ impl KeylineDrawers {
             // Anybody can offer somebody else's proxy, so there can be several.
             for (_, bid_doc, bid) in self.reviewable_bids(&record).await? {
                 if bid.offered_group == proxy {
-                    self.bid_profile(&record, &bid_doc, &bid, Reach::Fetch)
+                    let read = self
+                        .bid_profile(&record, &bid_doc, &bid, Reach::Fetch)
                         .await?;
+                    outcome = read
+                        .map_or(ProfileFetch::NotPresented, doc_ticket::fetched)
+                        .max(outcome);
                 }
             }
         }
-        Ok(())
+        Ok(outcome)
     }
 
-    /// The members of `open` that presented a profile when they were admitted, each with the identity
-    /// it claims. Only managers can read this.
+    /// The members of `open` that presented a profile, each with the identity it claims. Only
+    /// managers can read this.
     async fn presented_members(
         &self,
         open: &OpenDrawer,
     ) -> Result<BTreeMap<GroupKey, Option<(Identity, IdentityScope)>>, HostError> {
+        let drawer = open.reference().drawer;
         let read = read_hydrated(self.hive(), open.manager_meta_doc(), |doc| {
             let mut invites = BTreeMap::new();
             for (_, admission) in read_all_datums::<InviteAdmission>(doc)? {
@@ -472,21 +453,25 @@ impl KeylineDrawers {
                     }
                     None => None,
                 };
-                members.insert(proxy, identity.zip(record));
+                members.insert(proxy, (identity, record));
             }
             Ok(members)
         })
         .await?
         .unwrap_or_default();
         read.into_iter()
-            .map(|(proxy, claim)| {
-                // The proof was made for the bid: it covers the commitment of the invite.
-                let claim = claim
-                    .map(|(identity, record)| {
-                        bid_scope(&record, proxy).map(|scope| (identity, scope))
-                    })
-                    .transpose()?;
-                Ok((proxy, claim))
+            .map(|(proxy, (identity, record))| {
+                let Some(identity) = identity else {
+                    return Ok((proxy, None));
+                };
+                // Somebody who asked to join signed for the bid, and somebody who presented a
+                // profile as a member signed for that. The second can come after the first.
+                let member = IdentityScope::Member { drawer, proxy };
+                let scope = match record {
+                    Some(record) if !member.proven_by(&identity) => bid_scope(&record, proxy)?,
+                    _ => member,
+                };
+                Ok((proxy, Some((identity, scope))))
             })
             .collect()
     }
@@ -498,7 +483,7 @@ impl KeylineDrawers {
         proxy: GroupKey,
         claim: &Option<(Identity, IdentityScope)>,
         reach: Reach,
-    ) -> Result<ProfileReading, HostError> {
+    ) -> Result<Result<ProfileReading, Unread>, HostError> {
         let claim = claim.as_ref().map(|(identity, scope)| ProxyClaim {
             identity,
             scope: *scope,
@@ -524,9 +509,21 @@ impl KeylineDrawers {
             };
             let profile = self
                 .member_profile(&open, member.proxy, claim, Reach::Held)
-                .await?;
-            member.verification = Some(profile.status);
-            if profile.display_name.is_some() {
+                .await?
+                .unwrap_or_else(ProfileReading::from);
+            member.verification = profile.status;
+            // The copy in the list is the member's to edit, so the DID beside a verdict must be the
+            // one that was judged.
+            member.identity_did = claim
+                .as_ref()
+                .filter(|_| profile.status != VerificationStatus::Invalid)
+                .and_then(|(identity, _)| match &identity.method {
+                    IdentityMethod::Did(did) => Some(did.did.clone()),
+                    _ => None,
+                });
+            // The name it was admitted with stands in for one that can't be read yet, and not for
+            // one that turned out to be somebody else's.
+            if profile.display_name.is_some() || profile.status == VerificationStatus::Invalid {
                 member.display_name = profile.display_name;
             }
         }
@@ -645,7 +642,8 @@ impl KeylineDrawers {
         }
         let profile = self
             .bid_profile(&record, &bid_doc, &bid, Reach::Held)
-            .await?;
+            .await?
+            .and_then(Result::ok);
         let admission = InviteAdmission {
             invite_drawer: invite_drawer.node(),
             invite_realm: bid_realm_ref.drawer.node(),

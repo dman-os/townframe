@@ -25,6 +25,12 @@ pub(in crate::keyline_drawers) enum Change {
         identity: Option<DatumReference>,
     },
     Role(MemberRole),
+    /// Who the member says they are now. `role` is only for a row that is gone.
+    Presented {
+        role: MemberRole,
+        profile: DatumReference,
+        identity: Option<DatumReference>,
+    },
     Remove(MemberRole),
 }
 
@@ -79,6 +85,15 @@ impl Change {
                     unlisted(role)
                 }
             }
+            Self::Presented {
+                role,
+                profile,
+                identity,
+            } => DrawerMember {
+                profile: Some(profile),
+                identity,
+                ..previous.unwrap_or_else(|| unlisted(role))
+            },
             Self::Admission {
                 role,
                 profile,
@@ -125,6 +140,7 @@ impl OpenDrawer {
             self.acting.steward,
             list,
             vec![value],
+            Default::default(),
         )
         .await
         .map_err(DrawerError::MemberList)?;
@@ -279,12 +295,19 @@ impl OpenDrawer {
             };
             let standing = self.resolve_standing(who).await;
             let profile_ref = record.profile.as_ref().map(ToString::to_string);
-            let display_name = match &record.profile {
-                Some(reference) => self
-                    .read_reference::<Profile>(&slot, reference)
-                    .await?
-                    .and_then(|profile| profile.display_name),
+            let profile = match &record.profile {
+                Some(reference) => self.read_reference::<Profile>(&slot, reference).await?,
                 None => None,
+            };
+            let unread = profile.is_none() && record.profile.is_some();
+            let display_name = profile.and_then(|profile| profile.display_name);
+            let verification = if display_name.is_some() {
+                VerificationStatus::Claimed
+            } else if unread || record.identity.is_some() {
+                // There is something, and only a manager's node can learn more.
+                VerificationStatus::Unavailable
+            } else {
+                VerificationStatus::NotPresented
             };
             let identity_ref = record.identity.as_ref().map(ToString::to_string);
             let identity = match &record.identity {
@@ -301,9 +324,7 @@ impl OpenDrawer {
                 standing,
                 removed_at: record.removed_at,
                 profile_ref,
-                verification: display_name
-                    .is_some()
-                    .then_some(VerificationStatus::Claimed),
+                verification,
                 display_name,
                 identity_ref,
                 identity_did,

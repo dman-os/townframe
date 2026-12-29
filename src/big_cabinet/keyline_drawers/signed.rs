@@ -2,6 +2,7 @@
 //! drawer's own device, not an application actor or a node-global identity.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -57,6 +58,7 @@ fn error(reason: impl std::fmt::Display) -> String {
 struct Draft {
     base: Vec<ChangeHash>,
     set: BTreeMap<DatumKey, (SchemaHandle, Value)>,
+    remove: BTreeSet<DatumKey>,
     predecessors: BTreeMap<DatumKey, Vec<SignatureId>>,
     writer: IndividualId,
     public_key: MultibaseKey,
@@ -70,6 +72,7 @@ impl Draft {
         device: IndividualId,
         writer: IndividualId,
         values: Vec<(DatumKey, Value)>,
+        remove: BTreeSet<DatumKey>,
     ) -> Result<Self, String> {
         let mut set = BTreeMap::new();
         for (key, value) in values {
@@ -86,7 +89,8 @@ impl Draft {
             .to_string();
         Ok(Self {
             base: Vec::new(),
-            set: CODEC.schemas(set, &Default::default()).map_err(error)?,
+            set: CODEC.schemas(set, &remove).map_err(error)?,
+            remove,
             predecessors: BTreeMap::new(),
             writer,
             public_key,
@@ -100,15 +104,27 @@ impl Draft {
         self.base = doc.get_heads();
         let gate = Gate::new(doc, &self.base);
         let datums = doc.get(automerge::ROOT, "datums").map_err(error)?;
+        let accepted = |key: &DatumKey| match gate.verify(key) {
+            Verdict::Accepted {
+                native, authors, ..
+            } => Ok((native, authors)),
+            Verdict::Pending { reason, .. } | Verdict::Rejected { reason } => {
+                Err(format!("unaccepted base for {key}: {reason}"))
+            }
+        };
+        let predecessors = |key: &DatumKey| {
+            predecessor_ids(doc, key, &self.base, HistoryBudget::default())
+                .map_err(|e| format!("predecessors of {key}: {e:?}"))
+        };
+        for key in std::mem::take(&mut self.remove) {
+            if accepted(&key)?.0.is_none() {
+                continue;
+            }
+            self.predecessors.insert(key.clone(), predecessors(&key)?);
+            self.remove.insert(key);
+        }
         for (key, (schema, value)) in std::mem::take(&mut self.set) {
-            let (native, authors) = match gate.verify(&key) {
-                Verdict::Accepted {
-                    native, authors, ..
-                } => (native, authors),
-                Verdict::Pending { reason, .. } | Verdict::Rejected { reason } => {
-                    return Err(format!("unaccepted base for {key}: {reason}"));
-                }
-            };
+            let (native, authors) = accepted(&key)?;
             if self.actor.is_none() {
                 self.actor = authors
                     .into_iter()
@@ -124,9 +140,7 @@ impl Draft {
                     continue;
                 }
             }
-            let ids = predecessor_ids(doc, &key, &self.base, HistoryBudget::default())
-                .map_err(|e| format!("predecessors of {key}: {e:?}"))?;
-            self.predecessors.insert(key.clone(), ids);
+            self.predecessors.insert(key.clone(), predecessors(&key)?);
             self.set.insert(key, (schema, value));
         }
         Ok(self)
@@ -148,11 +162,12 @@ impl Draft {
             url: attribution.actor_url,
             parent_actor_id: None,
         };
-        Ok(Plan::set_datums(
+        Ok(Plan::change_datums(
             doc_id.clone(),
             self.writer,
             actor,
             self.set,
+            self.remove,
             self.predecessors,
         ))
     }
@@ -187,7 +202,7 @@ pub(super) async fn stage(
     if values.is_empty() {
         return Ok(crate::hive::seeded_history());
     }
-    let draft = Draft::new(by, by, values)?;
+    let draft = Draft::new(by, by, values, BTreeSet::new())?;
     let mut plan = draft.plan(hive, doc_id).await?;
     let mut doc = Automerge::new();
     doc.set_actor(doc_actor(&by.to_bytes(), doc_id));
@@ -224,23 +239,25 @@ pub(super) async fn prepare<E: Send + 'static>(
     doc_id: &DocId,
     values: Vec<(DatumKey, Value)>,
 ) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
-    prepare_as(hive, by, by, doc_id, values).await
+    prepare_as(hive, by, by, doc_id, values, BTreeSet::new()).await
 }
 
 /// A membership batch requires every edit to run as its writer (the steward).
-/// That writer issues the certificate, but the device still signs each claim.
+/// That writer issues the certificate, but the device still signs each claim. A datum of `remove`
+/// that is not there is left out, like a value that is already present.
 pub(super) async fn prepare_as<E: Send + 'static>(
     hive: &Arc<Hive>,
     device: IndividualId,
     writer: IndividualId,
     doc_id: &DocId,
     values: Vec<(DatumKey, Value)>,
+    remove: BTreeSet<DatumKey>,
 ) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
-    if values.is_empty() {
+    if values.is_empty() && remove.is_empty() {
         return Ok(None);
     }
     let document = document_id(doc_id).map_err(error)?;
-    let draft = Draft::new(device, writer, values)?;
+    let draft = Draft::new(device, writer, values, remove)?;
     let handle = hive
         .get_doc(&document, OpenOptions::default())
         .await
@@ -252,7 +269,7 @@ pub(super) async fn prepare_as<E: Send + 'static>(
         .read(move |doc| draft.against(doc))
         .await
         .map_err(|e| format!("{e:?}"))??;
-    if draft.set.is_empty() {
+    if draft.set.is_empty() && draft.remove.is_empty() {
         return Ok(None);
     }
     let heads = draft.base.clone();

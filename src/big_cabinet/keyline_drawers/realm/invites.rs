@@ -490,6 +490,7 @@ impl Realms {
                 .expect("a descriptor id is 32 bytes")
                 .to_vec(),
             false,
+            false,
         )
         .await?;
         sqlite::delete_unbound_realm(&tx, group.0.to_vec()).await?;

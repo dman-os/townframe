@@ -11,8 +11,8 @@ related: [participant-identity-and-drawer-association, keyhive-native-invites, i
 (ADR 086). ADR 086's `nodeTicket`, `identity`, `identity.did`, `profile` and `drawer.member`
 datums are built, but profiles are still provisional drawer-owned placeholders (§4 of ADR 086) and
 `identity.did.proof` is unchecked.
-A node founds and presents its own profile, and a manager fetches and checks it (§1, §5). A
-`drawer.member` proof outside an invite (§3) is defined and not yet made by anything.
+A node founds and presents its own profile, and a manager fetches and checks it (§1, §5). Whoever
+manages a drawer can also present a profile to it as a member (§5).
 
 For the **reader mechanism without point reads**, this ADR intentionally reuses the existing
 invite-drawer setup (`found_temporary`, frozen `PrekeyBundle` reader, `open_invite` fetch flow) so
@@ -233,7 +233,7 @@ Rust shape (following `lexicon-authoring`):
 
 Bounds, checked before anything is dialed: 8 `via` entries and 8192 characters of `bundle`, and per
 `nodeTicket` those of `invites/document.rs::contact` (8 `addresses` of at most 8192 characters each,
-65536 characters of `contactCard`). A ticket over a bound is `Unavailable`.
+65536 characters of `contactCard`). A ticket over a bound is `Invalid`.
 
 ### 5. Revised `invite.bid`, `SubmitInviteBid` and `drawer.member`
 
@@ -291,6 +291,19 @@ On admission the manager copies the ticket, its `nodeTicket` datums and the `ide
 identity is there because the copy in the member's own placeholder is the member's to edit. The
 manager still mints the placeholder of ADR 086 §4, with the name and without an attestation: it is
 what ordinary members read. It goes when they can read the ticket.
+
+**Who chose no profile, and choosing one as a member:**
+
+Whoever founds a drawer has made no bid, so nothing says who they are. The founding node does not
+decide it for them: `listMembers` answers `notPresented` until `profiles.presentProfile` is called for
+that drawer, with this node's own profile, with a name nothing proves, or with nobody, which takes back
+what was presented before. It writes what admission writes, in one plan: the ticket and the identity in
+`ManagerMeta`, and the name in the member's document, with a proof over the drawer and the proxy (§3).
+Writing `ManagerMeta` takes a manager, so only an owner or a member manager can call it, for itself.
+Anybody else chooses in their bid.
+
+A manager is shown the DID that its check judged. The one in the member's own document is the member's
+to edit, and only somebody who manages nothing is shown it.
 
 ### 6. Reader fetch flow (without point reads, reusing `open_invite`)
 
@@ -375,8 +388,14 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | --- | --- |
 | `Verified` | Steps 1–3 all pass (`proxy ↔ did:key ↔ profile_doc`). |
 | `ProfileOnly` | Steps 1–2 pass, and step 3 has nothing to check: no identity, an identity without a `proof`, or a method this build does not know (proves DID owns the profile doc, not yet tied to this proxy). |
-| `Claimed` | Legacy copied profile, missing or unknown attestation, non-`did:key` DID, or a check of step 2 or 3 that fails: a signature that does not hold, or an identity that names another DID. |
-| `Unavailable` | Anchor unreachable, timed out, unknown `access` union variant, malformed or oversized ticket, or step 1 fails. No name is shown. |
+| `Claimed` | Legacy copied profile, missing or unknown attestation, or a DID that is not a `did:key`: nothing this build can check. |
+| `Invalid` | What was presented is wrong, and trying again changes nothing: a malformed or oversized ticket, a failed step 1, a signature that does not hold, or an identity that names another `did:key`. No name is shown. |
+| `NotPresented` | There is no profile and no name. |
+| `Unavailable` | The profile is not held here: not fetched yet, its nodes unreachable or too slow, or an unknown `access` union variant. It says nothing against the profile. No name is shown. |
+
+`profiles.fetchProfile` answers why it brought nothing: `unreachable` and `timedOut` are worth trying
+again, `noRoute` (no node named, or an unknown `access`) and `invalid` are not, and `notPresented`
+means that there is no profile.
 
 ### 8. Failure cases and invariants
 
@@ -387,6 +406,7 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Attacker swaps a forged descriptor claiming another drawer | Step 1 fails: `descriptor.drawer` mismatch or `doc` not rooted in `drawer`. |
 | A ticket names a document its reader cannot read, which the node holds by other means | Step 1 fails: the ticket's reader has no `Read` on it. |
 | Hostile `via` points at an unrelated local `nodeTicket` datum | Step 1 of §6 refuses non-`SelfDoc` or non-empty-heads `via` references. |
+| A verified member writes somebody else's DID into its own member document | A manager is shown the DID that was judged, from `ManagerMeta`. |
 | Holder rotates interim `prekeyBundle` signing key | Known interim limit (§6); eliminated when `publishedKey` access variant lands. |
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
 | Non-`did:key` DID (e.g. `did:plc`) | Carried untouched; renders as `Claimed` until another verification method is added. |

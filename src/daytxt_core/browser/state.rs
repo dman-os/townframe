@@ -843,7 +843,7 @@ impl State {
                 let unread = self.all_pending_requests().into_iter().find(|request| {
                     request.invite_drawer == invite_drawer
                         && request.bid.invite_realm == invite_realm
-                        && request.bid.verification == Some(VerificationStatus::Unavailable)
+                        && request.bid.verification == VerificationStatus::Unavailable
                 });
                 if let Some(request) = unread {
                     self.fetch_profile(request.drawer, request.bid.offered_group, effects);
@@ -855,13 +855,14 @@ impl State {
                 let Some(drawer) = self.opened_drawer() else {
                     return;
                 };
-                // Only a manager is told that there is a profile it has not read.
-                let unread = self.members_for(drawer).ready().is_some_and(|members| {
-                    members.iter().any(|member| {
-                        member.proxy == proxy
-                            && member.verification == Some(VerificationStatus::Unavailable)
-                    })
-                });
+                // Only a manager can fetch a member's profile.
+                let unread = self.can_manage_drawer(drawer)
+                    && self.members_for(drawer).ready().is_some_and(|members| {
+                        members.iter().any(|member| {
+                            member.proxy == proxy
+                                && member.verification == VerificationStatus::Unavailable
+                        })
+                    });
                 if unread {
                     self.fetch_profile(drawer, proxy, effects);
                 }

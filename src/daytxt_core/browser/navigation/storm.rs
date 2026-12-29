@@ -29,6 +29,7 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::profile::VerificationStatus;
 use clay_mdk::hooks::PresentationSlot;
 use dioxus::prelude::*;
 use futures::future::BoxFuture;
@@ -215,7 +216,7 @@ impl Held {
                         removed_at: None,
                         profile_ref: None,
                         display_name: Some("Storm Owner".to_owned()),
-                        verification: None,
+                        verification: VerificationStatus::NotPresented,
                         identity_ref: None,
                         identity_did: None,
                     }],

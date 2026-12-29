@@ -68,9 +68,9 @@ pub struct InviteBidView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     /// How far `display_name` is proven to be the bidder's, or `unavailable` if the profile it
-    /// presents is not held here: `fetchProfile` brings it. Absent if the bid presents none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<VerificationStatus>,
+    /// presents is not held here: `fetchProfile` brings it. `notPresented` if the bid gives neither
+    /// a profile nor a name, and `invalid` comes with no name.
+    pub verification: VerificationStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Identity>,
 }

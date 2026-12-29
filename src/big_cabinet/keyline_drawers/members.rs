@@ -224,6 +224,10 @@ impl OpenDrawer {
         &self.descriptor.manager_meta
     }
 
+    pub fn member_list_doc(&self) -> &big_cabinet_core::DocId {
+        &self.descriptor.member_list
+    }
+
     /// The metadata doc members read and relays do not. `None` in a drawer founded before the
     /// Sensitive role was minted.
     pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {

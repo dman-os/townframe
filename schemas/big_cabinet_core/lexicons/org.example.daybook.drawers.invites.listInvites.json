@@ -86,8 +86,7 @@
     "InviteBidView": {
       "nullable": [
         "displayName",
-        "identity",
-        "verification"
+        "identity"
       ],
       "properties": {
         "bidDoc": {
@@ -114,7 +113,8 @@
       "required": [
         "inviteRealm",
         "bidDoc",
-        "offeredGroup"
+        "offeredGroup",
+        "verification"
       ],
       "type": "object"
     },
@@ -203,7 +203,9 @@
         "verified",
         "profileOnly",
         "claimed",
-        "unavailable"
+        "invalid",
+        "unavailable",
+        "notPresented"
       ],
       "type": "string"
     },

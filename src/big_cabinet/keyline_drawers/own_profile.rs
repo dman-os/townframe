@@ -74,11 +74,12 @@ pub(super) fn ticket_at(slot: &str, ticket: DocTicket, nodes: usize) -> DocTicke
     DocTicket { via, ..ticket }
 }
 
-/// The datums that keep a presented profile at `slot` of a document.
+/// The datums that keep a presented profile at `slot` of a document, with whom it is said to be.
 pub(super) fn ticket_datums(
     slot: &str,
     ticket: DocTicket,
     nodes: &[NodeTicket],
+    identity: Option<&Identity>,
 ) -> Vec<(DatumKey, serde_json::Value)> {
     fn datum<T: DatumMember + serde::Serialize>(
         slot: &str,
@@ -94,7 +95,10 @@ pub(super) fn ticket_datums(
         .iter()
         .enumerate()
         .map(|(index, node)| datum(&node_slot(slot, index), node));
-    std::iter::once(datum(slot, &ticket)).chain(nodes).collect()
+    std::iter::once(datum(slot, &ticket))
+        .chain(nodes)
+        .chain(identity.map(|identity| datum(slot, identity)))
+        .collect()
 }
 
 fn did_of(person: IndividualId) -> DidKey {

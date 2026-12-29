@@ -88,10 +88,19 @@ pub enum VerificationStatus {
     Verified,
     /// A `did:key` signed for the profile's document, and nothing says whether it is the proxy's.
     ProfileOnly,
-    /// Somebody's word: no attestation this build can check, or a signature that does not hold.
+    /// Somebody's word: nothing is signed in a way this build can check, as for a DID of another
+    /// method.
     Claimed,
-    /// The profile could not be read, so there is nothing to judge.
+    /// What was presented is wrong, and reading it again changes nothing: a signature that does not
+    /// hold, an identity that names another DID, a ticket that is malformed, or documents that do not
+    /// belong together. It lends nobody a name.
+    Invalid,
+    /// A profile was presented and is not held here, so there is nothing to judge yet. It says
+    /// nothing against the profile: a manager's `fetchProfile` brings it, or answers why it could
+    /// not.
     Unavailable,
+    /// This person showed the drawer no profile and gave no name.
+    NotPresented,
 }
 
 /// What an identity proof is made for: one proxy, in the one place it is presented.
@@ -230,6 +239,17 @@ pub fn attestation_message(did: &DidKey, doc: &DocId) -> Vec<u8> {
 }
 
 impl IdentityScope {
+    /// Whether `identity` holds a proof made for this place.
+    pub fn proven_by(&self, identity: &Identity) -> bool {
+        let IdentityMethod::Did(claimed) = &identity.method else {
+            return false;
+        };
+        let (Ok(did), Some(proof)) = (claimed.did.parse::<DidKey>(), &claimed.proof) else {
+            return false;
+        };
+        did.signed(&self.message(&did), proof)
+    }
+
     /// The bytes `did` signs to say that the proxy is its own. For a bid
     /// `"daybook.identity.did.bid.v1" 0 did 0 commitment 0 offered group`, with the commitment in
     /// unpadded base64url as the invite spells it; for a member
@@ -256,6 +276,12 @@ impl IdentityScope {
     }
 }
 
+/// Whether `did` is of the one method this build can check. A DID of another method says nothing
+/// that can be found wrong here.
+fn checkable(did: &str) -> bool {
+    did.starts_with(DID_KEY)
+}
+
 impl DidKeyAttestation {
     /// The key that attests `doc` is its profile, if the attestation holds for `doc`.
     fn attests(&self, doc: &DocId) -> Option<DidKey> {
@@ -274,13 +300,16 @@ impl Profile {
     ///
     /// A missing proof leaves the question open ([`VerificationStatus::ProfileOnly`]). A proof that
     /// does not hold, or that is for another DID, answers it
-    /// ([`VerificationStatus::Claimed`]): that is what a stolen profile looks like.
+    /// ([`VerificationStatus::Invalid`]): that is what a stolen profile looks like.
     pub fn verify(&self, doc: &DocId, proxy: Option<ProxyClaim<'_>>) -> VerificationStatus {
         let Some(ProfileAttestation::DidKey(attestation)) = &self.attestation else {
             return VerificationStatus::Claimed;
         };
-        let Some(did) = attestation.attests(doc) else {
+        if !checkable(&attestation.did) {
             return VerificationStatus::Claimed;
+        }
+        let Some(did) = attestation.attests(doc) else {
+            return VerificationStatus::Invalid;
         };
         let Some(ProxyClaim { identity, scope }) = proxy else {
             return VerificationStatus::ProfileOnly;
@@ -288,13 +317,16 @@ impl Profile {
         let IdentityMethod::Did(claimed) = &identity.method else {
             return VerificationStatus::ProfileOnly;
         };
-        if claimed.did != attestation.did {
+        if !checkable(&claimed.did) {
             return VerificationStatus::Claimed;
+        }
+        if claimed.did != attestation.did {
+            return VerificationStatus::Invalid;
         }
         match &claimed.proof {
             None => VerificationStatus::ProfileOnly,
             Some(proof) if did.signed(&scope.message(&did), proof) => VerificationStatus::Verified,
-            Some(_) => VerificationStatus::Claimed,
+            Some(_) => VerificationStatus::Invalid,
         }
     }
 }

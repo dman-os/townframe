@@ -222,7 +222,7 @@ fn an_attestation_holds_only_in_its_own_document_and_under_its_own_key() {
     let (doc, other) = (DocId::new([3; 32]), DocId::new([4; 32]));
     let profile = alice.profile(&doc);
     // Alice's profile copied into Mallory's document.
-    assert_eq!(profile.verify(&other, None), VerificationStatus::Claimed);
+    assert_eq!(profile.verify(&other, None), VerificationStatus::Invalid);
 
     let altered = |alter: fn(&mut DidKeyAttestation, &Person)| {
         let mut profile = profile.clone();
@@ -235,7 +235,6 @@ fn an_attestation_holds_only_in_its_own_document_and_under_its_own_key() {
     assert_eq!(altered(|_, _| ()), VerificationStatus::ProfileOnly);
     for wrong in [
         altered(|a, mallory| a.did = mallory.did().to_string()),
-        altered(|a, _| a.did = "did:plc:alice".into()),
         altered(|a, _| a.signature.push('A')),
         altered(|a, _| a.signature = encode_b64url(&[0; 64])),
         altered(|a, mallory| a.signature = mallory.sign(b"something else")),
@@ -244,15 +243,20 @@ fn an_attestation_holds_only_in_its_own_document_and_under_its_own_key() {
                 DatumReference::parse("dtxt:datum:self/org.example.daybook.profile/main").unwrap();
         }),
     ] {
-        assert_eq!(wrong, VerificationStatus::Claimed);
+        assert_eq!(wrong, VerificationStatus::Invalid);
     }
+    // This build can't check another method, so it can't find anything wrong with it either.
+    assert_eq!(
+        altered(|a, _| a.did = "did:plc:alice".into()),
+        VerificationStatus::Claimed
+    );
     // The copy cannot be fixed by naming the new document: the signature is over the old one.
     let mut moved = profile;
     let Some(ProfileAttestation::DidKey(attestation)) = &mut moved.attestation else {
         unreachable!()
     };
     attestation.subject = attestation_subject(&other);
-    assert_eq!(moved.verify(&other, None), VerificationStatus::Claimed);
+    assert_eq!(moved.verify(&other, None), VerificationStatus::Invalid);
 }
 
 /// The neutral point is a public key under which the all-zero-scalar signature is valid for every
@@ -287,7 +291,7 @@ fn a_small_order_key_attests_nothing() {
         })),
         extra: Default::default(),
     };
-    assert_eq!(profile.verify(&doc, None), VerificationStatus::Claimed);
+    assert_eq!(profile.verify(&doc, None), VerificationStatus::Invalid);
 }
 
 #[test]
@@ -317,10 +321,14 @@ fn a_profile_is_not_the_proxys_without_a_proof_for_that_proxy() {
             Some(mallory.sign(&bid(9).message(&alice.did()))),
         ),
         claim(alices_did.clone(), Some("not a signature".into())),
-        claim("did:plc:alice".into(), None),
     ] {
-        assert_eq!(judge(&stolen), VerificationStatus::Claimed, "{stolen:?}");
+        assert_eq!(judge(&stolen), VerificationStatus::Invalid, "{stolen:?}");
     }
+
+    assert_eq!(
+        judge(&claim("did:plc:alice".into(), None)),
+        VerificationStatus::Claimed
+    );
 
     // Nothing to check is not a failed check.
     let unknown: Identity = serde_json::from_value(json!({

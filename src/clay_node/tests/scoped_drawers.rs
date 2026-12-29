@@ -41,10 +41,12 @@ use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListMembers;
+use big_cabinet_core::drawer::service::ListSubmittedBids;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::PrepareAdmission;
+use big_cabinet_core::drawer::service::PresentProfile;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cartridges_core::Nodule;
@@ -514,7 +516,7 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
     composition.stop().await.unwrap();
 }
 
-const ALL_DRAWERS_METHODS: [XrpcMethod; 21] = [
+const ALL_DRAWERS_METHODS: [XrpcMethod; 23] = [
     CreateDrawer::XRPC,
     DefaultDrawer::XRPC,
     ListDrawers::XRPC,
@@ -533,9 +535,11 @@ const ALL_DRAWERS_METHODS: [XrpcMethod; 21] = [
     ManageInvite::XRPC,
     OpenInvite::XRPC,
     SubmitInviteBid::XRPC,
+    ListSubmittedBids::XRPC,
     DescribeProfile::XRPC,
     ChangeProfile::XRPC,
     FetchProfile::XRPC,
+    PresentProfile::XRPC,
 ];
 
 const ALL_DOCS_METHODS: [XrpcMethod; 11] = [
@@ -741,6 +745,10 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         ),
         (ChangeProfile::XRPC.nsid, json!({"displayName": "Me"})),
         (
+            PresentProfile::XRPC.nsid,
+            json!({"drawer": drawer, "present": {"as": "ownProfile"}}),
+        ),
+        (
             SubmitInviteBid::XRPC.nsid,
             json!({"inviteLink": "not-an-invite-link", "presentProfile": true}),
         ),
@@ -762,19 +770,21 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
             "{nsid} under #drawers: {denied}"
         );
     }
-    let (status, denied) = send_guest(
-        egress.as_ref(),
-        http::Method::GET,
-        &format!("http://dispatch.local/xrpc/{}", DescribeProfile::XRPC.nsid),
-        Some(&operator_header),
-        None,
-    )
-    .await;
-    assert_eq!(status, 400, "{denied}");
-    assert_eq!(
-        serde_json::from_value::<DrawersError>(denied["operationError"].clone()).unwrap(),
-        DrawersError::Denied
-    );
+    for nsid in [DescribeProfile::XRPC.nsid, ListSubmittedBids::XRPC.nsid] {
+        let (status, denied) = send_guest(
+            egress.as_ref(),
+            http::Method::GET,
+            &format!("http://dispatch.local/xrpc/{nsid}"),
+            Some(&operator_header),
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "{nsid}: {denied}");
+        assert_eq!(
+            serde_json::from_value::<DrawersError>(denied["operationError"].clone()).unwrap(),
+            DrawersError::Denied
+        );
+    }
 
     let added_doc = create_note(composition.node(), &granted_drawer, "already here").await;
     let (status, put_out) = send_guest(

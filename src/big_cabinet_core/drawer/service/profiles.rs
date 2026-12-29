@@ -60,6 +60,8 @@ pub struct ChangeProfile {
 /// Bring the profile that `proxy` presented to `drawer` onto this node, so that `listInvites` and
 /// `listMembers` can show it and say how far it is proven. They answer only from what is held,
 /// because the profile's node may be offline and this can take a minute. Requires a manager.
+///
+/// A node that is offline is an ordinary answer ([`ProfileFetch`]) and not an error.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,9 +74,68 @@ pub struct FetchProfile {
     pub proxy: PrincipalKey,
 }
 
+/// Choose who this node's person is in `drawer`, where it already is a manager or an owner. Nothing
+/// chooses for them: whoever founds a drawer shows it no profile until this is called. Anybody
+/// else chooses in the bid they ask to join with.
+///
+/// The managers of the drawer can check a presented profile, and its other members see the name.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresentProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub drawer: DrawerId,
+    pub present: PresentedAs,
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "as", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PresentedAs {
+    /// This node's own profile, which must exist, signed for this membership.
+    OwnProfile,
+    /// A name that nothing proves.
+    Stated { display_name: String },
+    /// Nobody. This takes back what was presented before. Whoever has read it can keep it, and the
+    /// drawer's documents keep their history.
+    Nobody,
+}
+
+/// What [`FetchProfile`] answers.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedProfile {
+    pub outcome: ProfileFetch,
+}
+
+/// How a fetch ended, from the most to the least settled. If several bids offer one proxy, the least
+/// settled of theirs is answered.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProfileFetch {
+    /// The proxy is no member and no open bid of the drawer, or it presented no profile.
+    NotPresented,
+    /// The profile is held. The lists say how far it is proven.
+    Held,
+    /// The lists show it as `invalid`. Trying again does not help.
+    Invalid,
+    /// There is nothing to try: the profile names no node that serves it, or it is pointed at in a
+    /// way this build does not know. Trying again does not help.
+    NoRoute,
+    /// A node that serves the profile answered, and the documents did not arrive in time. Worth
+    /// trying again.
+    TimedOut,
+    /// No node that serves the profile answered. It may be offline, so it is worth trying again later.
+    Unreachable,
+}
+
 method_core::methods! {
     error = DrawersError, nsid_prefix = "org.example.daybook.drawers.profiles.";
     DescribeProfile => DescribedProfile, query, "describeProfile";
     ChangeProfile => OwnProfile, procedure, "changeProfile";
-    FetchProfile => (), procedure, "fetchProfile";
+    FetchProfile => FetchedProfile, procedure, "fetchProfile";
+    PresentProfile => (), procedure, "presentProfile";
 }

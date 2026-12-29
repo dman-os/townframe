@@ -21,8 +21,31 @@
       ],
       "type": "object"
     },
+    "FetchedProfile": {
+      "properties": {
+        "outcome": {
+          "ref": "#ProfileFetch",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ProfileFetch": {
+      "enum": [
+        "notPresented",
+        "held",
+        "invalid",
+        "noRoute",
+        "timedOut",
+        "unreachable"
+      ],
+      "type": "string"
+    },
     "main": {
-      "description": "Bring the profile that `proxy` presented to `drawer` onto this node, so that `listInvites` and\n`listMembers` can show it and say how far it is proven. They answer only from what is held,\nbecause the profile's node may be offline and this can take a minute. Requires a manager.",
+      "description": "Bring the profile that `proxy` presented to `drawer` onto this node, so that `listInvites` and\n`listMembers` can show it and say how far it is proven. They answer only from what is held,\nbecause the profile's node may be offline and this can take a minute. Requires a manager.\n\nA node that is offline is an ordinary answer ([`ProfileFetch`]) and not an error.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -46,6 +69,10 @@
         {
           "description": "The drawer does not support this operation, for example before managed links are enabled.",
           "name": "OperationUnavailable"
+        },
+        {
+          "description": "The drawer holds this node's own documents, so nobody else is let into it\n([`DrawerView::system`]).",
+          "name": "SystemDrawer"
         },
         {
           "description": "This node holds no realm in the drawer, or cannot read its descriptor.",
@@ -100,6 +127,13 @@
         "encoding": "application/json",
         "schema": {
           "ref": "#FetchProfile",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#FetchedProfile",
           "type": "ref"
         }
       },

@@ -633,7 +633,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
             bid_doc: doc(11),
             offered_group: GroupKey([11; 32]),
             display_name: Some("Alice".to_owned()),
-            verification: Some(VerificationStatus::Unavailable),
+            verification: VerificationStatus::Unavailable,
             identity: None,
         }],
         admissions: Vec::new(),
