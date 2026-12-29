@@ -25,7 +25,8 @@
         "identityDid",
         "identityRef",
         "profileRef",
-        "removedAt"
+        "removedAt",
+        "verification"
       ],
       "properties": {
         "displayName": {
@@ -69,6 +70,10 @@
             "none"
           ],
           "type": "string"
+        },
+        "verification": {
+          "ref": "#VerificationStatus",
+          "type": "ref"
         }
       },
       "required": [
@@ -77,6 +82,15 @@
         "standing"
       ],
       "type": "object"
+    },
+    "VerificationStatus": {
+      "enum": [
+        "verified",
+        "profileOnly",
+        "claimed",
+        "unavailable"
+      ],
+      "type": "string"
     },
     "main": {
       "description": "Read the drawer's member roster: recorded `drawer.member` entries joined with live\nKeyline standing and resolved profile/identity details when those documents are readable.",

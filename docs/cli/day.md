@@ -25,9 +25,13 @@ This document contains the help content for the `day` command-line program.
 * [`day invite open`↴](#day-invite-open)
 * [`day invite submit`↴](#day-invite-submit)
 * [`day invite ls`↴](#day-invite-ls)
+* [`day invite fetch-profile`↴](#day-invite-fetch-profile)
 * [`day invite admit`↴](#day-invite-admit)
 * [`day invite reject`↴](#day-invite-reject)
 * [`day invite close`↴](#day-invite-close)
+* [`day profile`↴](#day-profile)
+* [`day profile show`↴](#day-profile-show)
+* [`day profile set`↴](#day-profile-set)
 * [`day grants`↴](#day-grants)
 * [`day grants pending`↴](#day-grants-pending)
 * [`day grants accept`↴](#day-grants-accept)
@@ -86,6 +90,7 @@ terminal unless NO_COLOR is set.
 * `peers` — Manage the peers the node's server dials at start
 * `drawers` — The drawers this node holds a realm in
 * `invite` — Issue, preview and manage drawer invites and bids
+* `profile` — The profile this node joins drawers with
 * `grants` — What cartridges may reach, and the requests they make for more
 * `intxt` — Make intxts on this node and find them again
 * `dump` — Raw debug view of what the node holds, as JSON
@@ -319,6 +324,7 @@ Use `day invite issue DRAWER --output private.link` and share the file privately
 * `open` — Preview the invite without bidding: `day invite open < private.link`
 * `submit` — Bid for access: `day invite submit < private.link`
 * `ls` — List invites, pending bid ids and decisions for a drawer
+* `fetch-profile` — Fetch the profile a pending bid presents, so that `day invite ls` can name and verify it
 * `admit` — Admit a pending bid at the invite's role, or override it with --role
 * `reject` — Reject a pending bid by the ids from `day invite ls`
 * `close` — Close an invite without revoking existing admissions
@@ -373,6 +379,7 @@ Reads one bare link or fragment URL from non-terminal stdin. Each submission mak
 ###### **Options:**
 
 * `--display-name <DISPLAY_NAME>` — Unverified name to show the managers reviewing this bid
+* `--profile` — Present this node's own profile (see `day profile`) in place of a stated name
 
 
 
@@ -380,13 +387,28 @@ Reads one bare link or fragment URL from non-terminal stdin. Each submission mak
 
 List invites, pending bid ids and decisions for a drawer
 
-Use the issuing node: other managers may not have synced the bids. Display names are unverified; check the bid id with the invitee before admitting them.
+Use the issuing node: other managers may not have synced the bids. Display names are unverified unless marked so; check the bid id with the invitee before admitting them.
 
 **Usage:** `day invite ls <DRAWER>`
 
 ###### **Arguments:**
 
 * `<DRAWER>`
+
+
+
+## `day invite fetch-profile`
+
+Fetch the profile a pending bid presents, so that `day invite ls` can name and verify it
+
+Waits up to a minute for the node that serves the profile.
+
+**Usage:** `day invite fetch-profile <DRAWER> <BID>`
+
+###### **Arguments:**
+
+* `<DRAWER>`
+* `<BID>`
 
 
 
@@ -437,6 +459,44 @@ Close an invite without revoking existing admissions
 
 * `<DRAWER>`
 * `<INVITE>`
+
+
+
+## `day profile`
+
+The profile this node joins drawers with
+
+It has its own key, which signs for each drawer it is presented to. A manager that has fetched it sees whether the key is really the bidder's.
+
+**Usage:** `day profile <COMMAND>`
+
+###### **Subcommands:**
+
+* `show` — Print this node's profile
+* `set` — Change this node's profile, making it the first time
+
+
+
+## `day profile show`
+
+Print this node's profile
+
+**Usage:** `day profile show`
+
+
+
+## `day profile set`
+
+Change this node's profile, making it the first time
+
+An option that is left out stays as it is, and an empty one is removed. Drawers that were already joined with the profile keep showing the name their managers fetched.
+
+**Usage:** `day profile set <--name <NAME>|--description <DESCRIPTION>>`
+
+###### **Options:**
+
+* `--name <NAME>` — The name shown to the managers of the drawers this node asks to join
+* `--description <DESCRIPTION>`
 
 
 

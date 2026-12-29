@@ -43,7 +43,7 @@ use super::shared_reader::SharedDoc;
 mod tests;
 
 /// The most nodes a ticket may name.
-const MAX_VIA: usize = 8;
+pub(super) const MAX_VIA: usize = 8;
 /// The longest encoded reader bundle. One with a single prekey is a few hundred bytes.
 const MAX_BUNDLE: usize = 8192;
 
@@ -57,10 +57,28 @@ pub struct ProfileReading {
 }
 
 impl ProfileReading {
+    /// A name somebody wrote down, with nothing to check it by.
+    pub(super) fn claimed(display_name: String) -> Self {
+        Self {
+            status: VerificationStatus::Claimed,
+            display_name: Some(display_name),
+        }
+    }
+
     const UNAVAILABLE: Self = Self {
         status: VerificationStatus::Unavailable,
         display_name: None,
     };
+}
+
+/// Whether reading a ticket may use the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Answer from what is held. A list reads its rows this way, because a profile's node may be
+    /// offline.
+    Held,
+    /// Fetch what is missing, for up to a minute.
+    Fetch,
 }
 
 /// A ticket checked and decoded, with its routes read from the document that holds it.
@@ -119,15 +137,15 @@ fn display_name(doc: &Automerge, profile: &Profile) -> Option<String> {
 
 impl KeylineDrawers {
     /// Read the profile that the [`DocTicket`] at `slot` of `holder` points at, and judge it as the
-    /// one of `proxy`. `holder` is a document this node already reads. The profile is fetched from
-    /// the ticket's nodes unless it is held.
+    /// one of `proxy`. `holder` is a document this node already reads.
     pub async fn read_profile_ticket(
         &self,
         holder: &DocId,
         slot: &str,
         proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
     ) -> Result<ProfileReading, HostError> {
-        self.read_profile_ticket_within(holder, slot, proxy, HOST_WAIT)
+        self.read_profile_ticket_within(holder, slot, proxy, reach, HOST_WAIT)
             .await
     }
 
@@ -136,6 +154,7 @@ impl KeylineDrawers {
         holder: &DocId,
         slot: &str,
         proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
         wait: Duration,
     ) -> Result<ProfileReading, HostError> {
         let unavailable = |reason: &dyn std::fmt::Display| {
@@ -161,10 +180,17 @@ impl KeylineDrawers {
             via: &ticket.via,
             wait,
         };
-        let fetched = match ask.fetch(self).await {
-            Ok(fetched) => fetched,
-            Err(FetchError::Host(error)) => return Err(error),
-            Err(reason) => return unavailable(&reason),
+        let fetched = match reach {
+            Reach::Held => match ask.held(self.hive()).await? {
+                Some(held) => held,
+                // Not fetched yet, which is no news on every read of a list.
+                None => return Ok(ProfileReading::UNAVAILABLE),
+            },
+            Reach::Fetch => match ask.fetch(self).await {
+                Ok(fetched) => fetched,
+                Err(FetchError::Host(error)) => return Err(error),
+                Err(reason) => return unavailable(&reason),
+            },
         };
         if let Err(reason) = self.check_ticket(&ticket, &fetched).await? {
             return unavailable(&reason);

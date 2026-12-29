@@ -4,6 +4,7 @@
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::DrawerRef;
 use big_hive::KeyUnavailable;
 use big_hive::PrekeyBundle;
 use jiff::Timestamp;
@@ -49,6 +50,20 @@ pub struct InviteIndividual {
     pub individual: IndividualId,
     pub frozen: bool,
     pub served: bool,
+}
+
+/// Where this node keeps the profile it presents as its own person's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::keyline_drawers) struct OwnProfile {
+    /// The individual whose key is the person's `did:key`. It signs claims only and has no standing
+    /// anywhere, so the drawer's founder can be replaced without changing who the person is.
+    pub person: IndividualId,
+    pub drawer: DrawerRef,
+    pub doc: DocId,
+}
+
+fn doc_of(bytes: Vec<u8>) -> DocId {
+    DocId::new(<[u8; 32]>::try_from(bytes).expect("a stored doc id is 32 bytes"))
 }
 
 pub(super) fn unbound_keyring_name(
@@ -131,6 +146,8 @@ pub(super) async fn delete_all_invite_entries(
         }
         sqlite::delete_unbound_realm(db, row.group_id).await?;
     }
+    // It refers to the individuals.
+    sqlite::delete_own_profile(db).await?;
     for row in sqlite::invite_individuals(db).await? {
         for kind in ["seed", "kek"] {
             let (service, name) = invite_keyring_name(node, kind, &row.individual);
@@ -215,6 +232,37 @@ impl Realms {
         Ok(sqlite::invite_founder(&self.db, drawer.node().0.to_vec())
             .await?
             .map(|row| super::realm_of(&row.drawer, &row.group_id, &row.steward, &row.device)))
+    }
+
+    pub(in crate::keyline_drawers) async fn own_profile(
+        &self,
+    ) -> Result<Option<OwnProfile>, RealmError> {
+        Ok(sqlite::own_profile(&self.db).await?.map(|row| OwnProfile {
+            person: individual_of(&row.person),
+            drawer: DrawerRef {
+                drawer: drawer_of(&row.drawer),
+                descriptor: doc_of(row.descriptor),
+            },
+            doc: doc_of(row.doc),
+        }))
+    }
+
+    /// Remember the profile this node founded. It has one, and its drawer's founder is remembered
+    /// already.
+    pub(in crate::keyline_drawers) async fn put_own_profile(
+        &self,
+        profile: &OwnProfile,
+    ) -> Result<(), RealmError> {
+        let bytes = |doc: &DocId| doc.to_bytes32().expect("a doc id is 32 bytes").to_vec();
+        sqlite::put_own_profile(
+            &self.db,
+            Identifier::from(profile.person).to_bytes().to_vec(),
+            profile.drawer.drawer.node().0.to_vec(),
+            bytes(&profile.drawer.descriptor),
+            bytes(&profile.doc),
+        )
+        .await?;
+        Ok(())
     }
 
     /// Mint a fresh unbound target realm proxy (`G''/S''/D''`) for an invite bid.

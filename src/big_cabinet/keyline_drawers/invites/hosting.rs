@@ -150,7 +150,7 @@ pub(super) fn failed(e: impl std::fmt::Display) -> InviteHostError {
 }
 
 impl KeylineDrawers {
-    pub(super) async fn host_temporary(
+    pub(in crate::keyline_drawers) async fn host_temporary(
         self: &Arc<Self>,
         owner: Realm,
         reference: &DrawerRef,
@@ -180,7 +180,7 @@ impl KeylineDrawers {
 
     /// The observer owns retries. Bound the caller's wait independently of the
     /// agreement lifetime; activation is not proof the host has the content.
-    pub(super) async fn link_card(
+    pub(in crate::keyline_drawers) async fn link_card(
         self: &Arc<Self>,
         key: ([u8; 16], [u8; 32]),
         expires: Timestamp,

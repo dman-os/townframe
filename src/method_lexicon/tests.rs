@@ -357,6 +357,10 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             "org.example.daybook.drawers.invites.submitInviteBid",
             json!({"inviteLink": "uAAA"}),
         ),
+        (
+            "org.example.daybook.drawers.profiles.fetchProfile",
+            json!({"drawer": doc, "proxy": doc}),
+        ),
     ]
 }
 

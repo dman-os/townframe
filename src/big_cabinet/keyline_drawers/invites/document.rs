@@ -9,10 +9,14 @@ use big_cabinet_core::anchoring::Accepts;
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::profile::Profile;
 use serde::de::DeserializeOwned;
 
 use super::*;
+use crate::keyline_drawers::own_profile::PresentedProfile;
+use crate::keyline_drawers::own_profile::node_slot;
+use crate::keyline_drawers::own_profile::ticket_at;
 
 pub(in crate::keyline_drawers) fn reference<T: DatumMember>(slot: &str) -> DatumReference {
     DatumReference::new(
@@ -205,14 +209,22 @@ pub(super) fn bulletin(
     Ok(doc)
 }
 
+/// The slot of the profile ticket in a bid.
+pub(super) const BID_PROFILE: &str = "profile";
+
 pub(super) fn bid(
     params: SubmitInviteBid,
+    presented: Option<PresentedProfile>,
     offered_group: GroupKey,
     device: ContactCard,
     proof: Vec<String>,
     expires_at: Option<Timestamp>,
     addresses: &[DnodeAddress],
 ) -> Result<Automerge, String> {
+    let identity = match &presented {
+        Some(presented) => Some(presented.identity.clone()),
+        None => params.identity,
+    };
     let mut doc = stage_datum(
         "main",
         &InviteBid {
@@ -220,12 +232,12 @@ pub(super) fn bid(
             offered_group,
             proof,
             node: reference::<NodeTicket>("device"),
-            profile: params
-                .display_name
-                .as_ref()
-                .map(|_| reference::<Profile>("display")),
-            identity: params
-                .identity
+            profile: match (&presented, &params.display_name) {
+                (Some(_), _) => Some(reference::<DocTicket>(BID_PROFILE)),
+                (None, Some(_)) => Some(reference::<Profile>("display")),
+                (None, None) => None,
+            },
+            identity: identity
                 .as_ref()
                 .map(|_| reference::<big_cabinet_core::anchoring::Identity>("claim")),
             expires_at,
@@ -245,8 +257,15 @@ pub(super) fn bid(
             },
         )?;
     }
-    if let Some(identity) = params.identity {
+    if let Some(identity) = identity {
         write_datum(&mut tx, "claim", &identity)?;
+    }
+    if let Some(presented) = presented {
+        let ticket = ticket_at(BID_PROFILE, presented.ticket, presented.nodes.len());
+        write_datum(&mut tx, BID_PROFILE, &ticket)?;
+        for (index, node) in presented.nodes.iter().enumerate() {
+            write_datum(&mut tx, &node_slot(BID_PROFILE, index), node)?;
+        }
     }
     tx.commit();
     Ok(doc)

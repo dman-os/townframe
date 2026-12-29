@@ -10,5 +10,6 @@ pub mod intxt;
 pub mod invite;
 pub mod node;
 pub mod peers;
+pub mod profile;
 pub mod serve;
 pub mod status;

@@ -154,6 +154,8 @@ pub struct KeylineDrawers {
     pub(super) texts: super::titles::Texts,
     /// The readers of invites and tickets being served now, each by one call at a time.
     pub(super) shared_readers: super::shared_reader::SharedReaders,
+    /// Held while this node's own profile is founded, so that it is founded once.
+    pub(super) own_profile: tokio::sync::Semaphore,
     realms: Realms,
 }
 
@@ -277,6 +279,7 @@ impl KeylineDrawers {
             anchoring_configuration: Default::default(),
             collection: Default::default(),
             shared_readers: Default::default(),
+            own_profile: tokio::sync::Semaphore::new(1),
             anchor_demands: Default::default(),
             realms,
         };

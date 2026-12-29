@@ -8,6 +8,8 @@ use automerge::Automerge;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::NodeTicket;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -30,6 +32,7 @@ use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
 use super::document::contact;
 use super::document::resolve;
+use crate::keyline_drawers::doc_ticket::MAX_VIA;
 use crate::keyline_drawers::follow::InviteWatches;
 use crate::keyline_drawers::follow::UnboundWatch;
 use crate::keyline_drawers::follow::UsherWatch;
@@ -51,9 +54,21 @@ pub(super) struct ResolvedBid {
     pub offered_group: GroupKey,
     pub device_card: String,
     pub proof: Vec<String>,
-    pub profile: Profile,
+    pub profile: OfferedProfile,
     pub identity: Option<Identity>,
     pub expires_at: Option<Timestamp>,
+}
+
+/// The profile a bid comes with.
+pub(super) enum OfferedProfile {
+    /// The bidder's own word, copied into the bid.
+    Stated(Profile),
+    /// A document elsewhere, by the ticket at a slot of the bid, and the nodes the ticket names.
+    Ticket {
+        slot: String,
+        ticket: DocTicket,
+        nodes: Vec<NodeTicket>,
+    },
 }
 
 impl ResolvedBid {
@@ -74,13 +89,29 @@ impl ResolvedBid {
         // not its temporary delivery routes, belongs in a decision.
         contact(&node)?;
         let profile = match bid.profile {
-            Some(reference) => resolve::<Profile>(doc, &reference)?,
+            Some(reference) if reference.key().tag().as_str() == DocTicket::ID => {
+                let ticket = resolve::<DocTicket>(doc, &reference)?;
+                if ticket.via.len() > MAX_VIA {
+                    return Err("oversized ticket".into());
+                }
+                let nodes = ticket
+                    .via
+                    .iter()
+                    .map(|node| resolve::<NodeTicket>(doc, node))
+                    .collect::<Result<_, _>>()?;
+                OfferedProfile::Ticket {
+                    slot: String::from_utf8_lossy(reference.key().slot_bytes()).into_owned(),
+                    ticket,
+                    nodes,
+                }
+            }
+            Some(reference) => OfferedProfile::Stated(resolve::<Profile>(doc, &reference)?),
             // Every admitted proxy gets an editable profile, even an anonymous bidder.
-            None => Profile {
+            None => OfferedProfile::Stated(Profile {
                 display_name: None,
                 attestation: None,
                 extra: Default::default(),
-            },
+            }),
         };
         let identity = bid
             .identity
@@ -569,7 +600,9 @@ mod tests {
         tx.commit();
         let anonymous = ResolvedBid::read(&doc, Some(late)).unwrap().unwrap();
         assert_eq!(anonymous.device_card, node.contact_card);
-        assert_eq!(anonymous.profile.display_name, None);
+        assert!(
+            matches!(&anonymous.profile, OfferedProfile::Stated(profile) if profile.display_name.is_none())
+        );
         assert_eq!(anonymous.identity, None);
         assert_eq!(anonymous.expires_at, Some(early));
         assert!(anonymous.expired());
@@ -594,7 +627,7 @@ mod tests {
         write_datum(&mut tx, "selected", &identity).unwrap();
         tx.commit();
         let resolved = ResolvedBid::read(&doc, Some(early)).unwrap().unwrap();
-        assert_eq!(resolved.profile, profile);
+        assert!(matches!(resolved.profile, OfferedProfile::Stated(stated) if stated == profile));
         assert_eq!(resolved.identity, Some(identity));
         assert_eq!(resolved.expires_at, Some(early));
     }

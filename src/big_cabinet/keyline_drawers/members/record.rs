@@ -8,6 +8,7 @@ use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::profile::Profile;
+use big_cabinet_core::profile::VerificationStatus;
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 
@@ -300,6 +301,9 @@ impl OpenDrawer {
                 standing,
                 removed_at: record.removed_at,
                 profile_ref,
+                verification: display_name
+                    .is_some()
+                    .then_some(VerificationStatus::Claimed),
                 display_name,
                 identity_ref,
                 identity_did,

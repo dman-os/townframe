@@ -42,7 +42,7 @@ use sqlite_rs::Database;
 use super::listing::sqlite;
 use crate::hive::Hive;
 
-mod invites;
+pub(super) mod invites;
 pub use invites::InviteIndividual;
 pub use invites::UnboundRealm;
 

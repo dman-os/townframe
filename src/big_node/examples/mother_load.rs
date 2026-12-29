@@ -626,6 +626,7 @@ impl Load {
         let bid = drawers!(
             drawer.bob,
             SubmitInviteBid {
+                present_profile: false,
                 capability: None,
                 invite_link: issued.invite_link.clone(),
                 display_name: Some("Bob".into()),

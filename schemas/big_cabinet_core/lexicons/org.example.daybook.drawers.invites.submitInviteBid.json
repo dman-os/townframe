@@ -40,6 +40,9 @@
         },
         "inviteLink": {
           "type": "string"
+        },
+        "presentProfile": {
+          "type": "boolean"
         }
       },
       "required": [

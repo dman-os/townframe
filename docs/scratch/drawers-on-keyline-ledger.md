@@ -396,7 +396,8 @@ ADR as drawn. Each was pinned by a test on a real hive.
   drawer first accepts a doc it does not own). Only an owner can write the descriptor that names a new role, and the
   descriptor is how members find a role; a plain member adding a shared doc is not an owner. Both are empty nodes
   (Shared rooted in the Drawer at Edit, Delisted at Read), so founding them costs two groups and nothing else. Sensitive
-  and Links stay on-demand and owner-minted.
+  is founded with the drawer too, with one empty document of its own; a drawer founded before that has none, and nothing
+  adds it yet. Links stays on-demand and owner-minted.
 - **Default-drawer tie-break is the lowest id for now** (decision of 2026-12-02: highest standing, then oldest standing,
   then lowest id). Every candidate is a drawer the individual owns, so the first key ties, and the listing records no
   per-signer certificate position for the second. When it does, "oldest standing" slots in before the id.

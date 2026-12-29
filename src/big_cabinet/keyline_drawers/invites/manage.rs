@@ -7,9 +7,11 @@ use std::collections::BTreeSet;
 use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
+use big_cabinet_core::DocId;
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
@@ -18,6 +20,7 @@ use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteAdmissionView;
 use big_cabinet_core::drawer::service::InviteBidView;
 use big_cabinet_core::drawer::service::InviteView;
+use big_cabinet_core::drawer::service::MemberEntry;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteAdmissionStatus;
@@ -29,7 +32,10 @@ use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
+use big_cabinet_core::invite::decode_b64url_32;
+use big_cabinet_core::profile::IdentityScope;
 use big_cabinet_core::profile::Profile;
+use big_cabinet_core::profile::ProxyClaim;
 use big_hive::Plan;
 use big_hive::Principal;
 use big_hive::coordinator::PlanError;
@@ -43,14 +49,21 @@ use super::InviteHostError;
 use super::doc_ops::edit_hydrated;
 use super::doc_ops::read_all_datums;
 use super::doc_ops::read_datum;
+use super::doc_ops::read_each_datum;
 use super::doc_ops::read_hydrated;
 use super::doc_ops::write_datum;
 use super::usher::DiscoveredBid;
+use super::usher::OfferedProfile;
+use super::usher::ResolvedBid;
 use crate::hive::Founding;
+use crate::keyline_drawers::doc_ticket::ProfileReading;
+use crate::keyline_drawers::doc_ticket::Reach;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::Change;
+use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::own_profile::ticket_datums;
 use crate::keyline_drawers::realm::Realm;
 use crate::keyline_drawers::signed;
 
@@ -77,6 +90,18 @@ fn decode_admitted_bid(
     Ok((group_id, device_card, proof))
 }
 
+/// What the bidder of `offered_group` signs its identity for.
+fn bid_scope(
+    record: &InviteRecord,
+    offered_group: GroupKey,
+) -> Result<IdentityScope, InviteHostError> {
+    Ok(IdentityScope::Bid {
+        target_commitment: decode_b64url_32(&record.target_commitment)
+            .map_err(|error| InviteHostError::Failed(format!("invite commitment: {error}")))?,
+        offered_group,
+    })
+}
+
 fn admission_slot(invite_drawer: DrawerId, invite_realm: DrawerId) -> String {
     format!("{invite_drawer}:{invite_realm}")
 }
@@ -87,9 +112,9 @@ async fn commit_admission(
     heads: Vec<ChangeHash>,
     expires_at: Option<Timestamp>,
     mut admission: InviteAdmission,
-    details: &Profile,
-    identity: Option<&Identity>,
+    bid: &ResolvedBid,
 ) -> Result<(), HostError> {
+    let identity = bid.identity.as_ref();
     let device = open.acting().device;
     let steward = open.acting().steward;
     let who = Identifier::from_bytes(admission.offered_group.0).expect("validated bid proxy");
@@ -99,6 +124,16 @@ async fn commit_admission(
     // immediately and editable even while the admitting manager is offline.
     let reservation = open.hive().reserve_doc();
     let profile = crate::hive::doc_id(reservation.id());
+    // A member who can't read the ticket still sees the name it led to when they were admitted. It
+    // is the admitting manager's word and carries no attestation.
+    let details = match &bid.profile {
+        OfferedProfile::Stated(profile) => profile.clone(),
+        OfferedProfile::Ticket { .. } => Profile {
+            display_name: admission.display_name.clone(),
+            attestation: None,
+            extra: Default::default(),
+        },
+    };
     let mut values = vec![(
         DatumKey::from_text(Profile::ID, "main").unwrap(),
         serde_json::to_value(details).unwrap(),
@@ -143,7 +178,20 @@ async fn commit_admission(
     )
     .await?;
     plan.memberships(steward, batch);
-    commit_decision(open, plan, steward, heads, expires_at, admission).await
+    // The ticket carries its reader's signing key, so only managers may have it. The identity goes
+    // with it: the copy in the member's own document is the member's to edit.
+    let slot = admission.offered_group.to_string();
+    let mut presented = Vec::new();
+    if let OfferedProfile::Ticket { ticket, nodes, .. } = &bid.profile {
+        presented = ticket_datums(&slot, ticket.clone(), nodes);
+        if let Some(identity) = identity {
+            presented.push((
+                DatumKey::from_text(Identity::ID, &slot).unwrap(),
+                serde_json::to_value(identity).unwrap(),
+            ));
+        }
+    }
+    commit_decision(open, plan, steward, heads, expires_at, admission, presented).await
 }
 
 /// A rejection racing an admission must not erase the only manager record
@@ -155,6 +203,7 @@ async fn commit_decision(
     heads: Vec<ChangeHash>,
     expires_at: Option<Timestamp>,
     mut admission: InviteAdmission,
+    presented: Vec<(DatumKey, serde_json::Value)>,
 ) -> Result<(), HostError> {
     if let Some(expiry) = expires_at {
         // Proof import, signing and the plan itself may run past either deadline.
@@ -183,7 +232,7 @@ async fn commit_decision(
         open.acting().device,
         writer,
         open.manager_meta_doc(),
-        vec![decision],
+        std::iter::once(decision).chain(presented).collect(),
     )
     .await
     .map_err(InviteHostError::Failed)?
@@ -263,29 +312,25 @@ impl KeylineDrawers {
                 record.status.clone()
             };
 
-            let pending_bids = if effective_status.known() == Some(KnownInviteRecordStatus::Open) {
-                let (usher, _, _) = self.import_record_custody(&record, true).await?;
-                self.discover_usher_bids(usher, record.expires_at)
-                    .await?
-                    .into_iter()
-                    .filter(|(bid_realm, _)| !decided_realms.contains(&bid_realm.drawer))
-                    .filter_map(|(invite_realm, discovered)| match discovered {
-                        // A realm that roots more than one document has no reviewable bid: it is
-                        // refused at admission, so listing one would misrepresent it.
-                        DiscoveredBid::Ambiguous => None,
-                        DiscoveredBid::Bid { bid, .. } if bid.expired() => None,
-                        DiscoveredBid::Bid { doc, bid } => Some(InviteBidView {
-                            invite_realm: invite_realm.drawer,
-                            bid_doc: doc,
-                            offered_group: bid.offered_group,
-                            display_name: bid.profile.display_name,
-                            identity: bid.identity,
-                        }),
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut pending_bids = Vec::new();
+            if effective_status.known() == Some(KnownInviteRecordStatus::Open) {
+                for (invite_realm, bid_doc, bid) in self.reviewable_bids(&record).await? {
+                    if decided_realms.contains(&invite_realm) {
+                        continue;
+                    }
+                    let profile = self
+                        .bid_profile(&record, &bid_doc, &bid, Reach::Held)
+                        .await?;
+                    pending_bids.push(InviteBidView {
+                        invite_realm,
+                        bid_doc,
+                        offered_group: bid.offered_group,
+                        verification: profile.as_ref().map(|profile| profile.status),
+                        display_name: profile.and_then(|profile| profile.display_name),
+                        identity: bid.identity,
+                    });
+                }
+            }
 
             let admission_views = invite_admissions
                 .into_iter()
@@ -316,6 +361,176 @@ impl KeylineDrawers {
             });
         }
         Ok(DrawerInvites { invites: views })
+    }
+
+    /// The undecided and decided bids on `record` that a manager can judge.
+    async fn reviewable_bids(
+        &self,
+        record: &InviteRecord,
+    ) -> Result<Vec<(DrawerId, DocId, Box<ResolvedBid>)>, HostError> {
+        let (usher, _, _) = self.import_record_custody(record, true).await?;
+        Ok(self
+            .discover_usher_bids(usher, record.expires_at)
+            .await?
+            .into_iter()
+            .filter_map(|(invite_realm, discovered)| match discovered {
+                // A realm that roots more than one document has no reviewable bid: it is
+                // refused at admission, so listing one would misrepresent it.
+                DiscoveredBid::Ambiguous => None,
+                DiscoveredBid::Bid { bid, .. } if bid.expired() => None,
+                DiscoveredBid::Bid { doc, bid } => Some((invite_realm.drawer, doc, bid)),
+            })
+            .collect())
+    }
+
+    /// Who the bid in `bid_doc` says it is from, and how far that is proven. `None` if it does not
+    /// say.
+    async fn bid_profile(
+        &self,
+        record: &InviteRecord,
+        bid_doc: &DocId,
+        bid: &ResolvedBid,
+        reach: Reach,
+    ) -> Result<Option<ProfileReading>, HostError> {
+        let slot = match &bid.profile {
+            OfferedProfile::Stated(profile) => {
+                return Ok(profile.display_name.clone().map(ProfileReading::claimed));
+            }
+            OfferedProfile::Ticket { slot, .. } => slot,
+        };
+        let proxy = bid
+            .identity
+            .as_ref()
+            .map(|identity| {
+                Ok::<_, InviteHostError>(ProxyClaim {
+                    identity,
+                    scope: bid_scope(record, bid.offered_group)?,
+                })
+            })
+            .transpose()?;
+        self.read_profile_ticket(bid_doc, slot, proxy, reach)
+            .await
+            .map(Some)
+    }
+
+    /// Fetch the profiles that `proxy` presented to `drawer`, as a member of it or in a bid, so that
+    /// the lists can show them.
+    pub async fn fetch_profile(&self, drawer: DrawerId, proxy: GroupKey) -> Result<(), HostError> {
+        let open = self.open_drawer(drawer).await?;
+        open.require_manager().await?;
+        if let Some(claim) = self.presented_members(&open).await?.get(&proxy) {
+            self.member_profile(&open, proxy, claim, Reach::Fetch)
+                .await?;
+            return Ok(());
+        }
+        let records = read_hydrated(self.hive(), open.manager_meta_doc(), |doc| {
+            read_all_datums::<InviteRecord>(doc)
+        })
+        .await?
+        .unwrap_or_default();
+        for (_, record) in records {
+            if record.status.known() != Some(KnownInviteRecordStatus::Open) {
+                continue;
+            }
+            // Anybody can offer somebody else's proxy, so there can be several.
+            for (_, bid_doc, bid) in self.reviewable_bids(&record).await? {
+                if bid.offered_group == proxy {
+                    self.bid_profile(&record, &bid_doc, &bid, Reach::Fetch)
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The members of `open` that presented a profile when they were admitted, each with the identity
+    /// it claims. Only managers can read this.
+    async fn presented_members(
+        &self,
+        open: &OpenDrawer,
+    ) -> Result<BTreeMap<GroupKey, Option<(Identity, IdentityScope)>>, HostError> {
+        let read = read_hydrated(self.hive(), open.manager_meta_doc(), |doc| {
+            let mut invites = BTreeMap::new();
+            for (_, admission) in read_all_datums::<InviteAdmission>(doc)? {
+                if admission.status.known() == Some(KnownInviteAdmissionStatus::Admitted) {
+                    invites.insert(admission.offered_group, admission.invite_drawer);
+                }
+            }
+            let mut members = BTreeMap::new();
+            // A ticket is judged when it is followed. A bad one must not hide the other members.
+            for (slot, _) in read_each_datum::<DocTicket>(doc)? {
+                let Ok(proxy) = slot.parse::<GroupKey>() else {
+                    continue;
+                };
+                let identity = read_datum::<Identity>(doc, &slot).unwrap_or_else(|error| {
+                    tracing::warn!(%proxy, error, "ignoring a malformed identity of a member");
+                    None
+                });
+                let record = match invites.get(&proxy) {
+                    Some(invite) => {
+                        read_datum::<InviteRecord>(doc, &DrawerId::new(*invite).to_string())?
+                    }
+                    None => None,
+                };
+                members.insert(proxy, identity.zip(record));
+            }
+            Ok(members)
+        })
+        .await?
+        .unwrap_or_default();
+        read.into_iter()
+            .map(|(proxy, claim)| {
+                // The proof was made for the bid: it covers the commitment of the invite.
+                let claim = claim
+                    .map(|(identity, record)| {
+                        bid_scope(&record, proxy).map(|scope| (identity, scope))
+                    })
+                    .transpose()?;
+                Ok((proxy, claim))
+            })
+            .collect()
+    }
+
+    /// The profile a member presented, by its entry of [`Self::presented_members`].
+    async fn member_profile(
+        &self,
+        open: &OpenDrawer,
+        proxy: GroupKey,
+        claim: &Option<(Identity, IdentityScope)>,
+        reach: Reach,
+    ) -> Result<ProfileReading, HostError> {
+        let claim = claim.as_ref().map(|(identity, scope)| ProxyClaim {
+            identity,
+            scope: *scope,
+        });
+        self.read_profile_ticket(open.manager_meta_doc(), &proxy.to_string(), claim, reach)
+            .await
+    }
+
+    /// Everybody recorded in `drawer`. A manager sees the names their profiles have now and how far
+    /// each is proven, and anybody else the ones they were admitted with.
+    pub async fn list_members(&self, drawer: DrawerId) -> Result<Vec<MemberEntry>, HostError> {
+        let open = self.open_drawer(drawer).await?;
+        let mut members = open.list_members().await?;
+        match open.require_manager().await {
+            Ok(_) => {}
+            Err(DrawerError::Denied { .. }) => return Ok(members),
+            Err(error) => return Err(error.into()),
+        }
+        let presented = self.presented_members(&open).await?;
+        for member in &mut members {
+            let Some(claim) = presented.get(&member.proxy) else {
+                continue;
+            };
+            let profile = self
+                .member_profile(&open, member.proxy, claim, Reach::Held)
+                .await?;
+            member.verification = Some(profile.status);
+            if profile.display_name.is_some() {
+                member.display_name = profile.display_name;
+            }
+        }
+        Ok(members)
     }
 
     /// Execute a manager action (`AdmitBid`, `RejectBid`, or `Close`) on an invite of `drawer`.
@@ -425,6 +640,9 @@ impl KeylineDrawers {
         if bid.expired() {
             return Err(InviteHostError::Expired.into());
         }
+        let profile = self
+            .bid_profile(&record, &bid_doc, &bid, Reach::Held)
+            .await?;
         let admission = InviteAdmission {
             invite_drawer: invite_drawer.node(),
             invite_realm: bid_realm_ref.drawer.node(),
@@ -432,9 +650,9 @@ impl KeylineDrawers {
             bid_doc,
             offered_group: bid.offered_group,
             profile_doc: None,
-            device_card: bid.device_card,
-            proof: bid.proof,
-            display_name: bid.profile.display_name.clone(),
+            device_card: bid.device_card.clone(),
+            proof: bid.proof.clone(),
+            display_name: profile.and_then(|profile| profile.display_name),
             status: match decision {
                 Decision::Admit(_) => InviteAdmissionStatus::Admitted,
                 Decision::Reject => InviteAdmissionStatus::Rejected,
@@ -451,6 +669,7 @@ impl KeylineDrawers {
                 heads,
                 bid.expires_at,
                 admission,
+                Vec::new(),
             )
             .await;
         };
@@ -479,16 +698,7 @@ impl KeylineDrawers {
                     record.grant_role.as_str()
                 ))
             })?;
-        commit_admission(
-            open,
-            role,
-            heads,
-            bid.expires_at,
-            admission,
-            &bid.profile,
-            bid.identity.as_ref(),
-        )
-        .await?;
+        commit_admission(open, role, heads, bid.expires_at, admission, &bid).await?;
 
         // Delivery of the committed grant to the offered `D''` is an owed demand derived from the
         // admission record and grant, retried by the follow Dialer while authorized and unexpired

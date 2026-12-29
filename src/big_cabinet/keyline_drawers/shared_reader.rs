@@ -35,6 +35,7 @@ use super::host::RealmObserver;
 use super::invites::InviteHostError;
 use super::invites::doc_ops::datums_holding;
 use super::invites::doc_ops::read_hydrated;
+use crate::hive::Hive;
 
 /// One document to fetch, and what its owner shared to fetch it with.
 pub(super) struct SharedDoc<'a> {
@@ -130,10 +131,43 @@ impl Drop for Served {
 }
 
 impl SharedDoc<'_> {
+    /// Both documents as they are held now, with no network and no wait. `None` if either is
+    /// missing.
+    pub(super) async fn held(&self, hive: &Arc<Hive>) -> Result<Option<Fetched>, HostError> {
+        let descriptor = match self.descriptor {
+            Some(hint) => Some(hint.clone()),
+            None => descriptor_by_edge(hive, self.drawer).await,
+        };
+        let Some(descriptor) = descriptor else {
+            return Ok(None);
+        };
+        Ok(self.holds_both(hive, &descriptor).await?.then(|| Fetched {
+            reader: self.reader.individual_id(),
+            descriptor,
+        }))
+    }
+
+    async fn holds_both(&self, hive: &Arc<Hive>, descriptor: &DocId) -> Result<bool, HostError> {
+        let holds = async |doc: &DocId, key: &DatumKey| {
+            let key = key.to_string();
+            let held = read_hydrated(hive, doc, move |doc| {
+                Ok(datums_holding(doc, &key)?.is_some())
+            })
+            .await?;
+            Ok::<_, HostError>(held == Some(true))
+        };
+        let descriptor_key = DatumKey::from_text(DrawerDescriptor::ID, "main")
+            .expect("the descriptor key is well formed");
+        Ok(holds(descriptor, &descriptor_key).await? && holds(self.doc, &self.main).await?)
+    }
+
     /// Bring the document and its drawer's descriptor into this hive, dialing only if either is
     /// missing. The reader's keys stay in the keyring, so both stay readable; its session does not
     /// outlive this call.
     pub(super) async fn fetch(&self, drawers: &KeylineDrawers) -> Result<Fetched, FetchError> {
+        if let Some(held) = self.held(drawers.hive()).await? {
+            return Ok(held);
+        }
         // Never recorded as served, and no longer so if it was: a node that stops in the middle of
         // this must not serve the reader when it starts again.
         let realms = drawers.realms();
@@ -177,16 +211,6 @@ impl SharedDoc<'_> {
                 .await
                 .map_err(|_| HostError::from(InviteHostError::Failed("hive is draining".into())))
         };
-        let holds = async |doc: &DocId, key: &DatumKey| {
-            let key = key.to_string();
-            let held = read_hydrated(hive, doc, move |doc| {
-                Ok(datums_holding(doc, &key)?.is_some())
-            })
-            .await?;
-            Ok::<_, HostError>(held == Some(true))
-        };
-        let descriptor_key = DatumKey::from_text(DrawerDescriptor::ID, "main")
-            .expect("the descriptor key is well formed");
         let mut moves = hive.moves();
         let _doc = want(self.doc).await?;
         let mut descriptor = None;
@@ -203,8 +227,7 @@ impl SharedDoc<'_> {
                 }
             }
             if let Some((descriptor, _)) = &descriptor
-                && holds(descriptor, &descriptor_key).await?
-                && holds(self.doc, &self.main).await?
+                && self.holds_both(hive, descriptor).await?
             {
                 return Ok(descriptor.clone());
             }

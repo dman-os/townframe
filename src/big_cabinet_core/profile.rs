@@ -78,9 +78,11 @@ pub struct DidKeyAttestation {
 
 /// How far a profile shown for a realm proxy is proven to be that proxy's.
 ///
-/// It is computed whenever a profile is read, from what is held then, and has no wire form: a
-/// stored one would be a claim that somebody else checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// It is computed whenever a profile is read, from what is held then. A node answers it to its own
+/// callers and it belongs in no datum: a stored one would be a claim that somebody else checked.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum VerificationStatus {
     /// One `did:key` signed for both the profile's document and the proxy.
     Verified,

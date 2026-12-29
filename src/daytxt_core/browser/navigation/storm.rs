@@ -212,6 +212,7 @@ impl Held {
                         removed_at: None,
                         profile_ref: None,
                         display_name: Some("Storm Owner".to_owned()),
+                        verification: None,
                         identity_ref: None,
                         identity_did: None,
                     }],

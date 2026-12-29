@@ -26,6 +26,9 @@ query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerView
 query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
+procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> OwnProfile; // unstable
+query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
+procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> (); // unstable
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
@@ -139,6 +142,12 @@ struct ChangeMembers {
     who?: String,
 }
 
+struct ChangeProfile {
+    capability?: Option<String>,
+    description?: Option<String>,
+    displayName?: Option<String>,
+}
+
 struct ChangeText {
     capability: String,
     description?: Option<String>,
@@ -235,6 +244,10 @@ struct DefaultDrawer {
     capability?: Option<String>,
 }
 
+struct DescribedProfile {
+    profile?: Option<OwnProfile>,
+}
+
 struct DismissDrawer {
     capability: String,
     drawer: String,
@@ -301,6 +314,12 @@ struct EntryState {
     state: "listed" | "delisted" | "lapsed",
 }
 
+struct FetchProfile {
+    capability?: Option<String>,
+    drawer: String,
+    proxy: String,
+}
+
 struct HostScope {
     create: bool,
     drawerSteward?: bool,
@@ -340,6 +359,7 @@ struct InviteBidView {
     identity?: Option<Identity>,
     inviteRealm: String,
     offeredGroup: String,
+    verification?: Option<VerificationStatus>,
 }
 
 struct InviteNotice {
@@ -418,6 +438,7 @@ struct MemberEntry {
     removedAt?: Option<String>, // format datetime
     role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
     standing: "owner" | "memberManager" | "curator" | "memberEdit" | "memberRead" | "relay" | "none",
+    verification?: Option<VerificationStatus>,
 }
 
 struct MergeDoc {
@@ -485,6 +506,13 @@ struct OpenedInvite {
 }
 
 type Outcome = unknown;
+
+struct OwnProfile {
+    description?: Option<String>,
+    did: String,
+    displayName?: Option<String>,
+    doc: String,
+}
 
 struct PollDatums {
     after?: u64,
@@ -603,6 +631,7 @@ struct SubmitInviteBid {
     displayName?: Option<String>,
     identity?: Option<Identity>,
     inviteLink: String,
+    presentProfile?: bool,
 }
 
 struct SubmittedInviteBid {
@@ -624,6 +653,8 @@ struct UnsafeInspectDatum {
     docId: String,
     heads: Vec<String>,
 }
+
+type VerificationStatus = "verified" | "profileOnly" | "claimed" | "unavailable";
 
 struct VerifiedSignatureEvidence {
     actorPublicKey: String,
@@ -2919,6 +2950,11 @@ pub use invites::OpenInvite;
 pub use invites::OpenedInvite;
 pub use invites::SubmitInviteBid;
 pub use invites::SubmittedInviteBid;
+pub use profiles::ChangeProfile;
+pub use profiles::DescribeProfile;
+pub use profiles::DescribedProfile;
+pub use profiles::FetchProfile;
+pub use profiles::OwnProfile;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
@@ -3102,6 +3138,7 @@ pub struct MemberEntry {
     pub removed_at: Option<jiff::Timestamp>,
     pub profile_ref: Option<String>,
     pub display_name: Option<String>,
+    pub verification: Option<VerificationStatus>,
     pub identity_ref: Option<String>,
     pub identity_did: Option<String>,
 }
@@ -3184,6 +3221,7 @@ pub struct InviteBidView {
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub display_name: Option<String>,
+    pub verification: Option<VerificationStatus>,
     pub identity: Option<Identity>,
 }
 
@@ -3251,6 +3289,7 @@ pub struct OpenedInvite {
 pub struct SubmitInviteBid {
     pub capability: Option<CapId>,
     pub invite_link: String,
+    pub present_profile: bool,
     pub display_name: Option<String>,
     pub identity: Option<Identity>,
 }
@@ -3261,6 +3300,42 @@ pub struct SubmittedInviteBid {
     pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
+}
+```
+
+## big_cabinet_core::drawer::service::profiles
+
+```rust
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeProfile {
+    pub capability: Option<CapId>,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribeProfile {
+    pub capability: Option<CapId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescribedProfile {
+    pub profile: Option<OwnProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchProfile {
+    pub capability: Option<CapId>,
+    pub drawer: DrawerId,
+    pub proxy: PrincipalKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnProfile {
+    pub did: String,
+    pub doc: DocId,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
 }
 ```
 
@@ -3783,7 +3858,7 @@ pub struct ProxyClaim<'a> {
     pub scope: IdentityScope,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VerificationStatus {
     Verified,
     ProfileOnly,

@@ -86,7 +86,8 @@
     "InviteBidView": {
       "nullable": [
         "displayName",
-        "identity"
+        "identity",
+        "verification"
       ],
       "properties": {
         "bidDoc": {
@@ -104,6 +105,10 @@
         },
         "offeredGroup": {
           "type": "string"
+        },
+        "verification": {
+          "ref": "#VerificationStatus",
+          "type": "ref"
         }
       },
       "required": [
@@ -192,6 +197,15 @@
         "admissions"
       ],
       "type": "object"
+    },
+    "VerificationStatus": {
+      "enum": [
+        "verified",
+        "profileOnly",
+        "claimed",
+        "unavailable"
+      ],
+      "type": "string"
     },
     "main": {
       "description": "List manager-visible invites, incoming bids, and admission records for `drawer`.",

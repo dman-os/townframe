@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::service;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::InviteAction;
@@ -22,6 +23,7 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::profile::VerificationStatus;
 use utils_rs::default;
 use utils_rs::prelude::Res;
 use utils_rs::prelude::Timestamp;
@@ -71,12 +73,19 @@ pub enum InviteCommands {
         /// Unverified name to show the managers reviewing this bid
         #[arg(long)]
         display_name: Option<String>,
+        /// Present this node's own profile (see `day profile`) in place of a stated name
+        #[arg(long, conflicts_with = "display_name")]
+        profile: bool,
     },
     /// List invites, pending bid ids and decisions for a drawer
     ///
     /// Use the issuing node: other managers may not have synced the bids. Display names
-    /// are unverified; check the bid id with the invitee before admitting them.
+    /// are unverified unless marked so; check the bid id with the invitee before admitting them.
     Ls { drawer: DrawerId },
+    /// Fetch the profile a pending bid presents, so that `day invite ls` can name and verify it
+    ///
+    /// Waits up to a minute for the node that serves the profile.
+    FetchProfile { drawer: DrawerId, bid: DrawerId },
     /// Admit a pending bid at the invite's role, or override it with --role
     ///
     /// Use the drawer, invite and bid ids from `day drawers ls` and `day invite ls`.
@@ -131,7 +140,10 @@ pub(crate) async fn execute(
     use InviteCommands::*;
     // An in-process holder has no endpoint. In particular, don't commit a grant here and
     // lose the one opportunity the current protocol has to dial the invitee.
-    if matches!(command, Issue { .. } | Open | Submit { .. } | Admit { .. }) {
+    if matches!(
+        command,
+        Issue { .. } | Open | Submit { .. } | FetchProfile { .. } | Admit { .. }
+    ) {
         eyre::ensure!(
             super::status::node_info(client).await?.peers.is_some(),
             "run `day node start --bg` with a `peers` section in node.json first"
@@ -205,9 +217,13 @@ pub(crate) async fn execute(
                 writeln!(out, "{:?}", public_text(&text))?;
             }
         }
-        Submit { display_name } => {
+        Submit {
+            display_name,
+            profile,
+        } => {
             let submitted = client
                 .call(SubmitInviteBid {
+                    present_profile: profile,
                     capability: None,
                     invite_link: stdin_link()?,
                     display_name,
@@ -223,15 +239,9 @@ pub(crate) async fn execute(
         }
         Ls { drawer } => {
             super::drawers::ensure_held(client, drawer).await?;
-            let listed = client
-                .call(ListInvites {
-                    capability: None,
-                    drawer,
-                })
-                .await
-                .map_err(invite_error)?;
-            print_invites(&mut out, listed)?;
+            print_invites(&mut out, list(client, drawer).await?)?;
         }
+        FetchProfile { drawer, bid } => fetch_profile(client, drawer, bid, &mut out).await?,
         Admit {
             drawer,
             invite,
@@ -281,6 +291,42 @@ pub(crate) async fn execute(
     Ok(())
 }
 
+async fn list(client: &NodeClient, drawer: DrawerId) -> Res<DrawerInvites> {
+    client
+        .call(ListInvites {
+            capability: None,
+            drawer,
+        })
+        .await
+        .map_err(invite_error)
+}
+
+async fn fetch_profile(
+    client: &NodeClient,
+    drawer: DrawerId,
+    bid: DrawerId,
+    out: &mut impl Write,
+) -> Res<()> {
+    super::drawers::ensure_held(client, drawer).await?;
+    let proxy = list(client, drawer)
+        .await?
+        .invites
+        .iter()
+        .flat_map(|invite| &invite.pending_bids)
+        .find(|pending| pending.invite_realm == bid)
+        .ok_or_else(|| eyre::eyre!("no pending bid {bid}"))?
+        .offered_group;
+    client
+        .call(service::FetchProfile {
+            capability: None,
+            drawer,
+            proxy,
+        })
+        .await
+        .map_err(invite_error)?;
+    print_invites(out, list(client, drawer).await?)
+}
+
 fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
     for view in listed.invites {
         write!(
@@ -298,6 +344,11 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
             write!(out, "  pending  {}", bid.invite_realm)?;
             if let Some(name) = bid.display_name {
                 write!(out, "  {:?}", public_text(&name))?;
+            }
+            match bid.verification {
+                Some(VerificationStatus::Verified) => write!(out, "  verified")?,
+                Some(VerificationStatus::Unavailable) => write!(out, "  profile not fetched")?,
+                Some(VerificationStatus::ProfileOnly | VerificationStatus::Claimed) | None => {}
             }
             writeln!(out)?;
         }

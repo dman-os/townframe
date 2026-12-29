@@ -25,15 +25,18 @@ use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
+use big_cabinet_core::drawer::service::DescribeProfile;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
@@ -511,7 +514,7 @@ async fn the_drawer_query_binds_only_the_mounted_cartridges_live_handles() {
     composition.stop().await.unwrap();
 }
 
-const ALL_DRAWERS_METHODS: [XrpcMethod; 18] = [
+const ALL_DRAWERS_METHODS: [XrpcMethod; 21] = [
     CreateDrawer::XRPC,
     DefaultDrawer::XRPC,
     ListDrawers::XRPC,
@@ -530,6 +533,9 @@ const ALL_DRAWERS_METHODS: [XrpcMethod; 18] = [
     ManageInvite::XRPC,
     OpenInvite::XRPC,
     SubmitInviteBid::XRPC,
+    DescribeProfile::XRPC,
+    ChangeProfile::XRPC,
+    FetchProfile::XRPC,
 ];
 
 const ALL_DOCS_METHODS: [XrpcMethod; 11] = [
@@ -716,9 +722,10 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         assert_eq!(status, 200, "{}: {out}", method.nsid);
     }
 
-    // Per-drawer `#drawers` lowers to `DrawerAccess::Write`, so `AddInventory` and `ChangeText`
-    // (which require `DrawerAccess::Admin`) are refused by `DrawersService` until
-    // `#unstableDrawerSteward` is granted.
+    // Per-drawer `#drawers` lowers to `DrawerAccess::Write`, so `AddInventory`, `ChangeText` and
+    // `FetchProfile` (which require `DrawerAccess::Admin`) are refused by `DrawersService` until
+    // `#unstableDrawerSteward` is granted. So is everything that shows or changes who the node's
+    // own person is, because that is not a matter of one drawer.
     for (nsid, payload) in [
         (
             AddInventory::XRPC.nsid,
@@ -727,6 +734,15 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
         (
             ChangeText::XRPC.nsid,
             json!({"drawer": drawer, "title": "Mine now"}),
+        ),
+        (
+            FetchProfile::XRPC.nsid,
+            json!({"drawer": drawer, "proxy": drawer}),
+        ),
+        (ChangeProfile::XRPC.nsid, json!({"displayName": "Me"})),
+        (
+            SubmitInviteBid::XRPC.nsid,
+            json!({"inviteLink": "not-an-invite-link", "presentProfile": true}),
         ),
     ] {
         let (status, denied) = send_guest(
@@ -746,6 +762,19 @@ async fn every_drawers_operation_receives_the_live_handle_and_rejects_guest_capa
             "{nsid} under #drawers: {denied}"
         );
     }
+    let (status, denied) = send_guest(
+        egress.as_ref(),
+        http::Method::GET,
+        &format!("http://dispatch.local/xrpc/{}", DescribeProfile::XRPC.nsid),
+        Some(&operator_header),
+        None,
+    )
+    .await;
+    assert_eq!(status, 400, "{denied}");
+    assert_eq!(
+        serde_json::from_value::<DrawersError>(denied["operationError"].clone()).unwrap(),
+        DrawersError::Denied
+    );
 
     let added_doc = create_note(composition.node(), &granted_drawer, "already here").await;
     let (status, put_out) = send_guest(
