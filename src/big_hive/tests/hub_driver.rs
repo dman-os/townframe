@@ -886,6 +886,77 @@ fn drain_stops_every_document_and_answers_once_nothing_is_in_flight() {
     });
 }
 
+/// A caller that polls its `lease` once (the loop took the interest) and leaves before the lease is
+/// served holds nothing: the interest and its demand are released, so the Hub drains.
+#[test]
+fn a_caller_that_leaves_its_interest_lease_still_lets_the_hub_drain() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        {
+            let lease = world.hub.lease(Subject::Doc {
+                by: [0; 32],
+                doc: 0,
+            });
+            let mut lease = std::pin::pin!(lease);
+            assert!(futures::poll!(lease.as_mut()).is_pending());
+        }
+        world.hub.drain().await;
+        world.finish().await;
+    });
+}
+
+/// A caller that polls its `open` once (the loop took the demand) and leaves before the handle is
+/// served holds nothing: the loop releases the demand of the caller that left, so the Hub drains.
+#[test]
+fn a_caller_that_leaves_its_open_demand_still_lets_the_hub_drain() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        {
+            let open = world.hub.open(0);
+            let mut open = std::pin::pin!(open);
+            assert!(futures::poll!(open.as_mut()).is_pending());
+        }
+        world.hub.drain().await;
+        world.finish().await;
+    });
+}
+
+/// A caller that polls its `ready` wait once and leaves holds nothing: the wait is forgotten, so the
+/// Hub drains.
+#[test]
+fn a_caller_that_leaves_its_ready_wait_still_lets_the_hub_drain() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        {
+            let ready = world.hub.ready(0);
+            let mut ready = std::pin::pin!(ready);
+            assert!(futures::poll!(ready.as_mut()).is_pending());
+        }
+        world.hub.drain().await;
+        world.finish().await;
+    });
+}
+
+/// A caller that polls its `settled` wait once and leaves holds nothing: the wait is forgotten, so
+/// the Hub drains.
+#[test]
+fn a_caller_that_leaves_its_settled_wait_still_lets_the_hub_drain() {
+    local(async {
+        let world = HubWorld::real(Config::default(), &[0]).await;
+        world.enroll(0).await;
+        {
+            let settled = world.hub.settled(0);
+            let mut settled = std::pin::pin!(settled);
+            assert!(futures::poll!(settled.as_mut()).is_pending());
+        }
+        world.hub.drain().await;
+        world.finish().await;
+    });
+}
+
 #[test]
 fn catch_up_is_bounded_by_the_config() {
     local(async {
