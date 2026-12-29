@@ -762,6 +762,19 @@ impl Cluster {
             {
                 Ok(()) => {}
                 Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
+                // The service refuses to share a system drawer, so the member is added past it. As above,
+                // an error is a group the owner does not know yet.
+                Err(ClientError::Method(DrawersError::SystemDrawer)) => {
+                    let AdmittedAs::Member(level) = admission.admitted_as else {
+                        unimplemented!("a relay of a system drawer")
+                    };
+                    let drawers = &owner.core.drawers.drawers;
+                    let open = drawers.open_drawer(admission.drawer.id()).await.unwrap();
+                    let who = Identifier::from_bytes(group.0).unwrap();
+                    if open.add_member(who, level).await.is_err() {
+                        waiting.push(admission);
+                    }
+                }
                 Err(error) => panic!(
                     "admitting {}: {error:?}",
                     self.members[admission.member].nickname
