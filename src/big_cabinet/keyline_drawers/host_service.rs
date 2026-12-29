@@ -176,6 +176,7 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
     };
     match &error {
         HostError::Drawer(DrawerError::Denied { .. }) => DrawersError::Denied,
+        HostError::Drawer(DrawerError::NotAMember(who)) => DrawersError::NotAMember(*who),
         HostError::Drawer(DrawerError::NoRole(_) | DrawerError::UnknownRotationRole(_)) => {
             DrawersError::OperationUnavailable
         }
@@ -520,9 +521,7 @@ impl DrawersService {
                 open.invite_provisionally(individual_key(who)?, level).await
             }
             MemberChange::RemoveMember { who } => open.remove_member(individual_key(who)?).await,
-            MemberChange::SetLevel { who, level } => {
-                open.set_level(individual_key(who)?, level).await
-            }
+            MemberChange::SetRole { who, role } => open.set_role(individual_key(who)?, role).await,
             MemberChange::AddCurator { who } => open.add_curator(individual_key(who)?).await,
             MemberChange::RemoveCurator { who } => open.remove_curator(individual_key(who)?).await,
             MemberChange::AddMemberManager { who } => {

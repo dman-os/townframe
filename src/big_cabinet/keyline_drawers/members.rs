@@ -42,6 +42,7 @@ use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::service::ContentRole;
 use big_cabinet_core::drawer::views::MemberLevel as Level;
 use big_cabinet_core::invite::KnownInviteGrantRole as Grant;
 use big_hive::MembershipBatch;
@@ -66,13 +67,6 @@ use crate::hive::Hive;
 mod record;
 pub(super) use record::Change;
 pub(super) use record::founder_entry;
-
-fn member_role(level: Level) -> MemberRole {
-    match level {
-        Level::Read => MemberRole::MemberRead,
-        Level::Edit => MemberRole::MemberEdit,
-    }
-}
 
 fn power_of(level: Level) -> Power {
     match level {
@@ -103,6 +97,8 @@ pub enum DrawerError {
         "cannot rotate drawer authority with unknown role {0:?}; upgrade and reopen the drawer"
     )]
     UnknownRotationRole(String),
+    #[error("{0} is neither a member nor a curator of the drawer")]
+    NotAMember(GroupKey),
     /// The acting individual lacks the standing the operation needs: an Admin of `needs`.
     #[error("the acting individual does not administer {needs:?}")]
     Denied { needs: RoleKind },
@@ -466,16 +462,52 @@ impl OpenDrawer {
             .await
     }
 
-    /// Change `who`'s level in Members: the old membership is revoked (keeping what they admitted)
-    /// and the new one granted, in one batch.
-    pub async fn set_level(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
+    /// Move `who` to `role` from whichever of the Members and Curators seats they hold, in one
+    /// batch. A person can hold both seats, so both are looked at. The old membership is revoked
+    /// (keeping what they admitted), and the listings of a curator who stops being one are carried
+    /// forward as in [`Self::remove_curator`]. Their profile is still a member's, so its grant
+    /// stays. Someone with no seat is refused: this is not a way in.
+    pub async fn set_role(&self, who: Identifier, role: ContentRole) -> Result<(), DrawerError> {
+        let version = self.hive.certificate_version().await;
         let members = self.administered(RoleKind::Members).await?;
+        let curators = self.administered(RoleKind::Curators).await?;
+        let (seat, power, recorded) = match role {
+            ContentRole::MemberRead => (members, Power::Read, MemberRole::MemberRead),
+            ContentRole::MemberEdit => (members, Power::Edit, MemberRole::MemberEdit),
+            ContentRole::Curator => (curators, Power::Edit, MemberRole::Curator),
+        };
+        // An Admin entry is the class that administers the seat, not somebody in it.
+        let held = async |node| {
+            let power = self.roster(node).await.get(&who).copied();
+            power.filter(|power| *power < Power::Admin)
+        };
+        let (member, curator) = futures::join!(held(members), held(curators));
+        if member.is_none() && curator.is_none() {
+            return Err(DrawerError::NotAMember(GroupKey(who.to_bytes())));
+        }
         let mut batch = MembershipBatch::new();
-        batch
-            .revoke(who, group(members), true)
-            .add(who, group(members), power_of(level));
-        self.commit_change(batch, who, Change::Level(member_role(level)))
-            .await
+        let mut changed = false;
+        for (node, held) in [(members, member), (curators, curator)] {
+            let wanted = (node == seat).then_some(power);
+            if held == wanted {
+                continue;
+            }
+            changed = true;
+            if held.is_some() {
+                batch.revoke(who, group(node), true);
+            }
+            if let Some(power) = wanted {
+                batch.add(who, group(node), power);
+            }
+        }
+        if !changed {
+            return Ok(());
+        }
+        if curator.is_some() && role != ContentRole::Curator {
+            self.active_curators().await?;
+            self.carry_forward(&mut batch, version, curators).await?;
+        }
+        self.commit_change(batch, who, Change::Role(recorded)).await
     }
 
     /// A plain member invites `who` at or below their own level, riding their own standing: Keyline

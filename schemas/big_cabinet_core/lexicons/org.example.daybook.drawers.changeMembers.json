@@ -10,7 +10,7 @@
             "addMember",
             "inviteProvisionally",
             "removeMember",
-            "setLevel",
+            "setRole",
             "addCurator",
             "removeCurator",
             "addMemberManager",
@@ -30,6 +30,10 @@
           ],
           "type": "string"
         },
+        "role": {
+          "ref": "#ContentRole",
+          "type": "ref"
+        },
         "who": {
           "type": "string"
         }
@@ -40,6 +44,14 @@
         "drawer"
       ],
       "type": "object"
+    },
+    "ContentRole": {
+      "enum": [
+        "memberRead",
+        "memberEdit",
+        "curator"
+      ],
+      "type": "string"
     },
     "main": {
       "errors": [
@@ -73,6 +85,10 @@
         {
           "description": "A request named a key that is not a valid public key.",
           "name": "InvalidKey"
+        },
+        {
+          "description": "The named key has no membership of the drawer that this change could move.",
+          "name": "NotAMember"
         },
         {
           "description": "A request named a value that is not a doc id.",

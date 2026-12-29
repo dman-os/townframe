@@ -215,7 +215,7 @@ fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
     let mut level = removal.fork();
     for (doc, change) in [
         (&mut removal, Change::Remove(MemberRole::MemberRead)),
-        (&mut level, Change::Level(MemberRole::MemberEdit)),
+        (&mut level, Change::Role(MemberRole::MemberEdit)),
     ] {
         let record = change.apply(Some(original.clone()));
         let mut tx = doc.transaction();
@@ -411,15 +411,26 @@ async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite
 
     // a level change is one batch; removal is one certificate and keeps survivors
     as_manager
-        .set_level(carol_group, Level::Edit)
+        .set_role(carol_group, ContentRole::MemberEdit)
         .await
         .unwrap();
     assert!(power(&hive, &carol, drawer_node).await >= Some(Power::Edit));
     let updated = entry(&as_manager, carol.group).await;
     assert_eq!(updated["role"], "memberEdit");
     assert!(updated.get("membership").is_none());
+    assert!(matches!(
+        as_bob.set_role(carol_group, ContentRole::MemberRead).await,
+        Err(DrawerError::Denied { .. })
+    ));
     as_manager.remove_member(carol_group).await.unwrap();
     assert_eq!(power(&hive, &carol, drawer_node).await, None);
+    // changing a role is not a way back in
+    assert!(matches!(
+        as_manager
+            .set_role(carol_group, ContentRole::MemberEdit)
+            .await,
+        Err(DrawerError::NotAMember(who)) if who == carol.group
+    ));
     let removed = entry(&as_manager, carol.group).await;
     assert_eq!(removed["role"], "memberEdit");
     assert!(!removed["removedAt"].is_null());
@@ -628,9 +639,15 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     let survivor = OpenDrawer::open(&hive, alice, reference.clone())
         .await
         .unwrap();
-    survivor.set_level(bob_group, Level::Read).await.unwrap();
+    survivor
+        .set_role(bob_group, ContentRole::MemberRead)
+        .await
+        .unwrap();
     assert_eq!(entry(&survivor, bob.group).await["role"], "memberRead");
-    survivor.set_level(bob_group, Level::Edit).await.unwrap();
+    survivor
+        .set_role(bob_group, ContentRole::MemberEdit)
+        .await
+        .unwrap();
     drop(survivor);
     // the ex-manager reads no metadata any more, so cannot even open the drawer
     assert!(
