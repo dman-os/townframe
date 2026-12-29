@@ -387,10 +387,12 @@ fn loading_empty_and_listed_drawers_are_told_apart() {
     let mut own = listed(2, Standing::Owner);
     own.realm_default = true;
     let lapsed = listed(3, Standing::Lapsed);
+    let mut system = listed(4, Standing::Owner);
+    system.system = true;
     step(&mut state, Event::Refresh);
     step(
         &mut state,
-        Event::Listed(Ok(vec![listed(1, EDITOR), own, lapsed])),
+        Event::Listed(Ok(vec![listed(1, EDITOR), own, lapsed, system])),
     );
     let page = html(state);
     for detail in [
@@ -404,6 +406,8 @@ fn loading_empty_and_listed_drawers_are_told_apart() {
     ] {
         assert!(page.contains(&detail), "{detail} missing: {page}");
     }
+    // The drawer of the node's own documents is not one to open or share.
+    assert!(!page.contains(&drawer(4).to_string()), "{page}");
     // A drawer this device was removed from can be dropped, not opened.
     assert!(
         !page.contains(&format!("Open {}", drawer(3))) && !page.contains("No drawers"),

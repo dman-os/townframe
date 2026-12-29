@@ -411,7 +411,12 @@ impl State {
         let mut state = self.clone();
         let effects = match event {
             Event::Refresh => state.refresh(),
-            Event::Listed(listing) => {
+            Event::Listed(mut listing) => {
+                if let Ok(drawers) = &mut listing {
+                    // The node's own documents are not a person's to open or share. An older node keeps
+                    // them in its default drawer, which stays.
+                    drawers.retain(|view| view.realm_default || !view.system);
+                }
                 state.listing = Some(listing);
                 state.listing_out = false;
                 if std::mem::take(&mut state.relist) {
