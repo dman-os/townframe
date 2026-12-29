@@ -4,9 +4,12 @@
 //! An invite link and a [`DocTicket`](big_cabinet_core::doc_ticket::DocTicket) carry the same three
 //! things: a reader's whole [`PrekeyBundle`], the drawer and document it may read, and the nodes to
 //! dial. This imports the reader, serves it for as long as the documents take to arrive, and stops
-//! serving it whatever happens. It must stop: every holder of the bundle is the same individual to
-//! the serving node, which answers one session per individual, so a reader left running starves the
-//! next holder.
+//! serving it whatever happens.
+//!
+//! Every holder of the bundle is the same individual to the serving node, which keeps one connection
+//! per individual, the newest. So a holder that arrives puts out the one before it, whose document may
+//! not have arrived yet: the one put out waits for a random while and dials again. A reader left
+//! running would do that to every later holder, so it must stop.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -36,6 +39,12 @@ use super::invites::InviteHostError;
 use super::invites::doc_ops::datums_holding;
 use super::invites::doc_ops::read_hydrated;
 use crate::hive::Hive;
+
+/// The longest a holder that was put out waits before it dials again the first time. It doubles each
+/// time, up to [`MAX_PAUSE`], so that many holders at once spread out until each gets the couple of
+/// seconds a fetch takes.
+const PAUSE: Duration = Duration::from_secs(2);
+const MAX_PAUSE: Duration = Duration::from_secs(16);
 
 /// One document to fetch, and what its owner shared to fetch it with.
 pub(super) struct SharedDoc<'a> {
@@ -214,7 +223,8 @@ impl SharedDoc<'_> {
         let mut moves = hive.moves();
         let _doc = want(self.doc).await?;
         let mut descriptor = None;
-        let mut dialed = false;
+        let mut dialed = None;
+        let mut pause = PAUSE;
         loop {
             if descriptor.is_none() {
                 let found = match self.descriptor {
@@ -231,21 +241,34 @@ impl SharedDoc<'_> {
             {
                 return Ok(descriptor.clone());
             }
-            if !dialed {
-                self.dial(drawers, reader).await?;
-                dialed = true;
+            let Some(contact) = dialed else {
+                dialed = Some(self.dial(drawers, reader).await?);
                 continue;
+            };
+            let local = GroupKey(Identifier::from(reader).to_bytes());
+            tokio::select! {
+                moved = moves.changed() => moved.map_err(|_| {
+                    HostError::from(InviteHostError::Failed(
+                        "hive stopped while syncing a shared document".into(),
+                    ))
+                })?,
+                () = drawers.invite_net().session_ended(local, &contact.card) => {
+                    let wait = pause.mul_f64(rand::random());
+                    tracing::debug!(%reader, ?wait, "put out before the document arrived");
+                    n0_future::time::sleep(wait).await;
+                    pause = (pause * 2).min(MAX_PAUSE);
+                    dialed = None;
+                }
             }
-            moves.changed().await.map_err(|_| {
-                HostError::from(InviteHostError::Failed(
-                    "hive stopped while syncing a shared document".into(),
-                ))
-            })?;
         }
     }
 
-    /// Connect to the first of `via` that answers.
-    async fn dial(&self, drawers: &KeylineDrawers, reader: IndividualId) -> Result<(), FetchError> {
+    /// Connect to the first of `via` that answers, and say which.
+    async fn dial(
+        &self,
+        drawers: &KeylineDrawers,
+        reader: IndividualId,
+    ) -> Result<&Contact, FetchError> {
         let local = GroupKey(Identifier::from(reader).to_bytes());
         let mut refused = "no node to fetch it from".to_owned();
         for contact in self.via {
@@ -264,7 +287,7 @@ impl SharedDoc<'_> {
             }
             .await;
             match dialed {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(contact),
                 Err(error) => refused = error,
             }
         }
