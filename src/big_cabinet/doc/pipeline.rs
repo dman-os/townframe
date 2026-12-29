@@ -35,11 +35,12 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(crate) fn set_datums(
+    pub(crate) fn change_datums(
         document: DocId,
         individual: keyhive_core::principal::individual::id::IndividualId,
         actor: Actor,
         set: BTreeMap<DatumKey, (SchemaHandle, Json)>,
+        remove: BTreeSet<DatumKey>,
         predecessors: BTreeMap<DatumKey, Vec<SignatureId>>,
     ) -> Self {
         Self {
@@ -48,7 +49,7 @@ impl Plan {
             actor,
             individual,
             set,
-            remove: BTreeSet::new(),
+            remove,
             now: jiff::Timestamp::now(),
             predecessors,
             aliases: BTreeMap::new(),

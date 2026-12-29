@@ -16,6 +16,7 @@ use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteKind;
 use big_cabinet_core::invite::InviteRecordStatus;
+use big_cabinet_core::profile::VerificationStatus;
 use clay_collection::Cursor;
 use clay_collection::ReadError;
 use clay_collection::ReadLimits;
@@ -40,6 +41,7 @@ fn drawer_view(byte: u8, standing: Standing, doc_bytes: &[u8]) -> DrawerView {
         standing,
         permitted: Default::default(),
         realm_default: false,
+        system: false,
         docs: doc_bytes
             .iter()
             .map(|b| ListedDoc {
@@ -59,7 +61,7 @@ fn member_entry(byte: u8, standing: MemberStanding, name: Option<&str>) -> Membe
         removed_at: None,
         profile_ref: None,
         display_name: name.map(str::to_owned),
-        verification: None,
+        verification: VerificationStatus::NotPresented,
         identity_ref: None,
         identity_did: None,
     }

@@ -907,11 +907,21 @@ pub struct ProfileReading {
     pub status: VerificationStatus,
     pub display_name: Option<String>,
 }
+impl From<Unread> for ProfileReading;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     Held,
     Fetch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    NotHeld,
+    NoRoute,
+    Unreachable,
+    TimedOut,
+    Invalid,
 }
 ```
 
@@ -1019,7 +1029,7 @@ impl KeylineDrawers {
         slot: &str,
         proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<ProfileReading, HostError>;
+    ) -> Result<Result<ProfileReading, Unread>, HostError>;
     pub async fn follow_admitted(&self) -> Result<(), HostError>;
     pub async fn open(
         hive: &Arc<Hive>,
@@ -1090,7 +1100,7 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
         proxy: GroupKey,
-    ) -> Result<(), HostError>;
+    ) -> Result<ProfileFetch, HostError>;
     pub async fn list_members(
         &self,
         drawer: DrawerId,
@@ -1099,6 +1109,11 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
         action: InviteAction,
+    ) -> Result<(), HostError>;
+    pub async fn present_profile(
+        self: &Arc<Self>,
+        drawer: DrawerId,
+        present: PresentedAs,
     ) -> Result<(), HostError>;
     pub async fn own_profile(&self) -> Result<Option<service::OwnProfile>, HostError>;
     pub async fn change_own_profile(

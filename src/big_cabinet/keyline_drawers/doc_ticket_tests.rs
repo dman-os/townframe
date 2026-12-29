@@ -153,7 +153,7 @@ async fn read(
     ticket: &DocTicket,
     node: &NodeTicket,
     identity: Option<&Identity>,
-) -> ProfileReading {
+) -> Result<ProfileReading, Unread> {
     let held = hold(site, ticket, node).await;
     site.drawers
         .read_profile_ticket_within(
@@ -204,11 +204,11 @@ async fn assert_put_away(site: &Site, reader: &PrekeyBundle, node: &NodeTicket) 
     assert!(kept.frozen && !kept.served, "a restart must not serve it");
 }
 
-fn reading(status: VerificationStatus) -> ProfileReading {
-    ProfileReading {
+fn reading(status: VerificationStatus) -> Result<ProfileReading, Unread> {
+    Ok(ProfileReading {
         status,
-        display_name: Some("Alice".into()),
-    }
+        display_name: (status != VerificationStatus::Invalid).then(|| "Alice".into()),
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -246,7 +246,16 @@ async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() 
     };
     assert_eq!(
         read(&carol, &unhinted, &shared.node, Some(&proven)).await,
-        ProfileReading::UNAVAILABLE
+        Err(Unread::Unreachable)
+    );
+    // One that names nobody can never be fetched, and that is told apart.
+    let nowhere = DocTicket {
+        via: Vec::new(),
+        ..ticket.clone()
+    };
+    assert_eq!(
+        read(&carol, &nowhere, &shared.node, Some(&proven)).await,
+        Err(Unread::NoRoute)
     );
     alice.endpoint.serve(device).await;
     assert_put_away(&carol, &reader, &shared.node).await;
@@ -289,7 +298,7 @@ async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
         )
         .await
         .unwrap();
-    assert_eq!(timed_out, ProfileReading::UNAVAILABLE);
+    assert_eq!(timed_out, Err(Unread::TimedOut));
     assert_put_away(&bob, &reader, &shared.node).await;
 
     tokio::select! {
@@ -334,7 +343,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     for stolen in [alice.identity(elsewhere), forger.identity(SCOPE), borrowed] {
         assert_eq!(
             read(&bob, &ticket, &real.node, Some(&stolen)).await,
-            reading(VerificationStatus::Claimed)
+            reading(VerificationStatus::Invalid)
         );
     }
 
@@ -342,7 +351,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     let copy = Shared::found(&mallory, &reader, |_| alice.profile(&real.doc)).await;
     assert_eq!(
         read(&bob, &copy.ticket(&reader), &copy.node, Some(&genuine)).await,
-        reading(VerificationStatus::Claimed)
+        reading(VerificationStatus::Invalid)
     );
 
     // Alice's document under the descriptor of another drawer.
@@ -352,7 +361,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     };
     assert_eq!(
         read(&bob, &swapped, &real.node, Some(&genuine)).await,
-        ProfileReading::UNAVAILABLE
+        Err(Unread::Invalid)
     );
 
     // Alice's document shared into Mallory's drawer, which reads it but is not its root.
@@ -370,7 +379,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     };
     assert_eq!(
         read(&bob, &unrooted, &copy.node, Some(&genuine)).await,
-        ProfileReading::UNAVAILABLE
+        Err(Unread::Invalid)
     );
 
     // A profile Bob holds in a drawer of his own, named by a ticket whose reader cannot read it.
@@ -382,7 +391,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     );
     assert_eq!(
         read(&bob, &private.ticket(&reader), &real.node, None).await,
-        ProfileReading::UNAVAILABLE
+        Err(Unread::Invalid)
     );
     assert_put_away(&bob, &reader, &real.node).await;
 
@@ -414,8 +423,11 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
         via: vec![reference::<NodeTicket>("profile-0")],
         extra: Default::default(),
     };
-    let refusal =
-        |ticket: &DocTicket, node: &NodeTicket| Ticket::read(&holder(ticket, node), "main").err();
+    let refusal = |ticket: &DocTicket, node: &NodeTicket| {
+        Ticket::read(&holder(ticket, node), "main")
+            .err()
+            .map(|error| error.to_string())
+    };
     let altered = |alter: &dyn Fn(&mut DocTicket)| {
         let mut ticket = ticket.clone();
         alter(&mut ticket);

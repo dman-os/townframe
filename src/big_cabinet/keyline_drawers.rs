@@ -17,6 +17,7 @@ pub mod host;
 pub mod host_service;
 pub mod invites;
 pub mod listing;
+mod member_profile;
 pub mod members;
 mod own_profile;
 pub mod placement;

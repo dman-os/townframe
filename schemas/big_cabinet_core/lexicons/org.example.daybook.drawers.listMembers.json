@@ -29,8 +29,7 @@
         "identityDid",
         "identityRef",
         "profileRef",
-        "removedAt",
-        "verification"
+        "removedAt"
       ],
       "properties": {
         "displayName": {
@@ -83,7 +82,8 @@
       "required": [
         "proxy",
         "role",
-        "standing"
+        "standing",
+        "verification"
       ],
       "type": "object"
     },
@@ -92,7 +92,9 @@
         "verified",
         "profileOnly",
         "claimed",
-        "unavailable"
+        "invalid",
+        "unavailable",
+        "notPresented"
       ],
       "type": "string"
     },

@@ -84,6 +84,7 @@ fn invite() -> InviteView {
             "bidDoc": doc(n),
             "offeredGroup": GroupKey([n; 32]),
             "displayName": name,
+            "verification": "profileOnly",
         })
     };
     let mut admitted = person(7, "Abe");

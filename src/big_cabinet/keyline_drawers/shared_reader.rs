@@ -69,6 +69,9 @@ pub(super) struct Fetched {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum FetchError {
+    /// The documents are not held and nobody was named that serves them.
+    #[error("no node to fetch it from")]
+    NoRoute,
     /// The documents are not held and no node that serves them could be dialed.
     #[error("{0}")]
     Unreachable(String),
@@ -270,7 +273,7 @@ impl SharedDoc<'_> {
         reader: IndividualId,
     ) -> Result<&Contact, FetchError> {
         let local = GroupKey(Identifier::from(reader).to_bytes());
-        let mut refused = "no node to fetch it from".to_owned();
+        let mut refused = None;
         for contact in self.via {
             let dialed = async {
                 let card = ContactCard::from_bytes(&contact.card)
@@ -288,9 +291,9 @@ impl SharedDoc<'_> {
             .await;
             match dialed {
                 Ok(()) => return Ok(contact),
-                Err(error) => refused = error,
+                Err(error) => refused = Some(error),
             }
         }
-        Err(FetchError::Unreachable(refused))
+        Err(refused.map_or(FetchError::NoRoute, FetchError::Unreachable))
     }
 }

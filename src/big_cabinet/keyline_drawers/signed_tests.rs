@@ -105,14 +105,42 @@ async fn a_steward_authored_edit_carries_the_devices_signature() {
     let test_hive::Person { steward, device } = people[0];
     let document = Founding::new().found(&hive, steward).await.unwrap();
     let id = doc_id(document);
-    let (handle, edit) =
-        prepare_as::<Infallible>(&hive, device, steward, &id, vec![value("main", "device")])
+    let (handle, edit) = prepare_as::<Infallible>(
+        &hive,
+        device,
+        steward,
+        &id,
+        vec![value("main", "device")],
+        Default::default(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    handle.edit(steward, edit).await.unwrap();
+    let checked = id.clone();
+    handle
+        .read(move |doc| check(doc, &checked, device, "main", "device"))
+        .await
+        .unwrap();
+    drop(handle);
+
+    // A removal is signed too, so the same datum can be written again.
+    let main = value("main", "again");
+    let prepared = async |set, remove| {
+        prepare_as::<Infallible>(&hive, device, steward, &id, set, remove)
             .await
             .unwrap()
-            .unwrap();
+    };
+    let removed = || BTreeSet::from([main.0.clone()]);
+    let (handle, edit) = prepared(vec![], removed()).await.unwrap();
     handle.edit(steward, edit).await.unwrap();
+    drop(handle);
+    assert!(prepared(vec![], removed()).await.is_none(), "it is gone");
+    let (handle, edit) = prepared(vec![main.clone()], BTreeSet::new()).await.unwrap();
+    handle.edit(steward, edit).await.unwrap();
+    let checked = id.clone();
     handle
-        .read(move |doc| check(doc, &id, device, "main", "device"))
+        .read(move |doc| check(doc, &checked, device, "main", "again"))
         .await
         .unwrap();
     drop(handle);

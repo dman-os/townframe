@@ -286,7 +286,7 @@ fn PendingRequestRow(
                     }
                 }
             }
-            if request.bid.verification == Some(VerificationStatus::Verified) {
+            if request.bid.verification == VerificationStatus::Verified {
                 Chip { label: "Verified", status: Status::Success }
             }
             div { "part": "drawers-actions",
@@ -358,7 +358,7 @@ fn MemberRow(browser: Browser, member: MemberEntry) -> Element {
                     span { "part": "drawers-detail", "{secondary}" }
                 }
             }
-            if member.verification == Some(VerificationStatus::Verified) {
+            if member.verification == VerificationStatus::Verified {
                 Chip { label: "Verified", status: Status::Success }
             }
             Chip {
@@ -680,11 +680,9 @@ fn BidDetailView(
                                     dd { "{did}" }
                                 }
                             }
-                            if let Some(status) = req.bid.verification {
-                                div {
-                                    dt { "Profile" }
-                                    dd { {verification_label(status, state.people.fetching.contains(&offered_group))} }
-                                }
+                            div {
+                                dt { "Profile" }
+                                dd { {verification_label(req.bid.verification, state.people.fetching.contains(&offered_group))} }
                             }
                             div {
                                 dt { "Offered key" }
@@ -695,7 +693,7 @@ fn BidDetailView(
                                 dd { "{grant_role_label(&req.grant_role)}" }
                             }
                         }
-                        if req.bid.verification == Some(VerificationStatus::Unavailable)
+                        if req.bid.verification == VerificationStatus::Unavailable
                             && !state.people.fetching.contains(&offered_group)
                         {
                             div { "part": "drawers-actions",
@@ -808,18 +806,17 @@ fn MemberDetailView(
                                     dd { "{did}" }
                                 }
                             }
-                            if let Some(status) = member.verification {
-                                div {
-                                    dt { "Profile" }
-                                    dd { {verification_label(status, state.people.fetching.contains(&proxy))} }
-                                }
+                            div {
+                                dt { "Profile" }
+                                dd { {verification_label(member.verification, state.people.fetching.contains(&proxy))} }
                             }
                             div {
                                 dt { "Member key" }
                                 dd { "{member.proxy}" }
                             }
                         }
-                        if member.verification == Some(VerificationStatus::Unavailable)
+                        if member.verification == VerificationStatus::Unavailable
+                            && can_manage
                             && !state.people.fetching.contains(&proxy)
                         {
                             div { "part": "drawers-actions",
@@ -1056,8 +1053,10 @@ fn verification_label(status: VerificationStatus, fetching: bool) -> &'static st
     match status {
         VerificationStatus::Verified => "Verified. The profile's key signed for this person",
         VerificationStatus::ProfileOnly | VerificationStatus::Claimed => "Not verified",
+        VerificationStatus::Invalid => "Not valid. This profile isn't this person's",
         VerificationStatus::Unavailable if fetching => "Fetching…",
         VerificationStatus::Unavailable => "Couldn't be read yet",
+        VerificationStatus::NotPresented => "None selected",
     }
 }
 

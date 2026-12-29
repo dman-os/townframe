@@ -361,6 +361,10 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             "org.example.daybook.drawers.profiles.fetchProfile",
             json!({"drawer": doc, "proxy": doc}),
         ),
+        (
+            "org.example.daybook.drawers.profiles.presentProfile",
+            json!({"drawer": doc, "present": {"as": "stated", "displayName": "Robin"}}),
+        ),
     ]
 }
 

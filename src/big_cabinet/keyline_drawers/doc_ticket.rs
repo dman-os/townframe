@@ -2,8 +2,8 @@
 //! `key-dids-and-a-referenced-profile-document`).
 //!
 //! A ticket is another person's word, and so is everything it leads to. A ticket that cannot be
-//! followed is an ordinary answer ([`VerificationStatus::Unavailable`]) and not an error, so one bad
-//! ticket hides one profile and not the list it is in. Only a failure of our own hive is an error.
+//! followed is an ordinary answer ([`Unread`]) and not an error, so one bad ticket hides one profile
+//! and not the list it is in. Only a failure of our own hive is an error.
 
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::profile::Profile;
 use big_cabinet_core::profile::ProxyClaim;
@@ -51,8 +52,8 @@ const MAX_BUNDLE: usize = 8192;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileReading {
     pub status: VerificationStatus,
-    /// The name the profile gives, which is only as good as `status`. `None` if it gives none or
-    /// is unavailable.
+    /// The name the profile gives, which is only as good as `status`. `None` if it gives none, is
+    /// unavailable, or is invalid.
     pub display_name: Option<String>,
 }
 
@@ -64,11 +65,51 @@ impl ProfileReading {
             display_name: Some(display_name),
         }
     }
+}
 
-    const UNAVAILABLE: Self = Self {
-        status: VerificationStatus::Unavailable,
-        display_name: None,
-    };
+/// Why a profile could not be read through its ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// It is not held here, and nothing was dialed.
+    NotHeld,
+    /// Nobody was named that serves it, or this build does not know how to follow the ticket.
+    NoRoute,
+    /// No node that serves it answered.
+    Unreachable,
+    /// A node answered and the documents did not arrive in time.
+    TimedOut,
+    /// The ticket, or what it led to, is wrong.
+    Invalid,
+}
+
+impl From<Unread> for ProfileReading {
+    fn from(unread: Unread) -> Self {
+        Self {
+            status: match unread {
+                Unread::Invalid => VerificationStatus::Invalid,
+                Unread::NotHeld | Unread::NoRoute | Unread::Unreachable | Unread::TimedOut => {
+                    VerificationStatus::Unavailable
+                }
+            },
+            display_name: None,
+        }
+    }
+}
+
+/// How reading a ticket with [`Reach::Fetch`] ended, as it is told to the caller of `fetchProfile`.
+pub(super) fn fetched(read: Result<ProfileReading, Unread>) -> ProfileFetch {
+    match read {
+        Ok(ProfileReading {
+            status: VerificationStatus::Invalid,
+            ..
+        })
+        | Err(Unread::Invalid) => ProfileFetch::Invalid,
+        Ok(_) => ProfileFetch::Held,
+        Err(Unread::NoRoute) => ProfileFetch::NoRoute,
+        Err(Unread::Unreachable) => ProfileFetch::Unreachable,
+        // A fetch finds nothing held only if the ticket's own document can't be read yet.
+        Err(Unread::TimedOut | Unread::NotHeld) => ProfileFetch::TimedOut,
+    }
 }
 
 /// Whether reading a ticket may use the network.
@@ -79,6 +120,21 @@ pub enum Reach {
     Held,
     /// Fetch what is missing, for up to a minute.
     Fetch,
+}
+
+/// Why a ticket cannot be followed.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum TicketError {
+    #[error("this build does not know the ticket's access")]
+    UnknownAccess,
+    #[error("{0}")]
+    Malformed(String),
+}
+
+impl From<String> for TicketError {
+    fn from(why: String) -> Self {
+        Self::Malformed(why)
+    }
 }
 
 /// A ticket checked and decoded, with its routes read from the document that holds it.
@@ -94,13 +150,14 @@ impl Ticket {
     /// Read the ticket at `slot` and the nodes it names from one snapshot of `holder`. A route must
     /// be a datum of `holder` itself: the writer of a ticket must not be able to make this node read
     /// and dial from another document it holds.
-    fn read(holder: &Automerge, slot: &str) -> Result<Self, String> {
-        let ticket: DocTicket = read_datum(holder, slot)?.ok_or("no such ticket")?;
+    fn read(holder: &Automerge, slot: &str) -> Result<Self, TicketError> {
+        let ticket: DocTicket =
+            read_datum(holder, slot)?.ok_or_else(|| "no such ticket".to_owned())?;
         let DocAccess::PrekeyBundle(access) = &ticket.access else {
-            return Err("this build does not know the ticket's access".into());
+            return Err(TicketError::UnknownAccess);
         };
         if access.bundle.len() > MAX_BUNDLE || ticket.via.len() > MAX_VIA {
-            return Err("oversized ticket".into());
+            return Err("oversized ticket".to_owned().into());
         }
         let bundle = decode_b64url(&access.bundle).map_err(|error| error.to_string())?;
         let reader = PrekeyBundle::from_bytes(&bundle).map_err(|error| error.to_string())?;
@@ -111,7 +168,7 @@ impl Ticket {
             .via
             .iter()
             .map(|node| contact(&resolve::<NodeTicket>(holder, node)?))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, String>>()?;
         Ok(Self {
             drawer: ticket.drawer,
             descriptor: ticket.descriptor,
@@ -144,7 +201,7 @@ impl KeylineDrawers {
         slot: &str,
         proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<ProfileReading, HostError> {
+    ) -> Result<Result<ProfileReading, Unread>, HostError> {
         self.read_profile_ticket_within(holder, slot, proxy, reach, HOST_WAIT)
             .await
     }
@@ -156,10 +213,10 @@ impl KeylineDrawers {
         proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
         wait: Duration,
-    ) -> Result<ProfileReading, HostError> {
-        let unavailable = |reason: &dyn std::fmt::Display| {
-            tracing::info!(%holder, slot, %reason, "the profile of a ticket is unavailable");
-            Ok(ProfileReading::UNAVAILABLE)
+    ) -> Result<Result<ProfileReading, Unread>, HostError> {
+        let unread = |why: Unread, reason: &dyn std::fmt::Display| {
+            tracing::info!(%holder, slot, ?why, %reason, "the profile of a ticket was not read");
+            Ok(Err(why))
         };
         let owned = slot.to_owned();
         let ticket = match read_hydrated(self.hive(), holder, move |doc| {
@@ -168,8 +225,11 @@ impl KeylineDrawers {
         .await?
         {
             Some(Ok(ticket)) => ticket,
-            Some(Err(reason)) => return unavailable(&reason),
-            None => return unavailable(&"the document that holds the ticket is not held"),
+            Some(Err(error @ TicketError::UnknownAccess)) => {
+                return unread(Unread::NoRoute, &error);
+            }
+            Some(Err(error @ TicketError::Malformed(_))) => return unread(Unread::Invalid, &error),
+            None => return unread(Unread::NotHeld, &"the ticket's own document is not held"),
         };
         let ask = SharedDoc {
             reader: &ticket.reader,
@@ -184,16 +244,20 @@ impl KeylineDrawers {
             Reach::Held => match ask.held(self.hive()).await? {
                 Some(held) => held,
                 // Not fetched yet, which is no news on every read of a list.
-                None => return Ok(ProfileReading::UNAVAILABLE),
+                None => return Ok(Err(Unread::NotHeld)),
             },
             Reach::Fetch => match ask.fetch(self).await {
                 Ok(fetched) => fetched,
                 Err(FetchError::Host(error)) => return Err(error),
-                Err(reason) => return unavailable(&reason),
+                Err(error @ FetchError::NoRoute) => return unread(Unread::NoRoute, &error),
+                Err(error @ FetchError::Unreachable(_)) => {
+                    return unread(Unread::Unreachable, &error);
+                }
+                Err(error @ FetchError::TimedOut) => return unread(Unread::TimedOut, &error),
             },
         };
         if let Err(reason) = self.check_ticket(&ticket, &fetched).await? {
-            return unavailable(&reason);
+            return unread(Unread::Invalid, &reason);
         }
         let read = read_hydrated(self.hive(), &ticket.doc, |doc| {
             Ok(read_datum::<Profile>(doc, "main").map(|profile| {
@@ -206,13 +270,17 @@ impl KeylineDrawers {
         .await?;
         let (profile, display_name) = match read {
             Some(Ok(Some(read))) => read,
-            Some(Err(reason)) => return unavailable(&reason),
-            Some(Ok(None)) | None => return unavailable(&"the document holds no profile"),
+            Some(Err(reason)) => return unread(Unread::Invalid, &reason),
+            Some(Ok(None)) | None => {
+                return unread(Unread::Invalid, &"the document holds no profile");
+            }
         };
-        Ok(ProfileReading {
-            status: profile.verify(&ticket.doc, proxy),
-            display_name,
-        })
+        let status = profile.verify(&ticket.doc, proxy);
+        Ok(Ok(ProfileReading {
+            status,
+            // The name of a profile that is not the proxy's is somebody else's.
+            display_name: display_name.filter(|_| status != VerificationStatus::Invalid),
+        }))
     }
 
     /// Whether the ticket's drawer, descriptor and document belong together, and its reader reads

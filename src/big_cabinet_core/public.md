@@ -29,7 +29,8 @@ procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> 
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
 procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> OwnProfile; // unstable
 query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
-procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> (); // unstable
+procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
+procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
@@ -329,6 +330,10 @@ struct FetchProfile {
     proxy: String,
 }
 
+struct FetchedProfile {
+    outcome: ProfileFetch,
+}
+
 struct HostScope {
     create: bool,
     drawerSteward?: bool,
@@ -368,7 +373,7 @@ struct InviteBidView {
     identity?: Option<Identity>,
     inviteRealm: String,
     offeredGroup: String,
-    verification?: Option<VerificationStatus>,
+    verification: VerificationStatus,
 }
 
 struct InviteNotice {
@@ -447,7 +452,7 @@ struct MemberEntry {
     removedAt?: Option<String>, // format datetime
     role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
     standing: "owner" | "memberManager" | "curator" | "memberEdit" | "memberRead" | "relay" | "none",
-    verification?: Option<VerificationStatus>,
+    verification: VerificationStatus,
 }
 
 struct MergeDoc {
@@ -563,6 +568,19 @@ struct PreparedAdmission {
     group: String,
     proof: Vec<String>,
 }
+
+struct PresentProfile {
+    capability?: Option<String>,
+    drawer: String,
+    present: PresentedAs,
+}
+
+struct PresentedAs {
+    as: "ownProfile" | "stated" | "nobody",
+    displayName?: String,
+}
+
+type ProfileFetch = "notPresented" | "held" | "invalid" | "noRoute" | "timedOut" | "unreachable";
 
 struct PutDoc {
     capability: String,
@@ -684,7 +702,7 @@ struct UnsafeInspectDatum {
     heads: Vec<String>,
 }
 
-type VerificationStatus = "verified" | "profileOnly" | "claimed" | "unavailable";
+type VerificationStatus = "verified" | "profileOnly" | "claimed" | "invalid" | "unavailable" | "notPresented";
 
 struct VerifiedSignatureEvidence {
     actorPublicKey: String,
@@ -2988,7 +3006,11 @@ pub use profiles::ChangeProfile;
 pub use profiles::DescribeProfile;
 pub use profiles::DescribedProfile;
 pub use profiles::FetchProfile;
+pub use profiles::FetchedProfile;
 pub use profiles::OwnProfile;
+pub use profiles::PresentProfile;
+pub use profiles::PresentedAs;
+pub use profiles::ProfileFetch;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
@@ -3185,7 +3207,7 @@ pub struct MemberEntry {
     pub removed_at: Option<jiff::Timestamp>,
     pub profile_ref: Option<String>,
     pub display_name: Option<String>,
-    pub verification: Option<VerificationStatus>,
+    pub verification: VerificationStatus,
     pub identity_ref: Option<String>,
     pub identity_did: Option<String>,
 }
@@ -3268,7 +3290,7 @@ pub struct InviteBidView {
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub display_name: Option<String>,
-    pub verification: Option<VerificationStatus>,
+    pub verification: VerificationStatus,
     pub identity: Option<Identity>,
 }
 
@@ -3406,12 +3428,41 @@ pub struct FetchProfile {
     pub proxy: PrincipalKey,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchedProfile {
+    pub outcome: ProfileFetch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnProfile {
     pub did: String,
     pub doc: DocId,
     pub display_name: Option<String>,
     pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentProfile {
+    pub capability: Option<CapId>,
+    pub drawer: DrawerId,
+    pub present: PresentedAs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresentedAs {
+    OwnProfile,
+    Stated { display_name: String },
+    Nobody,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ProfileFetch {
+    NotPresented,
+    Held,
+    Invalid,
+    NoRoute,
+    TimedOut,
+    Unreachable,
 }
 ```
 
@@ -3952,6 +4003,7 @@ pub enum VerificationStatus {
     Claimed,
     Invalid,
     Unavailable,
+    NotPresented,
 }
 
 pub fn attestation_message(did: &DidKey, doc: &DocId) -> Vec<u8>;

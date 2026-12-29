@@ -326,6 +326,7 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::DescribeProfile,
             drawers::ChangeProfile,
             drawers::FetchProfile,
+            drawers::PresentProfile,
             dispatch::Invoke,
             dispatch::MintDispatchCapability,
             nodules::MintNoduleCapability,

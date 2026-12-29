@@ -19,6 +19,7 @@ use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::OpenInvite;
+use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteNoticeTier;
@@ -319,7 +320,7 @@ async fn fetch_profile(
         .find(|pending| pending.invite_realm == bid)
         .ok_or_else(|| eyre::eyre!("no pending bid {bid}"))?
         .offered_group;
-    client
+    let fetched = client
         .call(service::FetchProfile {
             capability: None,
             drawer,
@@ -327,6 +328,18 @@ async fn fetch_profile(
         })
         .await
         .map_err(invite_error)?;
+    match fetched.outcome {
+        ProfileFetch::Held | ProfileFetch::Invalid => {}
+        ProfileFetch::NotPresented => writeln!(out, "the bid presents no profile")?,
+        ProfileFetch::NoRoute => writeln!(out, "the bid names no node to fetch its profile from")?,
+        ProfileFetch::TimedOut => writeln!(out, "the profile did not arrive in time; try again")?,
+        ProfileFetch::Unreachable => {
+            writeln!(
+                out,
+                "no node that has the profile answered; try again later"
+            )?;
+        }
+    }
     print_invites(out, list(client, drawer).await?)
 }
 
@@ -349,9 +362,12 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
                 write!(out, "  {:?}", public_text(&name))?;
             }
             match bid.verification {
-                Some(VerificationStatus::Verified) => write!(out, "  verified")?,
-                Some(VerificationStatus::Unavailable) => write!(out, "  profile not fetched")?,
-                Some(VerificationStatus::ProfileOnly | VerificationStatus::Claimed) | None => {}
+                VerificationStatus::Verified => write!(out, "  verified")?,
+                VerificationStatus::Unavailable => write!(out, "  profile not fetched")?,
+                VerificationStatus::Invalid => write!(out, "  profile not valid")?,
+                VerificationStatus::ProfileOnly
+                | VerificationStatus::Claimed
+                | VerificationStatus::NotPresented => {}
             }
             writeln!(out)?;
         }

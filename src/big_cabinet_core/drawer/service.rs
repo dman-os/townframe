@@ -52,7 +52,11 @@ pub use profiles::ChangeProfile;
 pub use profiles::DescribeProfile;
 pub use profiles::DescribedProfile;
 pub use profiles::FetchProfile;
+pub use profiles::FetchedProfile;
 pub use profiles::OwnProfile;
+pub use profiles::PresentProfile;
+pub use profiles::PresentedAs;
+pub use profiles::ProfileFetch;
 
 /// A key of an individual or group a request names: 32 bytes, in the text form of a [`GroupKey`].
 pub type PrincipalKey = GroupKey;
@@ -272,16 +276,21 @@ pub struct MemberEntry {
     /// Timestamp recorded when a manager removed this member, if retained as removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<jiff::Timestamp>,
+    /// The profile document this drawer keeps for the member. It is one of the drawer's documents
+    /// and shows up among them; this says whose it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_ref: Option<String>,
+    /// The name of the profile bound to this membership. Absent if there is none or it is
+    /// `invalid`. It can be absent while the profile is `unavailable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    /// How far `display_name` is proven to be the member's, or `unavailable` if a manager can still
-    /// fetch the profile. Absent if the member presented none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<VerificationStatus>,
+    /// How far `display_name` is proven to be the member's, or `notPresented` if the member chose
+    /// no profile. Only managers can check a profile, so to anybody else a name is `claimed`.
+    pub verification: VerificationStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_ref: Option<String>,
+    /// The DID the member presented. To a manager it is the one that `verification` judged, and
+    /// absent if that is `invalid`. To anybody else it is what the member's own document says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_did: Option<String>,
 }
@@ -598,7 +607,8 @@ declare_service_protocol! {
             ListSubmittedBids(ListSubmittedBids),
             DescribeProfile(DescribeProfile),
             ChangeProfile(ChangeProfile),
-            FetchProfile(FetchProfile)
+            FetchProfile(FetchProfile),
+            PresentProfile(PresentProfile)
         }
         stream {}
     }
