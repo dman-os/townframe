@@ -36,6 +36,7 @@ use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_node_core::peers::DefaultMotherConfig;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
 use keyhive_crypto::identifier::Identifier;
@@ -103,6 +104,7 @@ struct Member {
     nickname: &'static str,
     seed: u8,
     accept_anchoring: bool,
+    mother: Option<DefaultMotherConfig>,
     secrets: Arc<SecretStore>,
     home: PathBuf,
     running: Option<Running>,
@@ -260,6 +262,7 @@ impl Cluster {
             cluster.members.push(Member {
                 nickname,
                 accept_anchoring: host == Some(index),
+                mother: None,
                 seed: 100 + u8::try_from(index).unwrap(),
                 secrets: secrets().await,
                 home: cluster._directory.path().join(nickname),
@@ -282,6 +285,7 @@ impl Cluster {
         cfg.peers = network::peers(self.ports.saturating_add(u16::try_from(index).unwrap()));
         if let Some(peers) = &mut cfg.peers {
             peers.accept_anchoring = member.accept_anchoring;
+            peers.default_mother = member.mother.clone();
         }
         let (node, stop) = BigNode::boot(cfg).await.unwrap();
         self.nicknames.register(
@@ -415,6 +419,19 @@ impl Cluster {
             }
         }
         shutdown(node, stop).await;
+    }
+
+    /// Gives node `index` the running node `host` as its default mother, which it takes up as it
+    /// restarts.
+    pub(super) async fn adopt_mother(&mut self, index: usize, host: usize, auto_anchor: bool) {
+        let ticket = self.node(host).core.peers.as_ref().unwrap().node_ticket();
+        self.members[index].mother = Some(DefaultMotherConfig {
+            ticket,
+            auto_anchor,
+            connect_on_boot: true,
+        });
+        self.stop(index).await;
+        self.restart(index).await;
     }
 
     /// Boots a stopped node again from its bindings. It is not connected to anyone until

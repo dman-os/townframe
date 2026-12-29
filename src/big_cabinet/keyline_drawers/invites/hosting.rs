@@ -12,6 +12,7 @@ use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteBootstrap;
 
 use super::*;
@@ -82,40 +83,26 @@ impl Collection {
             .collect()
     }
 
-    /// A hosted invitation must not silently route collection to an offline issuer
-    /// while its target's signed announcement is still arriving. Subscribe before
+    /// The first anchor of `target` to announce itself. An invite made before that would send
+    /// its bidders to this node to collect, which may be offline by then. Subscribe before
     /// reading: announcement indexing and agreement activation are independent.
-    pub(super) async fn initial(
+    pub(super) async fn announced(
         &self,
-        open: &OpenDrawer,
-        host: Option<&Contact>,
-        local: &[DnodeAddress],
-        expiry: Option<Timestamp>,
-    ) -> Result<Vec<NodeTicket>, HostError> {
-        let target = open.acting().drawer;
-        if host.is_some() {
-            return n0_future::time::timeout(wait(expiry.expect("hosted term")), async {
-                loop {
-                    let changed = self.changed.notified();
-                    let nodes = self.nodes(target);
-                    if !nodes.is_empty() {
-                        return nodes;
-                    }
-                    changed.await;
+        target: DrawerId,
+        expires: Timestamp,
+    ) -> Result<Vec<NodeTicket>, InviteHostError> {
+        n0_future::time::timeout(wait(expires), async {
+            loop {
+                let changed = self.changed.notified();
+                let nodes = self.nodes(target);
+                if !nodes.is_empty() {
+                    return nodes;
                 }
-            })
-            .await
-            .map_err(|_| failed("no verified target anchor for hosted collection").into());
-        }
-        let mut nodes = self.nodes(target);
-        if nodes.is_empty() {
-            let card = open
-                .hive()
-                .local_keyhive_contact_card(open.acting().device)
-                .await;
-            nodes.push(document::node(&card.to_bytes(), local));
-        }
-        Ok(nodes)
+                changed.await;
+            }
+        })
+        .await
+        .map_err(|_| InviteHostError::MotherUnavailable)
     }
 
     pub(super) fn bootstrap(
@@ -178,8 +165,33 @@ impl KeylineDrawers {
         Ok((request, card.id().to_bytes()))
     }
 
+    /// Whether a host has been asked to keep `drawer`, or is about to be, so that an anchor of it
+    /// is due.
+    pub(super) async fn anchor_due(self: &Arc<Self>, drawer: DrawerId) -> Result<bool, HostError> {
+        let now = Timestamp::now();
+        let mut asked = Store::for_drawers(self)
+            .records()
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .filter(|(_, record)| record.side == Side::Requester && record.drawer.drawer == drawer)
+            .peekable();
+        // Nobody asks twice, so a drawer whose agreement ended is not asked for again.
+        if asked.peek().is_some() {
+            return Ok(asked.any(|(_, record)| {
+                matches!(record.status, Status::Requested | Status::Active)
+                    && record.expires_at > now
+            }));
+        }
+        Ok(self.invite_net().keeps_owned_drawers()
+            && !self.entry(drawer).await?.realm_default
+            && self.standing_in(drawer).await? == Some(Standing::Owner))
+    }
+
     /// The observer owns retries. Bound the caller's wait independently of the
     /// agreement lifetime; activation is not proof the host has the content.
+    /// A caller that gets no answer gives its drawer up, so the request ends with the wait: it
+    /// would otherwise be retried for the whole term and take up room at the host.
     pub(in crate::keyline_drawers) async fn link_card(
         self: &Arc<Self>,
         key: ([u8; 16], [u8; 32]),
@@ -187,7 +199,7 @@ impl KeylineDrawers {
     ) -> Result<Vec<u8>, HostError> {
         let store = Store::for_drawers(self);
         let mut changes = self.hive().moves();
-        n0_future::time::timeout(wait(expires), async {
+        let answered = n0_future::time::timeout(wait(expires), async {
             loop {
                 let record = store
                     .get(key.0, key.1, Side::Requester)
@@ -205,12 +217,26 @@ impl KeylineDrawers {
                         .map_err(failed);
                     }
                     Status::Requested => changes.changed().await.map_err(failed)?,
-                    _ => return Err(failed("invitation hosting declined")),
+                    _ => return Err(failed("the mother node declined to host the invite")),
                 }
             }
         })
-        .await
-        .map_err(|_| failed("invitation hosting did not activate"))?
-        .map_err(Into::into)
+        .await;
+        if let Ok(answered) = answered {
+            return answered.map_err(Into::into);
+        }
+        let record = store
+            .get(key.0, key.1, Side::Requester)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| failed("missing invitation agreement"))?;
+        match store.advance(key.0, &record, Status::Ended, None).await {
+            // The host's answer came in meanwhile and the record has moved on. The host drops an
+            // offer nobody completes, and an agreement nobody uses holds one empty drawer.
+            Ok(()) | Err(crate::keyline_drawers::anchoring::Error::Conflict) => {
+                Err(InviteHostError::MotherUnavailable.into())
+            }
+            Err(error) => Err(failed(error).into()),
+        }
     }
 }

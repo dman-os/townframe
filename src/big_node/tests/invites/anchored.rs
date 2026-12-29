@@ -1,6 +1,9 @@
 use big_cabinet::hive::document_id;
+use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::NodeTicket;
+use big_cabinet_core::anchoring::Status;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::invite::encode_b64url;
@@ -396,5 +399,197 @@ async fn long_af_test_a_hosted_profile_is_read_after_its_node_has_left() {
         assert_eq!(bid.display_name.as_deref(), Some("Bob"));
         assert_eq!(bid.verification, Some(VerificationStatus::Verified));
     }
+    cluster.stop_all().await;
+}
+
+/// `bidder` asks to join with its own profile.
+async fn present(bidder: &BigNode, issued: &IssuedInvite) -> SubmittedInviteBid {
+    call!(
+        bidder,
+        SubmitInviteBid {
+            present_profile: true,
+            capability: None,
+            invite_link: issued.invite_link.clone(),
+            display_name: None,
+            identity: None,
+        }
+    )
+}
+
+async fn name_bob(cluster: &Cluster) -> DocId {
+    call!(
+        cluster.node(1),
+        ChangeProfile {
+            capability: None,
+            display_name: Some("Bob".into()),
+            description: None,
+        }
+    )
+    .doc
+}
+
+/// Alice waits for the request and reads the profile it presents, which must be Bob's.
+async fn reads_bob(cluster: &Cluster, drawer: &SharedDrawer, proxy: GroupKey) {
+    let bid = async |cluster: &Cluster| {
+        listed(cluster.node(0), drawer)
+            .await
+            .invites
+            .into_iter()
+            .flat_map(|invite| invite.pending_bids)
+            .find(|bid| bid.offered_group == proxy)
+    };
+    cluster.until(async |c| bid(c).await.is_some()).await;
+    call!(
+        cluster.node(0),
+        FetchProfile {
+            capability: None,
+            drawer: drawer.id(),
+            proxy,
+        }
+    );
+    let bid = bid(cluster).await.unwrap();
+    assert_eq!(bid.display_name.as_deref(), Some("Bob"));
+    assert_eq!(bid.verification, Some(VerificationStatus::Verified));
+}
+
+/// What the apps do: nobody names a host, and the nodes have a default mother. The two people are
+/// never online together until the drawer's contents have to change hands, and not even then if the
+/// mother keeps the drawer too.
+async fn default_mother(keeps_drawer: bool) {
+    let mut cluster = Cluster::boot_with_host(&["alice", "bob", "cipher"], Some(2)).await;
+    cluster.adopt_mother(0, 2, keeps_drawer).await;
+    cluster.adopt_mother(1, 2, keeps_drawer).await;
+    let profile = name_bob(&cluster).await;
+    cluster.stop(1).await;
+
+    let drawer = cluster.share_drawer(0, &[]).await;
+    // At once, so that the node may not have asked its mother to keep the drawer yet.
+    let issued = issue(cluster.node(0), &drawer, "Field Notes").await;
+    let note = cluster
+        .create_note(0, &drawer, "before anybody asked")
+        .await;
+    let days = listed(cluster.node(0), &drawer).await.invites[0]
+        .expires_at
+        .expect("a mother keeps nothing for ever")
+        .duration_since(Timestamp::now())
+        .as_hours()
+        / 24;
+    assert!((29..=30).contains(&days), "{days}");
+    placed(&cluster, 0, &issued.invite_doc).await;
+    cluster.stop(0).await;
+
+    cluster.restart(1).await;
+    let preview = open(cluster.node(1), &issued.invite_link).await;
+    assert_eq!(preview.invite.notice.title.as_deref(), Some("Field Notes"));
+    let submitted = present(cluster.node(1), &issued).await;
+    placed(&cluster, 1, &submitted.bid_doc).await;
+    placed(&cluster, 1, &profile).await;
+    cluster.stop(1).await;
+
+    cluster.restart(0).await;
+    reads_bob(&cluster, &drawer, submitted.offered_group).await;
+    admit(
+        cluster.node(0),
+        &drawer,
+        issued.invite_drawer,
+        submitted.invite_realm,
+    )
+    .await;
+    if keeps_drawer {
+        placed(&cluster, 0, &note).await;
+        let proxy = Identifier::from_bytes(submitted.offered_group.0).unwrap();
+        let target = Identifier::from_bytes(drawer.id().node().0).unwrap();
+        let hive = &cluster.node(2).core.hive;
+        let mut moves = hive.moves();
+        while hive.agent_access_on(proxy, target).await.is_none() {
+            moves.changed().await.unwrap();
+        }
+        cluster.stop(0).await;
+    }
+    cluster.restart(1).await;
+    cluster.until(async |c| c.follows(1, &drawer).await).await;
+    cluster
+        .note_is(1, &note, "main", "before anybody asked")
+        .await;
+    cluster.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_af_test_two_people_who_are_never_online_together_meet_at_the_default_mother() {
+    default_mother(true).await;
+}
+
+/// The mother keeps the invite and the request, and the drawer's contents come from the issuer.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_af_test_the_default_mother_keeps_an_invite_to_a_drawer_it_does_not_keep() {
+    default_mother(false).await;
+}
+
+/// The issuer has no mother, but the bidder has, so its profile outlives its visit.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_af_test_a_profile_presented_to_a_direct_invite_is_kept_by_the_bidders_mother() {
+    let mut cluster = Cluster::boot_with_host(&["alice", "bob", "cipher"], Some(2)).await;
+    cluster.adopt_mother(1, 2, true).await;
+    let profile = name_bob(&cluster).await;
+    let drawer = cluster.share_drawer(0, &[]).await;
+    let issued = issue(cluster.node(0), &drawer, "Field Notes").await;
+    assert_eq!(
+        listed(cluster.node(0), &drawer).await.invites[0].expires_at,
+        None
+    );
+    let submitted = present(cluster.node(1), &issued).await;
+    placed(&cluster, 1, &profile).await;
+    cluster
+        .until(async |c| {
+            listed(c.node(0), &drawer)
+                .await
+                .invites
+                .iter()
+                .any(|invite| !invite.pending_bids.is_empty())
+        })
+        .await;
+    cluster.stop(1).await;
+    reads_bob(&cluster, &drawer, submitted.offered_group).await;
+    cluster.stop_all().await;
+}
+
+/// No answer from the mother is said, and leaves nothing behind for it to keep later.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_invite_is_made_while_the_default_mother_is_away() {
+    let mut cluster = Cluster::boot_with_host(&["alice", "cipher"], Some(1)).await;
+    cluster.adopt_mother(0, 1, false).await;
+    cluster.stop(1).await;
+    let drawer = cluster.share_drawer(0, &[]).await;
+    let refused = try_call!(
+        cluster.node(0),
+        IssueInvite {
+            capability: None,
+            drawer: drawer.id(),
+            host: None,
+            grant_role: KnownInviteGrantRole::MemberEdit,
+            notice: InviteNotice {
+                tier: KnownInviteNoticeTier::Minimal.into(),
+                title: None,
+                summary: None,
+                extra: Default::default()
+            },
+            // Nobody waits longer than the invite would last.
+            expires_at: Some(Timestamp::now() + std::time::Duration::from_secs(2)),
+            base_url: None,
+        }
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(ClientError::Method(DrawersError::MotherUnavailable))
+        ),
+        "{refused:?}"
+    );
+    assert!(listed(cluster.node(0), &drawer).await.invites.is_empty());
+    let store = Store::for_drawers(&cluster.node(0).core.drawers.drawers);
+    let records = store.records().await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].1.status, Status::Ended);
+    drop(store);
     cluster.stop_all().await;
 }

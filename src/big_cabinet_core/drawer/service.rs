@@ -131,6 +131,10 @@ pub enum DrawersError {
     /// The named bid realm roots more than one document, so which one is the bid is ambiguous.
     #[error("the invite bid realm {0:?} roots more than one document")]
     AmbiguousInviteBid(DrawerId),
+    /// The mother node that was to keep an invite, its drawer or a presented profile did not answer
+    /// in time. Nothing was made, and the call can be repeated.
+    #[error("the mother node did not answer; try again when it is online")]
+    MotherUnavailable,
     /// The hive did not commit the change, or the service's storage failed; nothing the caller
     /// named is at fault.
     #[error("the change did not commit: {0}")]

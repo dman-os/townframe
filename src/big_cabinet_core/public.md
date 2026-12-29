@@ -7,7 +7,7 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, Failed
+// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
@@ -3067,6 +3067,7 @@ pub enum DrawersError {
     InviteExpired,
     DuplicateInviteBid,
     AmbiguousInviteBid(DrawerId),
+    MotherUnavailable,
     Failed(String),
 }
 

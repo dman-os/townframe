@@ -40,7 +40,9 @@ pub enum InviteCommands {
     ///
     /// Use a trusted directory and share the file privately. Only the invite id goes to
     /// stdout. Anyone with the file can preview the notice and bid, not join automatically.
-    /// Keep the issuing node serving with peers enabled so invitees can reach it.
+    /// The node's default mother keeps the invite, for 30 days unless `--expires-at` says otherwise,
+    /// and issuing fails if it does not answer. Without one, keep the issuing node serving with
+    /// peers enabled so invitees can reach it.
     Issue {
         /// The target drawer id from `day drawers ls`
         drawer: DrawerId,
@@ -63,7 +65,8 @@ pub enum InviteCommands {
     /// Preview the invite without bidding: `day invite open < private.link`
     ///
     /// Reads one bare link or fragment URL from non-terminal stdin. Never paste it into
-    /// a command line. The issuer must be reachable for the initial sync.
+    /// a command line. The issuer, or the mother node that keeps the invite, must be reachable for
+    /// the initial sync.
     Open,
     /// Bid for access: `day invite submit < private.link`
     ///
@@ -450,6 +453,7 @@ fn invite_error(error: CallError<DrawersError>) -> eyre::Report {
             InviteExpired => "invite expired",
             DuplicateInviteBid => "bid already decided",
             AmbiguousInviteBid(_) => "ambiguous bid realm",
+            MotherUnavailable => "the mother node did not answer; try again when it is online",
             Denied => "not authorized for this invite",
             _ => "invite operation failed; check drawer access and peer connectivity",
         },

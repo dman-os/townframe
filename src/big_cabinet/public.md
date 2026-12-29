@@ -735,6 +735,8 @@ impl DocAccess for KeylineAccess;
 ```rust
 pub use super::dialer::hosting;
 
+pub const DEFAULT_TERM: std::time::Duration = _;
+
 #[derive(Debug)]
 pub struct AgreementChange {
     pub id: [u8; 16],
@@ -1177,11 +1179,14 @@ pub enum InviteHostError {
     Expired,
     DuplicateBid,
     AmbiguousBid(DrawerId),
+    MotherUnavailable,
     Failed(String),
 }
 
 pub trait InviteNetwork: Send + Sync {
     fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>>;
+    fn default_host(&self) -> Option<NodeTicket> { .. }
+    fn keeps_owned_drawers(&self) -> bool { .. }
     fn review<'a>(
         &'a self,
         _addresses: &'a [DnodeAddress],

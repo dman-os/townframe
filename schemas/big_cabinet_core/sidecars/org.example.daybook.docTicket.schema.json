@@ -60,7 +60,7 @@
           "type": "string"
         },
         "via": {
-          "description": "The `nodeTicket` datums of the nodes that serve the drawer, in preference order. They are in\nthe document that holds the ticket. A ticket with none only reads what is already held.",
+          "description": "The `nodeTicket` datums of the nodes that serve the drawer, in preference order. They are in\nthe document that holds the ticket, copied there when it is written: a bootstrap snapshot.\nThe serving node refreshes its own announcement in the target drawer's identity document, not\nthis copy (it holds no Edit on the referencing drawer), so a changed endpoint strands the\nticket until it is rewritten. A ticket with none only reads what is already held.",
           "items": {
             "x-lexicon-ref": "org.example.daybook.defs#datumRef"
           },

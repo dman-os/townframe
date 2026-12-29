@@ -98,6 +98,18 @@ pub trait InviteNetwork: Send + Sync {
     /// them, and answers none when the node cannot be reached now.
     fn local_addresses(&self) -> InviteFuture<'_, Vec<DnodeAddress>>;
 
+    /// The node that hosts an invite, or a presented profile, when nobody named one: this node's
+    /// default mother, if it has one.
+    fn default_host(&self) -> Option<NodeTicket> {
+        None
+    }
+
+    /// Whether every drawer this node owns, other than its default one, is given to that mother to
+    /// keep. The node does it on its own time, so a new drawer can be shared before it has.
+    fn keeps_owned_drawers(&self) -> bool {
+        false
+    }
+
     /// Ask the host for the restricted devices available to this identity, then
     /// sync as that same identity. Direct-only transports have no host directory.
     fn review<'a>(
@@ -163,6 +175,8 @@ pub enum InviteHostError {
     DuplicateBid,
     #[error("the bid realm {0:?} roots more than one document")]
     AmbiguousBid(DrawerId),
+    #[error("the mother node did not answer")]
+    MotherUnavailable,
     #[error("invite operation failed: {0}")]
     Failed(String),
 }
@@ -193,7 +207,32 @@ pub(super) async fn admitted_profile_docs(
         .collect())
 }
 
+/// When an agreement made now ends if nobody named a term.
+fn default_expiry() -> Timestamp {
+    Timestamp::now() + super::anchoring::DEFAULT_TERM
+}
+
+/// When a hosted invite ends: a host keeps nothing without a term.
+fn hosted_until(asked: Option<Timestamp>) -> Result<Timestamp, HostError> {
+    let end = asked.unwrap_or_else(default_expiry);
+    if end <= Timestamp::now() {
+        return Err(failed("a hosted invite needs a future expiry").into());
+    }
+    Ok(end)
+}
+
 impl KeylineDrawers {
+    /// [`InviteNetwork::default_host`], as it is dialed.
+    fn default_host(&self) -> Result<Option<Contact>, HostError> {
+        Ok(self
+            .invite_net()
+            .default_host()
+            .as_ref()
+            .map(document::contact)
+            .transpose()
+            .map_err(failed)?)
+    }
+
     /// An invite, bid or profile drawer: a disposable founder and one isolated reader. The drawer
     /// itself may last. An invite can be open for months, and a profile has no end date.
     /// None is a user drawer, even after the host acquires a restricted seat.
@@ -291,6 +330,10 @@ impl KeylineDrawers {
 
     /// Issue a shareable drawer invite link backed by a fresh single-purpose invite drawer and isolated
     /// invite usher, storing manager custody bundles in `ManagerMeta`.
+    ///
+    /// An invite that names no host is hosted by this node's default mother, if it has one, so that
+    /// it can be opened and bid on while this node is offline. If the mother does not answer, no
+    /// invite is made: one that works only while this node is online would look just the same.
     pub async fn issue_invite(
         self: &Arc<Self>,
         params: IssueInvite,
@@ -298,31 +341,43 @@ impl KeylineDrawers {
         let open = self.open_drawer(params.drawer).await?;
         open.require_manager().await?;
 
-        let host = params
-            .host
-            .as_ref()
-            .map(document::contact)
-            .transpose()
-            .map_err(failed)?;
-        // A hosted invite names its host's addresses, so it does not need this node reachable.
-        let local = match host {
-            Some(_) => Vec::new(),
-            None => self.invite_net().local_addresses().await,
+        let host = match &params.host {
+            Some(host) => Some(document::contact(host).map_err(failed)?),
+            None => self.default_host()?,
         };
+        let expires_at = match host {
+            Some(_) => Some(hosted_until(params.expires_at)?),
+            None => params.expires_at,
+        };
+        let notice = self.titled(params.notice, params.drawer).await?;
+        let mut collection = self.collection.nodes(params.drawer);
+        if collection.is_empty()
+            && let Some(expires) = expires_at.filter(|_| host.is_some())
+            && self.anchor_due(params.drawer).await?
+        {
+            collection = self.collection.announced(params.drawer, expires).await?;
+        }
+        // Only a hosted invite to an anchored drawer never sends anybody here.
+        let local = if host.is_some() && !collection.is_empty() {
+            Vec::new()
+        } else {
+            let local = self.invite_net().local_addresses().await;
+            if local.is_empty() {
+                return Err(failed("no reachable invitation address").into());
+            }
+            local
+        };
+        // Nobody else keeps the drawer, so whoever is admitted collects it from this node.
+        if collection.is_empty() {
+            let card = self
+                .hive()
+                .local_keyhive_contact_card(open.acting().device)
+                .await;
+            collection.push(document::node(&card.to_bytes(), &local));
+        }
         let addresses = host
             .as_ref()
-            .map_or_else(|| local.clone(), |h| h.addresses.clone());
-        if addresses.is_empty() {
-            return Err(failed("no reachable invitation address").into());
-        }
-        if host.is_some() && params.expires_at.is_none_or(|t| t <= Timestamp::now()) {
-            return Err(failed("a hosted invite needs a future expiry").into());
-        }
-        let notice = self.titled(params.notice, params.drawer).await?;
-        let collection = self
-            .collection
-            .initial(&open, host.as_ref(), &local, params.expires_at)
-            .await?;
+            .map_or_else(|| local.clone(), |host| host.addresses.clone());
         let owner_steward_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
         let owner_device_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
         let reader_bundle = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
@@ -365,7 +420,7 @@ impl KeylineDrawers {
                 .map(|_| document::reference::<AnchorOffer>("bids"))
                 .collect(),
             collect_at: document::collection_refs(&collection),
-            expires_at: params.expires_at,
+            expires_at,
             nonce: encode_b64url(&nonce),
             target_commitment: encode_b64url(&commitment),
             extra: Default::default(),
@@ -387,7 +442,7 @@ impl KeylineDrawers {
         let invite_doc = crate::hive::doc_id(invite_document);
 
         let node_card = self
-            .publish_temporary(&invite_open, host.as_ref(), &local, params.expires_at)
+            .publish_temporary(&invite_open, host.as_ref(), &local, expires_at)
             .await?;
         let record = InviteRecord {
             invite_drawer: reference.drawer.node(),
@@ -398,7 +453,7 @@ impl KeylineDrawers {
             status: InviteRecordStatus::Open,
             created_by: open.acting().group,
             created_at: Timestamp::now(),
-            expires_at: params.expires_at,
+            expires_at,
             nonce: encode_b64url(&nonce),
             target_commitment: encode_b64url(&commitment),
             usher_bundle: encode_b64url(usher_bundle.to_bytes().as_slice()),
@@ -420,9 +475,7 @@ impl KeylineDrawers {
         )
         .await?;
 
-        let expires_at_ms = params
-            .expires_at
-            .and_then(|ts| u64::try_from(ts.as_millisecond()).ok());
+        let expires_at_ms = expires_at.and_then(|ts| u64::try_from(ts.as_millisecond()).ok());
         let link = InviteLink::V1(InviteLinkV1 {
             kind: KnownInviteKind::DrawerInvite.link_kind().to_owned(),
             invite_drawer: reference.clone(),
@@ -525,10 +578,12 @@ impl KeylineDrawers {
                 target_commitment: commitment,
                 offered_group,
             };
-            let host = routes
-                .hosts
-                .first()
-                .map(|host| (host, expires_at.expect("validated hosted invite")));
+            // The invite's host first: it just answered, and the managers dial it anyway.
+            let host = match routes.hosts.first() {
+                Some(host) => Some(host.clone()),
+                None => self.default_host()?,
+            };
+            let host = host.map(|host| (host, expires_at.unwrap_or_else(default_expiry)));
             Some(self.present_own_profile(scope, host).await?)
         } else {
             None

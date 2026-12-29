@@ -24,6 +24,10 @@ pub use store::Store;
 #[cfg(test)]
 mod tests;
 
+/// How long an agreement lasts when nobody named a term. Well within what a host accepts
+/// (`HostLimits::max_term_ms`, 365 days), so clock skew cannot turn it down.
+pub const DEFAULT_TERM: std::time::Duration = std::time::Duration::from_hours(30 * 24);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Reserved,

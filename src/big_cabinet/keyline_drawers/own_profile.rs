@@ -239,7 +239,7 @@ impl KeylineDrawers {
     pub(super) async fn present_own_profile(
         self: &std::sync::Arc<Self>,
         scope: IdentityScope,
-        host: Option<(&Contact, Timestamp)>,
+        host: Option<(Contact, Timestamp)>,
     ) -> Result<PresentedProfile, HostError> {
         let own = self
             .realms()
@@ -256,7 +256,7 @@ impl KeylineDrawers {
         let served = match host {
             Some((host, expires)) => {
                 let agreement = self
-                    .host_temporary(*open.acting(), open.reference(), host, expires)
+                    .host_temporary(*open.acting(), open.reference(), &host, expires)
                     .await?;
                 let card = self.link_card(agreement, expires).await?;
                 Some(node(&card, &host.addresses))
