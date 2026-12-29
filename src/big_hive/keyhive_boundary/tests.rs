@@ -221,6 +221,30 @@ fn law_4_a_reconnect_is_a_new_session_and_a_closed_one_hears_nothing() {
     );
 }
 
+/// A driver holds a machine's commands back while a sibling individual has the keyhive lock, and
+/// goes on reporting outcomes meanwhile. It forgets a call once it reported it, so a cancel that
+/// waited must not go out after that.
+#[test]
+fn law_4_a_cancel_not_yet_taken_is_withdrawn_when_its_query_ends() {
+    let mut machine = KeyhiveBoundary::new(Config::default());
+    let start = Instant::now();
+    let later = start + Config::default().max_delay;
+    let mut out = vec![];
+    machine.session_opened(7);
+    machine.told_by_sibling(&[1]);
+    machine.flush(start, &mut out);
+    machine.flush(later, &mut out);
+    let [Command::Eligible { call, .. }] = out[..] else {
+        panic!("the debounce ran out and only the session is asked about: {out:?}");
+    };
+    out.clear();
+
+    machine.session_closed(7);
+    machine.eligible(call, Ended::Done(BTreeSet::from([1])));
+    machine.flush(later, &mut out);
+    assert!(out.is_empty(), "{out:?}");
+}
+
 #[test]
 fn law_4_events_inside_the_debounce_share_one_query() {
     let mut sim = Sim::new(1, None);

@@ -360,6 +360,11 @@ impl KeyhiveBoundary {
             return;
         }
         if self.cancelled.remove(&call) {
+            // The driver takes no commands from us while a sibling holds the keyhive lock, so the
+            // cancel may still be here. The driver forgets a call once it has ended, and there is
+            // nothing left to cancel.
+            self.pending
+                .retain(|command| !matches!(command, Command::Cancel { call: c } if *c == call));
             if ended == Ended::StoreFailed {
                 self.trap(Step::Eligible);
             }
