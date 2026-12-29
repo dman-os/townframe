@@ -399,7 +399,7 @@ pub(super) async fn admit_before_its_bytes(
     fixture: FixtureCartridge,
 ) -> NoduleRecord {
     let operator = Authorization::identity(node.core.authority.root);
-    let present = default_drawer(node).await;
+    let present = system_drawer(node).await;
     // Authored in the local drawer and imported, which is the registry's own way of taking a
     // document it did not stage: once the import returns, the registry serves the version.
     let (doc, _) = super::cartridges::write_registry_doc(
@@ -1681,7 +1681,7 @@ async fn install_a_cartridge_published_on_another_node(
         .await
         .unwrap()
         .doc_id;
-    let registry = cluster.default_drawer(alice).await;
+    let registry = cluster.system_drawer(alice).await;
     cluster.admit(alice, bob, &registry, access).await;
     cluster.mirror_blobs(bob, &registry).await;
     // A current read can succeed on an empty or partial tree before arriving ciphertext
@@ -1692,7 +1692,10 @@ async fn install_a_cartridge_published_on_another_node(
     let node = cluster.node(bob);
     let drawers = &node.core.drawers.drawers;
     let member = drawers.realm(registry.id()).await.unwrap().device;
-    let target = drawers.get(node.core.default_drawer.clone()).await.unwrap();
+    let target = drawers
+        .get(node.core.drawers.node_system_drawer().await.unwrap())
+        .await
+        .unwrap();
     let device = target.acting().device.into();
     let shared = Identifier::from_bytes(target.role_node(RoleKind::Shared).unwrap().0).unwrap();
     drop(target);

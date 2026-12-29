@@ -7,7 +7,7 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
+// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
@@ -293,6 +293,7 @@ struct DrawerMetadata {
     inventories: Vec<InventoryMetadata>,
     managedLinks: bool,
     realmDefault: bool,
+    system: bool,
     title?: Option<String>,
 }
 
@@ -308,6 +309,7 @@ struct DrawerView {
     permitted: Permitted,
     realmDefault: bool,
     standing: "owner" | "member" | "relay" | "lapsed",
+    system: bool,
     title?: Option<String>,
 }
 
@@ -3080,6 +3082,7 @@ pub struct DrawerMetadata {
     pub description: Option<String>,
     pub accepts: Vec<DocKind>,
     pub realm_default: bool,
+    pub system: bool,
     pub managed_links: bool,
     pub inventories: Vec<InventoryMetadata>,
 }
@@ -3099,6 +3102,7 @@ pub enum DrawersError {
     CommandInFlight { command: crate::doc::CommandId },
     NotListed { doc: DocId },
     OperationUnavailable,
+    SystemDrawer,
     UnknownDrawer(DrawerId),
     InvalidKey(PrincipalKey),
     NotAMember(PrincipalKey),
@@ -3433,6 +3437,7 @@ pub struct DrawerView {
     pub standing: Standing,
     pub permitted: Permitted,
     pub realm_default: bool,
+    pub system: bool,
     pub docs: Vec<ListedDoc>,
 }
 
@@ -3907,6 +3912,7 @@ pub enum IdentityScope {
     Member { drawer: DrawerId, proxy: GroupKey },
 }
 impl IdentityScope {
+    pub fn proven_by(&self, identity: &Identity) -> bool;
     pub fn message(&self, did: &DidKey) -> Vec<u8>;
 }
 
@@ -3944,6 +3950,7 @@ pub enum VerificationStatus {
     Verified,
     ProfileOnly,
     Claimed,
+    Invalid,
     Unavailable,
 }
 

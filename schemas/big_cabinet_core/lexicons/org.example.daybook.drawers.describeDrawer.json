@@ -37,6 +37,9 @@
         "realmDefault": {
           "type": "boolean"
         },
+        "system": {
+          "type": "boolean"
+        },
         "title": {
           "type": "string"
         }
@@ -45,6 +48,7 @@
         "drawer",
         "accepts",
         "realmDefault",
+        "system",
         "managedLinks",
         "inventories"
       ],
@@ -90,6 +94,10 @@
         {
           "description": "The drawer does not support this operation, for example before managed links are enabled.",
           "name": "OperationUnavailable"
+        },
+        {
+          "description": "The drawer holds this node's own documents, so nobody else is let into it\n([`DrawerView::system`]).",
+          "name": "SystemDrawer"
         },
         {
           "description": "This node holds no realm in the drawer, or cannot read its descriptor.",

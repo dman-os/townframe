@@ -83,6 +83,8 @@ use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
 use super::listing::ListingError;
 use super::members::DrawerError;
+use super::placement::Placement;
+use super::realm::RealmError;
 use super::titles::DrawerText;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
@@ -127,6 +129,14 @@ impl Drawers {
         self.drawers
             .default_drawer()
             .await
+            .map_err(|error| host_error(error, None))
+    }
+
+    /// The drawer of the node's own documents, created on first use.
+    pub async fn node_system_drawer(&self) -> Result<DrawerRef, DrawersError> {
+        Placement::system(Arc::clone(&self.drawers))
+            .await
+            .map(|placement| placement.reference().clone())
             .map_err(|error| host_error(error, None))
     }
 
@@ -188,6 +198,7 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         ) => unknown(drawer, &error),
         HostError::NoRealm(_) => unknown(drawer, &error),
         HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
+        HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::NotADoc(doc) => DrawersError::InvalidDoc(doc.clone()),
         HostError::Invite(InviteHostError::InvalidLink(msg)) => {
@@ -422,6 +433,13 @@ impl DrawersService {
             .drawer_text(params.drawer)
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
+        let system = self
+            .drawers
+            .realms()
+            .realm_entry(params.drawer)
+            .await
+            .map_err(|error| host_error(error.into(), Some(params.drawer)))?
+            .is_some_and(|entry| entry.system);
         let descriptor = open.descriptor();
         Ok(DrawerMetadata {
             drawer: descriptor.drawer_id(),
@@ -429,6 +447,7 @@ impl DrawersService {
             description,
             accepts: descriptor.accepts.clone(),
             realm_default: descriptor.realm_default,
+            system,
             managed_links: descriptor.role(&RoleKind::Links).is_some(),
             inventories: descriptor
                 .inventories
@@ -521,6 +540,14 @@ impl DrawersService {
             .map_err(|error| host_error(error, Some(drawer)))
     }
 
+    async fn require_shareable(&self, drawer: DrawerId) -> Result<(), DrawersError> {
+        self.drawers
+            .realms()
+            .require_shareable(drawer)
+            .await
+            .map_err(|error| host_error(error.into(), Some(drawer)))
+    }
+
     async fn change_members(
         &self,
         context: &RequestContext,
@@ -536,6 +563,18 @@ impl DrawersService {
             .open_drawer(params.drawer)
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
+        match &params.change {
+            MemberChange::RemoveMember { .. }
+            | MemberChange::RemoveCurator { .. }
+            | MemberChange::RemoveMemberManager { .. }
+            | MemberChange::RemoveRelay { .. } => {}
+            MemberChange::AddMember { .. }
+            | MemberChange::InviteProvisionally { .. }
+            | MemberChange::SetRole { .. }
+            | MemberChange::AddCurator { .. }
+            | MemberChange::AddMemberManager { .. }
+            | MemberChange::AddRelay { .. } => self.require_shareable(params.drawer).await?,
+        }
         let outcome = match params.change {
             MemberChange::AddMember { who, level } => {
                 open.add_member(individual_key(who)?, level).await
@@ -590,6 +629,7 @@ impl DrawersService {
                 mode,
             } => {
                 caller.names(parent, DrawerAccess::Read)?;
+                self.require_shareable(params.drawer).await?;
                 open.include(parent, level, mode == LinkMode::Managed).await
             }
             LinkChange::Cut { parent, mode } => open.cut(parent, mode == LinkMode::Managed).await,
@@ -804,6 +844,7 @@ impl DrawersService {
     ) -> Result<(), DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.names(params.drawer, DrawerAccess::Admin)?;
+        caller.speaks_for_the_person()?;
         self.drawers
             .fetch_profile(params.drawer, params.proxy)
             .await

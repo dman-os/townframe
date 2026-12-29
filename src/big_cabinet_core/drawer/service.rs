@@ -108,6 +108,10 @@ pub enum DrawersError {
     /// The drawer does not support this operation, for example before managed links are enabled.
     #[error("this operation is not available for this drawer")]
     OperationUnavailable,
+    /// The drawer holds this node's own documents, so nobody else is let into it
+    /// ([`DrawerView::system`]).
+    #[error("this drawer holds the node's own documents and can't be shared")]
+    SystemDrawer,
     /// This node holds no realm in the drawer, or cannot read its descriptor.
     #[error("{0:?} is not a drawer this node can read")]
     UnknownDrawer(DrawerId),
@@ -318,6 +322,8 @@ pub struct DrawerMetadata {
     pub description: Option<String>,
     pub accepts: Vec<DocKind>,
     pub realm_default: bool,
+    /// As for [`DrawerView::system`].
+    pub system: bool,
     /// Whether the drawer supports links that its managers can cut.
     pub managed_links: bool,
     pub inventories: Vec<InventoryMetadata>,
@@ -636,6 +642,7 @@ mod tests {
             "description": "Quotes and plans",
             "accepts": ["owned", "shared"],
             "realmDefault": true,
+            "system": false,
             "managedLinks": false,
             "inventories": [{ "name": "main", "doc": DocId::new([5; 32]) }],
         });
@@ -707,7 +714,7 @@ mod tests {
     #[test]
     fn lapsed_drawer_round_trips_without_a_position() {
         let wire = json!({
-            "drawer": drawer(), "standing": "lapsed", "realmDefault": false,
+            "drawer": drawer(), "standing": "lapsed", "realmDefault": false, "system": false,
             "permitted": { "edit": false, "publish": false, "grant": [], "remove": [] },
             "docs": []
         });

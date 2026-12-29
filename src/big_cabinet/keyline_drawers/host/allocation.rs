@@ -11,6 +11,7 @@ use super::HostError;
 use super::KeylineDrawers;
 use super::OpenDrawer;
 use super::Reserved;
+use crate::keyline_drawers::realm::DrawerUse;
 
 impl KeylineDrawers {
     pub(in crate::keyline_drawers) async fn create_once(
@@ -31,7 +32,10 @@ impl KeylineDrawers {
         self.commands
             .claim_drawer(&command, digest, actor, &reference)
             .await?;
-        match self.create_reserved(reserved, accepts, false).await {
+        match self
+            .create_reserved(reserved, accepts, DrawerUse::Ordinary)
+            .await
+        {
             Ok(founded) => {
                 self.commands.finish_drawer(&command).await?;
                 Ok(founded)

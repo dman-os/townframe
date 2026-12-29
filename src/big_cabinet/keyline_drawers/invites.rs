@@ -211,7 +211,7 @@ pub(super) async fn admitted_profile_docs(
 }
 
 /// When an agreement made now ends if nobody named a term.
-fn default_expiry() -> Timestamp {
+pub(super) fn default_expiry() -> Timestamp {
     Timestamp::now() + super::anchoring::DEFAULT_TERM
 }
 
@@ -226,7 +226,7 @@ fn hosted_until(asked: Option<Timestamp>) -> Result<Timestamp, HostError> {
 
 impl KeylineDrawers {
     /// [`InviteNetwork::default_host`], as it is dialed.
-    fn default_host(&self) -> Result<Option<Contact>, HostError> {
+    pub(super) fn default_host(&self) -> Result<Option<Contact>, HostError> {
         Ok(self
             .invite_net()
             .default_host()
@@ -343,6 +343,7 @@ impl KeylineDrawers {
     ) -> Result<IssuedInvite, HostError> {
         let open = self.open_drawer(params.drawer).await?;
         open.require_manager().await?;
+        self.realms().require_shareable(params.drawer).await?;
 
         let host = match &params.host {
             Some(host) => Some(document::contact(host).map_err(failed)?),
@@ -530,7 +531,9 @@ impl KeylineDrawers {
         .await
         .map_err(|error| match error {
             FetchError::Host(error) => error,
-            FetchError::Unreachable(reason) => failed(reason).into(),
+            unreachable @ (FetchError::NoRoute | FetchError::Unreachable(_)) => {
+                failed(unreachable).into()
+            }
             FetchError::TimedOut => failed("timed out syncing invite document").into(),
         })?;
         let invite = read_hydrated(self.hive(), &v1.invite_doc, |doc| {

@@ -702,6 +702,9 @@ impl State {
             Event::DrawersListed { generation, result } => {
                 if generation == self.listing {
                     self.drawers = Load::of(result.map(|mut drawers| {
+                        // The node's own documents are not a person's to browse. An older node keeps
+                        // them in its default drawer, which stays.
+                        drawers.retain(|view| view.realm_default || !view.system);
                         // The node lists them by id. The one every reader has comes first, so where
                         // it stands does not depend on what another drawer's id came out as.
                         drawers.sort_by_key(|view| !view.realm_default);

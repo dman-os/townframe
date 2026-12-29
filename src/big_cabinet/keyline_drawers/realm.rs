@@ -70,6 +70,16 @@ pub struct Realm {
     pub device: IndividualId,
 }
 
+/// What this node founds or joins a drawer for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerUse {
+    Ordinary,
+    /// The realm's default drawer, the one loose docs go to.
+    Default,
+    /// The node's own documents, which are never shared ([`RealmEntry::system`]).
+    System,
+}
+
 /// A realm with what this node knows of its drawer: the descriptor's doc, whether it is the
 /// realm's default drawer, and whether the group still stands in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +87,10 @@ pub struct RealmEntry {
     pub realm: Realm,
     pub descriptor: DocId,
     pub realm_default: bool,
+    /// Whether the drawer holds this node's own documents: its cartridges, their settings and
+    /// grants, and which are installed. A default drawer from before they had a drawer of their own
+    /// is one too. This is a fact of this node's and no part of the drawer.
+    pub system: bool,
     /// The certificate position the group's standing was seen lost at; `None` while held.
     pub lapsed_at: Option<u64>,
 }
@@ -101,6 +115,9 @@ pub enum RealmError {
     Held,
     #[error("the pending invitation expired before binding")]
     Expired,
+    /// See [`RealmEntry::system`].
+    #[error("{0:?} holds this node's own documents and is not shared")]
+    System(DrawerId),
     #[error("no unbound realm exists for group {0}")]
     NotUnbound(GroupKey),
     #[error("the hive could not open a realm's individual: the keyring holds no seed for it")]
@@ -177,6 +194,7 @@ macro_rules! entry_of_row {
                 DocId::new(bytes)
             },
             realm_default: row.realm_default,
+            system: row.system,
             lapsed_at: match row.standing.as_str() {
                 "held" => None,
                 "lapsed" => Some(
@@ -241,15 +259,15 @@ impl Realms {
 
     /// Make the realm proxy of `drawer`: seeds and key-encryption keys for its steward and its
     /// device, written to the keyring, and the index row naming `group`, the reservation the
-    /// founding plan will found the group under, and the drawer's `descriptor` and whether it is
-    /// the realm's default (`realm_default`). Refuses a drawer this node already holds a realm
+    /// founding plan will found the group under, and the drawer's `descriptor` and what this node
+    /// uses it for. Refuses a drawer this node already holds a realm
     /// in: one proxy per directly granted drawer, never reused.
     pub async fn mint(
         &self,
         drawer: DrawerId,
         group: GroupKey,
         descriptor: &DocId,
-        realm_default: bool,
+        used_as: DrawerUse,
     ) -> Result<Realm, RealmError> {
         if self.get(drawer).await?.is_some() {
             return Err(RealmError::Held);
@@ -286,7 +304,8 @@ impl Realms {
                 .to_bytes32()
                 .expect("a descriptor id is 32 bytes")
                 .to_vec(),
-            realm_default,
+            used_as == DrawerUse::Default,
+            used_as == DrawerUse::System,
         )
         .await?;
         Ok(Realm {
@@ -309,6 +328,14 @@ impl Realms {
             .map(|row| entry_of_row!(row)))
     }
 
+    /// Refuse to let anybody else into `drawer` if it holds this node's own documents.
+    pub(super) async fn require_shareable(&self, drawer: DrawerId) -> Result<(), RealmError> {
+        match self.realm_entry(drawer).await? {
+            Some(entry) if entry.system => Err(RealmError::System(drawer)),
+            _ => Ok(()),
+        }
+    }
+
     /// Every realm of this node with what it knows of each drawer, in drawer order.
     pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
         Ok(sqlite::realms(&self.db)
@@ -322,6 +349,16 @@ impl Realms {
     /// Whether the group owns the drawer is the listing's to say; these are the candidates.
     pub async fn default_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
         Ok(sqlite::default_realms(&self.db)
+            .await?
+            .into_iter()
+            .map(|row| entry_of_row!(row))
+            .collect())
+    }
+
+    /// The realms of this node's own documents that are still held, in drawer order. They are
+    /// candidates, as in [`Self::default_entries`].
+    pub async fn system_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
+        Ok(sqlite::system_realms(&self.db)
             .await?
             .into_iter()
             .map(|row| entry_of_row!(row))

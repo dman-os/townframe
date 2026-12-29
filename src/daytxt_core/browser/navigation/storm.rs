@@ -103,6 +103,7 @@ impl Held {
             standing,
             permitted: Default::default(),
             realm_default: name == 1,
+            system: false,
             docs: docs.clone(),
         };
         DrawerViews {

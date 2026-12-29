@@ -542,7 +542,7 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
         .expect("a create use mints the right to create drawers");
     assert!(!lists(&node, &actor, ping, &present).await);
 
-    let existing = node.placement.create_doc().await.unwrap();
+    let existing = node.placement.create_doc("Existing").await.unwrap();
     let put = |capability| PutDoc {
         capability,
         request: AddDoc {

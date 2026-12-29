@@ -83,7 +83,7 @@ pub(crate) struct CartridgeDocs {
     /// handle presented to it.
     cartridges: Client<CartridgesProtocol>,
     cartridges_authorization: Authorization,
-    /// The drawer the config documents live in: the acting individual's default drawer.
+    /// The drawer the config documents live in: the acting individual's system drawer.
     placement: Placement,
     loaded: BTreeMap<CartridgeId, LoadedDoc>,
     /// The document this node made or found for each cartridge, persisted (see
@@ -159,7 +159,7 @@ impl CartridgeDocs {
     }
 
     /// The config document an earlier install of `cartridge_id` left: the one this node made or
-    /// found before, else one in the default drawer (a sister's that synced in), found by
+    /// found before, else one in the system drawer (a sister's that synced in), found by
     /// its identity datum. The one with the lowest id when two were created before they met, as
     /// the registry picks among duplicates.
     pub(crate) async fn find(&mut self, cartridge_id: &CartridgeId) -> Res<Option<DocId>> {
@@ -250,12 +250,12 @@ impl CartridgeDocs {
         Ok(None)
     }
 
-    /// A new config document for `cartridge_id` in the default drawer (owned), naming it. A crash
+    /// A new config document for `cartridge_id` in the system drawer (owned), naming it. A crash
     /// between the two steps leaves an empty listed document, which [`Self::scan`] never matches.
     pub(crate) async fn create(&mut self, cartridge_id: &CartridgeId) -> Res<DocId> {
         let doc = self
             .placement
-            .create_doc()
+            .create_doc(&format!("Settings and grants of {cartridge_id}"))
             .await
             .map_err(|error| NodulesError::Storage(error.to_string()))?;
         self.docs

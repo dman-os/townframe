@@ -587,15 +587,15 @@ impl Cluster {
         drawer
     }
 
-    /// `owner`'s default drawer, which holds the registry's documents and the node's own, as a drawer
-    /// to admit members to.
-    pub(super) async fn default_drawer(&self, owner: usize) -> SharedDrawer {
+    /// `owner`'s system drawer, which holds the registry's documents and the node's own, as a drawer to
+    /// admit members to. The service refuses to share it; a test can, past the service.
+    pub(super) async fn system_drawer(&self, owner: usize) -> SharedDrawer {
         let drawer = SharedDrawer {
             reference: self
                 .node(owner)
                 .core
                 .drawers
-                .node_default_drawer()
+                .node_system_drawer()
                 .await
                 .unwrap(),
             owner,

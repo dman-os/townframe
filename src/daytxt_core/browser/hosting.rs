@@ -47,7 +47,7 @@ pub(super) fn details(
 ) -> Element {
     let Some(view) = state
         .drawer(drawer)
-        .filter(|v| !v.realm_default && v.standing != Standing::Lapsed)
+        .filter(|v| !v.realm_default && !v.system && v.standing != Standing::Lapsed)
     else {
         return rsx! {};
     };

@@ -82,13 +82,14 @@ pub struct DefaultRealmsRow {
     pub device: Vec<u8>,
     pub descriptor: Vec<u8>,
     pub realm_default: bool,
+    pub system: bool,
     pub standing: String,
     pub lapsed_at: Option<i64>,
 }
 impl crate::sqlite_rs_alias::FromRow for DefaultRealmsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(8)?;
-        Ok(DefaultRealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
+        row.require_width(9)?;
+        Ok(DefaultRealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, system: row.get::<bool>("system")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
@@ -358,8 +359,9 @@ pub async fn put_own_profile(db: &impl crate::sqlite_rs_alias::Executor, person:
 }
 
 pub const PUT_REALM_SQL: &str = include_str!("queries/put_realm.sql");
-pub async fn put_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, group_id: Vec<u8>, steward: Vec<u8>, device: Vec<u8>, descriptor: Vec<u8>, realm_default: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(PUT_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(group_id), crate::sqlite_rs_alias::IntoValue::into_value(steward), crate::sqlite_rs_alias::IntoValue::into_value(device), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm_default)]).await
+#[allow(clippy::too_many_arguments)]
+pub async fn put_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, group_id: Vec<u8>, steward: Vec<u8>, device: Vec<u8>, descriptor: Vec<u8>, realm_default: bool, system: bool) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(group_id), crate::sqlite_rs_alias::IntoValue::into_value(steward), crate::sqlite_rs_alias::IntoValue::into_value(device), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm_default), crate::sqlite_rs_alias::IntoValue::into_value(system)]).await
 }
 
 pub const PUT_SUBMITTED_BID_SQL: &str = include_str!("queries/put_submitted_bid.sql");
@@ -381,13 +383,14 @@ pub struct RealmRow {
     pub device: Vec<u8>,
     pub descriptor: Vec<u8>,
     pub realm_default: bool,
+    pub system: bool,
     pub standing: String,
     pub lapsed_at: Option<i64>,
 }
 impl crate::sqlite_rs_alias::FromRow for RealmRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(8)?;
-        Ok(RealmRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
+        row.require_width(9)?;
+        Ok(RealmRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, system: row.get::<bool>("system")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
@@ -423,13 +426,14 @@ pub struct RealmsRow {
     pub device: Vec<u8>,
     pub descriptor: Vec<u8>,
     pub realm_default: bool,
+    pub system: bool,
     pub standing: String,
     pub lapsed_at: Option<i64>,
 }
 impl crate::sqlite_rs_alias::FromRow for RealmsRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(8)?;
-        Ok(RealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
+        row.require_width(9)?;
+        Ok(RealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, system: row.get::<bool>("system")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
     }
 }
 
@@ -479,6 +483,31 @@ impl crate::sqlite_rs_alias::FromRow for SubmittedBidsRow {
 pub const SUBMITTED_BIDS_SQL: &str = include_str!("queries/submitted_bids.sql");
 pub async fn submitted_bids(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<SubmittedBidsRow>> {
     let set = db.query(SUBMITTED_BIDS_SQL, &[]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemRealmsRow {
+    pub drawer: Vec<u8>,
+    pub group_id: Vec<u8>,
+    pub steward: Vec<u8>,
+    pub device: Vec<u8>,
+    pub descriptor: Vec<u8>,
+    pub realm_default: bool,
+    pub system: bool,
+    pub standing: String,
+    pub lapsed_at: Option<i64>,
+}
+impl crate::sqlite_rs_alias::FromRow for SystemRealmsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(9)?;
+        Ok(SystemRealmsRow { drawer: row.get::<Vec<u8>>("drawer")?, group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, descriptor: row.get::<Vec<u8>>("descriptor")?, realm_default: row.get::<bool>("realm_default")?, system: row.get::<bool>("system")?, standing: row.get::<String>("standing")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
+    }
+}
+
+pub const SYSTEM_REALMS_SQL: &str = include_str!("queries/system_realms.sql");
+pub async fn system_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<SystemRealmsRow>> {
+    let set = db.query(SYSTEM_REALMS_SQL, &[]).await?;
     set.all()
 }
 
