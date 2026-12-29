@@ -21,6 +21,8 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 14, name: "014_unbound_invite_doc.sql", sql: include_str!("migrations/014_unbound_invite_doc.sql") },
     Migration { version: 15, name: "015_own_profile.sql", sql: include_str!("migrations/015_own_profile.sql") },
     Migration { version: 16, name: "016_submitted_bids.sql", sql: include_str!("migrations/016_submitted_bids.sql") },
+    Migration { version: 17, name: "017_system_drawer.sql", sql: include_str!("migrations/017_system_drawer.sql") },
+    Migration { version: 18, name: "018_follow_generation.sql", sql: include_str!("migrations/018_follow_generation.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +64,11 @@ pub const ANCHOR_REALM_SQL: &str = include_str!("queries/anchor_realm.sql");
 pub async fn anchor_realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Option<AnchorRealmRow>> {
     let set = db.query(ANCHOR_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.optional()
+}
+
+pub const BUMP_FOLLOW_GENERATION_SQL: &str = include_str!("queries/bump_follow_generation.sql");
+pub async fn bump_follow_generation(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(BUMP_FOLLOW_GENERATION_SQL, &[]).await
 }
 
 pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");
@@ -179,6 +186,12 @@ pub const ENTRY_SQL: &str = include_str!("queries/entry.sql");
 pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<Option<EntryRow>> {
     let set = db.query(ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
     set.optional()
+}
+
+pub const FOLLOW_GENERATION_SQL: &str = include_str!("queries/follow_generation.sql");
+pub async fn follow_generation(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
+    let set = db.query(FOLLOW_GENERATION_SQL, &[]).await?;
+    set.one()
 }
 
 pub const FORGET_SUBMITTED_BIDS_SQL: &str = include_str!("queries/forget_submitted_bids.sql");

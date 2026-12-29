@@ -36,7 +36,7 @@ use crate::hive::Hive;
 /// The node id the tests' realms are kept under in their keyring.
 pub(super) const NODE: &str = "test-node";
 
-static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
+pub(super) static SQLITE: std::sync::LazyLock<SqliteRuntime> = std::sync::LazyLock::new(|| {
     SqliteRuntime::new(RuntimeConfig {
         workers: 2,
         ..RuntimeConfig::default()

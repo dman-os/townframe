@@ -161,6 +161,7 @@ async fn a_slow_projection_cannot_restore_a_delisting_after_add_caught_up() {
     let case = Moderation::listed(EntryKind::Owned).await;
     let listing = case.drawers.listing();
     let start = listing.head().await.unwrap();
+    let follows = listing.follows().await.unwrap();
     case.owner.delist(case.doc).await.unwrap();
     let at = listing.head().await.unwrap();
     let drawer = case.owner.reference().drawer;
@@ -178,8 +179,18 @@ async fn a_slow_projection_cannot_restore_a_delisting_after_add_caught_up() {
         })
         .await
         .unwrap();
-    assert!(!listing.commit(vec![old], at, Some(start)).await.unwrap());
-    assert!(!listing.commit(stale_resync, at, None).await.unwrap());
+    assert!(
+        !listing
+            .commit(vec![old], follows, at, Some(start))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !listing
+            .commit(stale_resync, follows, at, None)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         sqlite::position(&listing.db).await.unwrap(),
         Some(listing.head().await.unwrap() as i64)
@@ -222,6 +233,7 @@ async fn a_surviving_replica_follows_the_successor_before_judging_curator_remova
     // A slow reader saw all the new certificates but was still tracking the
     // old seats. Its cursor is *identical* to that of the refreshed reader.
     let listing = case.drawers.listing();
+    let follows = listing.follows().await.unwrap();
     let at = listing.head().await.unwrap();
     let stale = listing
         .judge_drawer(&case.owner.reference().drawer.node().0)
@@ -233,7 +245,7 @@ async fn a_surviving_replica_follows_the_successor_before_judging_curator_remova
             .any(|v| v.doc == Identifier::from(shared) && v.listed.is_some())
     );
     assert_eq!(state().await, EntryState::Lapsed);
-    assert!(!listing.commit(stale, at, None).await.unwrap());
+    assert!(!listing.commit(stale, follows, at, None).await.unwrap());
     assert_eq!(state().await, EntryState::Lapsed);
     case.shutdown().await;
 }

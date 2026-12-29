@@ -281,6 +281,34 @@ async fn a_late_grant_activates_an_observed_supply_without_a_listing_row() {
     test.hive.shutdown().await;
 }
 
+/// The device signs as a curator through its proxy group, which is no node of the drawer. A replica
+/// may learn of the device's seat in the group after everything the device signed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signature_counts_while_its_signer_is_in_a_curating_group() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let hive = &test.hive;
+    let acting = *open.acting();
+    let owned = placement.create_doc("Owned").await.unwrap();
+    assert_eq!(
+        placement.listed().await.unwrap(),
+        BTreeSet::from([owned.clone()])
+    );
+
+    let group = keyhive_core::principal::group::id::GroupId::from(node(acting.group));
+    let mut leave = MembershipBatch::new();
+    leave.revoke(acting.device, group, false);
+    commit(hive, acting.steward, leave).await;
+    assert!(placement.listed().await.unwrap().is_empty());
+
+    let mut join = MembershipBatch::new();
+    join.add(acting.device, group, Power::Edit);
+    commit(hive, acting.steward, join).await;
+    assert_eq!(placement.listed().await.unwrap(), BTreeSet::from([owned]));
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_add_without_a_new_route_cannot_reverse_a_surviving_delisting() {
     let test = test_hive::node(1).await;
@@ -556,6 +584,64 @@ async fn only_a_live_curator_supply_lists_even_with_an_independent_attestation()
         [Some(Power::Relay), Some(Power::Edit)]
     );
     assert!(placement.listed().await.unwrap().is_empty());
+    drop((open, placement));
+    test.hive.shutdown().await;
+}
+
+/// Whoever reads a drawer from the moment it is followed finds what it lists: the follower of
+/// admissions and a caller judge the same drawer at once, and either may read it first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_is_never_followed_before_its_documents_are_listed() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let drawer = open.reference().drawer;
+    let owned = placement
+        .drawers()
+        .create_owned(drawer, "Owned")
+        .await
+        .unwrap();
+    // Another view of the same graph, which follows nothing yet.
+    let db = test_hive::SQLITE.ephemeral(&[]).unwrap();
+    let index = test_hive::index(&db).await;
+    let listing = Listing::open(&test.hive, db, index).await.unwrap();
+    listing.catch_up().await.unwrap();
+    let (tracked, entry) = tokio::join!(listing.track(&open), async {
+        while !listing.is_tracked(drawer).await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+        listing.entry(drawer, &owned).await.unwrap()
+    });
+    tracked.unwrap();
+    assert_eq!(entry.map(|entry| entry.state), Some(EntryState::Listed));
+
+    drop((listing, open, placement));
+    test.hive.shutdown().await;
+}
+
+/// A page read before a drawer was followed knows nothing of it, so it may not move the cursor past
+/// certificates that say what the drawer lists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_read_before_a_drawer_was_followed_is_read_again() {
+    let test = test_hive::node(1).await;
+    let (placement, open) = drawer(&test).await;
+    let listing = placement.drawers().listing();
+    listing.catch_up().await.unwrap();
+    let follows = listing.follows().await.unwrap();
+    let start = listing.head().await.unwrap();
+    listing.track(&open).await.unwrap();
+    assert!(
+        !listing
+            .commit(vec![], follows, start, Some(start))
+            .await
+            .unwrap()
+    );
+    let follows = listing.follows().await.unwrap();
+    assert!(
+        listing
+            .commit(vec![], follows, start, Some(start))
+            .await
+            .unwrap()
+    );
     drop((open, placement));
     test.hive.shutdown().await;
 }

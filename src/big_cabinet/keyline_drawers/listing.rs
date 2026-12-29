@@ -133,7 +133,6 @@ pub enum ListingError {
 /// even when a route lapsed and the projected row no longer says Delisted.
 pub(super) struct Verdict {
     drawer: Vec<u8>,
-    curators: Identifier,
     doc: Identifier,
     pub(super) rooted: bool,
     /// Strongest live supply, even from a non-curator. It limits how much a new
@@ -170,6 +169,12 @@ fn identifier(bytes: &[u8]) -> Identifier {
 
 fn node(key: GroupKey) -> Identifier {
     Identifier::from_bytes(key.0).expect("a descriptor names keys of nodes it found")
+}
+
+/// The position the walk of the certificates has reached.
+async fn cursor(db: &impl sqlite_rs::QueryExecutor) -> Result<u64, ListingError> {
+    Ok(u64::try_from(sqlite::position(db).await?.unwrap_or(0))
+        .expect("a stored cursor is not negative"))
 }
 
 fn doc_id(doc: Identifier) -> DocId {
@@ -287,43 +292,61 @@ impl Listing {
     }
 
     /// Follow the drawer `open` names: record the nodes of its descriptor whose certificates move
-    /// its rows, then rejudge the whole drawer ([`Self::resync`]). Calling it again after a
-    /// descriptor rewrite replaces the nodes followed.
+    /// its rows, and judge the whole drawer by them. Calling it again after a descriptor rewrite
+    /// replaces the nodes followed.
+    ///
+    /// The nodes and the rows are written in one transaction. A drawer that is followed counts as
+    /// judged up to the cursor, and nothing looks at it again until a certificate moves it: written
+    /// apart, every reader in between would take the drawer for an empty one, and a crash there
+    /// would leave it empty.
     pub async fn track(&self, open: &OpenDrawer) -> Result<(), ListingError> {
         let reference = open.reference();
         let drawer = bytes(node(reference.drawer.node()));
         let descriptor = open.descriptor();
-        let followed = [
+        let followed: BTreeMap<String, Identifier> = [
             (DRAWER, Some(reference.drawer.node())),
             (SHARED, descriptor.role(&RoleKind::Shared)),
             (DELISTED, descriptor.role(&RoleKind::Delisted)),
             (CURATORS, descriptor.role(&RoleKind::Curators)),
             (MANAGERS, descriptor.role(&RoleKind::MemberManagers)),
             (OWNERS, descriptor.role(&RoleKind::Owners)),
-        ];
-        let tx = self.db.begin_write().await?;
-        sqlite::track_drawer(
-            &tx,
-            drawer.clone(),
-            reference
-                .descriptor
-                .to_bytes32()
-                .expect("a descriptor id is 32 bytes")
-                .to_vec(),
-        )
-        .await?;
-        sqlite::clear_nodes(&tx, drawer.clone()).await?;
-        sqlite::clear_inventories(&tx, drawer.clone()).await?;
-        for inventory in &descriptor.inventories {
-            sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone()).await?;
-        }
-        for (role, key) in followed {
-            if let Some(key) = key {
-                sqlite::put_node(&tx, bytes(node(key)), drawer.clone(), role.to_owned()).await?;
+        ]
+        .into_iter()
+        .filter_map(|(role, key)| Some((role.to_owned(), node(key?))))
+        .collect();
+        let moved = loop {
+            let at = self.head().await?;
+            let verdicts = self.judge_drawer_by(&drawer, &followed).await?;
+            let mut tx = self.db.begin_write().await?;
+            // The walk went past what these verdicts saw, and passed this drawer over.
+            if cursor(&tx).await? > at {
+                continue;
             }
-        }
-        tx.commit().await?;
-        self.resync(reference.drawer).await?;
+            sqlite::track_drawer(
+                &tx,
+                drawer.clone(),
+                reference
+                    .descriptor
+                    .to_bytes32()
+                    .expect("a descriptor id is 32 bytes")
+                    .to_vec(),
+            )
+            .await?;
+            sqlite::clear_nodes(&tx, drawer.clone()).await?;
+            sqlite::clear_inventories(&tx, drawer.clone()).await?;
+            for inventory in &descriptor.inventories {
+                sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone())
+                    .await?;
+            }
+            for (role, key) in &followed {
+                sqlite::put_node(&tx, bytes(*key), drawer.clone(), role.clone()).await?;
+            }
+            sqlite::bump_follow_generation(&tx).await?;
+            let moved = self.write(&mut tx, verdicts, at).await?;
+            tx.commit().await?;
+            break moved;
+        };
+        self.announce(moved);
         // A drawer that starts being followed moves which drawers the node holds even when it lists
         // nothing yet, and no row is written for that: whoever keeps something per drawer reads the
         // drawers again, on the signal and on a batch that names no doc.
@@ -347,9 +370,10 @@ impl Listing {
         // If a page from beyond our snapshot beat us to publication, re-read
         // this drawer: resync also covers rows no certificate in that page named.
         loop {
+            let follows = self.follows().await?;
             let at = self.head().await?;
             let verdicts = self.judge_drawer(&key).await?;
-            if self.commit(verdicts, at, None).await? {
+            if self.commit(verdicts, follows, at, None).await? {
                 return Ok(());
             }
         }
@@ -357,8 +381,8 @@ impl Listing {
 
     /// Walk one page of certificates. `true` if more remain past the cursor it committed.
     pub async fn step(&self) -> Result<bool, ListingError> {
-        let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
-            .expect("a stored cursor is not negative");
+        let follows = self.follows().await?;
+        let cursor = cursor(&self.db).await?;
         let page = self.hive.certificates_after(cursor, PAGE).await;
         let through = page.through(PAGE);
         if through == cursor {
@@ -385,11 +409,25 @@ impl Listing {
                 }
                 Touched::Revocation { subject: None, .. } => continue,
             };
-            if changed.insert(subject) {
-                for row in sqlite::node_of(&self.db, bytes(subject)).await? {
-                    if matches!(row.role.as_str(), CURATORS | MANAGERS | OWNERS) {
-                        whole.insert(row.drawer);
+            changed.insert(subject);
+        }
+        // A key signs with the standing of the groups it is in, so a group whose members changed
+        // moves what stands above it as well: the drawers it curates, and the documents its members
+        // may supply. A replica can also learn who is in a group after the signatures they made. The
+        // climb ends at a followed drawer's own nodes.
+        let mut climb = Vec::from_iter(changed.iter().copied());
+        while let Some(subject) = climb.pop() {
+            let followed = sqlite::node_of(&self.db, bytes(subject)).await?;
+            if followed.is_empty() {
+                for edge in self.hive.supplies_into(subject).await {
+                    if changed.insert(edge.subject) {
+                        climb.push(edge.subject);
                     }
+                }
+            }
+            for row in followed {
+                if matches!(row.role.as_str(), CURATORS | MANAGERS | OWNERS) {
+                    whole.insert(row.drawer);
                 }
             }
         }
@@ -423,7 +461,9 @@ impl Listing {
         for (drawer, docs) in partial {
             verdicts.extend(self.judge_docs(&drawer, docs).await?);
         }
-        let committed = self.commit(verdicts, through, Some(cursor)).await?;
+        let committed = self
+            .commit(verdicts, follows, through, Some(cursor))
+            .await?;
         Ok(!committed || through < page.head)
     }
 
@@ -452,8 +492,7 @@ impl Listing {
 
     /// Where the certificate sequence stands, as the listing reads it now.
     pub(super) async fn head(&self) -> Result<u64, ListingError> {
-        let cursor = u64::try_from(sqlite::position(&self.db).await?.unwrap_or(0))
-            .expect("a stored cursor is not negative");
+        let cursor = cursor(&self.db).await?;
         Ok(self.hive.certificates_after(cursor, 1).await.head)
     }
 
@@ -563,41 +602,56 @@ impl Listing {
             .collect())
     }
 
-    /// Write the verdicts' rows and, if `cursor` is given, move the cursor, in one transaction.
-    /// A doc with no curator's signature that was listed before lapses at `at`; one never listed
-    /// leaves no row.
+    /// How often the followed nodes were replaced. It is read before anything that depends on which
+    /// nodes are followed, and [`Self::commit`] refuses if it moved since.
+    async fn follows(&self) -> Result<i64, ListingError> {
+        Ok(sqlite::follow_generation(&self.db).await?)
+    }
+
+    /// Write the verdicts' rows and, if `start` is given, move the cursor from it, in one
+    /// transaction. `false` if the verdicts are out of date, and nothing was written.
     async fn commit(
         &self,
         verdicts: Vec<Verdict>,
+        follows: i64,
         at: u64,
-        cursor: Option<u64>,
+        start: Option<u64>,
     ) -> Result<bool, ListingError> {
-        let mut moved = Vec::new();
         let mut tx = self.db.begin_write().await?;
         // Several readers drive catch_up. If another reader already published this
         // page, an older observation must not overwrite its rows or rewind the walk.
-        let position = u64::try_from(sqlite::position(&tx).await?.unwrap_or(0))
-            .expect("a stored cursor is not negative");
-        if position > at || cursor.is_some_and(|start| position != start) {
+        let position = cursor(&tx).await?;
+        if position > at || start.is_some_and(|start| position != start) {
             return Ok(false);
         }
-        // Tracking a successor can change whose signatures count without advancing
-        // the certificate cursor. Validate each drawer once, under the same writer
-        // as track(), before publishing any rows from this observation.
-        for group in verdicts.chunk_by(|a, b| a.drawer == b.drawer && a.curators == b.curators) {
-            let first = &group[0];
-            if !sqlite::node_of(&tx, bytes(first.curators))
-                .await?
-                .iter()
-                .any(|row| row.drawer == first.drawer && row.role == CURATORS)
-            {
-                return Ok(false);
-            }
+        // Following another drawer, or the successor of a rotated one, changes whose signatures
+        // count and which drawers a page moves, without advancing the certificate cursor.
+        if sqlite::follow_generation(&tx).await? != follows {
+            return Ok(false);
         }
+        let moved = self.write(&mut tx, verdicts, at).await?;
+        if start.is_some() {
+            sqlite::set_position(&tx, i64::try_from(at).expect("a cursor fits an integer")).await?;
+        }
+        tx.commit().await?;
+        self.announce(moved);
+        Ok(true)
+    }
+
+    /// Write the rows of `verdicts` and tell the index of them, and give back the docs moved.
+    /// A doc with no curator's signature that was listed before lapses at `at`; one never listed
+    /// leaves no row.
+    async fn write(
+        &self,
+        tx: &mut sqlite_rs::Tx,
+        verdicts: Vec<Verdict>,
+        at: u64,
+    ) -> Result<Vec<DocId>, ListingError> {
+        let mut moved = Vec::new();
         for verdict in verdicts {
             let doc_id = doc_id(verdict.doc);
             let (drawer, doc) = (verdict.drawer, bytes(verdict.doc));
-            let before = sqlite::entry(&tx, drawer.clone(), doc.clone()).await?;
+            let before = sqlite::entry(&*tx, drawer.clone(), doc.clone()).await?;
             let (kind, state, signer, lapsed_at) = match (verdict.listed, before) {
                 (Some((kind, signer)), _) => (
                     kind,
@@ -626,7 +680,7 @@ impl Listing {
                 EntryKind::Shared => "shared",
             };
             sqlite::put_entry(
-                &tx,
+                &*tx,
                 drawer,
                 doc,
                 doc_id.to_string(),
@@ -638,24 +692,24 @@ impl Listing {
             .await?;
             moved.push(doc_id);
         }
-        let written = !moved.is_empty();
-        if written {
+        if !moved.is_empty() {
             self.index
-                .listing_moved(&mut tx, moved.iter().cloned())
+                .listing_moved(tx, moved.iter().cloned())
                 .await
                 .map_err(|error| ListingError::Index(format!("{error:#}")))?;
         }
-        if cursor.is_some() {
-            sqlite::set_position(&tx, i64::try_from(at).expect("a cursor fits an integer")).await?;
+        Ok(moved)
+    }
+
+    /// Tell the followers of what a committed transaction wrote.
+    fn announce(&self, moved: Vec<DocId>) {
+        if moved.is_empty() {
+            return;
         }
-        tx.commit().await?;
-        if written {
-            self.index.listing_committed();
-            self.changes.send_modify(|changes| *changes += 1);
-            // Whoever follows the moves is not owed one: with no receiver there is nobody to tell.
-            drop(self.moves.send(moved.into()));
-        }
-        Ok(true)
+        self.index.listing_committed();
+        self.changes.send_modify(|changes| *changes += 1);
+        // Whoever follows the moves is not owed one: with no receiver there is nobody to tell.
+        drop(self.moves.send(moved.into()));
     }
 }
 
