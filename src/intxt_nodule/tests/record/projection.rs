@@ -23,7 +23,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         .create(crate::tests::title(), crate::tests::command("intxt"))
         .await
         .unwrap();
-    let source = node
+    let DrawerHandle { drawer: source } = node
         .caller()
         .call(CreateDrawer {
             command: crate::tests::command("source"),
@@ -34,7 +34,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         .unwrap();
     let projection = native
         .found(
-            &source,
+            source,
             crate::tests::command("projection"),
             Default::default(),
         )
@@ -61,7 +61,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         operator.call(WriteDatums {
             capability: writer,
             command: None,
-            drawer: source.drawer,
+            drawer: source,
             doc_id: projection.doc_id.clone(),
             mode: WriteMode::AtCurrent,
             set: [(key.clone(), json!({"title": text}))].into(),
@@ -78,7 +78,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
             subject: None,
             scope: DocScope {
                 drawers: [(
-                    DocId::new(root.drawer.node().0),
+                    DocId::new(root.node().0),
                     DrawerReach::all_kinds(DrawerAccess::Read),
                 )]
                 .into(),
@@ -102,7 +102,7 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
         Err(ClientError::Method(DocsError::Denied))
     ));
     let supplied = native
-        .share(&source, &root, projection.doc_id.clone())
+        .share(source, root, projection.doc_id.clone())
         .await
         .unwrap();
     assert_eq!(supplied.doc, projection.doc_id);
@@ -110,22 +110,22 @@ async fn clean_projection_can_stay_owned_elsewhere_and_readable_in_the_intxt() {
     write("next revision").await.unwrap();
 
     let drawers = fresh.call(ListDrawers { capability: None }).await.unwrap();
-    let listed = |drawer: &_| {
+    let listed = |drawer| {
         &drawers
             .drawers
             .iter()
-            .find(|view| &view.drawer == drawer)
+            .find(|view| view.drawer == drawer)
             .unwrap()
             .docs
     };
-    for (drawer, kind) in [(&source, EntryKind::Owned), (&root, EntryKind::Shared)] {
+    for (drawer, kind) in [(source, EntryKind::Owned), (root, EntryKind::Shared)] {
         let entries = listed(drawer);
-        assert_eq!(entries.len(), if drawer == &source { 1 } else { 2 });
+        assert_eq!(entries.len(), if drawer == source { 1 } else { 2 });
         assert!(entries.iter().any(|entry| entry.doc == projection.doc_id
             && entry.kind == kind
             && entry.state == EntryState::Listed));
     }
-    assert!(listed(&root).iter().any(|entry| entry.doc == index));
+    assert!(listed(root).iter().any(|entry| entry.doc == index));
     for (at, text) in [
         (At::Current, "next revision"),
         (At::Heads(first.heads), "selected revision"),

@@ -1189,7 +1189,7 @@ impl PageClient {
     }
 
     pub async fn create_shared_drawer(&self) -> Result<String, JsError> {
-        let reference = self
+        let created = self
             .0
             .drawers
             .call(
@@ -1203,10 +1203,10 @@ impl PageClient {
             )
             .await
             .map_err(failure)?;
-        serde_json::to_string(&reference).map_err(failure)
+        Ok(created.drawer.to_string())
     }
 
-    /// Issues an invite from an [`IssueInvite`] request, answering the issued references and link.
+    /// Issues an invite from an [`IssueInvite`] request, answering the ids it created and the link.
     /// The drawer service runs over the page port, so the page never receives a proxy proof or a
     /// manager's custody record to pass to a peer.
     pub async fn issue_invite(&self, request: &str) -> Result<String, JsError> {
@@ -1258,10 +1258,10 @@ impl PageClient {
         serde_json::to_string(&submitted).map_err(failure)
     }
 
-    pub async fn list_invites(&self, reference: &str) -> Result<String, JsError> {
+    pub async fn list_invites(&self, drawer_id: &str) -> Result<String, JsError> {
         let request = ListInvites {
             capability: None,
-            drawer: serde_json::from_str(reference).map_err(failure)?,
+            drawer: drawer_id.parse().map_err(failure)?,
         };
         let listed = self
             .0
@@ -1281,10 +1281,10 @@ impl PageClient {
             .map_err(failure)
     }
 
-    pub async fn list_members(&self, reference: &str) -> Result<String, JsError> {
+    pub async fn list_members(&self, drawer_id: &str) -> Result<String, JsError> {
         let request = ListMembers {
             capability: None,
-            drawer: serde_json::from_str(reference).map_err(failure)?,
+            drawer: drawer_id.parse().map_err(failure)?,
         };
         let roster = self
             .0
@@ -1366,10 +1366,10 @@ impl PageClient {
 
     pub async fn admit_drawer_member(
         &self,
-        drawer_ref_json: &str,
+        drawer_id: &str,
         group_json: &str,
     ) -> Result<bool, JsError> {
-        let drawer: DrawerRef = serde_json::from_str(drawer_ref_json).map_err(failure)?;
+        let drawer: DrawerId = drawer_id.parse().map_err(failure)?;
         let who: GroupKey = serde_json::from_str(group_json).map_err(failure)?;
         let capability = self
             .0
@@ -1380,7 +1380,7 @@ impl PageClient {
                     capability: None,
                     scope: HostScope {
                         drawer_steward: false,
-                        drawers: BTreeMap::from([(drawer.drawer, DrawerAccess::Admin)]),
+                        drawers: BTreeMap::from([(drawer, DrawerAccess::Admin)]),
                         create: false,
                     },
                     rights: Rights::USE,
@@ -1420,10 +1420,7 @@ impl PageClient {
             .call(RequestContext::root(), ListDrawers { capability: None })
             .await
             .map_err(failure)?;
-        Ok(views
-            .drawers
-            .iter()
-            .any(|view| view.drawer.drawer == target))
+        Ok(views.drawers.iter().any(|view| view.drawer == target))
     }
 
     pub async fn create_note_in_drawer(

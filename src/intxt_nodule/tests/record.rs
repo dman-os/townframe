@@ -14,6 +14,7 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::ReadDatums;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_ndk_testing::TestNode;
@@ -23,6 +24,7 @@ use intxt_core::work;
 use serde_json::Value;
 use serde_json::json;
 
+use super::descriptor_of;
 use super::installed;
 
 mod association;
@@ -53,7 +55,7 @@ async fn captured_private_ids(node: &TestNode) -> [DocId; 5] {
 pub(super) async fn capture_drawer(
     node: &TestNode,
 ) -> (big_cabinet_core::drawer::node::DrawerId, ActorUrl) {
-    let drawer = node
+    let DrawerHandle { drawer } = node
         .caller()
         .call(CreateDrawer {
             command: super::command(&Uuid7::new().to_string()),
@@ -82,7 +84,7 @@ pub(super) async fn capture_drawer(
         .url
         .parse()
         .unwrap();
-    (drawer.drawer, machine)
+    (drawer, machine)
 }
 
 /// The accepted value of `tag/slot` in `doc`, read as the operator.
@@ -253,11 +255,7 @@ async fn a_batch_becomes_the_work_datums_and_a_replay_writes_nothing_new() {
         .call(ListDrawers { capability: None })
         .await
         .unwrap();
-    let view: &DrawerView = listed
-        .drawers
-        .iter()
-        .find(|v| v.drawer.drawer == drawer)
-        .unwrap();
+    let view: &DrawerView = listed.drawers.iter().find(|v| v.drawer == drawer).unwrap();
     // session, repo, clone, worktree, one op log: five documents, still.
     assert_eq!(view.docs.len(), 5, "{:?}", view.docs);
 }

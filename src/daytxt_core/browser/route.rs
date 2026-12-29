@@ -12,39 +12,39 @@ use std::collections::HashMap;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 
 /// A place in the browser. The list of drawers is the panel itself and has no destination.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
-    Drawer(DrawerRef),
+    Drawer(DrawerId),
     /// A document and the datums it holds, reached through `drawer`.
     Document {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         doc: DocId,
     },
     /// One datum's value: as it is now, or as it was at `pin`.
     Datum {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         doc: DocId,
         key: DatumKey,
         pin: Option<Vec<ChangeHash>>,
     },
     /// A note being written for `drawer` that has no document yet.
     NewNote {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         draft: u64,
     },
 }
 
 impl Destination {
     /// The drawer the place is reached through: what it may read is what this drawer gives.
-    pub fn drawer(&self) -> &DrawerRef {
+    pub fn drawer(&self) -> DrawerId {
         match self {
             Self::Drawer(drawer)
             | Self::Document { drawer, .. }
             | Self::Datum { drawer, .. }
-            | Self::NewNote { drawer, .. } => drawer,
+            | Self::NewNote { drawer, .. } => *drawer,
         }
     }
 }
@@ -78,13 +78,10 @@ impl Routes {
     }
 
     /// A place to write a new note for `drawer`.
-    pub fn new_note(&self, drawer: &DrawerRef) -> String {
+    pub fn new_note(&self, drawer: DrawerId) -> String {
         let draft = self.drafts.get();
         self.drafts.set(draft + 1);
-        self.token(&Destination::NewNote {
-            drawer: drawer.clone(),
-            draft,
-        })
+        self.token(&Destination::NewNote { drawer, draft })
     }
 
     /// Makes the token of `from` name `to`: the page a note was written on becomes the note's own,

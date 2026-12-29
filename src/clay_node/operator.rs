@@ -24,7 +24,7 @@ use big_cabinet_core::doc::DocsProtocol;
 use big_cabinet_core::doc::MintDocCapability;
 use big_cabinet_core::doc::PollDatums;
 use big_cabinet_core::doc::ReadDatums;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerViews;
@@ -191,7 +191,7 @@ impl Operator {
     /// `listMembers` over the operator's port as a `Send + 'static` future for host-side feeds.
     pub fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, ClientError<DrawersError>>> {
         let drawers = self.drawers.clone();
         Box::pin(async move {
@@ -210,7 +210,7 @@ impl Operator {
     /// `listInvites` over the operator's port as a `Send + 'static` future for host-side feeds.
     pub fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, ClientError<DrawersError>>> {
         let drawers = self.drawers.clone();
         Box::pin(async move {

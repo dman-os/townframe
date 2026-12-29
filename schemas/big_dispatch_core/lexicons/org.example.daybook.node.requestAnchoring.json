@@ -163,6 +163,9 @@
         "introducer"
       ],
       "properties": {
+        "drawer": {
+          "type": "string"
+        },
         "expiresAtMs": {
           "type": "integer"
         },
@@ -171,10 +174,6 @@
         },
         "limits": {
           "ref": "#Limits",
-          "type": "ref"
-        },
-        "reference": {
-          "ref": "#DrawerRef",
           "type": "ref"
         },
         "request": {
@@ -194,7 +193,7 @@
       "required": [
         "ticket",
         "request",
-        "reference",
+        "drawer",
         "expiresAtMs",
         "limits"
       ],

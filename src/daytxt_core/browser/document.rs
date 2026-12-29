@@ -29,7 +29,6 @@ use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
@@ -148,7 +147,7 @@ impl Session {
     /// A docs handle that reaches one drawer and nothing else.
     pub(super) async fn docs_handle(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         reach: DrawerReach,
     ) -> Result<CapId, BrowseError> {
         let handle = self
@@ -159,7 +158,7 @@ impl Session {
                 rights: Rights::USE,
                 scope: DocScope {
                     // The docs service names a drawer by its node's key, spelled as a document id.
-                    drawers: [(DocId::new(drawer.drawer.node().0), reach)].into(),
+                    drawers: [(DocId::new(drawer.node().0), reach)].into(),
                     ..DocScope::default()
                 },
             })
@@ -174,7 +173,7 @@ impl Session {
     /// else the operator could reach it.
     pub async fn document(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: Option<&DatumKey>,
         at: At,
@@ -225,7 +224,7 @@ impl Session {
     }
 
     /// Founds a drawer that takes every kind of document.
-    pub async fn create_drawer(&self) -> Result<DrawerRef, BrowseError> {
+    pub async fn create_drawer(&self) -> Result<DrawerId, BrowseError> {
         let created = self
             .operator()
             .call(CreateDrawer {
@@ -236,12 +235,12 @@ impl Session {
             .await
             .map_err(drawers_err)?;
         self.invalidate_drawers();
-        Ok(created)
+        Ok(created.drawer)
     }
 
     /// Creates a new, empty owned document in `drawer`.
-    pub async fn put_document(&self, drawer: &DrawerRef) -> Result<DocId, BrowseError> {
-        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+    pub async fn put_document(&self, drawer: DrawerId) -> Result<DocId, BrowseError> {
+        let placement = format!("owned {}", DocId::new(drawer.node().0));
         let handle = self
             .operator()
             .call(MintDocCapability {
@@ -274,7 +273,7 @@ impl Session {
     /// nothing written.
     pub async fn write_datum(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: &DatumKey,
         value: Value,
@@ -295,7 +294,7 @@ impl Session {
             .call(WriteDatums {
                 capability,
                 command: None,
-                drawer: drawer.drawer,
+                drawer,
                 doc_id: doc.clone(),
                 mode: WriteMode::IfDatumsUnchanged {
                     datums: [(key.clone(), base)].into(),
@@ -345,7 +344,7 @@ impl Session {
     /// Removes `who` from the Keyline role matching their current `standing` in `drawer`.
     pub async fn remove_member(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         who: PrincipalKey,
         standing: MemberStanding,
     ) -> Result<(), BrowseError> {
@@ -358,16 +357,16 @@ impl Session {
             MemberStanding::Relay => MemberChange::RemoveRelay { who },
             MemberStanding::Owner | MemberStanding::None => return Err(BrowseError::Denied),
         };
-        let capability = self.host_handle(drawer.drawer, DrawerAccess::Admin).await?;
+        let capability = self.host_handle(drawer, DrawerAccess::Admin).await?;
         self.operator()
             .call(ChangeMembers {
                 capability,
-                drawer: drawer.clone(),
+                drawer,
                 change,
             })
             .await
             .map_err(drawers_err)?;
-        self.invalidate_members(drawer.drawer);
+        self.invalidate_members(drawer);
         self.invalidate_drawers();
         Ok(())
     }
@@ -375,7 +374,7 @@ impl Session {
     /// Issues a reusable invite link for `drawer`.
     pub async fn issue_invite(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         grant_role: KnownInviteGrantRole,
         title: Option<String>,
         summary: Option<String>,
@@ -392,7 +391,7 @@ impl Session {
             .operator()
             .call(IssueInvite {
                 capability: None,
-                drawer: drawer.clone(),
+                drawer,
                 grant_role,
                 notice: InviteNotice {
                     tier,
@@ -406,7 +405,7 @@ impl Session {
             })
             .await
             .map_err(drawers_err)?;
-        self.invalidate_invites(drawer.drawer);
+        self.invalidate_invites(drawer);
         Ok(issued)
     }
 
@@ -444,19 +443,19 @@ impl Session {
     /// Admits or declines a pending bid, or closes an invite link.
     pub async fn manage_invite(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), BrowseError> {
         self.operator()
             .call(ManageInvite {
                 capability: None,
-                drawer: drawer.clone(),
+                drawer,
                 action,
             })
             .await
             .map_err(drawers_err)?;
-        self.invalidate_invites(drawer.drawer);
-        self.invalidate_members(drawer.drawer);
+        self.invalidate_invites(drawer);
+        self.invalidate_members(drawer);
         self.invalidate_drawers();
         Ok(())
     }

@@ -257,10 +257,7 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
         body.order,
         vec![published.session.clone(), commit_ref.clone()]
     );
-    let entries = native
-        .read_entries(root.drawer, &index, &body)
-        .await
-        .unwrap();
+    let entries = native.read_entries(root, &index, &body).await.unwrap();
     assert_eq!(entries.len(), 2);
     let crate::Entry::Session(entry) = &entries[0] else {
         panic!("expected session entry");
@@ -288,7 +285,7 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
             subject: None,
             scope: DocScope {
                 drawers: [(
-                    DocId::new(root.drawer.node().0),
+                    DocId::new(root.node().0),
                     DrawerReach::all_kinds(DrawerAccess::Read),
                 )]
                 .into(),
@@ -377,7 +374,7 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
         private_doc.clone(),
         private_worktree.clone(),
         // The capture drawer's descriptor is never reached through the intxt.
-        capture_drawer_descriptor(&node, capture).await,
+        descriptor_of(&node, capture).await,
     ] {
         let denied = node
             .caller()
@@ -404,22 +401,4 @@ async fn a_selected_session_excerpt_is_clean_shared_and_private_capture_stays_de
         .to_string()
     );
     node.stop().await;
-}
-
-async fn capture_drawer_descriptor(
-    node: &TestNode,
-    capture: big_cabinet_core::drawer::node::DrawerId,
-) -> DocId {
-    let drawers = node
-        .caller()
-        .call(ListDrawers { capability: None })
-        .await
-        .unwrap()
-        .drawers;
-    drawers
-        .into_iter()
-        .find(|view| view.drawer.drawer == capture)
-        .unwrap()
-        .drawer
-        .descriptor
 }

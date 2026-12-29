@@ -184,7 +184,7 @@ These replace `usherCard`, `bidNodeCard`, `bidAddresses` and `collectCard`.
 - Claytxt can use the five methods in `org.example.daybook.drawers.invites` without calling the low-level handshake. The [wire snapshot](../../schemas/big_cabinet_core/lexicons) contains the request and response schemas:
   - `issueInvite` returns a bearer `inviteLink` and, when given a `baseUrl`, an `inviteUrl` with the token in its fragment. Do not log either value.
   - `openInvite` accepts either form and returns the read-only preview. `submitInviteBid` accepts the same link, creates a bid and returns its reference; it does not grant access.
-  - `listInvites` takes a flattened drawer reference. It returns pending bids and recorded decisions, never custody.
+  - `listInvites` takes the drawer id. It returns pending bids and recorded decisions, never custody.
   - `manageInvite` accepts `admitBid`, `rejectBid`, or `close`. Successful `admitBid` means the grant and decision committed locally, not that the invitee received the grant. `admitBid` and `rejectBid` return `AmbiguousInviteBid` when the named bid realm roots more than one document.
 - The existing drawer follower registers BigHive interests for usher-visible bid documents and verifies and binds incoming admissions on the invitee. It never approves a bid: approval is an explicit `manageInvite` action.
 - The node's invite adapter dials Iroh addresses; `dnode:` currently carries no other transport.

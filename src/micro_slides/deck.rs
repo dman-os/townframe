@@ -11,7 +11,6 @@ use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service;
 #[cfg(target_os = "wasi")]
 use clay_mdk::Context;
@@ -30,7 +29,7 @@ pub(super) const DEFAULT_DECK: &str = include_str!("default-deck.html");
 /// Where a deck lives once found or saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Home {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub doc: DocId,
 }
 
@@ -206,7 +205,7 @@ macro_rules! guest_forms {
 guest_forms! {
     /// Founds a document in `drawer` for a new deck.
     PutDoc for service::PutDoc {
-        drawer: DrawerRef,
+        drawer: DrawerId,
     }
 
     WriteDatums for doc::WriteDatums {
@@ -248,7 +247,7 @@ async fn find(node: &Node) -> Result<Option<(Home, String)>, String> {
             {
                 return Ok(Some((
                     Home {
-                        drawer: view.drawer.clone(),
+                        drawer: view.drawer,
                         doc: doc.doc.clone(),
                     },
                     text,
@@ -272,22 +271,15 @@ async fn save(node: &Node, source: String, home: Option<Home>) -> Result<Home, S
                 .drawers
                 .first()
                 .ok_or_else(|| "no drawer to keep a deck in".to_owned())?
-                .drawer
-                .clone();
-            let founded = call(
-                node,
-                PutDoc {
-                    drawer: first.clone(),
-                },
-            )
-            .await?;
+                .drawer;
+            let founded = call(node, PutDoc { drawer: first }).await?;
             (first, founded.doc)
         }
     };
     call(
         node,
         WriteDatums {
-            drawer: drawer.drawer,
+            drawer,
             doc_id: doc.clone(),
             mode: WriteMode::AtCurrent,
             set: [(key, value)].into(),

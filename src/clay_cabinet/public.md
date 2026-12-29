@@ -31,11 +31,11 @@ pub trait CabinetDrawers: Send + Sync + 'static {
     fn list_drawers(&self) -> BoxFuture<'static, Result<DrawerViews, PollFailure>>;
     fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>>;
     fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>>;
 }
 
@@ -111,7 +111,7 @@ impl InviteFeeds {
     pub async fn acquire(
         &self,
         authority: &DrawerAuthority,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<InviteLease, FeedError>;
     pub fn invalidate(&self, authority_id: &str, drawer: DrawerId);
     pub fn close(&mut self);
@@ -129,7 +129,7 @@ impl MemberFeeds {
     pub async fn acquire(
         &self,
         authority: &DrawerAuthority,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<MemberLease, FeedError>;
     pub fn invalidate(&self, authority_id: &str, drawer: DrawerId);
     pub fn close(&mut self);

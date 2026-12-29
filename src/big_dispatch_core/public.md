@@ -142,10 +142,10 @@ struct RealmInfo {
 }
 
 struct RequestAnchoringCall {
+    drawer: String,
     expiresAtMs: i64,
     introducer?: Option<String>,
     limits: Limits,
-    reference: DrawerRef,
     request: [u8; 16],
     ticket: String,
 }
@@ -366,7 +366,7 @@ pub struct RealmInfo {
 pub struct RequestAnchoringCall {
     pub ticket: String,
     pub request: [u8; 16],
-    pub reference: DrawerRef,
+    pub drawer: DrawerId,
     pub introducer: Option<GroupKey>,
     pub expires_at_ms: i64,
     pub limits: big_cabinet_core::anchoring::Limits,

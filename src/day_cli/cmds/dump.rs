@@ -105,7 +105,7 @@ async fn node(client: &NodeClient) -> Res<serde_json::Value> {
         .wrap_err("listing the drawers failed")?;
     let mut drawers = serde_json::Map::new();
     for view in listed.drawers {
-        let id = DocId::new(view.drawer.drawer.node().0);
+        let id = DocId::new(view.drawer.node().0);
         let dump = match drawer_dump(client, &id).await {
             Ok(dump) => dump,
             Err(error) => json!({ "error": format!("{error:#}") }),
@@ -149,12 +149,12 @@ async fn drawer_dump(client: &NodeClient, drawer: &DocId) -> Res<serde_json::Val
         .wrap_err("reading the drawer failed")?
         .drawers
         .into_iter()
-        .find(|view| view.drawer.drawer == drawer_id)
+        .find(|view| view.drawer == drawer_id)
         .ok_or_else(|| eyre::eyre!("this node holds no realm in {drawer}"))?;
     let metadata = client
         .call(DescribeDrawer {
             capability: Some(capability),
-            drawer: view.drawer.clone(),
+            drawer: view.drawer,
         })
         .await
         .wrap_err("reading the drawer's metadata failed")?;

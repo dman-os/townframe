@@ -12,7 +12,6 @@ use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::InviteAction;
@@ -208,8 +207,8 @@ async fn commit_decision(
 impl KeylineDrawers {
     /// List manager-visible invites, undecided incoming bids, and admission decisions for `drawer`
     /// without exposing raw custody bundles.
-    pub async fn list_invites(&self, drawer: DrawerRef) -> Result<DrawerInvites, HostError> {
-        let open = self.get(drawer).await?;
+    pub async fn list_invites(&self, drawer: DrawerId) -> Result<DrawerInvites, HostError> {
+        let open = self.open_drawer(drawer).await?;
         open.require_manager().await?;
         let manager_meta = open.manager_meta_doc().clone();
 
@@ -276,7 +275,7 @@ impl KeylineDrawers {
                         DiscoveredBid::Ambiguous => None,
                         DiscoveredBid::Bid { bid, .. } if bid.expired() => None,
                         DiscoveredBid::Bid { doc, bid } => Some(InviteBidView {
-                            invite_realm,
+                            invite_realm: invite_realm.drawer,
                             bid_doc: doc,
                             offered_group: bid.offered_group,
                             display_name: bid.profile.display_name,
@@ -291,7 +290,7 @@ impl KeylineDrawers {
             let admission_views = invite_admissions
                 .into_iter()
                 .map(|a| InviteAdmissionView {
-                    invite_realm: a.invite_realm_ref(),
+                    invite_realm: DrawerId::new(a.invite_realm),
                     bid_doc: a.bid_doc,
                     offered_group: a.offered_group,
                     profile_doc: a.profile_doc,
@@ -303,7 +302,7 @@ impl KeylineDrawers {
                 .collect();
 
             views.push(InviteView {
-                invite_drawer: record.invite_drawer_ref(),
+                invite_drawer: DrawerId::new(record.invite_drawer),
                 invite_doc: record.invite_doc,
                 kind: record.kind,
                 grant_role: record.grant_role,
@@ -322,10 +321,10 @@ impl KeylineDrawers {
     /// Execute a manager action (`AdmitBid`, `RejectBid`, or `Close`) on an invite of `drawer`.
     pub async fn manage_invite(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), HostError> {
-        let open = self.get(drawer).await?;
+        let open = self.open_drawer(drawer).await?;
         open.require_manager().await?;
         let (invite_drawer, invite_realm, decision) = match action {
             InviteAction::AdmitBid {

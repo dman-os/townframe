@@ -12,7 +12,6 @@ use crate::authority::CapId;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
-use crate::drawer::node::DrawerRef;
 use crate::invite::Invite;
 use crate::invite::InviteAdmissionStatus;
 use crate::invite::InviteGrantRole;
@@ -28,7 +27,7 @@ use crate::invite::KnownInviteGrantRole;
 pub struct IssueInvite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub grant_role: KnownInviteGrantRole,
     /// What an invitee sees before joining. If it states no title, a `titled` or `detailed` notice
     /// takes the drawer's own.
@@ -47,7 +46,7 @@ pub struct IssueInvite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedInvite {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub invite_link: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,7 +58,7 @@ pub struct IssuedInvite {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteBidView {
-    pub invite_realm: DrawerRef,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
@@ -74,7 +73,7 @@ pub struct InviteBidView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteAdmissionView {
-    pub invite_realm: DrawerRef,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
@@ -96,7 +95,7 @@ pub struct InviteAdmissionView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteView {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub kind: InviteKind,
     pub grant_role: InviteGrantRole,
@@ -118,8 +117,7 @@ pub struct InviteView {
 pub struct ListInvites {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    #[serde(flatten)]
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -160,7 +158,7 @@ pub enum InviteAction {
 pub struct ManageInvite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     #[serde(flatten)]
     pub action: InviteAction,
 }
@@ -180,7 +178,7 @@ pub struct OpenInvite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedInvite {
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub invite: Invite,
 }
@@ -204,8 +202,8 @@ pub struct SubmitInviteBid {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmittedInviteBid {
-    pub invite_drawer: DrawerRef,
-    pub invite_realm: DrawerRef,
+    pub invite_drawer: DrawerId,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,

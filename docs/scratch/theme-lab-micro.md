@@ -22,7 +22,7 @@ look, or on a new theme.
 | --- | --- |
 | `#/tool/org.example.dayframe.themes.open.v1` | the library |
 | `#/tool/org.example.dayframe.themelab.editor.v1` | the lab on a new theme |
-| `#/datum/<reference>/via/<drawer>/<descriptor>` | the lab on a saved theme |
+| `#/datum/<reference>/via/<drawer>` | the lab on a saved theme |
 
 All three open the Themes panel, which then mounts the lab. A micro cannot claim an address
 ([ADR 092](../adrs/2026-12-24-places-openings-and-shells.md) §5).

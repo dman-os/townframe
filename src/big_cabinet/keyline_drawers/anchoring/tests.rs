@@ -441,7 +441,7 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     let key = Store::key(row.id, caller, Side::Host);
     assert_eq!(Store::parse_key(&key), Some((row.id, caller, Side::Host)));
     record.status = Status::Ended;
-    let decoy = drawers.create_owned(default.clone()).await.unwrap();
+    let decoy = drawers.create_owned(default.drawer).await.unwrap();
     crate::keyline_drawers::signed::edit(
         &node.hive,
         drawers.realm(default.drawer).await.unwrap().device,

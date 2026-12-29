@@ -144,7 +144,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         }
         let client = self.client();
         let read_cap = self
-            .association_reader(root.drawer.drawer, [Intxt::ID, Title::ID, Body::ID])
+            .association_reader(root.drawer, [Intxt::ID, Title::ID, Body::ID])
             .await?;
         let Some((index_doc, _)) = Caller::new(self.0.clone(), read_cap).open(root).await? else {
             return Err(IntxtError::Incomplete.into());
@@ -174,13 +174,13 @@ impl<H: HttpTransport + Clone> Native<H> {
         let mut body: Body = serde_json::from_value(value)
             .map_err(|error| IntxtError::Invalid(error.to_string()))?;
         let writer = self.association_writer(&index_doc, [Body::ID]).await?;
-        let (source, entries) = self.project(&root.drawer, selection, &command).await?;
+        let (source, entries) = self.project(root.drawer, selection, &command).await?;
         let entry = entries[0].clone();
         body.order.extend(entries);
         self.association_write(WriteDatums {
             capability: writer,
             command: Some(command),
-            drawer: root.drawer.drawer,
+            drawer: root.drawer,
             doc_id: index_doc,
             mode: WriteMode::IfDocUnchanged { heads: read.heads },
             set: [(
@@ -238,7 +238,7 @@ impl<H: HttpTransport + Clone> Native<H> {
             )
             .await?;
         if !drawers.drawers.iter().any(|view| {
-            view.drawer.drawer == destination
+            view.drawer == destination
                 && view.docs.iter().any(|row| {
                     &row.doc == doc
                         && row.kind == EntryKind::Shared
@@ -289,13 +289,13 @@ impl<H: HttpTransport + Clone> Native<H> {
 
     async fn project(
         &self,
-        root: &DrawerRef,
+        root: DrawerId,
         selection: Selection,
         command: &CommandId,
     ) -> Result<(DrawerId, Vec<DatumReference>), Error> {
         // A separate owner prevents the intxt from owning the selected content. Start fresh for
         // each occurrence: even the projection's older heads never contain private source data.
-        let source = self
+        let DrawerHandle { drawer: source } = self
             .client()
             .call(
                 RequestContext::root(),
@@ -318,7 +318,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         let range_key = record_key::<GitCommitEntry>();
         let founded = self
             .found(
-                &source,
+                source,
                 step(command, "range"),
                 [(
                     range_key.clone(),
@@ -338,7 +338,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                     RequestContext::root(),
                     ReadDatums {
                         capability: self
-                            .association_reader(source.drawer, [GitCommitEntry::ID])
+                            .association_reader(source, [GitCommitEntry::ID])
                             .await?,
                         doc_id: doc.clone(),
                         at: At::Heads(founded.heads),
@@ -364,7 +364,7 @@ impl<H: HttpTransport + Clone> Native<H> {
             self.association_write(WriteDatums {
                 capability: self.association_writer(&doc, [GitCommitResult::ID]).await?,
                 command: Some(step(command, "result")),
-                drawer: source.drawer,
+                drawer: source,
                 doc_id: doc.clone(),
                 mode: WriteMode::IfDocUnchanged { heads: read.heads },
                 set: [(
@@ -377,12 +377,12 @@ impl<H: HttpTransport + Clone> Native<H> {
             .await?;
             entries.push(reference(key));
         }
-        let supplied = self.share(&source, root, doc.clone()).await?;
+        let supplied = self.share(source, root, doc.clone()).await?;
         assert_eq!(supplied.doc, doc, "supply does not allocate a document");
         if supplied.kind != EntryKind::Shared {
             return Err(Error::NotSupplied);
         }
-        Ok((source.drawer, entries))
+        Ok((source, entries))
     }
 
     pub(super) async fn association_write(

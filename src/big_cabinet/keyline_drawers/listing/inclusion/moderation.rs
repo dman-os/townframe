@@ -135,7 +135,7 @@ async fn reverse_and_delist_again(kind: EntryKind) {
         let added = case
             .drawers
             .add_doc(AddDoc {
-                drawer: case.owner.reference().clone(),
+                drawer: case.owner.reference().drawer,
                 doc: crate::hive::doc_id(case.doc),
             })
             .await
@@ -163,13 +163,13 @@ async fn a_slow_projection_cannot_restore_a_delisting_after_add_caught_up() {
     let start = listing.head().await.unwrap();
     case.owner.delist(case.doc).await.unwrap();
     let at = listing.head().await.unwrap();
-    let drawer = case.owner.reference().clone();
+    let drawer = case.owner.reference().drawer;
     let old = listing
-        .judge(&drawer.drawer.node().0, case.doc.into())
+        .judge(&drawer.node().0, case.doc.into())
         .await
         .unwrap()
         .unwrap();
-    let stale_resync = listing.judge_drawer(&drawer.drawer.node().0).await.unwrap();
+    let stale_resync = listing.judge_drawer(&drawer.node().0).await.unwrap();
     assert!(!old.hidden.is_empty());
     case.drawers
         .add_doc(AddDoc {
@@ -199,7 +199,7 @@ async fn a_surviving_replica_follows_the_successor_before_judging_curator_remova
         let drawers = case.drawers.list_drawers().await.unwrap();
         drawers
             .iter()
-            .find(|d| d.drawer == *case.curator.reference())
+            .find(|d| d.drawer == case.curator.reference().drawer)
             .unwrap()
             .docs
             .iter()
@@ -268,7 +268,7 @@ async fn a_remaining_editor_cannot_hide_or_reverse_after_losing_curation() {
     assert!(matches!(
         case.drawers
             .add_doc(AddDoc {
-                drawer: case.owner.reference().clone(),
+                drawer: case.owner.reference().drawer,
                 doc: crate::hive::doc_id(case.doc),
             })
             .await,

@@ -16,7 +16,6 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
@@ -242,7 +241,7 @@ impl KeylineDrawers {
     async fn titled(
         &self,
         mut notice: InviteNotice,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
     ) -> Result<InviteNotice, HostError> {
         // An unknown tier may be a more private one, so it shows only what its issuer stated.
         let shows_title = matches!(
@@ -294,7 +293,7 @@ impl KeylineDrawers {
         self: &Arc<Self>,
         params: IssueInvite,
     ) -> Result<IssuedInvite, HostError> {
-        let open = self.get(params.drawer.clone()).await?;
+        let open = self.open_drawer(params.drawer).await?;
         open.require_manager().await?;
 
         let host = params
@@ -317,7 +316,7 @@ impl KeylineDrawers {
         if host.is_some() && params.expires_at.is_none_or(|t| t <= Timestamp::now()) {
             return Err(failed("a hosted invite needs a future expiry").into());
         }
-        let notice = self.titled(params.notice, &params.drawer).await?;
+        let notice = self.titled(params.notice, params.drawer).await?;
         let collection = self
             .collection
             .initial(&open, host.as_ref(), &local, params.expires_at)
@@ -348,7 +347,7 @@ impl KeylineDrawers {
         let reference = invite_open.reference();
         let mut nonce = [0u8; 32];
         rand08::rngs::OsRng.fill_bytes(&mut nonce);
-        let commitment = drawer_invite_commitment(params.drawer.drawer, &nonce);
+        let commitment = drawer_invite_commitment(params.drawer, &nonce);
         let usher_node = document::node(
             &usher_bundle.contact_card().to_bytes(),
             if host.is_some() { &[] } else { &local },
@@ -405,10 +404,9 @@ impl KeylineDrawers {
             owner_steward_bundle: encode_b64url(owner_steward_bundle.to_bytes().as_slice()),
             owner_device_bundle: encode_b64url(owner_device_bundle.to_bytes().as_slice()),
             reader_id: GroupKey(Identifier::from(reader_card.id()).to_bytes()),
-            bootstrap: host.as_ref().and_then(|host| {
-                self.collection
-                    .bootstrap(params.drawer.drawer, host, &node_card)
-            }),
+            bootstrap: host
+                .as_ref()
+                .and_then(|host| self.collection.bootstrap(params.drawer, host, &node_card)),
             extra: Default::default(),
         };
         let slot = reference.drawer.to_string();
@@ -436,7 +434,7 @@ impl KeylineDrawers {
         let invite_url = params.base_url.as_deref().map(|base| link.encode_url(base));
 
         Ok(IssuedInvite {
-            invite_drawer: reference.clone(),
+            invite_drawer: reference.drawer,
             invite_doc,
             invite_link,
             invite_url,
@@ -484,7 +482,7 @@ impl KeylineDrawers {
         .flatten()
         .ok_or_else(|| failed("missing invitation"))?;
         Ok(OpenedInvite {
-            invite_drawer: v1.invite_drawer,
+            invite_drawer: v1.invite_drawer.drawer,
             invite_doc: v1.invite_doc,
             invite,
         })
@@ -537,7 +535,7 @@ impl KeylineDrawers {
             .realms()
             .mint_unbound(
                 offered_group,
-                opened.invite_drawer.drawer,
+                opened.invite_drawer,
                 reference.drawer,
                 &bid_doc,
                 &opened.invite_doc,
@@ -613,7 +611,7 @@ impl KeylineDrawers {
 
         Ok(SubmittedInviteBid {
             invite_drawer: opened.invite_drawer,
-            invite_realm: reference.clone(),
+            invite_realm: reference.drawer,
             bid_doc,
             offered_group,
         })

@@ -7,7 +7,7 @@ use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::ObservedDatum;
 use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service;
 use big_cabinet_core::drawer::service::DrawersError;
 use clay_mdk::method_core::ContextError;
@@ -25,11 +25,8 @@ use super::state::State;
 use super::state::note_text;
 use super::*;
 
-fn drawer(n: u8) -> DrawerRef {
-    DrawerRef {
-        drawer: DrawerId::new(GroupKey([n; 32])),
-        descriptor: doc(n),
-    }
+fn drawer(n: u8) -> DrawerId {
+    DrawerId::new(GroupKey([n; 32]))
 }
 
 fn doc(n: u8) -> DocId {
@@ -214,17 +211,15 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
         }
     );
     assert_eq!(
-        bound::<service::DismissDrawer>(wire::DismissDrawer {
-            drawer: drawer(1).drawer,
-        }),
+        bound::<service::DismissDrawer>(wire::DismissDrawer { drawer: drawer(1) }),
         service::DismissDrawer {
             capability: CAPABILITY,
-            drawer: drawer(1).drawer,
+            drawer: drawer(1),
         }
     );
     assert_eq!(
         bound::<doc::WriteDatums>(wire::WriteDatums {
-            drawer: drawer(1).drawer,
+            drawer: drawer(1),
             doc_id: doc(4),
             mode: WriteMode::AtCurrent,
             set: [(note_key(), note.clone())].into(),
@@ -232,7 +227,7 @@ fn a_guest_form_is_the_nodes_request_once_the_host_binds_a_capability() {
         doc::WriteDatums {
             capability: CAPABILITY,
             command: None,
-            drawer: drawer(1).drawer,
+            drawer: drawer(1),
             doc_id: doc(4),
             mode: WriteMode::AtCurrent,
             set: [(note_key(), note)].into(),
@@ -305,7 +300,7 @@ fn the_queries_the_guest_sends_as_they_are_name_no_capability() {
         .split('&')
         .map(|pair| pair.split('=').next().unwrap())
         .collect();
-    assert_eq!(names, ["drawer", "descriptor"], "{invites}");
+    assert_eq!(names, ["drawer"], "{invites}");
 }
 
 #[test]
@@ -396,22 +391,19 @@ fn loading_empty_and_listed_drawers_are_told_apart() {
     );
     let page = html(state);
     for detail in [
-        drawer(1).drawer.to_string(),
+        drawer(1).to_string(),
         doc(1).to_string(),
         "Standing: Member (Edit)".into(),
-        format!("aria-label=\"Open {}\"", drawer(1).drawer),
+        format!("aria-label=\"Open {}\"", drawer(1)),
         "This device&#39;s own drawer.".into(),
         "Standing: Lapsed".into(),
-        format!(
-            "aria-label=\"Remove {} from this device\"",
-            drawer(3).drawer
-        ),
+        format!("aria-label=\"Remove {} from this device\"", drawer(3)),
     ] {
         assert!(page.contains(&detail), "{detail} missing: {page}");
     }
     // A drawer this device was removed from can be dropped, not opened.
     assert!(
-        !page.contains(&format!("Open {}", drawer(3).drawer)) && !page.contains("No drawers"),
+        !page.contains(&format!("Open {}", drawer(3))) && !page.contains("No drawers"),
         "{page}"
     );
 }
@@ -423,7 +415,7 @@ fn one_action_runs_at_a_time_and_what_it_changed_is_listed_again() {
     assert_eq!(step(&mut state, Event::Create), [Effect::Create]);
     // A second press while the first is out does nothing.
     assert_eq!(step(&mut state, Event::Create), []);
-    assert_eq!(step(&mut state, Event::Dismiss(drawer(3).drawer)), []);
+    assert_eq!(step(&mut state, Event::Dismiss(drawer(3))), []);
     // The listing that was out when the drawer was made may predate it: once it lands the
     // drawers are listed again.
     assert_eq!(step(&mut state, Event::Acted(Ok(Notice::CREATED))), []);
@@ -439,8 +431,8 @@ fn one_action_runs_at_a_time_and_what_it_changed_is_listed_again() {
     );
 
     assert_eq!(
-        step(&mut state, Event::Dismiss(drawer(3).drawer)),
-        [Effect::Dismiss(drawer(3).drawer)]
+        step(&mut state, Event::Dismiss(drawer(3))),
+        [Effect::Dismiss(drawer(3))]
     );
     // A failed action says why and is free to be tried again.
     assert_eq!(
@@ -552,14 +544,14 @@ fn an_owner_shares_admits_and_removes_and_a_member_is_shown_none_of_it() {
         step(
             &mut state,
             Event::Admit {
-                invite_drawer: drawer(8).drawer,
-                invite_realm: drawer(9).drawer,
+                invite_drawer: drawer(8),
+                invite_realm: drawer(9),
             }
         ),
         [Effect::Admit {
             drawer: drawer(1),
-            invite_drawer: drawer(8).drawer,
-            invite_realm: drawer(9).drawer,
+            invite_drawer: drawer(8),
+            invite_realm: drawer(9),
         }]
     );
     // The listing asked for after the invite was issued is still out.
@@ -598,7 +590,7 @@ fn the_note_frontier_names_the_notes_and_a_closed_visit_hears_nothing() {
     let read = |n: u8| Effect::Read { visit, doc: doc(n) };
     let poll = |after: u64, hold: bool| Effect::Poll {
         visit,
-        drawer: drawer(1).drawer,
+        drawer: drawer(1),
         after,
         hold,
     };
@@ -683,7 +675,7 @@ fn a_failed_poll_stops_following_until_refresh_continues_from_its_cursor() {
             Effect::List,
             Effect::Poll {
                 visit,
-                drawer: drawer(1).drawer,
+                drawer: drawer(1),
                 after: 5,
                 hold: true,
             }
@@ -722,7 +714,7 @@ fn a_save_is_local_and_only_another_devices_change_is_marked_received() {
     step(&mut state, edit("second"));
     let write = Effect::Write {
         visit,
-        drawer: drawer(1).drawer,
+        drawer: drawer(1),
         doc: doc(4),
         text: "second".into(),
     };

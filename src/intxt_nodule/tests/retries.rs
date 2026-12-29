@@ -76,7 +76,7 @@ async fn a_lost_allocation_reply_is_finished_by_the_same_command() {
         assert_eq!(view.docs.len(), 1);
         assert_eq!(view.docs[0].doc, index);
         assert_eq!(
-            reader(node.caller(), &root).await.open(view).await.unwrap(),
+            reader(node.caller(), root).await.open(view).await.unwrap(),
             Some((index, empty_index()))
         );
     }
@@ -90,7 +90,7 @@ async fn different_idempotency_keys_allow_the_same_title() {
     let native = Native::new(node.caller());
     let first = native.create(title(), command("one")).await.unwrap();
     let second = native.create(title(), command("two")).await.unwrap();
-    assert_ne!(first.0.drawer, second.0.drawer);
+    assert_ne!(first.0, second.0);
     assert_ne!(first.1, second.1);
     node.stop().await;
 }

@@ -24,8 +24,8 @@ use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::AddDoc;
@@ -546,7 +546,7 @@ async fn a_create_only_drawers_use_makes_drawers_but_writes_no_existing_one() {
     let put = |capability| PutDoc {
         capability,
         request: AddDoc {
-            drawer: node.placement.reference().clone(),
+            drawer: node.placement.reference().drawer,
             doc: existing.clone(),
         },
     };
@@ -596,7 +596,7 @@ async fn lists(node: &Node, actor: &OpenedActor, handle: CapId, drawer: &DrawerI
         .expect("a drawers handle lists what it reaches")
         .drawers
         .iter()
-        .any(|view| DocId::new(view.drawer.drawer.node().0) == *drawer)
+        .any(|view| DocId::new(view.drawer.node().0) == *drawer)
 }
 
 /// Whether the `SETUP` routine's current drawers handle reaches `drawer`.
@@ -795,7 +795,7 @@ async fn a_drawer_a_routine_creates_is_granted_to_the_cartridge() {
     };
     let (status, body) = create(&node).await;
     assert_eq!(status, http::StatusCode::OK, "{body}");
-    let created: DrawerRef = serde_json::from_value(body).unwrap();
+    let created: DrawerHandle = serde_json::from_value(body).unwrap();
     let created = DocId::new(created.drawer.node().0);
 
     // The runtime wrote the grant datum, so it shows in the cartridge's consent and audit view.

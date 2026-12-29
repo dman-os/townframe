@@ -81,7 +81,7 @@ impl<H: HttpTransport + Clone> Native<H> {
         &self,
         title: Title,
         command: CommandId,
-    ) -> Result<(DrawerRef, DocId), Error>;
+    ) -> Result<(DrawerId, DocId), Error>;
     pub async fn list(
         &self,
     ) -> Result<Vec<(DrawerView, Result<(DocId, Index), IntxtError>)>, Error>;

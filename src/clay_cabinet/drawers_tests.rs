@@ -33,16 +33,9 @@ fn drawer_id(byte: u8) -> DrawerId {
     DrawerId::new(group_key(byte))
 }
 
-fn drawer_ref(byte: u8) -> DrawerRef {
-    DrawerRef {
-        drawer: drawer_id(byte),
-        descriptor: DocId::new([byte.wrapping_add(1); 32]),
-    }
-}
-
 fn drawer_view(byte: u8, standing: Standing, doc_bytes: &[u8]) -> DrawerView {
     DrawerView {
-        drawer: drawer_ref(byte),
+        drawer: drawer_id(byte),
         title: None,
         standing,
         realm_default: false,
@@ -72,7 +65,7 @@ fn member_entry(byte: u8, standing: MemberStanding, name: Option<&str>) -> Membe
 
 fn invite_view(byte: u8, status: InviteRecordStatus, admitted_count: u64) -> InviteView {
     InviteView {
-        invite_drawer: drawer_ref(byte),
+        invite_drawer: drawer_id(byte),
         invite_doc: DocId::new([byte; 32]),
         kind: InviteKind::DrawerInvite,
         grant_role: InviteGrantRole::MemberEdit,
@@ -275,20 +268,20 @@ impl CabinetDrawers for FakeDrawers {
 
     fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>> {
         let state = Arc::clone(&self.state);
         Box::pin(async move {
             let mut guard = state.lock().unwrap();
-            *guard.member_polls.entry(drawer.drawer).or_default() += 1;
-            match guard.members.get(&drawer.drawer) {
+            *guard.member_polls.entry(drawer).or_default() += 1;
+            match guard.members.get(&drawer) {
                 Some(Ok(members)) => Ok(DrawerMembers {
-                    drawer: drawer.drawer,
+                    drawer,
                     members: members.clone(),
                 }),
                 Some(Err(err)) => Err(err.to_poll_failure()),
                 None => Ok(DrawerMembers {
-                    drawer: drawer.drawer,
+                    drawer,
                     members: Vec::new(),
                 }),
             }
@@ -297,13 +290,13 @@ impl CabinetDrawers for FakeDrawers {
 
     fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>> {
         let state = Arc::clone(&self.state);
         Box::pin(async move {
             let mut guard = state.lock().unwrap();
-            *guard.invite_polls.entry(drawer.drawer).or_default() += 1;
-            match guard.invites.get(&drawer.drawer) {
+            *guard.invite_polls.entry(drawer).or_default() += 1;
+            match guard.invites.get(&drawer) {
                 Some(Ok(invites)) => Ok(DrawerInvites {
                     invites: invites.clone(),
                 }),
@@ -384,14 +377,14 @@ async fn shared_loop_for_same_authority_and_drawer() {
     let tracker = TaskTracker::new();
     let feeds = MemberFeeds::new(tracker.spawn(), gate.callback(), INTERVAL);
 
-    let drawer_a = drawer_ref(1);
-    let drawer_b = drawer_ref(2);
+    let drawer_a = drawer_id(1);
+    let drawer_b = drawer_id(2);
     fake.set_members(
-        drawer_a.drawer,
+        drawer_a,
         Ok(vec![member_entry(0x10, MemberStanding::Owner, Some("Ada"))]),
     );
     fake.set_members(
-        drawer_b.drawer,
+        drawer_b,
         Ok(vec![member_entry(
             0x20,
             MemberStanding::MemberRead,
@@ -403,16 +396,16 @@ async fn shared_loop_for_same_authority_and_drawer() {
     let auth_two = fake.authority("micro/two");
 
     // Two leases on the same (authority, drawer) share one upstream loop.
-    let mut lease_1 = feeds.acquire(&auth_one, drawer_a.clone()).await.unwrap();
-    let mut lease_2 = feeds.acquire(&auth_one, drawer_a.clone()).await.unwrap();
+    let mut lease_1 = feeds.acquire(&auth_one, drawer_a).await.unwrap();
+    let mut lease_2 = feeds.acquire(&auth_one, drawer_a).await.unwrap();
     assert_eq!(feeds.live_feeds(), 1);
-    assert_eq!(fake.member_polls(drawer_a.drawer), 1);
+    assert_eq!(fake.member_polls(drawer_a), 1);
 
     // Wait for the shared loop to enter sleep, advance one tick, and verify 1 poll per tick.
     gate.wait_for_sleep().await;
     assert_eq!(gate.recorded_durations(), vec![INTERVAL]);
     fake.set_members(
-        drawer_a.drawer,
+        drawer_a,
         Ok(vec![
             member_entry(0x10, MemberStanding::Owner, Some("Ada")),
             member_entry(0x11, MemberStanding::MemberEdit, Some("Grace")),
@@ -420,7 +413,7 @@ async fn shared_loop_for_same_authority_and_drawer() {
     );
     assert_eq!(gate.wake_all(), 1);
     gate.wait_for_sleep().await;
-    assert_eq!(fake.member_polls(drawer_a.drawer), 2);
+    assert_eq!(fake.member_polls(drawer_a), 2);
 
     // Both leases see the updated state.
     for lease in [&mut lease_1, &mut lease_2] {
@@ -439,11 +432,11 @@ async fn shared_loop_for_same_authority_and_drawer() {
     }
 
     // Different authority or different drawer starts its own independent feed.
-    let _other_auth = feeds.acquire(&auth_two, drawer_a.clone()).await.unwrap();
-    let _other_drawer = feeds.acquire(&auth_one, drawer_b.clone()).await.unwrap();
+    let _other_auth = feeds.acquire(&auth_two, drawer_a).await.unwrap();
+    let _other_drawer = feeds.acquire(&auth_one, drawer_b).await.unwrap();
     assert_eq!(feeds.live_feeds(), 3);
-    assert_eq!(fake.member_polls(drawer_a.drawer), 3);
-    assert_eq!(fake.member_polls(drawer_b.drawer), 1);
+    assert_eq!(fake.member_polls(drawer_a), 3);
+    assert_eq!(fake.member_polls(drawer_b), 1);
 }
 
 #[tokio::test]
@@ -658,7 +651,7 @@ async fn diffing_upserts_and_retracts_across_drawer_member_and_invite_feeds() {
     let invite_feeds = InviteFeeds::new(tracker.spawn(), gate.callback(), INTERVAL);
 
     let auth = fake.authority("micro/diff");
-    let target = drawer_ref(0x01);
+    let target = drawer_id(0x01);
 
     // Initial snapshots.
     let d1_v1 = drawer_view(1, Standing::Owner, &[0x10]);
@@ -673,15 +666,15 @@ async fn diffing_upserts_and_retracts_across_drawer_member_and_invite_feeds() {
 
     let m1_v1 = member_entry(0x10, MemberStanding::Owner, Some("Ada"));
     let m2_v1 = member_entry(0x20, MemberStanding::MemberRead, Some("Bob"));
-    fake.set_members(target.drawer, Ok(vec![m1_v1.clone(), m2_v1.clone()]));
+    fake.set_members(target, Ok(vec![m1_v1.clone(), m2_v1.clone()]));
 
     let i1_v1 = invite_view(0x30, InviteRecordStatus::Open, 0);
     let i2_v1 = invite_view(0x31, InviteRecordStatus::Open, 1);
-    fake.set_invites(target.drawer, Ok(vec![i1_v1.clone(), i2_v1.clone()]));
+    fake.set_invites(target, Ok(vec![i1_v1.clone(), i2_v1.clone()]));
 
     let mut d_lease = drawer_feeds.acquire(&auth).await.unwrap();
-    let mut m_lease = member_feeds.acquire(&auth, target.clone()).await.unwrap();
-    let mut i_lease = invite_feeds.acquire(&auth, target.clone()).await.unwrap();
+    let mut m_lease = member_feeds.acquire(&auth, target).await.unwrap();
+    let mut i_lease = invite_feeds.acquire(&auth, target).await.unwrap();
 
     let mut d_rows = BTreeMap::new();
     let (d_cur, _, _) = apply_page(&mut d_lease.lease, None, &mut d_rows)
@@ -717,15 +710,15 @@ async fn diffing_upserts_and_retracts_across_drawer_member_and_invite_feeds() {
 
     let m1_v2 = member_entry(0x10, MemberStanding::Owner, Some("Ada Lovelace"));
     let m3_v1 = member_entry(0x30, MemberStanding::Curator, Some("Grace"));
-    fake.set_members(target.drawer, Ok(vec![m1_v2.clone(), m3_v1.clone()]));
+    fake.set_members(target, Ok(vec![m1_v2.clone(), m3_v1.clone()]));
 
     let i1_v2 = invite_view(0x30, InviteRecordStatus::Closed, 2);
     let i3_v1 = invite_view(0x32, InviteRecordStatus::Open, 0);
-    fake.set_invites(target.drawer, Ok(vec![i1_v2.clone(), i3_v1.clone()]));
+    fake.set_invites(target, Ok(vec![i1_v2.clone(), i3_v1.clone()]));
 
     drawer_feeds.invalidate(&auth.id);
-    member_feeds.invalidate(&auth.id, target.drawer);
-    invite_feeds.invalidate(&auth.id, target.drawer);
+    member_feeds.invalidate(&auth.id, target);
+    invite_feeds.invalidate(&auth.id, target);
 
     apply_page(&mut d_lease.lease, Some(d_cur), &mut d_rows)
         .await
@@ -750,7 +743,7 @@ async fn diffing_upserts_and_retracts_across_drawer_member_and_invite_feeds() {
         i_rows,
         BTreeMap::from([(drawer_id(0x30), i1_v2), (drawer_id(0x32), i3_v1)])
     );
-    assert_eq!(fake.invite_polls(target.drawer), 2);
+    assert_eq!(fake.invite_polls(target), 2);
 }
 
 #[tokio::test]
@@ -761,8 +754,8 @@ async fn closing_registry_marks_leases_unavailable_and_rejects_new_acquires() {
     let mut feeds = InviteFeeds::new(tracker.spawn(), gate.callback(), INTERVAL);
 
     let auth = fake.authority("micro/close");
-    let target = drawer_ref(0x05);
-    let mut lease = feeds.acquire(&auth, target.clone()).await.unwrap();
+    let target = drawer_id(0x05);
+    let mut lease = feeds.acquire(&auth, target).await.unwrap();
     assert_eq!(feeds.live_feeds(), 1);
     let mut rows = BTreeMap::new();
     let (cursor, _, _) = apply_page(&mut lease.lease, None, &mut rows).await.unwrap();

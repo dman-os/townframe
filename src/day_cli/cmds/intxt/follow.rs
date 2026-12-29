@@ -100,7 +100,7 @@ pub(super) async fn unfollow(native: &Native<NodeXrpc>, intxt: &str, entry: &str
     let previous = bindings.rows.len();
     bindings
         .rows
-        .retain(|row| row.destination != root.drawer.drawer || row.entry != entry);
+        .retain(|row| row.destination != root.drawer || row.entry != entry);
     eyre::ensure!(
         bindings.rows.len() != previous,
         "this node has no follow binding for that entry in this intxt"

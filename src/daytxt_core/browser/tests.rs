@@ -22,7 +22,6 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::CreateDrawer;
@@ -225,7 +224,7 @@ impl Rig {
         )
     }
 
-    async fn create_drawer(&self) -> DrawerRef {
+    async fn create_drawer(&self) -> DrawerId {
         self.operator
             .call(CreateDrawer {
                 capability: None,
@@ -234,17 +233,18 @@ impl Rig {
             })
             .await
             .unwrap()
+            .drawer
     }
 
     /// A host handle that may act at the top level in `drawer`.
-    async fn host(&self, drawer: &DrawerRef) -> CapId {
+    async fn host(&self, drawer: DrawerId) -> CapId {
         self.operator
             .call(MintHostCapability {
                 capability: None,
                 subject: None,
                 rights: Rights::USE,
                 scope: HostScope {
-                    drawers: [(drawer.drawer, DrawerAccess::Admin)].into(),
+                    drawers: [(drawer, DrawerAccess::Admin)].into(),
                     ..HostScope::default()
                 },
             })
@@ -254,10 +254,10 @@ impl Rig {
     }
 
     /// Creates a new owned document in `drawer`.
-    pub(super) async fn put(&self, drawer: &DrawerRef, doc: Option<DocId>) -> DocId {
+    pub(super) async fn put(&self, drawer: DrawerId, doc: Option<DocId>) -> DocId {
         match doc {
             None => {
-                let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+                let placement = format!("owned {}", DocId::new(drawer.node().0));
                 let capability = self
                     .operator
                     .call(MintDocCapability {
@@ -288,10 +288,7 @@ impl Rig {
                 self.operator
                     .call(PutDoc {
                         capability,
-                        request: AddDoc {
-                            drawer: drawer.clone(),
-                            doc,
-                        },
+                        request: AddDoc { drawer, doc },
                     })
                     .await
                     .unwrap()
@@ -302,12 +299,12 @@ impl Rig {
 
     /// Shares `doc` from `from` into `to`: gives `to`'s realm device standing in `from` so it can
     /// legitimately sign a `Shared` supply into `to`, then lists `doc` in `to`.
-    pub(super) async fn share(&self, from: &DrawerRef, to: &DrawerRef, doc: DocId) -> DocId {
+    pub(super) async fn share(&self, from: DrawerId, to: DrawerId, doc: DocId) -> DocId {
         let to_proxy = self
             .operator
             .call(ListMembers {
                 capability: None,
-                drawer: to.clone(),
+                drawer: to,
             })
             .await
             .unwrap()
@@ -320,7 +317,7 @@ impl Rig {
         self.operator
             .call(ChangeMembers {
                 capability,
-                drawer: from.clone(),
+                drawer: from,
                 change: MemberChange::AddMember {
                     who: to_proxy,
                     level: MemberLevel::Edit,
@@ -333,7 +330,7 @@ impl Rig {
 
     pub(super) async fn write(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         set: impl IntoIterator<Item = (DatumKey, Value)>,
         remove: impl IntoIterator<Item = DatumKey>,
@@ -358,7 +355,7 @@ impl Rig {
             .call(WriteDatums {
                 capability,
                 command: None,
-                drawer: drawer.drawer,
+                drawer,
                 doc_id: doc.clone(),
                 mode: WriteMode::AtCurrent,
                 set: set.into_iter().collect(),
@@ -368,12 +365,12 @@ impl Rig {
             .unwrap();
     }
 
-    async fn delist(&self, drawer: &DrawerRef, doc: &DocId) {
+    async fn delist(&self, drawer: DrawerId, doc: &DocId) {
         let capability = self.host(drawer).await;
         self.operator
             .call(ChangeListing {
                 capability,
-                drawer: drawer.clone(),
+                drawer,
                 change: ListingChange::Delist { doc: doc.clone() },
             })
             .await
@@ -398,8 +395,8 @@ pub(super) fn note_key(slot: &str) -> DatumKey {
 /// The notes of the fixture: X in both drawers with `main` and `draft`, Y in A with `draft` alone,
 /// Z in B with `main` alone.
 pub(super) struct Fixture {
-    pub(super) a: DrawerRef,
-    pub(super) b: DrawerRef,
+    pub(super) a: DrawerId,
+    pub(super) b: DrawerId,
     pub(super) x: DocId,
     pub(super) y: DocId,
     pub(super) z: DocId,
@@ -427,11 +424,11 @@ impl Fixture {
 pub(super) async fn fixture(rig: &Rig) -> Fixture {
     phase("make the fixture");
     let (a, b) = (rig.create_drawer().await, rig.create_drawer().await);
-    let x = rig.put(&a, None).await;
-    let y = rig.put(&a, None).await;
-    let z = rig.put(&b, None).await;
+    let x = rig.put(a, None).await;
+    let y = rig.put(a, None).await;
+    let z = rig.put(b, None).await;
     rig.write(
-        &a,
+        a,
         &x,
         [
             (note_key("main"), note("x main\nand the rest of it")),
@@ -441,20 +438,20 @@ pub(super) async fn fixture(rig: &Rig) -> Fixture {
     )
     .await;
     rig.write(
-        &a,
+        a,
         &y,
         [(note_key("draft"), note("y draft\nand the rest of it"))],
         [],
     )
     .await;
     rig.write(
-        &b,
+        b,
         &z,
         [(note_key("main"), note("z main\nand the rest of it"))],
         [],
     )
     .await;
-    assert_eq!(rig.share(&a, &b, x.clone()).await, x);
+    assert_eq!(rig.share(a, b, x.clone()).await, x);
     Fixture { a, b, x, y, z }
 }
 
@@ -540,7 +537,7 @@ async fn the_matrix_of_adrs_rows_holds_in_both_drawers() {
     ] {
         // Z is listed in B alone, and no query bound to A answers for it.
         let session = rig.session();
-        let visit = session.visit(&a).await.unwrap();
+        let visit = session.visit(a).await.unwrap();
         let mut board = board_of(&visit, &query).await;
         follow_to(&mut board, &expected).await;
         assert_eq!(board.coverage(), Coverage::Replayed);
@@ -550,7 +547,7 @@ async fn the_matrix_of_adrs_rows_holds_in_both_drawers() {
     }
 
     let session = rig.session();
-    let visit = session.visit(&b).await.unwrap();
+    let visit = session.visit(b).await.unwrap();
     let mut board = board_of(&visit, &Query::notes()).await;
     follow_to(&mut board, &Fixture::in_b(&x, &z)).await;
     rig.stop().await;
@@ -563,12 +560,12 @@ async fn an_edit_versions_a_row_and_a_move_out_retracts_every_row_of_its_documen
     let in_a = Fixture::in_a(&x, &y);
 
     let session = rig.session();
-    let visit = session.visit(&a).await.unwrap();
+    let visit = session.visit(a).await.unwrap();
     let mut board = board_of(&visit, &Query::notes()).await;
     follow_to(&mut board, &in_a).await;
     let before = board.row(&(x.clone(), note_key("main"))).unwrap().clone();
 
-    rig.write(&a, &x, [(note_key("main"), note("x main, edited"))], [])
+    rig.write(a, &x, [(note_key("main"), note("x main, edited"))], [])
         .await;
     let edited = edited_past(
         &mut board,
@@ -579,7 +576,7 @@ async fn an_edit_versions_a_row_and_a_move_out_retracts_every_row_of_its_documen
     assert_ne!(edited.doc_heads, before.doc_heads);
 
     // Removing Y's one note removes its row.
-    rig.write(&a, &y, [], [note_key("draft")]).await;
+    rig.write(a, &y, [], [note_key("draft")]).await;
     let without_y: BTreeSet<RowKey> = in_a
         .difference(&BTreeSet::from([(y.clone(), note_key("draft"))]))
         .cloned()
@@ -587,11 +584,11 @@ async fn an_edit_versions_a_row_and_a_move_out_retracts_every_row_of_its_documen
     follow_to(&mut board, &without_y).await;
 
     // Delisting X from A takes both of its rows, though B still lists it and still reads it.
-    rig.delist(&a, &x).await;
+    rig.delist(a, &x).await;
     follow_to(&mut board, &BTreeSet::new()).await;
 
     let other = rig.session();
-    let visit_b = other.visit(&b).await.unwrap();
+    let visit_b = other.visit(b).await.unwrap();
     let mut in_b = board_of(&visit_b, &Query::notes()).await;
     follow_to(&mut in_b, &Fixture::in_b(&x, &z)).await;
     assert_eq!(
@@ -613,8 +610,8 @@ async fn a_two_drawer_board_costs_frontier_pages_and_no_value_read() {
     // names changing, it delivers that document's selected rows again, and the feed folds those
     // into one row each.
     for (drawer, expected, pages, events) in [
-        (&a, Fixture::in_a(&x, &y), 1, 6),
-        (&b, Fixture::in_b(&x, &z), 1, 6),
+        (a, Fixture::in_a(&x, &y), 1, 6),
+        (b, Fixture::in_b(&x, &z), 1, 6),
     ] {
         // What the board and its visit asked of the node, from nothing to the finished board.
         let started = rig.wire.read();
@@ -654,7 +651,7 @@ async fn a_page_delivered_after_the_session_moved_on_changes_nothing() {
     let in_a = Fixture::in_a(&x, &y);
 
     let session = rig.session();
-    let a1 = session.visit(&a).await.unwrap();
+    let a1 = session.visit(a).await.unwrap();
     let mut board = board_of(&a1, &Query::notes()).await;
     follow_to(&mut board, &in_a).await;
     let before = board.row(&(x.clone(), note_key("main"))).unwrap().clone();
@@ -663,7 +660,7 @@ async fn a_page_delivered_after_the_session_moved_on_changes_nothing() {
     // written since the replay, so its feed has no page to answer it with, unless the node
     // settles one late: that page is applied, as it should be while the visit is current, and
     // the read is started again.
-    let mut moved = Box::pin(session.visit(&b));
+    let mut moved = Box::pin(session.visit(b));
     let mut attempts = 0;
     let (b1, pending) = loop {
         assert!(attempts < 8, "the old visit's feed never went quiet");
@@ -685,13 +682,13 @@ async fn a_page_delivered_after_the_session_moved_on_changes_nothing() {
     assert!(!a1.is_current());
 
     // The session comes back to A: a second open of the same drawer is a new visit.
-    let a2 = session.visit(&a).await.unwrap();
+    let a2 = session.visit(a).await.unwrap();
     let mut current = board_of(&a2, &Query::notes()).await;
     follow_to(&mut current, &in_a).await;
 
     // An edit lands, and the old visit's feed delivers its page to the read that was outstanding
     // when the session left it. The board shows nothing of it, at any version.
-    rig.write(&a, &x, [(note_key("main"), note("x main, edited"))], [])
+    rig.write(a, &x, [(note_key("main"), note("x main, edited"))], [])
         .await;
     assert_eq!(pending.await, Err(BrowseError::Superseded));
     assert_eq!(keys(&board), in_a, "nothing of it was applied");
@@ -729,9 +726,9 @@ async fn a_slow_open_cannot_take_the_place_of_the_drawer_opened_after_it() {
     let (release, held) = oneshot::channel();
     rig.wire.fault(|faults| faults.hold_listing = Some(held));
 
-    let slow = session.visit(&a);
+    let slow = session.visit(a);
     let quick = async {
-        let visit = session.visit(&b).await;
+        let visit = session.visit(b).await;
         release.send(()).unwrap();
         visit
     };
@@ -752,14 +749,14 @@ async fn lost_access_is_a_refusal_and_never_an_empty_board() {
     let Fixture { a, x, y, .. } = fixture(&rig).await;
     let in_a = Fixture::in_a(&x, &y);
     let session = rig.session();
-    let visit = session.visit(&a).await.unwrap();
+    let visit = session.visit(a).await.unwrap();
     let mut board = board_of(&visit, &Query::notes()).await;
     follow_to(&mut board, &in_a).await;
 
     // The feed's poll is already in flight. The write wakes it, and the poll after it is refused.
     rig.wire
         .fault(|faults| faults.forget_handles_of = Some("pollDatums"));
-    rig.write(&a, &y, [(note_key("draft"), note("y, edited"))], [])
+    rig.write(a, &y, [(note_key("draft"), note("y, edited"))], [])
         .await;
     let ended = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -777,7 +774,7 @@ async fn lost_access_is_a_refusal_and_never_an_empty_board() {
     );
 
     rig.wire.fault(|faults| faults.lapse_drawers = true);
-    assert_eq!(refusal(session.visit(&a).await), BrowseError::Lapsed);
+    assert_eq!(refusal(session.visit(a).await), BrowseError::Lapsed);
     rig.stop().await;
 }
 
@@ -787,32 +784,17 @@ async fn a_drawer_is_opened_as_it_is_and_a_query_cannot_reach_another() {
     let Fixture { a, b, .. } = fixture(&rig).await;
     let session = rig.session();
 
-    let stranger = DrawerRef {
-        drawer: DrawerId::new(GroupKey([9; 32])),
-        descriptor: DocId::new([9; 32]),
-    };
+    let stranger = DrawerId::new(GroupKey([9; 32]));
     assert_eq!(
-        refusal(session.visit(&stranger).await),
-        BrowseError::UnknownDrawer
-    );
-    // The same drawer's node with another descriptor is another drawer.
-    assert_eq!(
-        refusal(
-            session
-                .visit(&DrawerRef {
-                    drawer: a.drawer,
-                    descriptor: b.descriptor.clone(),
-                })
-                .await
-        ),
+        refusal(session.visit(stranger).await),
         BrowseError::UnknownDrawer
     );
 
-    let visit = session.visit(&a).await.unwrap();
+    let visit = session.visit(a).await.unwrap();
     let mut named_b = serde_json::to_value(Query::notes()).unwrap();
     named_b["from"] = json!({
         "$type": "org.example.daytxt.drawers",
-        "refs": [{"drawer": b.drawer, "descriptor": b.descriptor}],
+        "refs": [{"drawer": b}],
     });
     assert_eq!(
         refusal(visit.notes(&serde_json::from_value(named_b).unwrap()).await),
@@ -842,7 +824,7 @@ async fn an_empty_board_is_the_drawers_own_emptiness_and_nothing_else() {
         })
     };
     let empty = rig.create_drawer().await;
-    let visit = rig.session().visit(&empty).await.unwrap();
+    let visit = rig.session().visit(empty).await.unwrap();
     let mut board = board_of(&visit, &Query::notes()).await;
     assert_eq!(board.coverage(), Coverage::Replayed);
     assert_eq!(board.rows().count(), 0);
@@ -864,7 +846,7 @@ async fn an_empty_board_is_the_drawers_own_emptiness_and_nothing_else() {
         10_000,
         BootstrapCeiling { pages: 1, rows: 1 },
     );
-    let visit = small.visit(&a).await.unwrap();
+    let visit = small.visit(a).await.unwrap();
     assert!(matches!(
         visit.notes(&Query::notes()).await,
         Err(BrowseError::Unavailable(_))

@@ -37,17 +37,17 @@ The useful test is **can I replace the implementation and still say what I was l
 
 ### 2. Wire identities and routes
 
-A location is one member of the following open union. Prefix each member's `$type` with `org.example.daytxt.`. `D` is `{drawer, descriptor}` (group key and descriptor document ID, checked together). `P` is Cabinet's [`DatumPin`](../../src/big_cabinet_core/reference.rs): `{ref: "dtxt:datum:…", heads?: […]}`. Absence of heads follows current; never replace a missing pin with current. `through` is optional except on drawer locations.
+A location is one member of the following open union. Prefix each member's `$type` with `org.example.daytxt.`. `D` is `{drawer}`, the drawer's id. The node resolves its descriptor. A value or link from before that also carries `descriptor`: it is read and kept, and decides nothing. `P` is Cabinet's [`DatumPin`](../../src/big_cabinet_core/reference.rs): `{ref: "dtxt:datum:…", heads?: […]}`. Absence of heads follows current; never replace a missing pin with current. `through` is optional except on drawer locations.
 
 | Member | Fields | Canonical fragment |
 | --- | --- | --- |
-| `drawerLocation` | `through: D` | `#/drawer/<drawer>/<descriptor>` |
+| `drawerLocation` | `through: D` | `#/drawer/<drawer>` |
 | `documentLocation` | `document: DocId, through?: D` | `#/doc/<id>` |
 | `datumLocation` | `subject: P, through?: D` | `#/datum/<encoded-reference>` |
 | `viewLocation` | `definition: P, through?: D` | `#/view/<encoded-reference>` |
 | `toolLocation` | `contract: NSID` | `#/tool/<contract>` |
 
-For doc, datum and view only, append `/via/<drawer>/<descriptor>` when explicitly in context. Direct opening imports no drawer preference. Copying a contextual link discloses the drawer. Encode the canonical Cabinet text reference (including any heads and position) as **one** segment: ASCII unreserved bytes literal, all others uppercase `%HH`. Split before decoding, parse once, re-encode to verify canonical form. A view names the whole `org.example.daytxt.view` datum, not a position in it. No `self` outside its document. Carry unknown fields and members; refuse to emit a lossy address. These are static-site fragments, not a change to [ADR 035](2026-11-10-references-and-urls.md). Invitations, credentials, query bodies, drafts and Clay row tokens are never routes.
+For doc, datum and view only, append `/via/<drawer>` when explicitly in context. Direct opening imports no drawer preference. Copying a contextual link discloses the drawer. Encode the canonical Cabinet text reference (including any heads and position) as **one** segment: ASCII unreserved bytes literal, all others uppercase `%HH`. Split before decoding, parse once, re-encode to verify canonical form. A view names the whole `org.example.daytxt.view` datum, not a position in it. No `self` outside its document. Carry unknown fields and members; refuse to emit a lossy address. These are static-site fragments, not a change to [ADR 035](2026-11-10-references-and-urls.md). Invitations, credentials, query bodies, drafts and Clay row tokens are never routes.
 
 For example, `#/tool/org.example.dayframe.themelab.editor.v1` asks for a behavior, not a package: today Themes answers it, by opening Theme Lab on a new theme. A user's view address is derived from its document and immutable key slot. Allocate a UUIDv7 slot once for a new definition in a shared namespace; a new dedicated document can use `main`. Rename by editing `title`. Never reuse a retired slot for a different subject. A copy has a new address; pinning in navigation does not copy. Optional human aliases would be local to their owner, never canonical.
 

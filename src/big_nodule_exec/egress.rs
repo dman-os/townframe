@@ -40,8 +40,8 @@
 use big_cabinet_core::DocId;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cartridges_core::PermbindNet;
 use big_dispatch_core::Body;
 use big_dispatch_core::DispatchError;
@@ -381,7 +381,7 @@ async fn grant_created_drawer(
     let Some(lookup) = &caller.missing_authority else {
         return Ok(());
     };
-    let created: DrawerRef = serde_json::from_value(output.clone())
+    let created: DrawerHandle = serde_json::from_value(output.clone())
         .expect("dispatch validated createDrawer's output against its Lexicon");
     match lookup
         .drawer_created(request_context, DocId::new(created.drawer.node().0))

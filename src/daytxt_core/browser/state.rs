@@ -18,7 +18,6 @@ use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteBidView;
 use big_cabinet_core::drawer::service::InviteView;
@@ -100,7 +99,7 @@ pub struct Board {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenDrawer {
     generation: u64,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub board: Load<Board>,
 }
 
@@ -156,7 +155,7 @@ pub enum DraftId {
 /// Text that is not saved. It is kept until it is saved or discarded, wherever the reader goes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub text: String,
     /// The document it is written to. A new note has none until one is made for it; from then on
     /// every attempt writes there, so trying again never makes a second document.
@@ -221,7 +220,7 @@ pub enum InvitesLoad {
 /// A pending join request flattened across a drawer's open invites.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingRequest {
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub invite_drawer: DrawerId,
     pub grant_role: InviteGrantRole,
     pub bid: InviteBidView,
@@ -299,7 +298,7 @@ pub enum Event {
     Select(Selection),
     Arrange(Layout),
     CreateDrawer,
-    DrawerCreated(Result<DrawerRef, BrowseError>),
+    DrawerCreated(Result<DrawerId, BrowseError>),
     /// Start editing the note that is open.
     Edit,
     Typed(DraftId, String),
@@ -331,18 +330,18 @@ pub enum Event {
     SetInviteRole(KnownInviteGrantRole),
     SetInviteNote(String),
     CreateInvite {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         title: Option<String>,
     },
     InviteCreated(Result<IssuedInvite, BrowseError>),
     CopyInviteLink,
     ManageInvite {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     },
     InviteManaged(Result<(), BrowseError>),
     RemoveMember {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         who: PrincipalKey,
         standing: MemberStanding,
     },
@@ -374,7 +373,7 @@ pub enum Effect {
     /// Open `drawer` and follow its notes and members, ending the visit before it.
     Visit {
         generation: u64,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     },
     /// End the visit.
     Leave,
@@ -396,10 +395,10 @@ pub enum Effect {
     /// Ask the shell to open the cross-drawer "Join requests" sheet.
     ShowRequests,
     /// Reconcile which drawers have live invite watches running.
-    WatchInvites(Vec<DrawerRef>),
+    WatchInvites(Vec<DrawerId>),
     Save {
         draft: DraftId,
-        drawer: DrawerRef,
+        drawer: DrawerId,
         doc: Option<DocId>,
         key: DatumKey,
         value: Value,
@@ -411,18 +410,18 @@ pub enum Effect {
         to: Destination,
     },
     IssueInvite {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         grant_role: KnownInviteGrantRole,
         title: Option<String>,
         summary: Option<String>,
     },
     CopyText(String),
     ManageInvite {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     },
     RemoveMember {
-        drawer: DrawerRef,
+        drawer: DrawerId,
         who: PrincipalKey,
         standing: MemberStanding,
     },
@@ -457,7 +456,7 @@ pub struct State {
     pub context_tab: ContextTab,
     pub members: Option<(DrawerId, Load<Rc<[MemberEntry]>>)>,
     pub invites: BTreeMap<DrawerId, InvitesLoad>,
-    watched_invites: Vec<DrawerRef>,
+    watched_invites: Vec<DrawerId>,
     pub people: PeopleUi,
     pub join: JoinDraft,
     pub dismissing: Option<DrawerId>,
@@ -527,16 +526,16 @@ impl State {
     }
 
     /// The drawer list's entry for `drawer`.
-    pub fn drawer(&self, drawer: &DrawerRef) -> Option<&DrawerView> {
+    pub fn drawer(&self, drawer: DrawerId) -> Option<&DrawerView> {
         self.drawers
             .ready()?
             .iter()
-            .find(|view| view.drawer == *drawer)
+            .find(|view| view.drawer == drawer)
     }
 
     /// Pending join requests for one drawer across all of its open invites.
-    pub fn pending_requests_for(&self, drawer: &DrawerRef) -> Vec<PendingRequest> {
-        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer.drawer) else {
+    pub fn pending_requests_for(&self, drawer: DrawerId) -> Vec<PendingRequest> {
+        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -546,8 +545,8 @@ impl State {
             }
             for bid in &invite.pending_bids {
                 out.push(PendingRequest {
-                    drawer: drawer.clone(),
-                    invite_drawer: invite.invite_drawer.drawer,
+                    drawer,
+                    invite_drawer: invite.invite_drawer,
                     grant_role: invite.grant_role.clone(),
                     bid: bid.clone(),
                 });
@@ -566,7 +565,7 @@ impl State {
             if matches!(view.standing, Standing::Lapsed) {
                 continue;
             }
-            out.extend(self.pending_requests_for(&view.drawer));
+            out.extend(self.pending_requests_for(view.drawer));
         }
         out
     }
@@ -589,7 +588,7 @@ impl State {
         drawers
             .iter()
             .filter(|view| !matches!(view.standing, Standing::Lapsed))
-            .map(|view| self.pending_count_for(view.drawer.drawer))
+            .map(|view| self.pending_count_for(view.drawer))
             .sum()
     }
 
@@ -748,13 +747,11 @@ impl State {
     fn apply_people(&mut self, event: Event, effects: &mut Vec<Effect>) {
         match event {
             Event::MembersUpdated { drawer, result } => {
-                let matches_open = self
-                    .opened_drawer()
-                    .is_some_and(|open| open.drawer == drawer)
+                let matches_open = self.opened_drawer().is_some_and(|open| open == drawer)
                     || self
                         .visit
                         .as_ref()
-                        .is_some_and(|visit| visit.drawer.drawer == drawer);
+                        .is_some_and(|visit| visit.drawer == drawer);
                 if matches_open {
                     self.members = Some((drawer, Load::of(result.map(Rc::from))));
                 }
@@ -887,10 +884,7 @@ impl State {
                     Ok(()) => {
                         self.dismiss_error = None;
                         self.invites.remove(&drawer);
-                        if self
-                            .opened_drawer()
-                            .is_some_and(|open| open.drawer == drawer)
-                        {
+                        if self.opened_drawer().is_some_and(|open| open == drawer) {
                             effects.push(Effect::ShowList);
                         }
                     }
@@ -974,7 +968,7 @@ impl State {
         }
     }
 
-    fn opened_drawer(&self) -> Option<&DrawerRef> {
+    fn opened_drawer(&self) -> Option<DrawerId> {
         match &self.opened {
             Opened::At(at) => Some(at.drawer()),
             Opened::Nothing | Opened::Unknown => None,
@@ -985,21 +979,20 @@ impl State {
         let Some(drawers) = self.drawers.ready() else {
             return;
         };
-        let open = self.opened_drawer().map(|drawer| drawer.drawer);
-        let mut next: Vec<DrawerRef> = drawers
+        let open = self.opened_drawer();
+        let mut next: Vec<DrawerId> = drawers
             .iter()
             .filter(|view| {
                 !matches!(view.standing, Standing::Lapsed)
                     && (matches!(view.standing, Standing::Owner)
-                        || open.is_some_and(|id| id == view.drawer.drawer))
+                        || open.is_some_and(|id| id == view.drawer))
             })
-            .map(|view| view.drawer.clone())
+            .map(|view| view.drawer)
             .collect();
-        next.sort_by_key(|drawer| drawer.drawer);
-        next.dedup_by_key(|drawer| drawer.drawer);
+        next.sort();
+        next.dedup();
         if next != self.watched_invites {
-            self.invites
-                .retain(|id, _| next.iter().any(|drawer| drawer.drawer == *id));
+            self.invites.retain(|id, _| next.contains(id));
             self.watched_invites = next.clone();
             effects.push(Effect::WatchInvites(next));
         }
@@ -1039,22 +1032,22 @@ impl State {
             self.sync_invite_watches(effects);
             return;
         };
-        if self.people.drawer != Some(at.drawer().drawer) {
+        if self.people.drawer != Some(at.drawer()) {
             let grant_role = self.people.grant_role;
             self.people = PeopleUi {
-                drawer: Some(at.drawer().drawer),
+                drawer: Some(at.drawer()),
                 grant_role,
                 ..PeopleUi::default()
             };
-            self.members = Some((at.drawer().drawer, Load::Loading));
+            self.members = Some((at.drawer(), Load::Loading));
         }
         // A place in the drawer that is open goes on using it, so stepping between a drawer and its
         // notes does not start the drawer again.
         let stays = self.visit.as_ref().is_some_and(|visit| {
-            visit.drawer == *at.drawer() && !matches!(visit.board, Load::Failed(_))
+            visit.drawer == at.drawer() && !matches!(visit.board, Load::Failed(_))
         });
         if !stays {
-            self.visit(at.drawer().clone(), effects);
+            self.visit(at.drawer(), effects);
         }
         self.sync_invite_watches(effects);
         self.page = None;
@@ -1072,7 +1065,7 @@ impl State {
                 self.drafts
                     .entry(DraftId::New(*draft))
                     .or_insert_with(|| Draft {
-                        drawer: drawer.clone(),
+                        drawer: *drawer,
                         text: String::new(),
                         doc: None,
                         key: main_note(),
@@ -1085,11 +1078,11 @@ impl State {
         }
     }
 
-    fn visit(&mut self, drawer: DrawerRef, effects: &mut Vec<Effect>) {
+    fn visit(&mut self, drawer: DrawerId, effects: &mut Vec<Effect>) {
         let generation = self.generation();
         self.visit = Some(OpenDrawer {
             generation,
-            drawer: drawer.clone(),
+            drawer,
             board: Load::Loading,
         });
         effects.push(Effect::Visit { generation, drawer });
@@ -1128,7 +1121,7 @@ impl State {
             .visit
             .as_ref()
             .filter(|visit| matches!(visit.board, Load::Failed(_)))
-            .map(|visit| visit.drawer.clone());
+            .map(|visit| visit.drawer);
         if let Some(drawer) = failed {
             self.visit(drawer, effects);
         }
@@ -1238,7 +1231,7 @@ impl State {
         self.drafts
             .entry(DraftId::Note(doc.clone(), key.clone()))
             .or_insert_with(|| Draft {
-                drawer: drawer.clone(),
+                drawer: *drawer,
                 text: note_text(&value).expect("only a note is edited"),
                 doc: Some(doc.clone()),
                 key: key.clone(),
@@ -1257,7 +1250,7 @@ impl State {
         draft.problem = None;
         effects.push(Effect::Save {
             draft: id,
-            drawer: draft.drawer.clone(),
+            drawer: draft.drawer,
             doc: draft.doc.clone(),
             key: draft.key.clone(),
             value: note_value(&draft.text, draft.over.as_ref()),
@@ -1278,11 +1271,11 @@ impl State {
             {
                 Some((
                     Destination::NewNote {
-                        drawer: draft.drawer.clone(),
+                        drawer: draft.drawer,
                         draft: *number,
                     },
                     Destination::Datum {
-                        drawer: draft.drawer.clone(),
+                        drawer: draft.drawer,
                         doc: doc.clone(),
                         key: draft.key.clone(),
                         pin: None,

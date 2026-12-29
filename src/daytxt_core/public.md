@@ -152,16 +152,16 @@ pub struct Session { /* private fields */ }
 impl Session {
     pub async fn document(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: Option<&DatumKey>,
         at: At,
     ) -> Result<DocumentRead, BrowseError>;
-    pub async fn create_drawer(&self) -> Result<DrawerRef, BrowseError>;
-    pub async fn put_document(&self, drawer: &DrawerRef) -> Result<DocId, BrowseError>;
+    pub async fn create_drawer(&self) -> Result<DrawerId, BrowseError>;
+    pub async fn put_document(&self, drawer: DrawerId) -> Result<DocId, BrowseError>;
     pub async fn write_datum(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: &DatumKey,
         value: Value,
@@ -170,13 +170,13 @@ impl Session {
     pub async fn dismiss_drawer(&self, drawer: DrawerId) -> Result<(), BrowseError>;
     pub async fn remove_member(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         who: PrincipalKey,
         standing: MemberStanding,
     ) -> Result<(), BrowseError>;
     pub async fn issue_invite(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         grant_role: KnownInviteGrantRole,
         title: Option<String>,
         summary: Option<String>,
@@ -193,7 +193,7 @@ impl Session {
     ) -> Result<SubmittedInviteBid, BrowseError>;
     pub async fn manage_invite(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), BrowseError>;
     pub fn new(operator: Operator, spawn: Spawn, sleep: Sleep) -> Self;
@@ -207,10 +207,10 @@ impl Session {
     ) -> Self;
     pub fn generation(&self) -> u64;
     pub async fn drawers(&self) -> Result<Vec<DrawerView>, BrowseError>;
-    pub async fn visit(&self, drawer: &DrawerRef) -> Result<Visit, BrowseError>;
+    pub async fn visit(&self, drawer: DrawerId) -> Result<Visit, BrowseError>;
     pub async fn put_theme(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         title: String,
         css: String,
     ) -> Result<StoredTheme, BrowseError>;
@@ -222,7 +222,7 @@ impl Session {
     ) -> Result<StoredTheme, BrowseError>;
     pub async fn theme(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: &DocId,
         key: &DatumKey,
     ) -> Result<StoredTheme, BrowseError>;
@@ -232,7 +232,7 @@ pub struct Visit { /* private fields */ }
 impl Visit {
     pub fn generation(&self) -> u64;
     pub fn is_current(&self) -> bool;
-    pub fn drawer(&self) -> &DrawerRef;
+    pub fn drawer(&self) -> DrawerId;
     pub async fn notes(&self, query: &Query) -> Result<BoardRows, BrowseError>;
 }
 impl Drop for Visit;
@@ -241,7 +241,7 @@ pub fn micro() -> InstalledMicro;
 pub fn micro(operator: Operator, host: BrowserHost) -> InstalledMicro;
 pub fn request_status(
     record: &Anchorship,
-    drawer: &DrawerRef,
+    drawer: DrawerId,
     member: Option<GroupKey>,
 ) -> Option<&'static str>;
 ```

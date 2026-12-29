@@ -37,8 +37,13 @@ fn navigation_records_survive_the_cabinet_codec() {
         "$type":"org.example.daytxt.view", "version":1, "title":"garden",
         "presentation":{"ref":"dtxt:datum:self/org.example.daytxt.presentation/tiles"},
         "alternatives":[{"ref":"dtxt:datum:self/org.example.daytxt.presentation/list"}],
-        "context":{"drawer":super::drawer(1).drawer,"descriptor":super::drawer(1).descriptor},
+        "context":{"drawer":super::drawer(1)},
         "future":false
+    }));
+    codec_round_trip::<View>(&json!({
+        "$type":"org.example.daytxt.view", "version":1, "title":"a view stored with a descriptor",
+        "presentation":{"ref":"dtxt:datum:self/org.example.daytxt.presentation/tiles"},
+        "context":{"drawer":super::drawer(1),"descriptor":super::doc(101)}
     }));
 }
 

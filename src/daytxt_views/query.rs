@@ -9,7 +9,6 @@ use big_cabinet_core::datum::UnknownMember;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use schemars::JsonSchema;
@@ -66,33 +65,34 @@ pub struct Drawers {
     pub extra: Extra,
 }
 
-/// A [`DrawerRef`] as a stored value holds it: open, so a field a newer writer adds is kept.
+/// A drawer as a stored value or a link holds it: open, so a field a newer writer adds is kept.
 #[macros::datum]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FixedDrawer {
     #[schemars(with = "String")]
     pub drawer: GroupKey,
-    #[schemars(with = "String")]
-    pub descriptor: DocId,
+    /// The drawer's descriptor, which values and links written before a drawer was named by its id
+    /// alone carry. It is kept, so that they keep their spelling, and decides nothing: the node
+    /// resolves the descriptor from `drawer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub descriptor: Option<DocId>,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
 impl FixedDrawer {
-    pub fn drawer_ref(&self) -> DrawerRef {
-        DrawerRef {
-            drawer: DrawerId::new(self.drawer),
-            descriptor: self.descriptor.clone(),
-        }
+    pub fn drawer_id(&self) -> DrawerId {
+        DrawerId::new(self.drawer)
     }
 }
 
-impl From<&DrawerRef> for FixedDrawer {
-    fn from(drawer: &DrawerRef) -> Self {
+impl From<DrawerId> for FixedDrawer {
+    fn from(drawer: DrawerId) -> Self {
         Self {
-            drawer: drawer.drawer.node(),
-            descriptor: drawer.descriptor.clone(),
+            drawer: drawer.node(),
+            descriptor: None,
             extra: Extra::default(),
         }
     }
@@ -255,21 +255,18 @@ impl Query {
     /// The one Cabinet poll that answers this query for the drawer it is opened through, or why
     /// there is none. The poll is always anchored on `bound`, and every fact it decides on is in
     /// the datum-set index and the drawer's listing, so no document is opened to match it.
-    pub fn lower(&self, bound: &DrawerRef) -> Result<(Predicate, DatumSelection), QueryError> {
+    pub fn lower(&self, bound: DrawerId) -> Result<(Predicate, DatumSelection), QueryError> {
         self.lower_for::<Note>(bound)
     }
 
     /// Only theme facts may select documents or be returned to the Themes reader.
-    pub fn lower_themes(
-        &self,
-        bound: &DrawerRef,
-    ) -> Result<(Predicate, DatumSelection), QueryError> {
+    pub fn lower_themes(&self, bound: DrawerId) -> Result<(Predicate, DatumSelection), QueryError> {
         self.lower_for::<crate::Theme>(bound)
     }
 
     fn lower_for<T: DatumMember>(
         &self,
-        bound: &DrawerRef,
+        bound: DrawerId,
     ) -> Result<(Predicate, DatumSelection), QueryError> {
         if self.version != VERSION {
             return Err(QueryError::Version(self.version));
@@ -319,7 +316,7 @@ impl Query {
                 return Err(QueryError::NoDrawer);
             }
             Source::Drawers(Drawers { refs, .. }) => {
-                if refs.iter().any(|fixed| fixed.drawer_ref() != *bound) {
+                if refs.iter().any(|fixed| fixed.drawer_id() != bound) {
                     return Err(QueryError::OtherDrawer);
                 }
             }
@@ -330,8 +327,8 @@ impl Query {
                 clauses: vec![
                     Predicate::InDrawer {
                         // The docs service names a drawer by its node's key, spelled as a
-                        // document id. The descriptor's id would name a different thing.
-                        drawer_id: DocId::new(bound.drawer.node().0),
+                        // document id.
+                        drawer_id: DocId::new(bound.node().0),
                         transitive: false,
                         at_least: DrawerAccess::Read,
                     },

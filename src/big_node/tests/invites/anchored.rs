@@ -93,7 +93,7 @@ async fn disconnected_admission(review: Review) {
             cluster.node(0),
             ChangeMembers {
                 capability,
-                drawer: drawer.reference.clone(),
+                drawer: drawer.id(),
                 change: MemberChange::AddMemberManager { who },
             }
         );
@@ -132,7 +132,7 @@ async fn disconnected_admission(review: Review) {
         cluster.node(0),
         IssueInvite {
             capability: None,
-            drawer: drawer.reference.clone(),
+            drawer: drawer.id(),
             host: Some(host),
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
@@ -189,8 +189,8 @@ async fn disconnected_admission(review: Review) {
     admit(
         cluster.node(manager),
         &drawer,
-        issued.invite_drawer.drawer,
-        submitted.invite_realm.drawer,
+        issued.invite_drawer,
+        submitted.invite_realm,
     )
     .await;
     tracing::info!("STEP host receives grant");
@@ -209,7 +209,7 @@ async fn disconnected_admission(review: Review) {
             cluster.node(manager),
             ChangeMembers {
                 capability,
-                drawer: drawer.reference.clone(),
+                drawer: drawer.id(),
                 change: MemberChange::RemoveMember {
                     who: submitted.offered_group
                 },
@@ -231,7 +231,7 @@ async fn disconnected_admission(review: Review) {
         for hidden in [
             target,
             proxy,
-            Identifier::from_bytes(submitted.invite_realm.drawer.node().0).unwrap(),
+            Identifier::from_bytes(submitted.invite_realm.node().0).unwrap(),
             document_id(&submitted.bid_doc).unwrap().into(),
             document_id(&note).unwrap().into(),
         ] {

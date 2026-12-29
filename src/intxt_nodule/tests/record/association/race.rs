@@ -70,7 +70,7 @@ async fn association_stale_body_does_not_overwrite() {
     let write = |value| WriteDatums {
         capability,
         command: None,
-        drawer: root.drawer,
+        drawer: root,
         doc_id: index.clone(),
         mode: WriteMode::AtCurrent,
         set: [(key.clone(), value)].into(),

@@ -146,7 +146,7 @@ pub(crate) async fn execute(
             summary,
             expires_at,
         } => {
-            let drawer = super::drawers::resolve(client, drawer).await?;
+            super::drawers::ensure_held(client, drawer).await?;
             let tier = if summary.is_some() {
                 InviteNoticeTier::Detailed
             } else if title.is_some() {
@@ -173,7 +173,7 @@ pub(crate) async fn execute(
                 })
                 .await
                 .map_err(invite_error)?;
-            let id = issued.invite_drawer.drawer;
+            let id = issued.invite_drawer;
             writeln!(file, "{}", issued.invite_link)
                 .and_then(|()| file.sync_all())
                 .wrap_err_with(|| format!("invite {id} issued but the handoff failed; close it with `day invite close`"))?;
@@ -191,7 +191,7 @@ pub(crate) async fn execute(
             write!(
                 out,
                 "{}  {}",
-                opened.invite_drawer.drawer,
+                opened.invite_drawer,
                 public_text(invite.status.as_str())
             )?;
             if let Some(expiry) = invite.expires_at {
@@ -218,11 +218,11 @@ pub(crate) async fn execute(
             writeln!(
                 out,
                 "invite {}  bid {}  pending",
-                submitted.invite_drawer.drawer, submitted.invite_realm.drawer
+                submitted.invite_drawer, submitted.invite_realm
             )?;
         }
         Ls { drawer } => {
-            let drawer = super::drawers::resolve(client, drawer).await?;
+            super::drawers::ensure_held(client, drawer).await?;
             let listed = client
                 .call(ListInvites {
                     capability: None,
@@ -286,7 +286,7 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
         write!(
             out,
             "{}  {}  {}",
-            view.invite_drawer.drawer,
+            view.invite_drawer,
             public_text(view.status.as_str()),
             public_text(view.grant_role.as_str())
         )?;
@@ -295,7 +295,7 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
         }
         writeln!(out)?;
         for bid in view.pending_bids {
-            write!(out, "  pending  {}", bid.invite_realm.drawer)?;
+            write!(out, "  pending  {}", bid.invite_realm)?;
             if let Some(name) = bid.display_name {
                 write!(out, "  {:?}", public_text(&name))?;
             }
@@ -306,7 +306,7 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
                 out,
                 "  {}  {}",
                 public_text(decision.status.as_str()),
-                decision.invite_realm.drawer
+                decision.invite_realm
             )?;
         }
     }
@@ -314,10 +314,11 @@ fn print_invites(out: &mut impl Write, listed: DrawerInvites) -> Res<()> {
 }
 
 async fn manage(client: &NodeClient, drawer: DrawerId, action: InviteAction) -> Res<()> {
+    super::drawers::ensure_held(client, drawer).await?;
     client
         .call(ManageInvite {
             capability: None,
-            drawer: super::drawers::resolve(client, drawer).await?,
+            drawer,
             action,
         })
         .await

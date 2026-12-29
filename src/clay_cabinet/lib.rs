@@ -19,7 +19,7 @@ use std::time::Duration;
 use big_cabinet_core::doc::DatumPage;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::PollDatums;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerViews;
@@ -101,12 +101,12 @@ pub trait CabinetDrawers: Send + Sync + 'static {
 
     fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, PollFailure>>;
 
     fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, PollFailure>>;
 }
 

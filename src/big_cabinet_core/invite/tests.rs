@@ -359,7 +359,7 @@ fn issue_invite_carries_only_an_explicitly_selected_host() {
     use crate::drawer::service::IssueInvite;
 
     let mut wire = json!({
-        "drawer": DrawerRef { drawer: DrawerId::new(group(1)), descriptor: doc(2) },
+        "drawer": DrawerId::new(group(1)),
         "grantRole": "memberRead",
         "notice": {"tier": "minimal"}
     });
@@ -385,7 +385,7 @@ fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
     assert_eq!(serde_json::to_value(request).unwrap(), submit);
 
     let mut review = json!({
-        "inviteRealm": DrawerRef { drawer: DrawerId::new(group(1)), descriptor: doc(2) },
+        "inviteRealm": DrawerId::new(group(1)),
         "bidDoc": doc(3), "offeredGroup": group(4), "displayName": "Alice", "identity": identity
     });
     let pending: InviteBidView = serde_json::from_value(review.clone()).unwrap();

@@ -1,20 +1,5 @@
 {
   "defs": {
-    "DrawerRef": {
-      "properties": {
-        "descriptor": {
-          "type": "string"
-        },
-        "drawer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
     "Invite": {
       "nullable": [
         "expiresAt",
@@ -136,8 +121,7 @@
           "type": "string"
         },
         "inviteDrawer": {
-          "ref": "#DrawerRef",
-          "type": "ref"
+          "type": "string"
         }
       },
       "required": [
@@ -174,7 +158,7 @@
           "name": "OperationUnavailable"
         },
         {
-          "description": "The reference does not match a drawer this node can read.",
+          "description": "This node holds no realm in the drawer, or cannot read its descriptor.",
           "name": "UnknownDrawer"
         },
         {

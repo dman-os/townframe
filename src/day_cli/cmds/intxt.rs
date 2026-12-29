@@ -156,7 +156,7 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
                 ),
                 Err(error) => return Err(error).wrap_err("creating the intxt failed"),
             };
-            writeln!(out, "{}", id(root.drawer))?;
+            writeln!(out, "{}", id(root))?;
         }
         IntxtCommands::Ls { json: as_json } => {
             let intxts = native.list().await.wrap_err("listing the intxts failed")?;
@@ -165,14 +165,14 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
                     .iter()
                     .map(|(root, index)| match index {
                         Ok((doc, index)) => json!({
-                            "id": id(root.drawer.drawer),
+                            "id": id(root.drawer),
                             "index": doc,
                             "title": index.title.title,
                             "description": index.title.description,
                             "entries": index.body.order,
                         }),
                         Err(error) => json!({
-                            "id": id(root.drawer.drawer),
+                            "id": id(root.drawer),
                             "error": error.to_string(),
                         }),
                     })
@@ -181,7 +181,7 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             for (root, index) in intxts {
-                let id = id(root.drawer.drawer);
+                let id = id(root.drawer);
                 match index {
                     Ok((_, index)) => writeln!(out, "{id}  {}", index.title.title)?,
                     Err(error) => writeln!(out, "{id}  (unreadable: {error})")?,
@@ -194,14 +194,12 @@ async fn produce(command: IntxtCommands) -> Res<ExitCode> {
             if let Some(description) = &index.title.description {
                 writeln!(out, "\n{description}")?;
             }
-            writeln!(out, "\nid     {}", id(root.drawer.drawer))?;
+            writeln!(out, "\nid     {}", id(root.drawer))?;
             writeln!(out, "index  {doc}")?;
             if index.body.order.is_empty() {
                 writeln!(out, "no entries")?;
             }
-            let entries = native
-                .read_entries(root.drawer.drawer, &doc, &index.body)
-                .await?;
+            let entries = native.read_entries(root.drawer, &doc, &index.body).await?;
             for (reference, entry) in index.body.order.iter().zip(entries) {
                 match entry {
                     Entry::GitRange(range) => {
@@ -260,7 +258,7 @@ async fn find(native: &Native<NodeXrpc>, intxt: &str) -> Res<(DrawerView, DocId,
     let intxts = native.list().await.wrap_err("listing the intxts failed")?;
     let mut matching = intxts
         .into_iter()
-        .filter(|(root, _)| id(root.drawer.drawer).starts_with(intxt));
+        .filter(|(root, _)| id(root.drawer).starts_with(intxt));
     let Some((root, index)) = matching.next() else {
         eyre::bail!("no intxt on this node has an id starting with `{intxt}`; see `day intxt ls`");
     };

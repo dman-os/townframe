@@ -101,11 +101,11 @@ impl Operator {
     ) -> BoxFuture<'static, Result<DrawerViews, ClientError<DrawersError>>>;
     pub fn list_members(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerMembers, ClientError<DrawersError>>>;
     pub fn list_invites(
         &self,
-        drawer: DrawerRef,
+        drawer: DrawerId,
     ) -> BoxFuture<'static, Result<DrawerInvites, ClientError<DrawersError>>>;
     pub async fn installed_version(&self, name: &str) -> Res<Option<Version>>;
     pub async fn install_package(

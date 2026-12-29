@@ -21,7 +21,6 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumVersion;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use clay_cabinet::RowKey;
 use clay_cabinet::Sleep;
 use clay_cabinet::Spawn;
@@ -367,7 +366,7 @@ impl Browser {
         self.0.kept.routes.token(destination)
     }
 
-    pub fn new_note(&self, drawer: &DrawerRef) -> String {
+    pub fn new_note(&self, drawer: DrawerId) -> String {
         self.0.kept.routes.new_note(drawer)
     }
 
@@ -460,7 +459,7 @@ impl Browser {
                 running.push(self.watch_drawers(generation));
             }
             Effect::Visit { generation, drawer } => {
-                running.push(self.visit(generation, drawer.clone()));
+                running.push(self.visit(generation, drawer));
                 running.push(self.watch_members(drawer));
             }
             Effect::Leave => {
@@ -500,7 +499,7 @@ impl Browser {
                 value,
                 base,
             } => running.push(self.answer(|browser| async move {
-                let result = browser.save(&draft, &drawer, doc, &key, value, base).await;
+                let result = browser.save(&draft, drawer, doc, &key, value, base).await;
                 Event::Saved(draft, result)
             })),
             Effect::ShowContext => running.push(self.ask_shell(
@@ -538,7 +537,7 @@ impl Browser {
                 let result = browser
                     .0
                     .session
-                    .issue_invite(&drawer, grant_role, title, summary, base_url)
+                    .issue_invite(drawer, grant_role, title, summary, base_url)
                     .await;
                 Event::InviteCreated(result)
             })),
@@ -549,7 +548,7 @@ impl Browser {
             }
             Effect::ManageInvite { drawer, action } => {
                 running.push(self.answer(|browser| async move {
-                    let result = browser.0.session.manage_invite(&drawer, action).await;
+                    let result = browser.0.session.manage_invite(drawer, action).await;
                     Event::InviteManaged(result)
                 }));
             }
@@ -558,11 +557,7 @@ impl Browser {
                 who,
                 standing,
             } => running.push(self.answer(|browser| async move {
-                let result = browser
-                    .0
-                    .session
-                    .remove_member(&drawer, who, standing)
-                    .await;
+                let result = browser.0.session.remove_member(drawer, who, standing).await;
                 Event::MemberRemoved(result)
             })),
             Effect::DismissDrawer(drawer) => running.push(self.answer(|browser| async move {
@@ -636,16 +631,15 @@ impl Browser {
         })
     }
 
-    fn watch_members(&self, drawer: DrawerRef) -> LocalBoxFuture<'static, ()> {
+    fn watch_members(&self, drawer: DrawerId) -> LocalBoxFuture<'static, ()> {
         let browser = self.clone();
-        let drawer_id = drawer.drawer;
         let (task, handle) = futures::future::abortable(async move {
             loop {
-                let mut rows = match browser.0.session.members_feed(&drawer).await {
+                let mut rows = match browser.0.session.members_feed(drawer).await {
                     Ok(rows) => rows,
                     Err(error) => {
                         browser.dispatch(Event::MembersUpdated {
-                            drawer: drawer_id,
+                            drawer,
                             result: Err(error),
                         });
                         return;
@@ -653,7 +647,7 @@ impl Browser {
                 };
                 loop {
                     browser.dispatch(Event::MembersUpdated {
-                        drawer: drawer_id,
+                        drawer,
                         result: Ok(rows.rows()),
                     });
                     match rows.follow().await {
@@ -661,7 +655,7 @@ impl Browser {
                         Err(BrowseError::Reset) => break,
                         Err(error) => {
                             browser.dispatch(Event::MembersUpdated {
-                                drawer: drawer_id,
+                                drawer,
                                 result: Err(error),
                             });
                             return;
@@ -680,11 +674,10 @@ impl Browser {
 
     fn reconcile_invite_watches(
         &self,
-        drawers: Vec<DrawerRef>,
+        drawers: Vec<DrawerId>,
         running: &mut FuturesUnordered<LocalBoxFuture<'static, ()>>,
     ) {
-        let keep: std::collections::BTreeSet<DrawerId> =
-            drawers.iter().map(|drawer| drawer.drawer).collect();
+        let keep: std::collections::BTreeSet<DrawerId> = drawers.iter().copied().collect();
         {
             let mut active = self.0.invites_watch.borrow_mut();
             let drop_ids: Vec<DrawerId> = active
@@ -699,18 +692,17 @@ impl Browser {
             }
         }
         for drawer in drawers {
-            if self.0.invites_watch.borrow().contains_key(&drawer.drawer) {
+            if self.0.invites_watch.borrow().contains_key(&drawer) {
                 continue;
             }
             let browser = self.clone();
-            let drawer_id = drawer.drawer;
             let (task, handle) = futures::future::abortable(async move {
                 loop {
-                    let mut rows = match browser.0.session.invites_feed(&drawer).await {
+                    let mut rows = match browser.0.session.invites_feed(drawer).await {
                         Ok(rows) => rows,
                         Err(error) => {
                             browser.dispatch(Event::InvitesUpdated {
-                                drawer: drawer_id,
+                                drawer,
                                 result: Err(error),
                             });
                             return;
@@ -718,7 +710,7 @@ impl Browser {
                     };
                     loop {
                         browser.dispatch(Event::InvitesUpdated {
-                            drawer: drawer_id,
+                            drawer,
                             result: Ok(rows.rows()),
                         });
                         match rows.follow().await {
@@ -726,7 +718,7 @@ impl Browser {
                             Err(BrowseError::Reset) => break,
                             Err(error) => {
                                 browser.dispatch(Event::InvitesUpdated {
-                                    drawer: drawer_id,
+                                    drawer,
                                     result: Err(error),
                                 });
                                 return;
@@ -735,7 +727,7 @@ impl Browser {
                     }
                 }
             });
-            self.0.invites_watch.borrow_mut().insert(drawer_id, handle);
+            self.0.invites_watch.borrow_mut().insert(drawer, handle);
             running.push(Box::pin(async move {
                 let _aborted = task.await;
             }));
@@ -766,10 +758,10 @@ impl Browser {
         })
     }
 
-    fn visit(&self, generation: u64, drawer: DrawerRef) -> LocalBoxFuture<'static, ()> {
+    fn visit(&self, generation: u64, drawer: DrawerId) -> LocalBoxFuture<'static, ()> {
         let browser = self.clone();
         let (task, handle) = futures::future::abortable(async move {
-            let error = browser.follow(generation, &drawer).await;
+            let error = browser.follow(generation, drawer).await;
             browser.dispatch(Event::VisitEnded { generation, error });
         });
         if let Some(before) = self.0.visit.replace(Some(handle)) {
@@ -782,7 +774,7 @@ impl Browser {
     }
 
     /// Opens `drawer` and tells of its notes for as long as they can be followed.
-    async fn follow(&self, generation: u64, drawer: &DrawerRef) -> BrowseError {
+    async fn follow(&self, generation: u64, drawer: DrawerId) -> BrowseError {
         let visit = match self.0.session.visit(drawer).await {
             Ok(visit) => visit,
             Err(error) => return error,
@@ -844,13 +836,13 @@ impl Browser {
             }
         };
         let heads = heads.map_or(At::Current, |heads| At::Heads(heads.clone()));
-        self.0.session.document(drawer, doc, key, heads).await
+        self.0.session.document(*drawer, doc, key, heads).await
     }
 
     async fn save(
         &self,
         draft: &DraftId,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         doc: Option<DocId>,
         key: &DatumKey,
         value: Value,

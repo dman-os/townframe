@@ -189,8 +189,8 @@ fn consents(access: &CartridgeAccess, drawers: &[DrawerView]) -> Vec<Consent> {
                 };
                 for view in drawers {
                     // A drawer grant names the drawer by its node key as a document id.
-                    let drawer = DocId::new(view.drawer.drawer.node().0);
-                    let whole = view.drawer.drawer.to_string();
+                    let drawer = DocId::new(view.drawer.node().0);
+                    let whole = view.drawer.to_string();
                     consents.push(Consent {
                         shown: if view.realm_default {
                             "Default drawer".into()

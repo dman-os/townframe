@@ -1,6 +1,9 @@
 {
   "defs": {
     "FixedDrawer": {
+      "nullable": [
+        "descriptor"
+      ],
       "properties": {
         "descriptor": {
           "type": "string"
@@ -10,8 +13,7 @@
         }
       },
       "required": [
-        "drawer",
-        "descriptor"
+        "drawer"
       ],
       "type": "object"
     },

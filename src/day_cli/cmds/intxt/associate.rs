@@ -134,7 +134,7 @@ impl Associate {
                 .as_mut()
                 .expect("follow holds the binding lock")
                 .add(follow::Binding::new(
-                    root.drawer.drawer,
+                    root.drawer,
                     association,
                     &lease,
                     start,

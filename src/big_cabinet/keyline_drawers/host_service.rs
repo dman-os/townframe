@@ -25,6 +25,7 @@ use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerMembers;
 use big_cabinet_core::drawer::service::DrawerMetadata;
@@ -163,9 +164,9 @@ fn authority_error(error: ClientError<AuthorityServiceError>) -> DrawersError {
     }
 }
 
-fn host_error(error: HostError, drawer: Option<&DrawerRef>) -> DrawersError {
-    let unknown = |reference: Option<&DrawerRef>, error: &HostError| match reference {
-        Some(reference) => DrawersError::UnknownDrawer(reference.clone()),
+fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
+    let unknown = |drawer: Option<DrawerId>, error: &HostError| match drawer {
+        Some(drawer) => DrawersError::UnknownDrawer(drawer),
         None => DrawersError::Failed(error.to_string()),
     };
     match &error {
@@ -309,7 +310,7 @@ impl DrawersService {
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: CreateDrawer,
-    ) -> Result<DrawerRef, DrawersError> {
+    ) -> Result<DrawerHandle, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
         let mut accepts = params.accepts.unwrap_or_else(DocKind::everything);
@@ -317,10 +318,14 @@ impl DrawersService {
         accepts.dedup();
         let digest =
             crate::doc::pipeline::digest(&("createDrawer", caller.actor, caller.origin, &accepts));
-        self.drawers
+        let created = self
+            .drawers
             .create_once(params.command, caller.actor, digest, accepts)
             .await
-            .map_err(|error| host_error(error, None))
+            .map_err(|error| host_error(error, None))?;
+        Ok(DrawerHandle {
+            drawer: created.drawer,
+        })
     }
 
     async fn default_drawer(
@@ -328,13 +333,17 @@ impl DrawersService {
         context: &RequestContext,
         metadata: &HttpMetadata,
         params: DefaultDrawer,
-    ) -> Result<DrawerRef, DrawersError> {
+    ) -> Result<DrawerHandle, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
-        self.drawers
+        let default = self
+            .drawers
             .default_drawer()
             .await
-            .map_err(|error| host_error(error, None))
+            .map_err(|error| host_error(error, None))?;
+        Ok(DrawerHandle {
+            drawer: default.drawer,
+        })
     }
 
     async fn list(
@@ -350,16 +359,14 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, None))?;
         if let DomainAuthority::Scoped(scope) = &caller.authority {
-            drawers.retain(|view| {
-                scope.drawer_steward || scope.drawers.contains_key(&view.drawer.drawer)
-            });
+            drawers.retain(|view| scope.drawer_steward || scope.drawers.contains_key(&view.drawer));
         }
         for view in &mut drawers {
             view.title = self
                 .drawers
-                .drawer_text(&view.drawer)
+                .drawer_text(view.drawer)
                 .await
-                .map_err(|error| host_error(error, Some(&view.drawer)))?
+                .map_err(|error| host_error(error, Some(view.drawer)))?
                 .title;
         }
         Ok(DrawerViews { drawers })
@@ -372,17 +379,17 @@ impl DrawersService {
         params: DescribeDrawer,
     ) -> Result<DrawerMetadata, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Read)?;
+        caller.names(params.drawer, DrawerAccess::Read)?;
         let open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let DrawerText { title, description } = self
             .drawers
-            .drawer_text(&params.drawer)
+            .drawer_text(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let descriptor = open.descriptor();
         Ok(DrawerMetadata {
             drawer: descriptor.drawer_id(),
@@ -409,18 +416,18 @@ impl DrawersService {
         params: ListMembers,
     ) -> Result<DrawerMembers, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Read)?;
+        caller.names(params.drawer, DrawerAccess::Read)?;
         let open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let members = open
             .list_members()
             .await
-            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+            .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
         Ok(DrawerMembers {
-            drawer: params.drawer.drawer,
+            drawer: params.drawer,
             members,
         })
     }
@@ -437,7 +444,7 @@ impl DrawersService {
             .drawers
             .prepare_admission(params.drawer.clone())
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer.drawer)))?;
         let text = |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(bytes).to_lowercase();
         Ok(PreparedAdmission {
             group: admission.group,
@@ -471,12 +478,12 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.request.drawer.drawer, DrawerAccess::Write)?;
-        let drawer = params.request.drawer.clone();
+        caller.names(params.request.drawer, DrawerAccess::Write)?;
+        let drawer = params.request.drawer;
         self.drawers
             .add_doc(params.request)
             .await
-            .map_err(|error| host_error(error, Some(&drawer)))
+            .map_err(|error| host_error(error, Some(drawer)))
     }
 
     async fn change_members(
@@ -488,12 +495,12 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let outcome = match params.change {
             MemberChange::AddMember { who, level } => {
                 open.add_member(individual_key(who)?, level).await
@@ -513,18 +520,18 @@ impl DrawersService {
             MemberChange::RemoveMemberManager { who } => {
                 open.rotate(individual_key(who)?)
                     .await
-                    .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+                    .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
                 return self
                     .drawers
                     .listing()
                     .track(&open)
                     .await
-                    .map_err(|error| host_error(error.into(), Some(&params.drawer)));
+                    .map_err(|error| host_error(error.into(), Some(params.drawer)));
             }
             MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
             MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
         };
-        outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
+        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
     }
 
     async fn change_links(
@@ -536,12 +543,12 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let outcome = match params.change {
             LinkChange::EnableManagedLinks => open.add_links_role().await,
             LinkChange::Include {
@@ -554,7 +561,7 @@ impl DrawersService {
             }
             LinkChange::Cut { parent, mode } => open.cut(parent, mode == LinkMode::Managed).await,
         };
-        outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
+        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
     }
 
     async fn add_inventory(
@@ -566,21 +573,21 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         let mut open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let doc = open
             .add_inventory(&params.name)
             .await
-            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+            .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
         self.drawers
             .listing()
             .track(&open)
             .await
-            .map_err(|error| host_error(error.into(), Some(&params.drawer)))?;
+            .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
         Ok(AddedInventory { doc })
     }
 
@@ -593,23 +600,23 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         let open = self
             .drawers
-            .get(params.drawer.clone())
+            .open_drawer(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let outcome = match &params.change {
             ListingChange::Delist { doc } => open.delist(document(doc)?).await,
             ListingChange::DismissLapsed { doc } => {
                 return self
                     .drawers
-                    .dismiss_entry(params.drawer.drawer, doc)
+                    .dismiss_entry(params.drawer, doc)
                     .await
-                    .map_err(|error| host_error(error, Some(&params.drawer)));
+                    .map_err(|error| host_error(error, Some(params.drawer)));
             }
         };
-        outcome.map_err(|error| host_error(error.into(), Some(&params.drawer)))
+        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
     }
 
     async fn change_text(
@@ -621,15 +628,15 @@ impl DrawersService {
         let caller = self
             .caller(context, metadata, params.capability.into())
             .await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         let change = DrawerText {
             title: params.title,
             description: params.description,
         };
         self.drawers
-            .change_text(params.drawer.clone(), change)
+            .change_text(params.drawer, change)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))
+            .map_err(|error| host_error(error, Some(params.drawer)))
     }
 
     async fn issue_invite(
@@ -639,12 +646,12 @@ impl DrawersService {
         params: IssueInvite,
     ) -> Result<IssuedInvite, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
-        let drawer = params.drawer.clone();
+        caller.names(params.drawer, DrawerAccess::Admin)?;
+        let drawer = params.drawer;
         self.drawers
             .issue_invite(params)
             .await
-            .map_err(|error| host_error(error, Some(&drawer)))
+            .map_err(|error| host_error(error, Some(drawer)))
     }
 
     async fn list_invites(
@@ -654,11 +661,11 @@ impl DrawersService {
         params: ListInvites,
     ) -> Result<DrawerInvites, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         self.drawers
-            .list_invites(params.drawer.clone())
+            .list_invites(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))
+            .map_err(|error| host_error(error, Some(params.drawer)))
     }
 
     async fn manage_invite(
@@ -668,11 +675,11 @@ impl DrawersService {
         params: ManageInvite,
     ) -> Result<(), DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Admin)?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
         self.drawers
-            .manage_invite(params.drawer.clone(), params.action)
+            .manage_invite(params.drawer, params.action)
             .await
-            .map_err(|error| host_error(error, Some(&params.drawer)))
+            .map_err(|error| host_error(error, Some(params.drawer)))
     }
 
     async fn open_invite(
@@ -722,8 +729,8 @@ macro_rules! handle {
 
 handle! {
     MintHostCapability => Capability, mint;
-    CreateDrawer => DrawerRef, create;
-    DefaultDrawer => DrawerRef, default_drawer;
+    CreateDrawer => DrawerHandle, create;
+    DefaultDrawer => DrawerHandle, default_drawer;
     ListDrawers => DrawerViews, list;
     DescribeDrawer => DrawerMetadata, describe;
     ListMembers => DrawerMembers, list_members;

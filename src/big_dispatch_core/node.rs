@@ -56,8 +56,9 @@ pub enum NodeInfoError {
 pub struct RequestAnchoringCall {
     pub ticket: String,
     pub request: [u8; 16],
-    pub reference: DrawerRef,
-    /// Defaults to this node's realm device for `reference.drawer` when omitted.
+    /// A drawer this node holds a realm in: the node names its descriptor to the host itself.
+    pub drawer: DrawerId,
+    /// Defaults to this node's realm device in `drawer` when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub introducer: Option<GroupKey>,
     pub expires_at_ms: i64,

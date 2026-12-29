@@ -78,7 +78,7 @@ nonempty `heads`, not a fragment or a URL with credentials. `self` means the con
 | Member and operands | Type | Evidence needed | Thursday |
 |---|---|---|---|
 | `here()` | → R | One invocation binding | Yes |
-| `drawers(refs: DrawerRef[])` | → R | Explicit nonempty list; verify each drawer/descriptor pair | Single source for a saved fixed scope |
+| `drawers(refs: FixedDrawer[])` | → R | Explicit nonempty list of drawer ids | Single source for a saved fixed scope |
 | `bound()` | → R | The caller's explicitly selected set, not all known drawers | Later |
 | `roots(pins: Pin[])` | → K | Nonempty list of named authorized datum addresses | Later |
 | `listed()` | R → D | Direct listing relation, not child traversal or all grants | Yes, fused with note selection |
@@ -198,7 +198,7 @@ a shell check alone cannot secure a raw call. Do not expose the general language
 ### Worked lowering: local notes and a personal union
 
 ```text
-A = verified DrawerRef bound as here
+A = the drawer bound as here
 selector.predicate = And(InDrawer(DocId::new(A.drawer.node().0), transitive=false, at_least=Read),
                          HasTag(org.example.note))
 selector.datums    = Of(tags={org.example.note}, keys={})

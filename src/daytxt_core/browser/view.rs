@@ -12,7 +12,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
@@ -118,11 +118,11 @@ pub(super) fn short(id: impl Display) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-pub(super) fn drawer_name(view: Option<&DrawerView>, drawer: &DrawerRef) -> String {
+pub(super) fn drawer_name(view: Option<&DrawerView>, drawer: DrawerId) -> String {
     if view.is_some_and(|view| view.realm_default) {
         "Default drawer".to_owned()
     } else {
-        format!("Drawer {}", short(drawer.drawer))
+        format!("Drawer {}", short(drawer))
     }
 }
 
@@ -155,8 +155,8 @@ fn writable(view: Option<&DrawerView>) -> bool {
 }
 
 /// The plate a drawer is known by.
-fn plate(drawer: &DrawerRef) -> Plate {
-    Plate::standing_for(&drawer.drawer.to_string())
+fn plate(drawer: DrawerId) -> Plate {
+    Plate::standing_for(&drawer.to_string())
 }
 
 fn slot(key: &DatumKey) -> String {
@@ -243,10 +243,10 @@ fn List(browser: Browser) -> Element {
     let (state, opened) = use_place(&browser);
     let beside = match &opened {
         Opened::Nothing | Opened::Unknown | Opened::At(Destination::Drawer(_)) => None,
-        Opened::At(at) => Some(at.drawer().clone()),
+        Opened::At(at) => Some(at.drawer()),
     };
     if let Some(drawer) = beside {
-        let name = drawer_name(state.drawer(&drawer), &drawer);
+        let name = drawer_name(state.drawer(drawer), drawer);
         return rsx! {
             Shell { state: "beside", title: name,
                 Contents { browser, state, drawer }
@@ -314,11 +314,11 @@ fn List(browser: Browser) -> Element {
                         "aria-label": "Drawers",
                         for view in drawers.iter() {
                             DrawerRow {
-                                key: "{view.drawer.drawer}",
-                                token: browser.token(&Destination::Drawer(view.drawer.clone())),
+                                key: "{view.drawer}",
+                                token: browser.token(&Destination::Drawer(view.drawer)),
                                 view: view.clone(),
-                                plate: index.then(|| plate(&view.drawer)),
-                                pending_requests: state.pending_count_for(view.drawer.drawer),
+                                plate: index.then(|| plate(view.drawer)),
+                                pending_requests: state.pending_count_for(view.drawer),
                             }
                         }
                     }
@@ -335,7 +335,7 @@ fn DrawerRow(
     plate: Option<Plate>,
     pending_requests: usize,
 ) -> Element {
-    let name = drawer_name(Some(&view), &view.drawer);
+    let name = drawer_name(Some(&view), view.drawer);
     let lapsed = matches!(view.standing, Standing::Lapsed);
     let detail = if lapsed {
         "Its contents are no longer shown here".to_owned()
@@ -369,7 +369,7 @@ fn DrawerRow(
 
 /// What a drawer holds: its notes, everything it lists, or its people.
 #[component]
-fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
+fn Contents(browser: Browser, state: State, drawer: DrawerId) -> Element {
     let select = {
         let browser = browser.clone();
         move |value: String| {
@@ -382,7 +382,7 @@ fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
         .as_ref()
         .filter(|visit| visit.drawer == drawer)
         .map_or(Load::Loading, |visit| visit.board.clone());
-    let pending = state.pending_count_for(drawer.drawer);
+    let pending = state.pending_count_for(drawer);
     rsx! {
         Tabs {
             label: "What to list",
@@ -397,7 +397,7 @@ fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
             TabPanel { value: "notes",
                 NotesBoard {
                     browser: browser.clone(),
-                    drawer: drawer.clone(),
+                    drawer,
                     board: board.clone(),
                     layout: state.layout,
                 }
@@ -405,8 +405,8 @@ fn Contents(browser: Browser, state: State, drawer: DrawerRef) -> Element {
             TabPanel { value: "documents",
                 Documents {
                     browser: browser.clone(),
-                    drawer: drawer.clone(),
-                    view: state.drawer(&drawer).cloned(),
+                    drawer,
+                    view: state.drawer(drawer).cloned(),
                     board,
                 }
             }
@@ -422,7 +422,7 @@ fn use_renderer() -> Renderer {
 }
 
 #[component]
-fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: Layout) -> Element {
+fn NotesBoard(browser: Browser, drawer: DrawerId, board: Load<Board>, layout: Layout) -> Element {
     let board = match board {
         Load::Loading => return rsx! { p { role: "status", "Reading the notes…" } },
         Load::Failed(error) => return rsx! { Problem { browser, error } },
@@ -464,7 +464,7 @@ fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: L
                 ListRow {
                     key: "{row.doc}/{row.key}",
                     id: browser.token(&Destination::Datum {
-                        drawer: drawer.clone(),
+                        drawer,
                         doc: row.doc.clone(),
                         key: row.key.clone(),
                         pin: None,
@@ -491,7 +491,7 @@ fn NotesBoard(browser: Browser, drawer: DrawerRef, board: Load<Board>, layout: L
 #[component]
 fn Documents(
     browser: Browser,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     view: Option<DrawerView>,
     board: Load<Board>,
 ) -> Element {
@@ -513,7 +513,7 @@ fn Documents(
                 ListRow {
                     key: "{listed.doc}",
                     id: browser.token(&Destination::Document {
-                        drawer: drawer.clone(),
+                        drawer,
                         doc: listed.doc.clone(),
                     }),
                     name: "Open document {short(&listed.doc)}",
@@ -565,10 +565,10 @@ fn OpenPage(browser: Browser) -> Element {
     let view = state.drawer(at.drawer()).cloned();
     match &at {
         Destination::Drawer(drawer) => {
+            let drawer = *drawer;
             let lapsed = view
                 .as_ref()
                 .is_some_and(|view| matches!(view.standing, Standing::Lapsed));
-            let drawer_id = drawer.drawer;
             rsx! {
                 Shell {
                     state: "drawer",
@@ -578,7 +578,7 @@ fn OpenPage(browser: Browser) -> Element {
                     trailing: rsx! {
                         div { "part": "drawers-actions",
                             if writable(view.as_ref()) {
-                                NewNote { browser: browser.clone(), drawer: drawer.clone() }
+                                NewNote { browser: browser.clone(), drawer }
                             } else if let Some(view) = view.as_ref().filter(|_| !lapsed) {
                                 Chip { label: standing_name(view.standing) }
                             }
@@ -593,12 +593,12 @@ fn OpenPage(browser: Browser) -> Element {
                             }
                             Button {
                                 variant: ButtonVariant::Outline,
-                                disabled: state.dismissing == Some(drawer_id),
+                                disabled: state.dismissing == Some(drawer),
                                 onclick: {
                                     let browser = browser.clone();
-                                    move |()| browser.dispatch(Event::DismissDrawer(drawer_id))
+                                    move |()| browser.dispatch(Event::DismissDrawer(drawer))
                                 },
-                                if state.dismissing == Some(drawer_id) {
+                                if state.dismissing == Some(drawer) {
                                     "Removing…"
                                 } else {
                                     "Remove from list"
@@ -606,7 +606,7 @@ fn OpenPage(browser: Browser) -> Element {
                             }
                         }
                     } else {
-                        Contents { browser, state: state.clone(), drawer: drawer.clone() }
+                        Contents { browser, state: state.clone(), drawer }
                         PlateFigure { plate: plate(drawer) }
                     }
                 }
@@ -660,11 +660,11 @@ fn content(state: &State, at: &Destination) -> Load<std::rc::Rc<DocumentRead>> {
 }
 
 #[component]
-fn NewNote(browser: Browser, drawer: DrawerRef) -> Element {
+fn NewNote(browser: Browser, drawer: DrawerId) -> Element {
     let actions = use_list_details();
     rsx! {
         Button {
-            onclick: move |()| actions.open(browser.new_note(&drawer)),
+            onclick: move |()| actions.open(browser.new_note(drawer)),
             "New note"
         }
     }
@@ -714,7 +714,7 @@ fn Holds(browser: Browser, at: Destination, read: std::rc::Rc<DocumentRead>) -> 
                 ListRow {
                     key: "{key}",
                     id: browser.token(&Destination::Datum {
-                        drawer: drawer.clone(),
+                        drawer: *drawer,
                         doc: doc.clone(),
                         key: key.clone(),
                         pin: pin.clone(),
@@ -938,13 +938,12 @@ fn Facts(browser: Browser, state: State, at: Destination) -> Element {
     let view = state.drawer(drawer);
     let mut facts = vec![(
         "Drawer",
-        format!("{} ({})", drawer_name(view, drawer), drawer.drawer),
+        format!("{} ({})", drawer_name(view, drawer), drawer),
     )];
     if let Some(view) = view {
         facts.push(("Your access", standing_name(view.standing).to_owned()));
         if matches!(at, Destination::Drawer(_)) {
             facts.push(("Lists", plural(view.docs.len(), "document")));
-            facts.push(("Described by", drawer.descriptor.to_string()));
         }
     }
     let page = state.page.as_ref().filter(|page| page.at == at);
@@ -969,7 +968,7 @@ fn Facts(browser: Browser, state: State, at: Destination) -> Element {
         }
         if pin.is_none() {
             exact = heads.clone().map(|heads| Destination::Datum {
-                drawer: drawer.clone(),
+                drawer: *drawer,
                 doc: doc.clone(),
                 key: key.clone(),
                 pin: Some(heads),

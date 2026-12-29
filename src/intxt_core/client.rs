@@ -158,7 +158,7 @@ impl<H: HttpTransport> Caller<H> {
                         predicate: Predicate::InDrawer {
                             // Docs encodes a drawer constraint as its node key in a DocId
                             // slot. The descriptor is a different document, not the scope.
-                            drawer_id: DocId::new(root.drawer.drawer.node().0),
+                            drawer_id: DocId::new(root.drawer.node().0),
                             transitive: false,
                             at_least: DrawerAccess::Read,
                         },

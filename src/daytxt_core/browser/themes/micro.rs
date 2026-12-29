@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use clay_mdk::Capability;
 use clay_mdk::Collection;
 use clay_mdk::ComponentDecl;
@@ -88,7 +88,7 @@ pub(super) struct Kept {
     pub seed: RefCell<Option<Seed>>,
     /// A drawer founded for a theme that then failed to be written into it. The next save uses it
     /// instead of leaving another empty one behind.
-    pub founded: RefCell<Option<DrawerRef>>,
+    pub founded: RefCell<Option<DrawerId>>,
 }
 
 /// The running micro, shared by its mounts. Two are equal when they are one activation.

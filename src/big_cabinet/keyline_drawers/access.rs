@@ -112,12 +112,11 @@ impl KeylineAccess {
         if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
             return Ok(None);
         }
-        let reference = self
+        let open = self
             .drawers
-            .reference_of(drawer)
+            .open_drawer(drawer)
             .await
             .map_err(unavailable)?;
-        let open = self.drawers.get(reference).await.map_err(unavailable)?;
         Ok(open
             .is_curator()
             .await
@@ -237,11 +236,7 @@ impl DocAccess for KeylineAccess {
                 EntryKind::Shared => self
                     .drawers
                     .place_shared(AddDoc {
-                        drawer: self
-                            .drawers
-                            .reference_of(drawer)
-                            .await
-                            .map_err(unavailable)?,
+                        drawer,
                         doc: document.clone(),
                     })
                     .await
@@ -346,7 +341,7 @@ impl DocAccess for KeylineAccess {
                     .await
                     .map_err(unavailable)?
                     .into_iter()
-                    .map(|view| (DocId::new(view.drawer.drawer.node().0), DrawerAccess::Admin))
+                    .map(|view| (DocId::new(view.drawer.node().0), DrawerAccess::Admin))
                     .collect::<BTreeMap<_, _>>();
                 &every_drawer
             } else {

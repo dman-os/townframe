@@ -356,6 +356,13 @@ impl WebNode {
         self.core.realm_card_base32(drawer).await.map_err(js_error)
     }
 
+    /// `drawer` as this node describes it to one that has never seen it: a JSON `DrawerRef`.
+    pub async fn drawer_reference(&self, drawer: &str) -> Result<String, JsError> {
+        let drawer: big_cabinet_core::drawer::node::DrawerId = drawer.parse().map_err(js_error)?;
+        let reference = self.core.drawers.drawers.reference_of(drawer).await;
+        serde_json::to_string(&reference.map_err(js_error)?).map_err(js_error)
+    }
+
     /// Introduces a peer's base32 realm contact card to every individual of this node.
     pub async fn introduce_realm(&self, card_base32: &str) -> Result<(), JsError> {
         self.core

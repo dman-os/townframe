@@ -7,7 +7,6 @@ use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::datum::reconcile_json_atomic;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -76,12 +75,8 @@ fn doc(byte: u8) -> DocId {
     DocId::new([byte; 32])
 }
 
-/// A drawer whose node and descriptor are different documents, as a real drawer's are.
-fn drawer(byte: u8) -> DrawerRef {
-    DrawerRef {
-        drawer: DrawerId::new(GroupKey([byte; 32])),
-        descriptor: doc(byte + 100),
-    }
+fn drawer(byte: u8) -> DrawerId {
+    DrawerId::new(GroupKey([byte; 32]))
 }
 
 fn admitted_schema(id: &str) -> CompiledSchema {
@@ -181,8 +176,8 @@ fn known_values_survive_storage() {
             json!({
                 "$type": "org.example.daytxt.drawers",
                 "refs": [{
-                    "drawer": fixed.drawer,
-                    "descriptor": fixed.descriptor,
+                    "drawer": fixed,
+                    "descriptor": doc(101),
                     "label": "as the author knew it",
                 }],
             }),

@@ -1,6 +1,6 @@
 //! The browser's read-only Node section. Only the in-process presentation holds the operator
 //! port. Its Settings row contains a title and a view link, never a snapshot of the node.
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use big_cabinet_core::drawer::node::DrawerId;
@@ -140,31 +140,32 @@ async fn snapshot(operator: &Operator) -> Result<Snapshot, ()> {
     let host = HEXLOWER
         .decode(mother.node_id.as_bytes())
         .expect("node id is hexadecimal");
-    let mut hosted = std::collections::BTreeSet::new();
+    let mut hosted = BTreeSet::new();
     let records = operator.call(ListAnchorships {}).await.map_err(|_| ())?;
     if !records.anchorships.is_empty() {
-        let visible: BTreeMap<_, _> = operator
+        let visible: BTreeSet<_> = operator
             .call(ListDrawers { capability: None })
             .await
             .map_err(|_| ())?
             .drawers
             .into_iter()
             .filter(|d| !d.realm_default && d.standing == Standing::Owner)
-            .map(|d| (d.drawer.drawer, d.drawer))
+            .map(|d| d.drawer)
             .collect();
         for entry in records.anchorships {
             let a = entry.anchorship;
-            let Some(drawer) = visible.get(&a.drawer.drawer) else {
+            let drawer = a.drawer.drawer;
+            if !visible.contains(&drawer) {
                 continue;
-            };
+            }
             if a.counterparty.0 != host.as_slice() {
                 continue;
             }
             if let Some(status) = daytxt_core::browser::request_status(&a, drawer, None) {
                 // Several requests can name one drawer: an old ended agreement must
                 // not hide a newer active one, or count a connection twice.
-                hosted.insert(a.drawer.drawer);
-                view.agreements.push((drawer_name(a.drawer.drawer), status));
+                hosted.insert(drawer);
+                view.agreements.push((drawer_name(drawer), status));
             }
         }
     }

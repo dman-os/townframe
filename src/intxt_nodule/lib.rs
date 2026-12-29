@@ -23,9 +23,9 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::LinkChange;
@@ -425,11 +425,11 @@ impl<H: HttpTransport + Clone> Native<H> {
         &self,
         title: Title,
         command: CommandId,
-    ) -> Result<(DrawerRef, DocId), Error> {
+    ) -> Result<(DrawerId, DocId), Error> {
         if self.records(&UNIVERSE).await?.1 != Some(true) {
             return Err(Error::NotInstalled);
         }
-        let drawer = self
+        let created = self
             .client()
             .call(
                 RequestContext::root(),
@@ -447,20 +447,20 @@ impl<H: HttpTransport + Clone> Native<H> {
             (Body::ID, serde_json::to_value(Body::default()).unwrap()),
         ]
         .map(|(tag, value)| (DatumKey::from_text(tag, "main").unwrap(), value));
-        let index = self.found(&drawer, command, datums.into()).await?;
-        Ok((drawer, index.doc_id))
+        let index = self.found(created.drawer, command, datums.into()).await?;
+        Ok((created.drawer, index.doc_id))
     }
 
     /// Founds a document `drawer` owns and lists, holding `datums` from its first change.
     async fn found(
         &self,
-        drawer: &DrawerRef,
+        drawer: DrawerId,
         command: CommandId,
         datums: BTreeMap<DatumKey, Value>,
     ) -> Result<WriteReceipt, Error> {
         let client = self.client();
         // Docs names a drawer in a placement by its node key in a DocId slot.
-        let placement = format!("owned {}", DocId::new(drawer.drawer.node().0));
+        let placement = format!("owned {}", DocId::new(drawer.node().0));
         let handle = client
             .call(
                 RequestContext::root(),
@@ -500,8 +500,8 @@ impl<H: HttpTransport + Clone> Native<H> {
     /// `source`, and cutting the inclusion there withdraws it.
     async fn share(
         &self,
-        source: &DrawerRef,
-        target: &DrawerRef,
+        source: DrawerId,
+        target: DrawerId,
         doc: DocId,
     ) -> Result<AddedDoc, Error> {
         let client = self.client();
@@ -513,11 +513,8 @@ impl<H: HttpTransport + Clone> Native<H> {
                     subject: None,
                     rights: Rights::USE,
                     scope: HostScope {
-                        drawers: [
-                            (source.drawer, DrawerAccess::Admin),
-                            (target.drawer, DrawerAccess::Write),
-                        ]
-                        .into(),
+                        drawers: [(source, DrawerAccess::Admin), (target, DrawerAccess::Write)]
+                            .into(),
                         ..HostScope::default()
                     },
                 },
@@ -528,9 +525,9 @@ impl<H: HttpTransport + Clone> Native<H> {
                 RequestContext::root(),
                 ChangeLinks {
                     capability: handle.capability_id,
-                    drawer: source.clone(),
+                    drawer: source,
                     change: LinkChange::Include {
-                        parent: target.drawer,
+                        parent: target,
                         level: MemberLevel::Read,
                         mode: LinkMode::Personal,
                     },
@@ -543,7 +540,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                 PutDoc {
                     capability: handle.capability_id,
                     request: AddDoc {
-                        drawer: target.clone(),
+                        drawer: target,
                         doc,
                     },
                 },
@@ -586,7 +583,7 @@ impl<H: HttpTransport + Clone> Native<H> {
                         // Docs names a drawer in a scope by its node key in a DocId slot.
                         drawers: drawers
                             .iter()
-                            .map(|view| (DocId::new(view.drawer.drawer.node().0), reach.clone()))
+                            .map(|view| (DocId::new(view.drawer.node().0), reach.clone()))
                             .collect(),
                         ..DocScope::default()
                     },
