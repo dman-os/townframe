@@ -391,6 +391,31 @@ Resulting rendering status (computed on read, **never persisted as a trusted fla
 | Profile anchor is offline | Uncached read returns `Unavailable`; admission and `listMembers` degrade cleanly. |
 | Non-`did:key` DID (e.g. `did:plc`) | Carried untouched; renders as `Claimed` until another verification method is added. |
 
+### 9. Ticket lifetime and keeping anchors fresh (deferred)
+
+Invite drawers can be open for weeks or months, and a profile drawer has no end date. Only the
+individuals that found them are disposable. `found_temporary` and `host_temporary` are named for the
+invite case and do not describe a profile drawer.
+
+**A ticket's addresses are a copy.** The `nodeTicket` datums that `via` names sit beside the ticket in
+the referencing drawer. An anchor keeps its own announcement fresh in an identity document in the
+*target* drawer, and has no `Edit` on the referencing one. When its endpoint changes, the copy is
+wrong until somebody rewrites it. A reader has nothing else to go on: the fetch in §6 brings the
+descriptor and the profile document, not the anchors' announcements. So an anchor should keep its
+endpoint for as long as it can.
+
+**Hosting ends with the invite.** A profile drawer is hosted only when the bidder answers an invite
+that names a host, and only until that invite expires. Otherwise the owner's node alone serves it.
+The lasting anchor that §1 allows for is not built.
+
+**Direction.** A ticket names every anchor of its drawer, like Nostr's publication relays. `via` is
+already a list and is read in order, but the writer puts at most one node in it. Unlike Nostr, a
+changed list has to be rewritten in every drawer that holds the ticket. That is little better than a
+copy of the profile in each, except that it can happen late, for as long as one listed anchor still
+answers. The owner need not do it: owners and member managers can edit the `ManagerMeta` document that
+holds an admitted member's ticket, and can update it when they refresh the profile. That needs lasting
+anchors, a refresh, and a fetch that brings the anchors' announcements. None of the three is built.
+
 ## Verification chain (when implemented)
 
 Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `DocTicket` and

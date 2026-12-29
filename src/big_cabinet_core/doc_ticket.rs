@@ -36,7 +36,10 @@ pub struct DocTicket {
     pub doc: DocId,
     pub access: DocAccess,
     /// The `nodeTicket` datums of the nodes that serve the drawer, in preference order. They are in
-    /// the document that holds the ticket. A ticket with none only reads what is already held.
+    /// the document that holds the ticket, copied there when it is written: a bootstrap snapshot.
+    /// The serving node refreshes its own announcement in the target drawer's identity document, not
+    /// this copy (it holds no Edit on the referencing drawer), so a changed endpoint strands the
+    /// ticket until it is rewritten. A ticket with none only reads what is already held.
     pub via: Vec<DatumReference>,
     #[serde(flatten)]
     pub extra: Extra,

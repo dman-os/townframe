@@ -1,5 +1,5 @@
-//! Keyhive-native drawer invites (ADR 077): issuing shareable invite links through isolated
-//! throwaway invite drawers and ushers, opening links with transient reader unserve, submitting
+//! Keyhive-native drawer invites (ADR 077): issuing shareable invite links through single-purpose
+//! invite drawers and ushers, opening links with transient reader unserve, submitting
 //! per-invitee bid drawers with fresh unbound target proxies (`G''`), and reviewing/admitting bids
 //! in `ManagerMeta`.
 
@@ -194,8 +194,9 @@ pub(super) async fn admitted_profile_docs(
 }
 
 impl KeylineDrawers {
-    /// Both temporary drawers have a throwaway founder and one isolated reader.
-    /// Neither is a user drawer, even after the host acquires a restricted seat.
+    /// An invite, bid or profile drawer: a disposable founder and one isolated reader. The drawer
+    /// itself may last. An invite can be open for months, and a profile has no end date.
+    /// None is a user drawer, even after the host acquires a restricted seat.
     pub(super) async fn found_temporary(
         &self,
         owner_steward: keyhive_core::principal::individual::id::IndividualId,
@@ -288,7 +289,7 @@ impl KeylineDrawers {
         Ok(node_card)
     }
 
-    /// Issue a shareable drawer invite link backed by a fresh throwaway invite drawer and isolated
+    /// Issue a shareable drawer invite link backed by a fresh single-purpose invite drawer and isolated
     /// invite usher, storing manager custody bundles in `ManagerMeta`.
     pub async fn issue_invite(
         self: &Arc<Self>,
