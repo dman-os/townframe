@@ -59,7 +59,9 @@ use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::certificates::Delegated;
 use big_hive::certificates::Touched;
 use keyhive_core::principal::document::id::DocumentId;
@@ -497,6 +499,45 @@ impl Listing {
             }
         };
         Ok(Some((standing, powers[1] < Some(Power::Edit))))
+    }
+
+    /// What `who` may do in a followed drawer. The Curators node answers for the managers too: they
+    /// and the owners above them are the only ones who hold Admin over it.
+    pub(super) async fn permitted(
+        &self,
+        who: Identifier,
+        drawer: DrawerId,
+        standing: Standing,
+    ) -> Result<Permitted, ListingError> {
+        use KnownInviteGrantRole as Role;
+        const CONTENT: [Role; 3] = [Role::MemberRead, Role::MemberEdit, Role::Curator];
+        let nodes = self.nodes(&bytes(node(drawer.node()))).await?;
+        let seat = match nodes.get(CURATORS) {
+            Some(curators) => self.hive.standing(*curators, &[who]).await[0],
+            None => None,
+        };
+        let (grant, remove) = match (standing, seat) {
+            (Standing::Owner, _) => (Role::ALL.to_vec(), Role::ALL.to_vec()),
+            // A manager can add another, but removing one replaces the drawer's roles, which only
+            // an owner can do.
+            (_, Some(Power::Admin)) => (
+                CONTENT.into_iter().chain([Role::MemberManager]).collect(),
+                CONTENT.to_vec(),
+            ),
+            _ => Default::default(),
+        };
+        Ok(Permitted {
+            edit: matches!(
+                standing,
+                Standing::Owner
+                    | Standing::Member {
+                        level: MemberLevel::Edit
+                    }
+            ),
+            publish: seat.is_some_and(Power::is_editor),
+            grant,
+            remove,
+        })
     }
 
     /// Drop a lapsed entry the user has seen. Another state is left alone.

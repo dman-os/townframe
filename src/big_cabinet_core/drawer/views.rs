@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use super::node::DrawerId;
 use crate::dmeta::DocId;
+use crate::invite::KnownInviteGrantRole;
 
 /// What a member may do with the drawer's content.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -29,6 +30,26 @@ pub enum Standing {
     Relay,
     /// The individual lost access. The drawer stays visible until dismissed.
     Lapsed,
+}
+
+/// What the caller of a request may do in a drawer: what this node's place in it allows, cut down
+/// to the caller's own grant. It tells a view what to offer. Every request is checked again when it
+/// is made, as somebody else can change the caller's place at any time.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permitted {
+    /// Edit the documents that exist.
+    pub edit: bool,
+    /// Create documents the drawer owns and lists, and decide what else it lists.
+    pub publish: bool,
+    /// The roles the caller may give somebody, directly or by admitting them. If there are any, the
+    /// caller may also issue, list and close invites.
+    pub grant: Vec<KnownInviteGrantRole>,
+    /// The roles the caller may take away. A member can be removed only if what they stand as is
+    /// one of these, and moving them to another role also needs that one in `grant`. An owner is
+    /// never removed.
+    pub remove: Vec<KnownInviteGrantRole>,
 }
 
 /// How a listed doc belongs to the drawer.
@@ -75,6 +96,8 @@ pub struct DrawerView {
     pub title: Option<String>,
     #[serde(flatten)]
     pub standing: Standing,
+    /// What the caller may do there, which for a lapsed drawer is nothing.
+    pub permitted: Permitted,
     /// The realm's default drawer, the one loose docs go to.
     pub realm_default: bool,
     /// What the drawer lists, delisted entries left out.
