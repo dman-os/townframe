@@ -37,10 +37,14 @@ pub use invites::InviteView;
 pub use invites::IssueInvite;
 pub use invites::IssuedInvite;
 pub use invites::ListInvites;
+pub use invites::ListSubmittedBids;
 pub use invites::ManageInvite;
 pub use invites::OpenInvite;
 pub use invites::OpenedInvite;
 pub use invites::SubmitInviteBid;
+pub use invites::SubmittedBidState;
+pub use invites::SubmittedBidView;
+pub use invites::SubmittedBids;
 pub use invites::SubmittedInviteBid;
 
 pub mod profiles;
@@ -581,6 +585,7 @@ declare_service_protocol! {
             ManageInvite(ManageInvite),
             OpenInvite(OpenInvite),
             SubmitInviteBid(SubmitInviteBid),
+            ListSubmittedBids(ListSubmittedBids),
             DescribeProfile(DescribeProfile),
             ChangeProfile(ChangeProfile),
             FetchProfile(FetchProfile)

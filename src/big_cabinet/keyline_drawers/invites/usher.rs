@@ -40,6 +40,7 @@ use crate::keyline_drawers::found::descriptor_by_edge;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::DrawerError;
+use crate::keyline_drawers::realm::BidOutcome;
 
 pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostError> {
     let bytes =
@@ -478,7 +479,9 @@ impl KeylineDrawers {
                         "discarding unbound invite proxy admitted to multiple drawers"
                     );
                     self.unserve_individual(unbound.device).await;
-                    self.realms().discard_unbound(unbound.group).await?;
+                    self.realms()
+                        .discard_unbound(unbound.group, BidOutcome::Invalid)
+                        .await?;
                     continue;
                 }
                 let candidate = candidates
@@ -500,7 +503,9 @@ impl KeylineDrawers {
                     "discarding unbound invite proxy on invite_commitment mismatch"
                 );
                 self.unserve_individual(unbound.device).await;
-                self.realms().discard_unbound(unbound.group).await?;
+                self.realms()
+                    .discard_unbound(unbound.group, BidOutcome::Invalid)
+                    .await?;
                 continue;
             }
             // Binding atomically removes the durable collection route. A reverse
@@ -550,7 +555,9 @@ impl KeylineDrawers {
                         "discarding unbound invite proxy for drawer already held locally"
                     );
                     self.unserve_individual(unbound.device).await;
-                    self.realms().discard_unbound(unbound.group).await?;
+                    self.realms()
+                        .discard_unbound(unbound.group, BidOutcome::AlreadyHeld(drawer_id))
+                        .await?;
                 }
                 Err(err) => return Err(err.into()),
             }

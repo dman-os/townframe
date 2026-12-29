@@ -1,0 +1,185 @@
+{
+  "defs": {
+    "InviteNotice": {
+      "nullable": [
+        "summary",
+        "title"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "tier": {
+          "knownValues": [
+            "minimal",
+            "titled",
+            "detailed"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    },
+    "SubmittedBidView": {
+      "nullable": [
+        "expiresAt"
+      ],
+      "properties": {
+        "drawer": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "format": "datetime",
+          "type": "string"
+        },
+        "inviteDrawer": {
+          "type": "string"
+        },
+        "notice": {
+          "ref": "#InviteNotice",
+          "type": "ref"
+        },
+        "offeredGroup": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "expired",
+            "joined",
+            "alreadyHeld",
+            "invalid"
+          ],
+          "type": "string"
+        },
+        "submittedAt": {
+          "format": "datetime",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "offeredGroup",
+        "inviteDrawer",
+        "notice",
+        "submittedAt"
+      ],
+      "type": "object"
+    },
+    "SubmittedBids": {
+      "properties": {
+        "bids": {
+          "items": {
+            "ref": "#SubmittedBidView",
+            "type": "ref"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bids"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "List the bids this node has made, newest first, with how far each has come. They are one\nperson's across all drawers, so a handle to some drawers does not cover them.",
+      "errors": [
+        {
+          "description": "The caller or their capability does not permit this operation.",
+          "name": "Denied"
+        },
+        {
+          "name": "Authority"
+        },
+        {
+          "name": "AuthorityUnavailable"
+        },
+        {
+          "name": "CommandReused"
+        },
+        {
+          "name": "CommandInFlight"
+        },
+        {
+          "name": "NotListed"
+        },
+        {
+          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "name": "OperationUnavailable"
+        },
+        {
+          "description": "This node holds no realm in the drawer, or cannot read its descriptor.",
+          "name": "UnknownDrawer"
+        },
+        {
+          "description": "A request named a key that is not a valid public key.",
+          "name": "InvalidKey"
+        },
+        {
+          "description": "The named key has no membership of the drawer that this change could move.",
+          "name": "NotAMember"
+        },
+        {
+          "description": "A request named a value that is not a doc id.",
+          "name": "InvalidDoc"
+        },
+        {
+          "description": "An invite link token or URL could not be parsed or names an unsupported envelope/transport.",
+          "name": "InvalidInviteLink"
+        },
+        {
+          "description": "No matching invite record or bid exists for the named drawer.",
+          "name": "InviteNotFound"
+        },
+        {
+          "description": "The invite was closed and no longer accepts bids or admissions.",
+          "name": "InviteClosed"
+        },
+        {
+          "description": "The invite's expiry timestamp has passed.",
+          "name": "InviteExpired"
+        },
+        {
+          "description": "The bid or offered realm proxy was already decided or admitted.",
+          "name": "DuplicateInviteBid"
+        },
+        {
+          "description": "The named bid realm roots more than one document, so which one is the bid is ambiguous.",
+          "name": "AmbiguousInviteBid"
+        },
+        {
+          "description": "The mother node that was to keep an invite, its drawer or a presented profile did not answer\nin time. Nothing was made, and the call can be repeated.",
+          "name": "MotherUnavailable"
+        },
+        {
+          "description": "The hive did not commit the change, or the service's storage failed; nothing the caller\nnamed is at fault.",
+          "name": "Failed"
+        }
+      ],
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#SubmittedBids",
+          "type": "ref"
+        }
+      },
+      "parameters": {
+        "properties": {
+          "capability": {
+            "type": "string"
+          }
+        },
+        "type": "params"
+      },
+      "type": "query"
+    }
+  },
+  "id": "org.example.daybook.drawers.invites.listSubmittedBids",
+  "lexicon": 1
+}

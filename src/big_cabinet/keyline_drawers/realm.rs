@@ -43,7 +43,9 @@ use super::listing::sqlite;
 use crate::hive::Hive;
 
 pub(super) mod invites;
+pub use invites::BidOutcome;
 pub use invites::InviteIndividual;
+pub use invites::SubmittedBid;
 pub use invites::UnboundRealm;
 
 #[cfg(test)]
@@ -361,7 +363,10 @@ impl Realms {
     /// Give up the realm of `drawer`: the index row and the four keyring entries (both seeds and
     /// both key-encryption keys). A drawer with no realm here is left alone.
     pub async fn forget(&self, drawer: DrawerId) -> Result<(), RealmError> {
-        sqlite::delete_realm(&self.db, drawer.node().0.to_vec()).await?;
+        let tx = self.db.begin_write().await?;
+        sqlite::delete_realm(&tx, drawer.node().0.to_vec()).await?;
+        sqlite::forget_submitted_bids(&tx, drawer.node().0.to_vec()).await?;
+        tx.commit().await?;
         for role in ["steward", "device"] {
             for kind in ["seed", "kek"] {
                 let (service, name) = self.keyring_entry(kind, role, &drawer.node().0);

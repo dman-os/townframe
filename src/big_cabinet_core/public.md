@@ -19,6 +19,7 @@ query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: St
 procedure org.example.daybook.drawers.dismissDrawer(DismissDrawer) -> (); // unstable
 procedure org.example.daybook.drawers.invites.issueInvite(IssueInvite) -> IssuedInvite; // unstable
 query org.example.daybook.drawers.invites.listInvites(capability?: String, drawer: String) -> DrawerInvites; // unstable
+query org.example.daybook.drawers.invites.listSubmittedBids(capability?: String) -> SubmittedBids; // unstable
 procedure org.example.daybook.drawers.invites.manageInvite(ManageInvite) -> (); // unstable
 procedure org.example.daybook.drawers.invites.openInvite(OpenInvite) -> OpenedInvite; // unstable
 procedure org.example.daybook.drawers.invites.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
@@ -644,6 +645,20 @@ struct SubmitInviteBid {
     identity?: Option<Identity>,
     inviteLink: String,
     presentProfile?: bool,
+}
+
+struct SubmittedBidView {
+    drawer?: String,
+    expiresAt?: Option<String>, // format datetime
+    inviteDrawer: String,
+    notice: InviteNotice,
+    offeredGroup: String,
+    state: "waiting" | "expired" | "joined" | "alreadyHeld" | "invalid",
+    submittedAt: String, // format datetime
+}
+
+struct SubmittedBids {
+    bids: Vec<SubmittedBidView>,
 }
 
 struct SubmittedInviteBid {
@@ -2957,10 +2972,14 @@ pub use invites::InviteView;
 pub use invites::IssueInvite;
 pub use invites::IssuedInvite;
 pub use invites::ListInvites;
+pub use invites::ListSubmittedBids;
 pub use invites::ManageInvite;
 pub use invites::OpenInvite;
 pub use invites::OpenedInvite;
 pub use invites::SubmitInviteBid;
+pub use invites::SubmittedBidState;
+pub use invites::SubmittedBidView;
+pub use invites::SubmittedBids;
 pub use invites::SubmittedInviteBid;
 pub use profiles::ChangeProfile;
 pub use profiles::DescribeProfile;
@@ -3288,6 +3307,11 @@ pub struct ListInvites {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSubmittedBids {
+    pub capability: Option<CapId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManageInvite {
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
@@ -3314,6 +3338,30 @@ pub struct SubmitInviteBid {
     pub present_profile: bool,
     pub display_name: Option<String>,
     pub identity: Option<Identity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubmittedBidState {
+    Waiting,
+    Expired,
+    Joined { drawer: DrawerId },
+    AlreadyHeld { drawer: DrawerId },
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubmittedBidView {
+    pub offered_group: GroupKey,
+    pub invite_drawer: DrawerId,
+    pub notice: InviteNotice,
+    pub submitted_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
+    pub state: SubmittedBidState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubmittedBids {
+    pub bids: Vec<SubmittedBidView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -217,8 +217,67 @@ pub struct SubmittedInviteBid {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
     pub bid_doc: DocId,
+    /// The bid's own ID, new for every submission. [`ListSubmittedBids`] lists the bid by it, and
+    /// once the bidder has joined it is the bidder's `proxy` in the drawer's member list.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
+}
+
+/// List the bids this node has made, newest first, with how far each has come. They are one
+/// person's across all drawers, so a handle to some drawers does not cover them.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListSubmittedBids {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+}
+
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmittedBids {
+    pub bids: Vec<SubmittedBidView>,
+}
+
+/// A bid this node made. It carries nothing that would open the invite or the drawer.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmittedBidView {
+    /// The bid's ID, as [`SubmittedInviteBid`] gave it.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub offered_group: GroupKey,
+    /// The invite it answers, which every bid made from the same link shares.
+    pub invite_drawer: DrawerId,
+    /// What the invite said of the drawer when the bid was made.
+    pub notice: InviteNotice,
+    pub submitted_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
+    #[serde(flatten)]
+    pub state: SubmittedBidState,
+}
+
+/// What the bidder can know of its bid. Neither a rejection nor the closing of the invite is among
+/// it: only the drawer's managers see those, so such a bid stays `waiting` until it expires.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum SubmittedBidState {
+    /// No answer has arrived. The managers may not have seen the bid, may have rejected it, or may
+    /// have closed the invite.
+    Waiting,
+    /// The invite ran out by this node's clock with no admission. This node has stopped looking.
+    Expired,
+    /// This node was admitted, checked that the drawer is the one the invite promised, and joined.
+    /// It says nothing about now: `ListDrawers` tells whether the membership still stands.
+    Joined { drawer: DrawerId },
+    /// This node was admitted to a drawer it already had a membership of, even a lapsed one, and
+    /// kept that. To join again after losing access, dismiss the drawer first and make a new bid.
+    AlreadyHeld { drawer: DrawerId },
+    /// The admission was not to the drawer the invite promised, so this node refused it.
+    Invalid,
 }
 
 method_core::methods! {
@@ -228,4 +287,5 @@ method_core::methods! {
     ManageInvite => (), procedure, "manageInvite";
     OpenInvite => OpenedInvite, procedure, "openInvite";
     SubmitInviteBid => SubmittedInviteBid, procedure, "submitInviteBid";
+    ListSubmittedBids => SubmittedBids, query, "listSubmittedBids";
 }

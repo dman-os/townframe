@@ -18,6 +18,7 @@ use secret_utils_rs::SecretStore;
 use sqlite_rs::Database;
 use sqlite_rs::test_support;
 
+use super::BidOutcome;
 use super::RealmError;
 use super::Realms;
 
@@ -283,7 +284,10 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
         expiring.expires_at,
         Some(Timestamp::from_millisecond(1_700_000_000_000).unwrap())
     );
-    realms.discard_unbound(expiring.group).await.unwrap();
+    realms
+        .discard_unbound(expiring.group, BidOutcome::Invalid)
+        .await
+        .unwrap();
 
     assert!(realms.all().await.unwrap().is_empty());
     assert_eq!(

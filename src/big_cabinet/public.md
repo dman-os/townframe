@@ -1079,6 +1079,7 @@ impl KeylineDrawers {
         self: &Arc<Self>,
         params: SubmitInviteBid,
     ) -> Result<SubmittedInviteBid, HostError>;
+    pub async fn submitted_bids(&self) -> Result<Vec<SubmittedBidView>, HostError>;
     pub async fn collect_pending_admissions(&self) -> Result<usize, HostError>;
     pub async fn list_invites(
         &self,
@@ -1368,6 +1369,13 @@ impl Placement {
 pub const SERVICE: &str = "big_cabinet.realm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BidOutcome {
+    Joined(DrawerId),
+    AlreadyHeld(DrawerId),
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InviteIndividual {
     pub individual: IndividualId,
     pub frozen: bool,
@@ -1457,6 +1465,12 @@ impl Realms {
         nonce: [u8; 32],
         invite_commitment: [u8; 32],
     ) -> Result<UnboundRealm, RealmError>;
+    pub async fn record_submission(
+        &self,
+        attempt: &UnboundRealm,
+        notice: &InviteNotice,
+    ) -> Result<(), RealmError>;
+    pub async fn submitted_bids(&self) -> Result<Vec<SubmittedBid>, RealmError>;
     pub async fn unbound_realms(&self) -> Result<Vec<UnboundRealm>, RealmError>;
     pub async fn unbound_realm(
         &self,
@@ -1471,6 +1485,7 @@ impl Realms {
     pub async fn discard_unbound(
         &self,
         group: GroupKey,
+        outcome: BidOutcome,
     ) -> Result<Option<UnboundRealm>, RealmError>;
     pub async fn mint_invite_individual(
         &self,
@@ -1494,6 +1509,16 @@ impl Realms {
         &self,
         individual: IndividualId,
     ) -> Result<(), RealmError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubmittedBid {
+    pub group: GroupKey,
+    pub invite_drawer: DrawerId,
+    pub submitted_at: Timestamp,
+    pub expires_at: Option<Timestamp>,
+    pub notice: InviteNotice,
+    pub outcome: Option<BidOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

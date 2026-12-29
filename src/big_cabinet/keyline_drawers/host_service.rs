@@ -46,6 +46,7 @@ use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListMembers;
+use big_cabinet_core::drawer::service::ListSubmittedBids;
 use big_cabinet_core::drawer::service::ListingChange;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MemberChange;
@@ -58,6 +59,7 @@ use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
+use big_cabinet_core::drawer::service::SubmittedBids;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::Permitted;
@@ -743,6 +745,22 @@ impl DrawersService {
             .map_err(|error| host_error(error, None))
     }
 
+    async fn list_submitted_bids(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ListSubmittedBids,
+    ) -> Result<SubmittedBids, DrawersError> {
+        let caller = self.caller(context, metadata, params.capability).await?;
+        caller.speaks_for_the_person()?;
+        let bids = self
+            .drawers
+            .submitted_bids()
+            .await
+            .map_err(|error| host_error(error, None))?;
+        Ok(SubmittedBids { bids })
+    }
+
     async fn describe_profile(
         &self,
         context: &RequestContext,
@@ -828,6 +846,7 @@ handle! {
     ManageInvite => (), manage_invite;
     OpenInvite => OpenedInvite, open_invite;
     SubmitInviteBid => SubmittedInviteBid, submit_invite_bid;
+    ListSubmittedBids => SubmittedBids, list_submitted_bids;
     DescribeProfile => DescribedProfile, describe_profile;
     ChangeProfile => OwnProfile, change_profile;
     FetchProfile => (), fetch_profile;
@@ -855,6 +874,7 @@ service_utils_rs::bind_service_protocol! {
             ManageInvite(ManageInvite),
             OpenInvite(OpenInvite),
             SubmitInviteBid(SubmitInviteBid),
+            ListSubmittedBids(ListSubmittedBids),
             DescribeProfile(DescribeProfile),
             ChangeProfile(ChangeProfile),
             FetchProfile(FetchProfile)
