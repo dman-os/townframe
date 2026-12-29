@@ -403,6 +403,12 @@ All items below are recorded from direct code inspection so we do not lose track
   - **Verified n0 relay & restart persistence:** `peers.online == true` (pinned home relay `https://euc1-1.relay.n0.iroh.link./`); `nodeId`, contact card, IP/port, and settled `euc1-1` ticket matched byte-for-byte before and after `systemctl --user restart mother-beta.service`.
   - **Settled ticket (`peers.address`):** `endpointaahdz7shuvse7ehjsoj6mjwb6h3wlupg6iq4ixyxy2nsgdhtwmq2mbiaenuhi5dqom5c6l3fovrtcljrfzzgk3dbpexg4mbonfzg62bonruw42zof4aqacrkaaap2oibaafcuaab7u4qcabrbtvcl7jzaeagiwe4a36ts~jnefaaea4zcmjlwbbpfsfbvjkzo6giznydjsaajbdsk3dtjkit6tncc6wyqhbacntoshouqgzlbdngpapeqqaic5i7uk5nmy74wgcjchx7qiiwlgpmo5u6qokn6zkpum2szfcgmrxluk4ihqogidamh6bmm2tbselh6bcibavv6r2jijsz3fay2wokok3gsdtkod33mrnnhh2jdcsfoao`
   - Note: `day exec org.example.daybook.anchoring.discoverHostedDevices` returns 404 on the local XRPC router as expected because `accept_anchoring: true` mounts `AnchoringProtocol` on the peer-to-peer Iroh endpoint, not the local XRPC router.
+- **Updated to the fp-101 build (2026-12-29, 18:44 UTC):**
+  - Node ID and settled ticket are unchanged, so apps that bundle the ticket need nothing. The upgrade ran first on a loopback copy of the data.
+  - Built from the `stack/fp-101-readme` code in an uncommitted host tree, so `day --version` reports `e9f40adcf` instead of a stack commit.
+  - Roll back: stop `mother-beta.service`, put back `~/mother-beta-bin/day.pre-fp101` and the data directory `~/mother-beta.bak-20261229`, start it. What was hosted after the update is lost.
+  - **Verified over n0 relays, 123 s end to end:** Alice creates a drawer and invites, Bob asks to join, Alice admits him, Bob reads and edits, Alice reads the edit. The two were never online together, so everything went through the mother. Two runs left small test drawers hosted for 30 days.
+  - **Open, idle cost:** it uses about 36% of one core with no peers connected (the old build averaged 15%). In the same time it logs `invalid invitation destinations` about 4 times a second for `zB7hbd2f5yqdjmwUMkGRv3fei7yQU6hSH1f4FjvEbMXHe`, an invite the mother itself opened before the `nodeTicket` rename. It also polls each hosted document for blob changes several times a second in all, and finds none. The SQLite threads use as much CPU as the async ones. What wakes the invite pass, and which of the two costs more, is not known.
 
 ### What a mother node carries, and why setting up a drawer was slow (2026-12-24)
 
