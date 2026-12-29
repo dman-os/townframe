@@ -280,6 +280,7 @@ _: {
               # `nix develop` appends the caller's own directories.
               XDG_DATA_DIRS = "${pkgs.fontconfig.out}/share:${pkgs.at-spi2-core}/share";
 
+              # FIXME: the big arse scripts inline suck.
               shellHook = ''
                 # stdenv exports CC=gcc. mbx caches host C/C++ only through the HOST_CC/HOST_CXX
                 # shims it hands to build scripts, and an explicit CC routes cc-rs around them;
