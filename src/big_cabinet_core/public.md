@@ -2671,6 +2671,34 @@ pub enum DpathSlotError {
 ## big_cabinet_core::drawer
 
 ```rust
+pub use entries::AddEntry;
+pub use entries::Added;
+pub use entries::Can;
+pub use entries::Change;
+pub use entries::CreateDoc;
+pub use entries::Created;
+pub use entries::DenyAction;
+pub use entries::DocItem;
+pub use entries::DrawerItem;
+pub use entries::Entry;
+pub use entries::EntryError;
+pub use entries::EntryPage;
+pub use entries::GoneChange;
+pub use entries::Item;
+pub use entries::Level;
+pub use entries::ListEntries;
+pub use entries::MemberId;
+pub use entries::NoShare;
+pub use entries::PutChange;
+pub use entries::RemoveEntry;
+pub use entries::Removed;
+pub use entries::Share;
+pub use entries::ShareDoc;
+pub use entries::ShareGrant;
+pub use entries::ShareId;
+pub use entries::Shared;
+pub use entries::Unshare;
+
 #[macros::datum(authority = "org.example.daybook")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Drawer {
@@ -2892,6 +2920,269 @@ pub struct UnknownLayoutTag(pub String);
 
 #[derive(Debug, thiserror::Error, displaydoc::Display)]
 pub struct UnknownMetaRoot(pub String);
+```
+
+## big_cabinet_core::drawer::entries
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddEntry {
+    pub command: CommandId,
+    pub drawer: DrawerId,
+    pub item: Item,
+    pub share: Share,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Added {
+    pub entry: Entry,
+    pub share: Option<ShareId>,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
+pub enum Can {
+    None,
+    Read,
+    Edit,
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Put(PutChange),
+    Gone(GoneChange),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+impl Change {
+    pub fn put(entry: Entry) -> Self;
+    pub fn gone(item: Item) -> Self;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateDoc {
+    pub command: CommandId,
+    pub drawer: DrawerId,
+    pub datums: BTreeMap<DatumKey, Json>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub doc: DocId,
+    pub heads: Vec<ChangeHash>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DenyAction {
+    Curate,
+    Share,
+}
+impl DenyAction {
+    pub fn as_str(self) -> &'static str;
+}
+impl fmt::Display for DenyAction;
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocItem {
+    pub doc: DocId,
+    pub extra: crate::datum::Extra,
+}
+impl crate::datum::DatumMember for DocItem;
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawerItem {
+    pub drawer: DrawerId,
+    pub extra: crate::datum::Extra,
+}
+impl crate::datum::DatumMember for DrawerItem;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub item: Item,
+    pub you_can: Can,
+    pub origin: EntryKind,
+    pub added_by: Option<MemberId>,
+}
+impl crate::datum::DatumShape for Entry;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum EntryError {
+    NotFound,
+    Denied { action: DenyAction },
+    Unavailable,
+    SharedButNotAdded { share: ShareId },
+    CommandReused { command: CommandId },
+    CommandInFlight { command: CommandId },
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntryPage {
+    pub changes: Vec<Change>,
+    pub through: u64,
+    pub caught_up: bool,
+    pub complete: bool,
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoneChange {
+    pub item: Item,
+    pub extra: crate::datum::Extra,
+}
+impl crate::datum::DatumMember for GoneChange;
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Doc(DocItem),
+    Drawer(DrawerItem),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+impl Item {
+    pub fn doc(doc: DocId) -> Self;
+    pub fn drawer(drawer: DrawerId) -> Self;
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
+pub enum Level {
+    Read,
+    Edit,
+}
+impl crate::datum::DatumShape for Level;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListEntries {
+    pub drawer: DrawerId,
+    pub after: u64,
+    pub limit: u32,
+    pub hold_ms: u32,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
+pub struct MemberId(pub GroupKey);
+impl FromStr for MemberId;
+impl fmt::Display for MemberId;
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoShare {
+    pub empty: Option<bool>,
+    pub extra: crate::datum::Extra,
+}
+impl NoShare {
+    pub fn new() -> Self;
+}
+impl Default for NoShare;
+impl crate::datum::DatumMember for NoShare;
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PutChange {
+    pub entry: Entry,
+    pub extra: crate::datum::Extra,
+}
+impl crate::datum::DatumMember for PutChange;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoveEntry {
+    pub command: CommandId,
+    pub drawer: DrawerId,
+    pub item: Item,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    pub drawer_still_has: Can,
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Share {
+    None(NoShare),
+    Grant(ShareGrant),
+    #[datum(other)]
+    Unknown(crate::datum::UnknownMember),
+}
+impl Share {
+    pub fn none() -> Self;
+    pub fn grant(level: Level, through: DrawerId) -> Self;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareDoc {
+    pub command: CommandId,
+    pub doc: DocId,
+    pub with: MemberId,
+    pub level: Level,
+    pub through: DrawerId,
+}
+
+#[macros::datum]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareGrant {
+    pub level: Level,
+    pub through: DrawerId,
+    pub extra: crate::datum::Extra,
+}
+impl crate::datum::DatumMember for ShareGrant;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct ShareId(_);
+impl ShareId {
+    pub const MAX_BYTES: usize = 256;
+    pub fn as_str(&self) -> &str;
+}
+impl TryFrom<String> for ShareId;
+impl fmt::Display for ShareId;
+impl<'de> Deserialize<'de> for ShareId;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    pub share: ShareId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unshare {
+    pub command: CommandId,
+    pub share: ShareId,
+}
 ```
 
 ## big_cabinet_core::drawer::node
