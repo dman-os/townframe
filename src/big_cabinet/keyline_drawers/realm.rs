@@ -47,6 +47,7 @@ pub use invites::BidOutcome;
 pub use invites::InviteIndividual;
 pub use invites::SubmittedBid;
 pub use invites::UnboundRealm;
+pub(super) mod mint;
 
 #[cfg(test)]
 mod tests;
@@ -244,14 +245,26 @@ impl Realms {
         db.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await?;
         let mut removed = 0;
-        for row in sqlite::realms(db).await? {
+        let local = sqlite::local_foundings(db).await?;
+        for row in &local {
+            mint::wait(drawer_of(&row.drawer)).await;
+        }
+        let registered = sqlite::realms(db, true).await?;
+        for drawer in registered
+            .into_iter()
+            .map(|row| row.drawer)
+            .chain(local.iter().map(|row| row.drawer.clone()))
+        {
             for role in ["steward", "device"] {
                 for kind in ["seed", "kek"] {
-                    let (service, name) = keyring_name(node, kind, role, &row.drawer);
+                    let (service, name) = keyring_name(node, kind, role, &drawer);
                     removed += usize::from(secrets.delete_secret(service, &name).await?);
                 }
             }
-            sqlite::delete_realm(db, row.drawer).await?;
+            sqlite::delete_realm(db, drawer).await?;
+        }
+        for row in local {
+            sqlite::finish_local_founding(db, row.drawer).await?;
         }
         removed += invites::delete_all_invite_entries(db, secrets, node).await?;
         Ok(removed)
@@ -338,7 +351,7 @@ impl Realms {
 
     /// Every realm of this node with what it knows of each drawer, in drawer order.
     pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, RealmError> {
-        Ok(sqlite::realms(&self.db)
+        Ok(sqlite::realms(&self.db, false)
             .await?
             .into_iter()
             .map(|row| entry_of_row!(row))
@@ -413,10 +426,16 @@ impl Realms {
         Ok(())
     }
 
-    /// Register every bound realm, unbound proxy, and invite individual with `hive` at open.
+    /// Register bound realms, unbound proxies and invite individuals at open. A
+    /// local founding still in progress might not even have both keys. Recovery
+    /// registers it only if the descriptor actually committed.
     pub async fn register_all(&self, hive: &Hive) -> Result<(), RealmError> {
-        for realm in self.all().await? {
-            Self::register(hive, &realm).await?;
+        for row in sqlite::realms(&self.db, true).await? {
+            Self::register(
+                hive,
+                &realm_of(&row.drawer, &row.group_id, &row.steward, &row.device),
+            )
+            .await?;
         }
         self.register_all_invite_principals(hive).await
     }

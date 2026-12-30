@@ -956,7 +956,7 @@ pub async fn follow(
 ```rust
 #[derive(Debug, thiserror::Error)]
 pub enum FoundError<E: std::fmt::Debug> {
-    Plan(PlanError<Infallible, Infallible>),
+    Plan(PlanError<sqlite_rs::SqlError, sqlite_rs::SqlError>),
     Content(E),
     MemberList(String),
     Roster(String),

@@ -80,6 +80,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/016_submitted_bids.sql" = "2f2d5d4b84ed7433a676594004a316b30babe6956b1f821350ac627136d4eef9"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/017_system_drawer.sql" = "19fef771841cf5100ecbeb2d1a8634cb2028fa99c266de46793ec5d54aed2fbf"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/018_follow_generation.sql" = "d85762620d68360481d496946b9de2fbbc3725089dc2ab804beac4eda8bda96a"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/019_local_foundings.sql" = "217321e58e8578d86d15f606030ba7787a0cd189e014bc3d3be873d7bac1f452"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

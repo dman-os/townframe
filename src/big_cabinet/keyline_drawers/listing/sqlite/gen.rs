@@ -23,6 +23,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 16, name: "016_submitted_bids.sql", sql: include_str!("migrations/016_submitted_bids.sql") },
     Migration { version: 17, name: "017_system_drawer.sql", sql: include_str!("migrations/017_system_drawer.sql") },
     Migration { version: 18, name: "018_follow_generation.sql", sql: include_str!("migrations/018_follow_generation.sql") },
+    Migration { version: 19, name: "019_local_foundings.sql", sql: include_str!("migrations/019_local_foundings.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +67,11 @@ pub async fn anchor_realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawe
     set.optional()
 }
 
+pub const BEGIN_LOCAL_FOUNDING_SQL: &str = include_str!("queries/begin_local_founding.sql");
+pub async fn begin_local_founding(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(BEGIN_LOCAL_FOUNDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
+
 pub const BUMP_FOLLOW_GENERATION_SQL: &str = include_str!("queries/bump_follow_generation.sql");
 pub async fn bump_follow_generation(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(BUMP_FOLLOW_GENERATION_SQL, &[]).await
@@ -79,6 +85,11 @@ pub async fn clear_inventories(db: &impl crate::sqlite_rs_alias::Executor, drawe
 pub const CLEAR_NODES_SQL: &str = include_str!("queries/clear_nodes.sql");
 pub async fn clear_nodes(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(CLEAR_NODES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
+
+pub const COMMIT_LOCAL_FOUNDING_SQL: &str = include_str!("queries/commit_local_founding.sql");
+pub async fn commit_local_founding(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(COMMIT_LOCAL_FOUNDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +199,11 @@ pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<
     set.optional()
 }
 
+pub const FINISH_LOCAL_FOUNDING_SQL: &str = include_str!("queries/finish_local_founding.sql");
+pub async fn finish_local_founding(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FINISH_LOCAL_FOUNDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
+
 pub const FOLLOW_GENERATION_SQL: &str = include_str!("queries/follow_generation.sql");
 pub async fn follow_generation(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(FOLLOW_GENERATION_SQL, &[]).await?;
@@ -276,6 +292,24 @@ pub async fn invite_individuals(db: &impl crate::sqlite_rs_alias::QueryExecutor)
 pub const KEEP_ANCHOR_PROOF_SQL: &str = include_str!("queries/keep_anchor_proof.sql");
 pub async fn keep_anchor_proof(db: &impl crate::sqlite_rs_alias::Executor, proof: String, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(KEEP_ANCHOR_PROOF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(proof), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalFoundingsRow {
+    pub drawer: Vec<u8>,
+    pub committed: bool,
+}
+impl crate::sqlite_rs_alias::FromRow for LocalFoundingsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(LocalFoundingsRow { drawer: row.get::<Vec<u8>>("drawer")?, committed: row.get::<bool>("committed")? })
+    }
+}
+
+pub const LOCAL_FOUNDINGS_SQL: &str = include_str!("queries/local_foundings.sql");
+pub async fn local_foundings(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<LocalFoundingsRow>> {
+    let set = db.query(LOCAL_FOUNDINGS_SQL, &[]).await?;
+    set.all()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -451,14 +485,19 @@ impl crate::sqlite_rs_alias::FromRow for RealmsRow {
 }
 
 pub const REALMS_SQL: &str = include_str!("queries/realms.sql");
-pub async fn realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<RealmsRow>> {
-    let set = db.query(REALMS_SQL, &[]).await?;
+pub async fn realms(db: &impl crate::sqlite_rs_alias::QueryExecutor, registering: bool) -> SqlResult<Vec<RealmsRow>> {
+    let set = db.query(REALMS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(registering)]).await?;
     set.all()
 }
 
 pub const RESERVE_ANCHOR_REALM_SQL: &str = include_str!("queries/reserve_anchor_realm.sql");
 pub async fn reserve_anchor_realm(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, descriptor: Vec<u8>, realm: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(RESERVE_ANCHOR_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor), crate::sqlite_rs_alias::IntoValue::into_value(realm)]).await
+}
+
+pub const RETIRE_LOCAL_FOUNDINGS_SQL: &str = include_str!("queries/retire_local_foundings.sql");
+pub async fn retire_local_foundings(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RETIRE_LOCAL_FOUNDINGS_SQL, &[]).await
 }
 
 pub const SET_INVITE_INDIVIDUAL_SERVED_SQL: &str = include_str!("queries/set_invite_individual_served.sql");

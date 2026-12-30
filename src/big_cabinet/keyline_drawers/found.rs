@@ -110,7 +110,7 @@ pub struct FoundedDrawer {
 pub enum FoundError<E: std::fmt::Debug> {
     /// The plan did not commit; nothing of the drawer was stored.
     #[error("the hive did not commit the plan founding the drawer: {0:?}")]
-    Plan(PlanError<Infallible, Infallible>),
+    Plan(PlanError<sqlite_rs::SqlError, sqlite_rs::SqlError>),
     /// The caller could not build the descriptor's content.
     #[error("the descriptor's content could not be built: {0:?}")]
     Content(E),
@@ -139,6 +139,7 @@ pub struct Reserved {
     roster: DocReservation,
     sensitive_meta_doc: DocReservation,
     main_inventory: DocReservation,
+    journaled: bool,
 }
 
 impl Reserved {
@@ -153,7 +154,19 @@ impl Reserved {
             roster: hive.reserve_doc(),
             sensitive_meta_doc: hive.reserve_doc(),
             main_inventory: hive.reserve_doc(),
+            journaled: false,
         }
+    }
+
+    /// A host-managed founding must be recoverable from before the first
+    /// keyring write. Low-level founders supply and retain their own keys.
+    pub(super) async fn record(
+        mut self,
+        db: &sqlite_rs::Database,
+    ) -> Result<Self, sqlite_rs::SqlError> {
+        super::listing::sqlite::begin_local_founding(db, self.drawer().node().0.to_vec()).await?;
+        self.journaled = true;
+        Ok(self)
     }
 
     /// The drawer the plan will found.
@@ -299,7 +312,23 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     )
     .await
     .map_err(FoundError::Roster)?;
-    let mut plan = Plan::<_, Infallible>::new(hive);
+    let mut plan = Plan::<_, sqlite_rs::SqlError>::new(hive);
+    if reserved.journaled {
+        // A submitted plan can outlive its caller. Recovery takes the same
+        // SQL writer to retire unfinished reservations. Only one can win.
+        let drawer = founder.drawer;
+        plan.with_rows(move |tx| {
+            Box::pin(async move {
+                let changed =
+                    super::listing::sqlite::commit_local_founding(tx, drawer.node().0.to_vec())
+                        .await?;
+                if changed.rows_affected != 1 {
+                    return Err(sqlite_rs::SqlError::NoRows);
+                }
+                Ok(())
+            })
+        });
+    }
     plan.memberships(by, batch);
     // Every metadata reader sees the docs rooted in Meta; relays do not see the one in
     // Sensitive. The steward administers Owners, not Meta or Sensitive, so Owners is also a

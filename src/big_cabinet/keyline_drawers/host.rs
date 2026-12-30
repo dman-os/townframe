@@ -45,6 +45,7 @@ use super::invites::InviteNetwork;
 use super::listing::Listing;
 use super::listing::ListingError;
 use super::listing::Verdict;
+use super::listing::sqlite;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use super::realm::DrawerUse;
@@ -58,6 +59,7 @@ use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
 mod allocation;
+pub(super) use allocation::create_local;
 #[cfg(test)]
 mod tests;
 
@@ -171,9 +173,12 @@ pub struct KeylineDrawers {
     pub(super) texts: super::titles::Texts,
     /// The readers of invites and tickets being served now, each by one call at a time.
     pub(super) shared_readers: super::shared_reader::SharedReaders,
+    /// Serialize lookup and founding, not just the write: concurrent first users
+    /// otherwise reserve different identities for the same node-local drawer.
+    local_drawer: Arc<tokio::sync::Semaphore>,
     /// Held while this node's own profile is founded, so that it is founded once.
     pub(super) own_profile: tokio::sync::Semaphore,
-    realms: Realms,
+    realms: Arc<Realms>,
 }
 
 impl crate::hive::DocRealms for KeylineDrawers {
@@ -296,9 +301,10 @@ impl KeylineDrawers {
             anchoring_configuration: Default::default(),
             collection: Default::default(),
             shared_readers: Default::default(),
+            local_drawer: Arc::new(tokio::sync::Semaphore::new(1)),
             own_profile: tokio::sync::Semaphore::new(1),
             anchor_demands: Default::default(),
-            realms,
+            realms: Arc::new(realms),
         };
         this.recover_drawers().await?;
         for entry in this.realms.realm_entries().await? {
@@ -382,32 +388,55 @@ impl KeylineDrawers {
         Ok(self.hive.local_keyhive_contact_card(realm.device).await)
     }
 
-    /// Found a drawer through a new realm of this node and remember it.
+    /// Found an ordinary drawer, or get the node's default (using `accepts` only at founding).
     pub async fn create(
         &self,
         accepts: Vec<DocKind>,
         realm_default: bool,
     ) -> Result<DrawerRef, HostError> {
-        let used_as = if realm_default {
-            DrawerUse::Default
-        } else {
-            DrawerUse::Ordinary
-        };
-        self.create_reserved(Reserved::new(&self.hive), accepts, used_as)
-            .await
+        if realm_default {
+            return create_local(self, accepts, DrawerUse::Default).await;
+        }
+        self.create_reserved(
+            Reserved::new(&self.hive),
+            accepts,
+            DrawerUse::Ordinary,
+            None,
+        )
+        .await
     }
 
-    pub(super) async fn create_reserved(
+    async fn create_reserved(
         &self,
         reserved: Reserved,
         accepts: Vec<DocKind>,
         used_as: DrawerUse,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> Result<DrawerRef, HostError> {
+        let reserved = reserved.record(&self.realms.db).await?;
         let drawer = reserved.drawer();
-        let realm = self
-            .realms
-            .mint(drawer, reserved.proxy(), &reserved.descriptor(), used_as)
-            .await?;
+        let realms = Arc::clone(&self.realms);
+        // Until the realm row exists, another first user cannot see this
+        // reservation in default_entries/system_entries. Keep the permit
+        // with the mint even if the caller goes away.
+        let (reserved, minted, _permit) = super::realm::mint::complete(drawer, async move {
+            let minted = realms
+                .mint(drawer, reserved.proxy(), &reserved.descriptor(), used_as)
+                .await;
+            (reserved, minted, permit)
+        })
+        .await;
+        let realm = match minted {
+            Ok(realm) => realm,
+            Err(error) => {
+                // A failed mint may have left seeds before inserting its row.
+                if !matches!(error, RealmError::Held) {
+                    self.realms.forget(drawer).await?;
+                }
+                sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
+                return Err(error.into());
+            }
+        };
         let founded = async {
             realm.register(self).await?;
             let initial = match used_as {
@@ -458,11 +487,13 @@ impl KeylineDrawers {
             Ok(founded) => founded,
             Err(error) => {
                 realm.retire(self).await?;
+                sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
                 return Err(error);
             }
         };
         let open = OpenDrawer::open(&self.hive, realm, founded.reference.clone()).await?;
         self.listing.track(&open).await?;
+        sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
         Ok(founded.reference)
     }
 
@@ -640,12 +671,6 @@ impl KeylineDrawers {
     /// The default drawer of this node's realm, made the first time it is asked for. It is titled only
     /// then, so a title its owner removed stays removed.
     pub async fn default_drawer(&self) -> Result<DrawerRef, HostError> {
-        self.listing.catch_up().await?;
-        for entry in self.realms.default_entries().await? {
-            if matches!(self.judge(&entry).await?, Judged::Stands(Standing::Owner)) {
-                return Ok(entry.reference());
-            }
-        }
         self.create(DocKind::everything(), true).await
     }
 
