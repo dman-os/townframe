@@ -257,7 +257,11 @@ type PreparedAdmissionJson = {
 
 type InviteDecision = {
   inviteDrawer: string;
-  pendingBids: Array<{ inviteRealm: string; displayName?: string }>;
+  pendingBids: Array<{
+    inviteRealm: string;
+    offeredGroup: string;
+    displayName?: string;
+  }>;
 };
 
 declare global {
@@ -303,7 +307,7 @@ type OpenedInviteJson = {
 type SubmittedInviteBidJson = {
   inviteDrawer: string;
   inviteRealm: string;
-  bidDoc: string;
+  offeredGroup: string;
 };
 
 // An editor changes the notes a drawer lists. A note they add stays unlisted until a curator signs
@@ -588,9 +592,25 @@ test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", 
       issued.inviteLink,
     );
     expect(bid.inviteDrawer).toEqual(issued.inviteDrawer);
+    expect(bid.inviteRealm).toMatch(/.+/);
     expect(bid.inviteRealm).not.toEqual(drawer);
     expect(bid.inviteRealm).not.toEqual(issued.inviteDrawer);
-    expect(bid.bidDoc).not.toBe("");
+    expect(bid.offeredGroup).toMatch(/.+/);
+    expect(bid).not.toHaveProperty("bidDoc");
+    const review = () =>
+      issuer.page.evaluate((id) => window.peerNode.listInvites(id), drawer);
+    await expect.poll(review, { timeout: 60_000 }).toMatchObject([
+      {
+        inviteDrawer: issued.inviteDrawer,
+        pendingBids: [
+          {
+            inviteRealm: bid.inviteRealm,
+            offeredGroup: bid.offeredGroup,
+            displayName: "Browser invitee",
+          },
+        ],
+      },
+    ]);
 
     await issuer.page.evaluate(() =>
       (window as unknown as { peerNode: PeerBridge }).peerNode.stop(),

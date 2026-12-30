@@ -81,7 +81,6 @@ fn invite() -> InviteView {
     let person = |n: u8, name: &str| {
         json!({
             "inviteRealm": drawer(n),
-            "bidDoc": doc(n),
             "offeredGroup": GroupKey([n; 32]),
             "displayName": name,
             "verification": "profileOnly",

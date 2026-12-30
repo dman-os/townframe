@@ -290,7 +290,6 @@ impl KeylineDrawers {
                         .map(|read| read.unwrap_or_else(ProfileReading::from));
                     pending_bids.push(InviteBidView {
                         invite_realm,
-                        bid_doc,
                         offered_group: bid.offered_group,
                         verification: profile
                             .as_ref()
@@ -305,7 +304,6 @@ impl KeylineDrawers {
                 .into_iter()
                 .map(|a| InviteAdmissionView {
                     invite_realm: DrawerId::new(a.invite_realm),
-                    bid_doc: a.bid_doc,
                     offered_group: a.offered_group,
                     profile_doc: a.profile_doc,
                     display_name: a.display_name,

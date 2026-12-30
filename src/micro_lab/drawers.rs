@@ -615,7 +615,7 @@ fn invite_people(invite: &InviteView, busy: bool, send: Callback<Event>) -> Elem
     rsx! {
         ul { class: "flex flex-col gap-2 list-none", "aria-label": "People of this invite",
             for bid in &invite.pending_bids {
-                li { key: "bid-{bid.bid_doc}", class: "flex items-center gap-2",
+                li { key: "bid-{bid.invite_realm}", class: "flex items-center gap-2",
                     span { "{name(&bid.display_name)} asks to join." }
                     Button {
                         variant: ButtonVariant::Secondary,
@@ -630,7 +630,7 @@ fn invite_people(invite: &InviteView, busy: bool, send: Callback<Event>) -> Elem
                 }
             }
             for admission in admitted {
-                li { key: "admitted-{admission.bid_doc}", class: "flex items-center gap-2",
+                li { key: "admitted-{admission.invite_realm}", class: "flex items-center gap-2",
                     span { "{name(&admission.display_name)} was admitted." }
                     Button {
                         variant: ButtonVariant::Secondary,
