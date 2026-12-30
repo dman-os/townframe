@@ -1,5 +1,5 @@
 //! Curator removal cuts: a prepared local edit versus a remote commit unseen by the
-//! owner. Re-granting Edit separates what Hive will apply from what Cabinet should list.
+//! owner. Re-granting Edit to the same author reapplies both additions and deletions.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -193,6 +193,7 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     let first = entry(42);
     let late = entry(43);
     let (seen, unseen) = (first.0.clone(), late.0.clone());
+    let remove = BTreeSet::from([seen.clone()]);
     let inspect = move |doc: &Automerge| {
         let heads = doc.get_heads();
         let gate = Gate::new(doc, &heads);
@@ -204,26 +205,34 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     let (heads, [accepted, absent]) = &cut;
     assert!(matches!(
         accepted,
-        Verdict::Accepted {
-            native: Some(_),
-            ..
-        }
+        Verdict::Accepted { native: Some(_), datum_heads, .. } if datum_heads == heads
     ));
-    assert!(matches!(absent, Verdict::Accepted { native: None, .. }));
+    assert!(matches!(
+        absent,
+        Verdict::Accepted { native: None, datum_heads, .. } if datum_heads.is_empty()
+    ));
     pull(&alice, a, b).await;
     assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
 
     bob.endpoint.unserve(b).await;
-    signed::edit(remote, b, &source, vec![late]).await.unwrap();
-    let (offline, [retained, added]) = there.read(inspect.clone()).await.unwrap();
-    assert_ne!(&offline, heads);
-    assert_eq!(&retained, accepted);
+    let (handle, edit) =
+        signed::prepare_as::<Infallible>(remote, b, b, &source, vec![late], remove)
+            .await
+            .unwrap()
+            .unwrap();
+    handle.edit(b, edit).await.unwrap();
+    drop(handle);
+    let offline = there.read(inspect.clone()).await.unwrap();
+    let (offline_heads, [removed, added]) = &offline;
+    assert_ne!(offline_heads, heads);
+    // Unlike a never-written slot, a signed deletion has a signature at the new head.
+    assert!(matches!(
+        removed,
+        Verdict::Accepted { native: None, datum_heads, .. } if datum_heads == offline_heads
+    ));
     assert!(matches!(
         added,
-        Verdict::Accepted {
-            native: Some(_),
-            ..
-        }
+        Verdict::Accepted { native: Some(_), datum_heads, .. } if datum_heads == offline_heads
     ));
     assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
     owner.remove_curator(proxy).await.unwrap();
@@ -251,9 +260,8 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
     assert_eq!(there.read(inspect.clone()).await.unwrap(), cut);
 
-    // Characterize the storage layer, NOT the desired listing semantics. A fresh grant to
-    // the same device makes its old commit applicable again. No one writes a new roster
-    // change. Gate alone cannot distinguish this from an authorized new editorial act.
+    // Restoring Edit to the same device reapplies its original deletion and addition.
+    // No one writes a new roster change: Gate must see the same signed heads.
     owner.add_curator(proxy).await.unwrap();
     pull(&bob, b, a).await;
     pull(&alice, a, b).await;
@@ -261,9 +269,8 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
         remote.standing(roster.into(), &[b.into()]).await,
         [Some(Power::Edit)]
     );
-    let restored = (offline, [retained, added]);
-    assert_eq!(here.read(inspect.clone()).await.unwrap(), restored);
-    assert_eq!(there.read(inspect).await.unwrap(), restored);
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), offline);
+    assert_eq!(there.read(inspect).await.unwrap(), offline);
     drop((here, there, owner));
     bob.shutdown().await;
     alice.shutdown().await;
