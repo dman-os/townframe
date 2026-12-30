@@ -209,7 +209,12 @@ _: {
 
         wasmBindgenCli
         binaryen
-        wasmtime
+        # Cargo 1.100 puts the build hash in a subdirectory. Backport nixpkgs 744b0b31bd4a.
+        (wasmtime.overrideAttrs (old: {
+          postInstall =
+            lib.replaceStrings [ "wasmtime-c-api-impl-*" ] [ "wasmtime-c-api-impl/*" ]
+              old.postInstall;
+        }))
         wasm-tools
 
         # Model checking: the `spec` scripts run TLC on this JDK.
