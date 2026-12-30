@@ -393,7 +393,7 @@ fn InviteSheet(browser: Browser) -> Element {
                     can_read,
                     invite_title: state.people.invite_title.clone(),
                     invite_note: state.people.invite_note.clone(),
-                    creating_invite: state.people.creating_invite,
+                    creating_invite: state.people.creating_invite.is_some(),
                     drawer,
                 }
             }

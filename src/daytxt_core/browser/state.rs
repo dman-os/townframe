@@ -151,7 +151,27 @@ impl Selection {
 pub enum DraftId {
     /// The new note [`Destination::NewNote`] names.
     New(u64),
-    Note(DocId, DatumKey),
+    /// A draft stays with the drawer through which the note was opened, even when another
+    /// drawer lists the same document.
+    Note(DrawerId, DocId, DatumKey),
+}
+
+impl DraftId {
+    fn is_open(&self, opened: &Opened) -> bool {
+        match (self, opened) {
+            (Self::New(number), Opened::At(Destination::NewNote { draft, .. })) => number == draft,
+            (
+                Self::Note(origin, document, slot),
+                Opened::At(Destination::Datum {
+                    drawer,
+                    doc,
+                    key,
+                    pin: None,
+                }),
+            ) => origin == drawer && document == doc && slot == key,
+            _ => false,
+        }
+    }
 }
 
 /// Text that is not saved. It is kept until it is saved or discarded, wherever the reader goes.
@@ -238,7 +258,8 @@ pub struct PeopleUi {
     pub grant_role: KnownInviteGrantRole,
     pub invite_title: String,
     pub invite_note: String,
-    pub creating_invite: bool,
+    /// Only this request can publish its link into the current sheet.
+    pub creating_invite: Option<u64>,
     pub created_invite: Option<IssuedInvite>,
     pub copied_invite: bool,
     pub busy: bool,
@@ -256,7 +277,7 @@ impl Default for PeopleUi {
             grant_role: KnownInviteGrantRole::Curator,
             invite_title: String::new(),
             invite_note: String::new(),
-            creating_invite: false,
+            creating_invite: None,
             created_invite: None,
             copied_invite: false,
             busy: false,
@@ -374,7 +395,7 @@ pub enum Event {
     CreateInvite {
         drawer: DrawerId,
     },
-    InviteCreated(Result<IssuedInvite, BrowseError>),
+    InviteCreated(u64, Result<IssuedInvite, BrowseError>),
     CopyInviteLink,
     ManageInvite {
         drawer: DrawerId,
@@ -454,6 +475,7 @@ pub enum Effect {
         to: Destination,
     },
     IssueInvite {
+        generation: u64,
         drawer: DrawerId,
         grant_role: KnownInviteGrantRole,
         title: Option<String>,
@@ -699,11 +721,11 @@ impl State {
         let id = match &self.opened {
             Opened::At(Destination::NewNote { draft, .. }) => DraftId::New(*draft),
             Opened::At(Destination::Datum {
+                drawer,
                 doc,
                 key,
                 pin: None,
-                ..
-            }) => DraftId::Note(doc.clone(), key.clone()),
+            }) => DraftId::Note(*drawer, doc.clone(), key.clone()),
             _ => return None,
         };
         let draft = self.drafts.get(&id)?;
@@ -721,6 +743,7 @@ impl State {
                 self.members = None;
                 self.invites.clear();
                 self.watched_invites.clear();
+                self.people = PeopleUi::default();
                 if self.visit.take().is_some() {
                     effects.push(Effect::Leave);
                 }
@@ -777,6 +800,10 @@ impl State {
                 }
             }
             Event::Edit => self.edit(),
+            // Only the current editor can act on a draft. In particular, Replace uses this
+            // page's read as its new base. Save replies still belong to the original draft.
+            Event::Typed(id, _) | Event::Save(id) | Event::Replace(id) | Event::Discard(id)
+                if !id.is_open(&self.opened) => {}
             Event::Typed(id, text) => {
                 if let Some(draft) = self.drafts.get_mut(&id) {
                     draft.text = text;
@@ -812,7 +839,7 @@ impl State {
             | Event::SetInviteTitle(_)
             | Event::SetInviteNote(_)
             | Event::CreateInvite { .. }
-            | Event::InviteCreated(_)
+            | Event::InviteCreated(..)
             | Event::CopyInviteLink) => self.apply_people(event, effects),
             event @ (Event::ManageInvite { .. }
             | Event::InviteManaged(_)
@@ -931,14 +958,16 @@ impl State {
             Event::SetInviteTitle(title) => self.people.invite_title = title,
             Event::SetInviteNote(note) => self.people.invite_note = note,
             Event::CreateInvite { drawer } => {
-                if !self.people.creating_invite
+                if self.people.creating_invite.is_none()
                     && self.opened_drawer() == Some(drawer)
                     && self.can_grant(drawer, self.people.grant_role)
                 {
-                    self.people.creating_invite = true;
+                    let generation = self.generation();
+                    self.people.creating_invite = Some(generation);
                     self.people.error = None;
                     self.people.copied_invite = false;
                     effects.push(Effect::IssueInvite {
+                        generation,
                         drawer,
                         grant_role: self.people.grant_role,
                         title: non_empty(&self.people.invite_title),
@@ -946,11 +975,11 @@ impl State {
                     });
                 }
             }
-            Event::InviteCreated(result) => {
-                if !self.people.creating_invite {
+            Event::InviteCreated(generation, result) => {
+                if self.people.creating_invite != Some(generation) {
                     return;
                 }
-                self.people.creating_invite = false;
+                self.people.creating_invite = None;
                 match result {
                     Ok(issued) => {
                         self.people.created_invite = Some(issued);
@@ -962,11 +991,13 @@ impl State {
                 }
             }
             Event::CopyInviteLink => {
-                if self
+                if !self
                     .opened_drawer()
                     .is_some_and(|drawer| self.can_manage_drawer(drawer))
-                    && let Some(issued) = &self.people.created_invite
                 {
+                    return;
+                }
+                if let Some(issued) = &self.people.created_invite {
                     let text = issued
                         .invite_url
                         .clone()
@@ -1205,11 +1236,12 @@ impl State {
             // Drop manager-only data before rendering the changed drawer, even while a
             // previous invite feed still has an update in flight.
             self.invites.retain(|id, _| next.binary_search(id).is_ok());
-            if let Some(drawer) = self.opened_drawer()
-                && next.binary_search(&drawer).is_err()
+            if self
+                .opened_drawer()
+                .is_some_and(|drawer| next.binary_search(&drawer).is_err())
             {
                 self.people.created_invite = None;
-                self.people.creating_invite = false;
+                self.people.creating_invite = None;
                 self.people.copied_invite = false;
             }
             self.watched_invites = next.clone();
@@ -1240,6 +1272,7 @@ impl State {
             self.page = None;
             self.members = None;
             self.people.drawer = None;
+            self.people.creating_invite = None;
             self.people.view = PeopleView::Overview;
             self.people.created_invite = None;
             self.people.copied_invite = false;
@@ -1446,7 +1479,7 @@ impl State {
             return;
         };
         self.drafts
-            .entry(DraftId::Note(doc.clone(), key.clone()))
+            .entry(DraftId::Note(*drawer, doc.clone(), key.clone()))
             .or_insert_with(|| Draft {
                 drawer: *drawer,
                 text: note_text(&value).expect("only a note is edited"),
@@ -1497,7 +1530,7 @@ impl State {
                         key: draft.key.clone(),
                         pin: None,
                     },
-                    DraftId::Note(doc.clone(), draft.key.clone()),
+                    DraftId::Note(draft.drawer, doc.clone(), draft.key.clone()),
                 ))
             }
             _ => None,
@@ -1520,17 +1553,7 @@ impl State {
             }
             return;
         }
-        let open = match (&self.page, &id) {
-            (
-                Some(Page {
-                    at: Destination::Datum { doc, key, .. },
-                    ..
-                }),
-                DraftId::Note(saved, slot),
-            ) => doc == saved && key == slot,
-            _ => false,
-        };
-        if open && (conflict || !self.drafts.contains_key(&id)) {
+        if id.is_open(&self.opened) && (conflict || !self.drafts.contains_key(&id)) {
             self.reread(effects);
         }
     }

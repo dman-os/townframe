@@ -318,7 +318,7 @@ fn losing_a_drawer_takes_what_was_read_through_it_and_leaves_the_draft() {
     let visit = reader.visit_generation(Destination::Drawer(drawer(1)));
     reader.open_and_read(at(1), 1, "secret");
     reader.on(Event::Edit);
-    let id = DraftId::Note(doc(1), main_note());
+    let id = DraftId::Note(drawer(1), doc(1), main_note());
     reader.on(Event::Typed(id.clone(), "mine".to_owned()));
     reader.on(Event::VisitEnded {
         generation: visit,
@@ -337,7 +337,7 @@ fn a_draft_outlives_leaving_the_note_and_the_browser() {
     let mut reader = Reader::default();
     reader.open_and_read(at(1), 1, "one");
     reader.on(Event::Edit);
-    let id = DraftId::Note(doc(1), main_note());
+    let id = DraftId::Note(drawer(1), doc(1), main_note());
     reader.on(Event::Typed(id.clone(), "one and".to_owned()));
     reader.on(Event::Save(id.clone()));
     reader.open_and_read(at(2), 1, "two");
@@ -353,6 +353,99 @@ fn a_draft_outlives_leaving_the_note_and_the_browser() {
     );
 }
 
+#[test]
+fn the_same_note_in_garden_and_family_has_independent_drafts_and_saves() {
+    let mut reader = Reader::default();
+    let garden = drawer(1);
+    let family = drawer(2);
+    let note = |drawer| Destination::Datum {
+        drawer,
+        doc: doc(7),
+        key: main_note(),
+        pin: None,
+    };
+    let garden_id = DraftId::Note(garden, doc(7), main_note());
+    let family_id = DraftId::Note(family, doc(7), main_note());
+    reader.open_and_read(note(garden), 1, "one");
+    reader.on(Event::Edit);
+    reader.on(Event::Typed(garden_id.clone(), "garden draft".into()));
+
+    reader.open_and_read(note(family), 2, "two");
+    assert!(reader.state.open_draft().is_none());
+    reader.on(Event::Edit);
+    let (id, draft) = reader.state.open_draft().unwrap();
+    assert_eq!(id, family_id);
+    assert_eq!(draft.text, "two");
+    // A delayed editor event cannot save Garden's text or rebase it onto Family's read.
+    reader.on(Event::Typed(garden_id.clone(), "wrong drawer".into()));
+    assert!(reader.on(Event::Save(garden_id.clone())).is_empty());
+    assert!(reader.on(Event::Replace(garden_id.clone())).is_empty());
+    reader.on(Event::Discard(garden_id.clone()));
+    reader.on(Event::Typed(family_id.clone(), "family draft".into()));
+    let save = |id: DraftId, drawer: DrawerId, clock, text: &str| Effect::Save {
+        draft: id,
+        drawer,
+        doc: Some(doc(7)),
+        key: main_note(),
+        value: note_value(text, None),
+        base: version(clock),
+    };
+    assert_eq!(
+        reader.on(Event::Save(family_id.clone())),
+        vec![save(family_id.clone(), family, 2, "family draft")]
+    );
+
+    reader.open_and_read(note(garden), 3, "three");
+    // An answer to Family's save must not reread Garden's page or clear its editor.
+    assert!(
+        reader
+            .on(Event::Saved(family_id.clone(), Ok(())))
+            .is_empty()
+    );
+    assert!(!reader.state.drafts.contains_key(&family_id));
+    let (id, draft) = reader.state.open_draft().unwrap();
+    assert_eq!(id, garden_id);
+    assert_eq!(draft.text, "garden draft");
+    assert_eq!(
+        reader.on(Event::Save(id)),
+        vec![save(garden_id, garden, 1, "garden draft")]
+    );
+}
+
+#[test]
+fn a_new_note_conflict_settles_the_draft_in_its_original_drawer() {
+    let mut reader = Reader::default();
+    let from = Destination::NewNote {
+        drawer: drawer(1),
+        draft: 0,
+    };
+    let id = DraftId::New(0);
+    reader.on(Event::Shown(Opened::At(from.clone())));
+    reader.on(Event::Typed(id.clone(), "mine".into()));
+    reader.on(Event::Save(id.clone()));
+    reader.on(Event::DocumentMade(id.clone(), doc(7)));
+    reader.open_and_read(
+        Destination::Datum {
+            drawer: drawer(2),
+            doc: doc(7),
+            key: main_note(),
+            pin: None,
+        },
+        2,
+        "theirs",
+    );
+    assert_eq!(
+        reader.on(Event::Saved(id, Err(BrowseError::Conflict))),
+        vec![Effect::Settle { from, to: at(7) }]
+    );
+    assert!(reader.state.open_draft().is_none());
+    reader.open_and_read(at(7), 2, "theirs");
+    let (id, draft) = reader.state.open_draft().unwrap();
+    assert_eq!(id, DraftId::Note(drawer(1), doc(7), main_note()));
+    assert_eq!(draft.text, "mine");
+    assert_eq!(draft.problem, Some(BrowseError::Conflict));
+}
+
 /// A save names the version the edit began from. When that is no longer the note's, nothing is
 /// written, the text stays, and only an explicit choice writes over what was found.
 #[test]
@@ -360,7 +453,7 @@ fn a_conflict_keeps_the_text_and_replaces_only_when_told_to() {
     let mut reader = Reader::default();
     reader.open_and_read(at(1), 1, "one");
     reader.on(Event::Edit);
-    let id = DraftId::Note(doc(1), main_note());
+    let id = DraftId::Note(drawer(1), doc(1), main_note());
     reader.on(Event::Typed(id.clone(), "mine".to_owned()));
     let base_of = |effects: &[Effect]| match effects {
         [Effect::Save { base, value, .. }] => (base.clone(), value["value"].clone()),
@@ -491,9 +584,11 @@ fn invite_note_publishes_a_title_only_when_explicitly_entered() {
             reader.on(Event::SetInviteTitle(title.into()));
         }
         reader.on(Event::SetInviteNote("Join us".into()));
+        let effects = reader.on(Event::CreateInvite { drawer: drawer(1) });
         assert_eq!(
-            reader.on(Event::CreateInvite { drawer: drawer(1) }),
+            effects,
             vec![Effect::IssueInvite {
+                generation: reader.state.people.creating_invite.unwrap(),
                 drawer: drawer(1),
                 grant_role: KnownInviteGrantRole::Curator,
                 title: title.map(String::from),
@@ -710,7 +805,32 @@ fn demotion_hides_loaded_requests_and_late_invites_cannot_restore_management() {
     ] {
         assert!(reader.on(event).is_empty());
     }
-    assert!(!reader.state.people.busy && !reader.state.people.creating_invite);
+    assert!(!reader.state.people.busy && reader.state.people.creating_invite.is_none());
+}
+
+#[test]
+fn regranting_management_does_not_reopen_an_old_invite_request() {
+    let mut reader = Reader::default();
+    let d = drawer(1);
+    let mut view = managed_drawer(d);
+    let generation = reader.show_drawer(view.clone());
+    reader.on(Event::CreateInvite { drawer: d });
+    let stale = reader.state.people.creating_invite.unwrap();
+    view.permitted.grant.clear();
+    reader.on(Event::DrawersListed {
+        generation,
+        result: Ok(vec![view]),
+    });
+    reader.on(Event::DrawersListed {
+        generation,
+        result: Ok(vec![managed_drawer(d)]),
+    });
+    reader.on(Event::CreateInvite { drawer: d });
+    let current = reader.state.people.creating_invite.unwrap();
+    assert_ne!(current, stale);
+    reader.on(Event::InviteCreated(stale, Err(BrowseError::Denied)));
+    assert_eq!(reader.state.people.creating_invite, Some(current));
+    assert_eq!(reader.state.people.error, None);
 }
 
 #[test]
@@ -849,21 +969,26 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     let d1 = drawer(1);
     reader.show_drawer(managed_drawer(d1));
     let effects = reader.on(Event::CreateInvite { drawer: d1 });
+    let generation = reader.state.people.creating_invite.unwrap();
     assert_eq!(
         effects,
         vec![Effect::IssueInvite {
+            generation,
             drawer: d1,
             grant_role: KnownInviteGrantRole::Curator,
             title: None,
             summary: None,
         }]
     );
-    reader.on(Event::InviteCreated(Ok(IssuedInvite {
-        invite_drawer: drawer(8),
-        invite_doc: doc(8),
-        invite_link: "u-bare".to_owned(),
-        invite_url: Some("https://demo.example/invite-unstable#u-bare".to_owned()),
-    })));
+    reader.on(Event::InviteCreated(
+        generation,
+        Ok(IssuedInvite {
+            invite_drawer: drawer(8),
+            invite_doc: doc(8),
+            invite_link: "u-bare".to_owned(),
+            invite_url: Some("https://demo.example/invite-unstable#u-bare".to_owned()),
+        }),
+    ));
     let effects = reader.on(Event::CopyInviteLink);
     assert_eq!(
         effects,
