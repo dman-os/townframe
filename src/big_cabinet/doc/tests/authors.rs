@@ -215,13 +215,13 @@ async fn a_datum_written_by_a_descendant_carries_the_descendants_id_and_url() {
         .await)
     .unwrap();
     node.client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(introduced.capability_id).metadata(),
             WriteDatums {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: introduced.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,

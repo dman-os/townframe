@@ -248,15 +248,16 @@ impl DocsService {
                     predecessors: BTreeMap::new(),
                     aliases: BTreeMap::new(),
                 };
-                self.commit_write(
-                    context,
-                    self.issuer,
-                    &WriteMode::AtCurrent,
-                    plan,
-                    Some(command),
-                )
-                .await
-                .map_err(Failure::into_error)?;
+                let commit = self
+                    .prepare_write(
+                        context,
+                        Authorization::identity(self.issuer),
+                        WriteMode::AtCurrent,
+                        plan,
+                        Some(command),
+                    )
+                    .await?;
+                commit.await.map_err(Failure::into_error)?;
             }
         }
         self.access

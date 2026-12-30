@@ -387,24 +387,26 @@ impl Node {
     ) -> Result<WriteReceipt, DocsError> {
         op(self
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(
+                    self.capability(
+                        actor,
+                        DocScope {
+                            write: BTreeMap::from([(
+                                document.clone(),
+                                big_cabinet_core::doc::DatumKinds::All,
+                            )]),
+                            ..DocScope::default()
+                        },
+                    )
+                    .await?,
+                )
+                .metadata(),
                 WriteDatums {
                     drawer: big_cabinet_core::drawer::node::DrawerId::new(
                         big_cabinet_core::drawer::GroupKey([0; 32]),
                     ),
-                    capability: self
-                        .capability(
-                            actor,
-                            DocScope {
-                                write: std::collections::BTreeMap::from([(
-                                    document.clone(),
-                                    big_cabinet_core::doc::DatumKinds::All,
-                                )]),
-                                ..DocScope::default()
-                            },
-                        )
-                        .await?,
                     command: None,
                     doc_id: document.clone(),
                     mode,
@@ -424,18 +426,20 @@ impl Node {
     ) -> Result<DatumsRead, DocsError> {
         op(self
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(
+                    self.capability(
+                        actor,
+                        DocScope {
+                            read: DocScope::read_all([document.clone()]),
+                            ..DocScope::default()
+                        },
+                    )
+                    .await?,
+                )
+                .metadata(),
                 ReadDatums {
-                    capability: self
-                        .capability(
-                            actor,
-                            DocScope {
-                                read: DocScope::read_all([document.clone()]),
-                                ..DocScope::default()
-                            },
-                        )
-                        .await?,
                     doc_id: document.clone(),
                     at,
                     datums: None,
@@ -452,19 +456,21 @@ impl Node {
         at: At,
         datum: &DatumKey,
     ) -> DatumRead {
-        let read = self.client().call(
+        let read = self.client().call_with(
             RequestContext::root(),
+            Authorization::identity(
+                self.capability(
+                    actor,
+                    DocScope {
+                        read: DocScope::read_all([document.clone()]),
+                        ..DocScope::default()
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .metadata(),
             ReadDatums {
-                capability: self
-                    .capability(
-                        actor,
-                        DocScope {
-                            read: DocScope::read_all([document.clone()]),
-                            ..DocScope::default()
-                        },
-                    )
-                    .await
-                    .unwrap(),
                 doc_id: document.clone(),
                 at,
                 datums: Some(BTreeSet::from([datum.clone()])),

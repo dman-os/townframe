@@ -737,7 +737,6 @@ async fn inspection_scope_is_distinct_and_retracting_the_introduced_actor_revoke
         fixture.expected.claims
     );
     let read = ReadDatums {
-        capability: resource.capability_id,
         doc_id: document.clone(),
         at: At::Current,
         datums: None,
@@ -746,19 +745,21 @@ async fn inspection_scope_is_distinct_and_retracting_the_introduced_actor_revoke
     fixture
         .docs
         .client
-        .call(RequestContext::root(), read.clone())
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(resource.capability_id).metadata(),
+            read.clone(),
+        )
         .await
         .unwrap();
     assert_eq!(
         fixture
             .docs
             .client
-            .call(
+            .call_with(
                 RequestContext::root(),
-                ReadDatums {
-                    capability: inspection.capability_id,
-                    ..read
-                }
+                Authorization::identity(inspection.capability_id).metadata(),
+                read,
             )
             .await,
         Err(ClientError::Method(DocsError::Denied))

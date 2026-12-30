@@ -398,10 +398,11 @@ fn core_protocol_envelopes_wire() {
         expected("ResolveAuthority", json!({"capability": capability})),
     );
     let doc_id = DocId::new([2; 32]);
-    let docs = DocsProtocol::from(Envelope::new(
+    let authorization = crate::authority::Authorization::identity(capability);
+    let docs = DocsProtocol::from(Envelope::with_metadata(
         context.clone(),
+        authorization.metadata(),
         ReadDatums {
-            capability,
             doc_id: doc_id.clone(),
             at: At::Current,
             datums: None,
@@ -410,13 +411,11 @@ fn core_protocol_envelopes_wire() {
     ));
     wire(
         &docs,
-        expected(
-            "ReadDatums",
-            json!({
-                "capability": capability,
-                "docId": doc_id, "at": {"at": "current"}, "optimistic": false,
-            }),
-        ),
+        json!({"ReadDatums": {
+            "context": context,
+            "metadata": {"authorization": authorization.header_value(), "idempotency_key": null, "range": null},
+            "params": {"docId": doc_id, "at": {"at": "current"}, "optimistic": false},
+        }}),
     );
     let polled = DocsProtocol::from(Envelope::new(
         context.clone(),

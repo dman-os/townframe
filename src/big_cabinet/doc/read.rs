@@ -19,9 +19,7 @@ impl DocsService {
         metadata: &HttpMetadata,
         params: ReadDatums,
     ) -> Result<DatumsRead, DocsError> {
-        let caller = self
-            .invocation(context, metadata, params.capability)
-            .await?;
+        let caller = self.datum_invocation(context, metadata).await?;
         let kinds = self
             .authorize_read(context, &caller.authority, &params.doc_id)
             .await?;

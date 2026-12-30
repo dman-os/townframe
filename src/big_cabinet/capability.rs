@@ -225,8 +225,6 @@ impl DomainCapabilities {
         metadata: &HttpMetadata,
         capability: CapId,
     ) -> Result<Invocation<S>, Error> {
-        let cap = self.inspect(context, capability).await?;
-        let (bound, subject) = self.bound(&cap)?;
         let credential = match metadata.authorization {
             None => None,
             Some(_) => Some(
@@ -234,35 +232,53 @@ impl DomainCapabilities {
                     .map_err(|_| ClientError::Method(AuthorityServiceError::Unauthorized))?,
             ),
         };
-        let (signer, signing) = match credential {
-            Some(credential) if credential.authority == capability => (
-                credential.signer,
-                self.inspect(context, credential.signer).await?,
-            ),
-            Some(credential) => {
-                let presenter = self.inspect(context, credential.signer).await?;
-                if !presenter.rights.contains(Rights::USE) || presenter.subject != Some(subject) {
-                    tracing::info!(
-                        target: "instr",
-                        ?capability,
-                        signer_cap = ?credential.signer,
-                        presenter_subject = ?presenter.subject,
-                        handle_subject = ?subject,
-                        presenter_rights = ?presenter.rights,
-                        "INSTR domain resolve: holder check refused the presenter"
-                    ); // INSTR
-                    return Err(ClientError::Method(AuthorityServiceError::Unauthorized));
-                }
-                (capability, cap.clone())
+        if let Some(authorization) = credential
+            && authorization.authority == capability
+        {
+            return self.on_behalf(context, authorization).await;
+        }
+        let cap = self.inspect(context, capability).await?;
+        let (bound, subject) = self.bound(&cap)?;
+        if let Some(credential) = credential {
+            let presenter = self.inspect(context, credential.signer).await?;
+            if !presenter.rights.contains(Rights::USE) || presenter.subject != Some(subject) {
+                tracing::info!(
+                    target: "instr",
+                    ?capability,
+                    signer_cap = ?credential.signer,
+                    presenter_subject = ?presenter.subject,
+                    handle_subject = ?subject,
+                    presenter_rights = ?presenter.rights,
+                    "INSTR domain resolve: holder check refused the presenter"
+                ); // INSTR
+                return Err(ClientError::Method(AuthorityServiceError::Unauthorized));
             }
-            None => (capability, cap.clone()),
-        };
-        let signer_actor = self.signing_actor(context, &signing, None).await?;
+        }
         Ok(Invocation {
             authority: DomainAuthority::Scoped(bound.scope),
             handle: capability,
-            via: signer,
-            signer: signer_actor,
+            via: capability,
+            signer: self.signing_actor(context, &cap, None).await?,
+            rights: cap.rights,
+            originating_actor: bound.originating_actor,
+        })
+    }
+
+    /// The service supplies the grant and has already authenticated the separate signer.
+    /// Never select this from ordinary datum request metadata.
+    pub(crate) async fn on_behalf<S: DeserializeOwned>(
+        &self,
+        context: &RequestContext,
+        authorization: Authorization,
+    ) -> Result<Invocation<S>, Error> {
+        let cap = self.inspect(context, authorization.authority).await?;
+        let (bound, _) = self.bound(&cap)?;
+        let signing = self.inspect(context, authorization.signer).await?;
+        Ok(Invocation {
+            authority: DomainAuthority::Scoped(bound.scope),
+            handle: authorization.authority,
+            via: authorization.signer,
+            signer: self.signing_actor(context, &signing, None).await?,
             rights: cap.rights,
             originating_actor: bound.originating_actor,
         })
@@ -362,8 +378,8 @@ impl DomainCapabilities {
     /// The caller of a mint: the body `capability` when the request names one, else the request's
     /// `Authorization` credential.
     ///
-    /// A body capability is either a handle this domain minted, resolved as any resource handle
-    /// is ([`Self::resolve`]), or an actor's identity capability, which mints as that actor
+    /// A body capability is either a scoped handle bound to the presenter or an actor's
+    /// identity capability, which mints as that actor
     /// (`DomainAuthority::Identity`) and so proves what the actor itself stands on. An identity
     /// capability is nobody's handle in the way a scoped one is (`source` lets a descendant's signer
     /// present one), so here the presenter must be the identity's own actor, exactly as for a
@@ -381,32 +397,23 @@ impl DomainCapabilities {
         let Some(capability) = capability else {
             return self.source(context, credential).await;
         };
-        let resolved = self
-            .authority
-            .call(context.child(), ResolveAuthority { capability })
+        // The parent is an operand, never permission to sign on behalf of its holder.
+        // `source` checks scoped subjects even when the two authority IDs are equal.
+        let caller = self
+            .source(
+                context,
+                Authorization {
+                    authority: capability,
+                    signer: credential.signer,
+                },
+            )
             .await?;
-        match resolved.actor {
-            // The operator's root capability mints through the credential alone.
-            Some(_) if resolved.is_operator_root() => {
+        match caller.authority {
+            DomainAuthority::Scoped(_) => Ok(caller),
+            DomainAuthority::Identity(actor) if actor == caller.signer.actor_id => Ok(caller),
+            DomainAuthority::Operator | DomainAuthority::Identity(_) => {
                 Err(ClientError::Method(AuthorityServiceError::Unauthorized))
             }
-            Some(actor) => {
-                let presenter = self.inspect(context, credential.signer).await?;
-                if !presenter.rights.contains(Rights::USE)
-                    || presenter.subject != Some(actor.actor_id)
-                {
-                    return Err(ClientError::Method(AuthorityServiceError::Unauthorized));
-                }
-                self.source(
-                    context,
-                    Authorization {
-                        authority: capability,
-                        signer: credential.signer,
-                    },
-                )
-                .await
-            }
-            None => self.resolve(context, metadata, capability).await,
         }
     }
 

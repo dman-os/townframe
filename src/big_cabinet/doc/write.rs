@@ -14,16 +14,13 @@ use super::pipeline::digest;
 use super::*;
 
 impl DocsService {
-    async fn write(
+    pub(super) async fn write(
         &self,
         context: &RequestContext,
-        metadata: &HttpMetadata,
+        caller: Invocation<DocScope>,
         params: WriteDatums,
     ) -> Result<WriteReceipt, DocsError> {
         let instr_start = web_time::Instant::now(); // INSTR
-        let caller = self
-            .invocation(context, metadata, params.capability)
-            .await?;
         let actor = &caller.signer;
         let kinds = self
             .authorize_write(context, &caller.authority, &params.doc_id)
@@ -38,34 +35,36 @@ impl DocsService {
         {
             return Err(DocsError::Denied);
         }
-        let request_digest = digest(&(
-            "write",
-            actor.actor_id,
-            &params.doc_id,
-            &params.mode,
-            &params.set,
-            &params.remove,
-        ));
-        if let Some(command) = &params.command
-            && let Some(receipt) = self.replay(command, request_digest, actor.actor_id).await?
-        {
-            return Ok(receipt);
+        // Conditions can disclose datum versions in a conflict even for untouched keys.
+        if let WriteMode::IfDatumsUnchanged { datums } = &params.mode {
+            let readable = self
+                .authorize_read(context, &caller.authority, &params.doc_id)
+                .await?;
+            for key in datums.keys() {
+                if !readable.allows(key) {
+                    return Err(DocsError::Denied);
+                }
+                if key.tag().as_str() == Dmeta::ID {
+                    return Err(DocsError::SystemDatum {
+                        datum_key: key.clone(),
+                    });
+                }
+            }
         }
+        // The full request includes the drawer that selects the attributing device,
+        // but not the invocation handles (which can change across a retry).
+        let actor_id = actor.actor_id;
+        let command = if let Some(command) = &params.command {
+            let digest = digest(&("write", actor_id, &params));
+            if let Some(receipt) = self.replay(command, digest, actor_id).await? {
+                return Ok(receipt);
+            }
+            Some((command.clone(), digest))
+        } else {
+            None
+        };
         let instr_authorized = instr_start.elapsed(); // INSTR
         let set = self.codec.schemas(params.set, &params.remove)?;
-        if let Some(command) = &params.command {
-            self.commands
-                .begin(
-                    command,
-                    Kind::Write,
-                    request_digest,
-                    actor.actor_id,
-                    Some(&params.doc_id),
-                    None,
-                    None,
-                )
-                .await?;
-        }
         let individual = self.acting.for_drawer(params.drawer).await;
         let plan = Plan {
             document: params.doc_id.clone(),
@@ -78,37 +77,64 @@ impl DocsService {
             predecessors: BTreeMap::new(),
             aliases: BTreeMap::new(),
         };
-        let result = self
-            .commit_write(
+        let commit = self
+            .prepare_write(
                 context,
-                caller.via,
-                &params.mode,
+                Authorization {
+                    authority: caller.handle,
+                    signer: caller.via,
+                },
+                params.mode,
                 plan,
                 params.command.as_ref(),
             )
-            .await;
-        tracing::debug!(target: "instr", ?instr_authorized, total = ?instr_start.elapsed(), "INSTR write timing"); // INSTR
-        match (&params.command, result) {
-            (Some(command), Ok(heads)) => {
-                self.commands.advance(command, State::Done, &heads).await?;
-                Ok(WriteReceipt {
-                    doc_id: params.doc_id,
-                    heads,
+            .await?;
+        let doc_id = params.doc_id;
+        // Staging is cancellable and has no durable effects. From the first SQL
+        // insert through settlement the service owns the command, even if the
+        // caller drops its reply. Only an ambiguous commit needs boot recovery.
+        let result = if let Some((command, digest)) = command {
+            let commands = self.commands.clone();
+            self.tasks
+                .spawn(async move {
+                    commands
+                        .begin(
+                            &command,
+                            Kind::Write,
+                            digest,
+                            actor_id,
+                            Some(&doc_id),
+                            None,
+                            None,
+                        )
+                        .await?;
+                    match commit.await {
+                        Ok(heads) => {
+                            commands.advance(&command, State::Done, &heads).await?;
+                            Ok(WriteReceipt { doc_id, heads })
+                        }
+                        Err(Failure::Refused(error)) => {
+                            commands.discard(&command).await?;
+                            Err(error)
+                        }
+                        Err(Failure::Ambiguous(error)) => Err(error),
+                    }
                 })
-            }
-            (None, Ok(heads)) => Ok(WriteReceipt {
-                doc_id: params.doc_id,
-                heads,
-            }),
-            (Some(command), Err(Failure::Refused(error))) => {
-                self.commands.discard(command).await?;
-                Err(error)
-            }
-            (_, Err(failure)) => Err(failure.into_error()),
-        }
+                .ok_or(ContextError::Cancelled)?
+                .await
+                .expect("datum command task panicked")
+        } else {
+            commit
+                .await
+                .map(|heads| WriteReceipt { doc_id, heads })
+                .map_err(Failure::into_error)
+        };
+        tracing::debug!(target: "instr", ?instr_authorized, total = ?instr_start.elapsed(), "INSTR write timing"); // INSTR
+        result
     }
 
-    /// Verify, stage, sign and commit a plan's change.
+    /// Verify, stage and sign a plan's change. The returned future owns the
+    /// final authority check and submission, not a borrow of the request.
     ///
     /// Three steps run on the document's own loop, each seeing the document as it is when it runs
     /// (the hive does not hold the document across them: remote changes may land between, which
@@ -123,14 +149,15 @@ impl DocsService {
     /// against its live heads in the very serialization that applies the change, so of any
     /// number of writes that expect the same heads at most one commits. A refusal names the
     /// datum versions as they now stand, which is `condition` run again.
-    pub(super) async fn commit_write(
+    pub(super) async fn prepare_write(
         &self,
         context: &RequestContext,
-        capability: CapId,
-        mode: &WriteMode,
+        authorization: Authorization,
+        mode: WriteMode,
         mut plan: Plan,
         command: Option<&CommandId>,
-    ) -> Result<Vec<ChangeHash>, Failure> {
+    ) -> Result<impl Future<Output = Result<Vec<ChangeHash>, Failure>> + Send + use<>, DocsError>
+    {
         let instr_start = web_time::Instant::now(); // INSTR
         let doc_id = plan.document.clone();
         let document = self.handle(&doc_id).await?;
@@ -181,7 +208,10 @@ impl DocsService {
         };
         let claims = claims?;
         let instr_staged = instr_start.elapsed(); // INSTR
-        let signatures = self.sign(context, capability, &claims).await?;
+        let signatures = self.sign(context, authorization.signer, &claims).await?;
+        // A command still needs to claim its row after signing. Without claims
+        // there was no signing call at all, even though actor metadata can change.
+        let recheck_signer = claims.is_empty() || command.is_some();
         let instr_signed = instr_start.elapsed(); // INSTR
         let options = match command {
             Some(command) => CommitOptions::default().with_message(command.as_str()),
@@ -205,26 +235,46 @@ impl DocsService {
         if conditional {
             edit = edit.if_heads(base);
         }
-        let edited = match document.edit(plan_individual, edit).await {
-            Ok(edited) => edited,
-            Err(PlanError::Refused {
-                why: Rejected::Aborted(error),
-                ..
-            }) => return Err(Failure::Refused(error)),
-            Err(PlanError::Refused {
-                why: Rejected::HeadsMoved { .. },
-                ..
-            }) => {
-                let (doc_id, mode) = (doc_id.clone(), mode.clone());
-                return Err(Failure::Refused(
-                    Self::on_doc(&document, move |doc| Self::moved(&doc_id, doc, &mode)).await?,
-                ));
+        let authority = self.authority.clone();
+        let context = context.clone();
+        Ok(async move {
+            let inspect = async |capability| {
+                authority
+                    .call(
+                        context.child(),
+                        big_cabinet_core::authority::InspectCapability { capability },
+                    )
+                    .await
+                    .map_err(authority_error)
+            };
+            if recheck_signer {
+                inspect(authorization.signer).await?;
             }
-            Err(error) => return Err(Self::edit_failure(&doc_id, error)),
-        };
-        let heads = edited.heads;
-        tracing::debug!(target: "instr", ?instr_handle, ?instr_staged, ?instr_signed, committed = ?instr_start.elapsed(), "INSTR commit_write timing"); // INSTR
-        Ok(heads)
+            if authorization.authority != authorization.signer {
+                inspect(authorization.authority).await?;
+            }
+            context.validate().map_err(DocsError::from)?;
+            let edited = match document.edit(plan_individual, edit).await {
+                Ok(edited) => edited,
+                Err(PlanError::Refused {
+                    why: Rejected::Aborted(error),
+                    ..
+                }) => return Err(Failure::Refused(error)),
+                Err(PlanError::Refused {
+                    why: Rejected::HeadsMoved { .. },
+                    ..
+                }) => {
+                    return Err(Failure::Refused(
+                        Self::on_doc(&document, move |doc| Self::moved(&doc_id, doc, &mode))
+                            .await?,
+                    ));
+                }
+                Err(error) => return Err(Self::edit_failure(&doc_id, error)),
+            };
+            let heads = edited.heads;
+            tracing::debug!(target: "instr", ?instr_handle, ?instr_staged, ?instr_signed, committed = ?instr_start.elapsed(), "INSTR commit_write timing"); // INSTR
+            Ok(heads)
+        })
     }
 }
 
@@ -310,9 +360,52 @@ impl Handler<WriteDatums> for DocsService {
         &self,
         request: Envelope<WriteDatums>,
     ) -> Result<ResponseEnvelope<WriteReceipt>, DocsError> {
+        let caller = self
+            .datum_invocation(&request.context, &request.metadata)
+            .await?;
         Ok(self
-            .write(&request.context, &request.metadata, request.params)
+            .write(&request.context, caller, request.params)
             .await?
             .into())
+    }
+}
+
+impl DocsRepo {
+    /// A trusted local service may use its own docs grant to write as an authenticated
+    /// caller. Possession of the repository, not a field on the RPC, selects this path.
+    /// Both handles must still be live and the write remains limited by the service grant.
+    pub async fn write_on_behalf(
+        &self,
+        context: &RequestContext,
+        authorization: Authorization,
+        params: WriteDatums,
+    ) -> Result<WriteReceipt, DocsError> {
+        context.validate()?;
+        let service = Arc::clone(&self.service);
+        let context = context.clone();
+        let owner = self.local_calls.clone();
+        let task = self
+            .local_calls
+            .spawn(async move {
+                let write = async {
+                    let caller = service
+                        .capabilities
+                        .on_behalf(&context, authorization)
+                        .await
+                        .map_err(authority_error)?;
+                    service.write(&context, caller, params).await
+                };
+                tokio::select! {
+                    biased;
+                    result = write => result,
+                    _ = owner.cancelled() => Err(ContextError::Cancelled.into()),
+                    _ = context.cancellation.cancelled() => Err(ContextError::Cancelled.into()),
+                    _ = context.expired() => Err(ContextError::DeadlineExceeded.into()),
+                }
+            })
+            .ok_or(ContextError::Cancelled)?;
+        n0_future::task::AbortOnDropHandle::new(task)
+            .await
+            .expect("local datum write task panicked")
     }
 }

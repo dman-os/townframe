@@ -442,13 +442,14 @@ utils_rs::table_tests! {
         }
         let before = node.read(&alice, document, At::Current, false).await.unwrap();
         rejected(&read);
-        let explicit = op(node.client().call(
+        let capability = node.capability(&alice, DocScope {
+            read: DocScope::read_all([document.clone()]),
+            ..DocScope::default()
+        }).await.unwrap();
+        let explicit = op(node.client().call_with(
             RequestContext::root(),
+            Authorization::identity(capability).metadata(),
             ReadDatums {
-                capability: node.capability(&alice, DocScope {
-                    read: DocScope::read_all([document.clone()]),
-                    ..DocScope::default()
-                }).await.unwrap(),
                 doc_id: document.clone(),
                 at: At::Current,
                 datums: Some(BTreeSet::from([key("main")])),
