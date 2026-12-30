@@ -38,6 +38,7 @@ use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::ManageInvite;
@@ -50,8 +51,6 @@ use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use clay_cabinet::RowKey;
 use daytxt_views::Note;
@@ -385,13 +384,6 @@ impl Session {
         summary: Option<String>,
         base_url: Option<String>,
     ) -> Result<IssuedInvite, BrowseError> {
-        let tier = if summary.is_some() {
-            InviteNoticeTier::Detailed
-        } else if title.is_some() {
-            InviteNoticeTier::Titled
-        } else {
-            InviteNoticeTier::Minimal
-        };
         let issued = self
             .operator()
             .call(IssueInvite {
@@ -399,7 +391,6 @@ impl Session {
                 drawer,
                 grant_role,
                 notice: InviteNotice {
-                    tier,
                     title,
                     summary,
                     extra: Default::default(),

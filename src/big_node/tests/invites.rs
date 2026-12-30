@@ -9,6 +9,7 @@ use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::ListInvites;
@@ -18,10 +19,8 @@ use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 
@@ -68,7 +67,6 @@ async fn issue(issuer: &BigNode, drawer: &SharedDrawer, title: &str) -> IssuedIn
             drawer: drawer.id(),
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some(title.into()),
                 summary: None,
                 extra: Default::default(),
@@ -437,12 +435,7 @@ async fn a_member_manager_runs_invites_while_an_editor_and_a_relay_are_refused()
                 capability: None,
                 drawer: drawer.id(),
                 grant_role: KnownInviteGrantRole::MemberEdit,
-                notice: InviteNotice {
-                    tier: KnownInviteNoticeTier::Detailed.into(),
-                    title: None,
-                    summary: None,
-                    extra: Default::default(),
-                },
+                notice: InviteNotice::default(),
                 expires_at: None,
                 base_url: None,
             }

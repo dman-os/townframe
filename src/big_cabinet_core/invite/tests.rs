@@ -245,12 +245,6 @@ fn open_vocabularies_report_known_mirrors_and_preserve_unknown_strings() {
         InviteAdmissionStatus::Unknown("deferred".into()).known(),
         None
     );
-
-    assert_eq!(
-        InviteNoticeTier::from(KnownInviteNoticeTier::Titled).known(),
-        Some(KnownInviteNoticeTier::Titled)
-    );
-    assert_eq!(InviteNoticeTier::Unknown("richCard".into()).known(), None);
 }
 
 #[test]
@@ -280,7 +274,17 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
     let invite: Invite = serde_json::from_value(invite_json.clone()).unwrap();
     assert_eq!(invite.kind.known(), None);
     assert_eq!(invite.status.known(), None);
-    assert_eq!(invite.notice.tier.known(), None);
+    assert_eq!(
+        invite.notice.tier,
+        InviteNoticeTier::Unknown("customBanner".into())
+    );
+    let preview = crate::drawer::service::InviteNotice::from(invite.notice.clone());
+    assert_eq!(
+        serde_json::to_value(preview).unwrap(),
+        json!({
+            "title": "Team Wiki", "futureNoticeField": {"theme": "warm"}
+        })
+    );
     assert_eq!(serde_json::to_value(&invite).unwrap(), invite_json);
 
     let bid_json = json!({
@@ -355,13 +359,44 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
 }
 
 #[test]
+fn notice_fields_are_independent_and_only_storage_has_a_tier() {
+    use crate::drawer::service;
+
+    for (wire, tier) in [
+        (json!({}), "minimal"),
+        (json!({"title": "Oak"}), "titled"),
+        (json!({"summary": "Join us"}), "detailed"),
+        (
+            json!({"title": "Oak", "summary": "Join us", "future": {"icon": 3}}),
+            "detailed",
+        ),
+    ] {
+        let notice: service::InviteNotice = serde_json::from_value(wire.clone()).unwrap();
+        let stored = InviteNotice::from(notice);
+        let mut expected = wire.clone();
+        expected["tier"] = json!(tier);
+        assert_eq!(serde_json::to_value(&stored).unwrap(), expected);
+        assert_eq!(
+            serde_json::to_value(service::InviteNotice::from(stored)).unwrap(),
+            wire
+        );
+    }
+    // An extension cannot override the field reserved by the stored record.
+    let input: service::InviteNotice = serde_json::from_value(json!({"tier": "detailed"})).unwrap();
+    assert_eq!(
+        serde_json::to_value(InviteNotice::from(input)).unwrap(),
+        json!({"tier": "minimal"})
+    );
+}
+
+#[test]
 fn issue_invite_carries_only_an_explicitly_selected_host() {
     use crate::drawer::service::IssueInvite;
 
     let mut wire = json!({
         "drawer": DrawerId::new(group(1)),
         "grantRole": "memberRead",
-        "notice": {"tier": "minimal"}
+        "notice": {}
     });
     let direct: IssueInvite = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(direct).unwrap(), wire);
@@ -536,7 +571,7 @@ mod declaration {
             kind: KnownInviteKind::DrawerInvite.into(),
             status: KnownInviteDocStatus::Open.into(),
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
+                tier: InviteNoticeTier::Detailed,
                 title: Some("Design Notes".into()),
                 summary: Some("Shared research drawer".into()),
                 extra: Default::default(),
@@ -564,10 +599,7 @@ mod declaration {
         );
         assert_eq!(rt_known.kind.known(), Some(KnownInviteKind::DrawerInvite));
         assert_eq!(rt_known.status.known(), Some(KnownInviteDocStatus::Open));
-        assert_eq!(
-            rt_known.notice.tier.known(),
-            Some(KnownInviteNoticeTier::Detailed)
-        );
+        assert_eq!(rt_known.notice.tier, InviteNoticeTier::Detailed);
 
         let foreign_invite = Invite {
             kind: InviteKind::Unknown("orgInvite".into()),
@@ -591,7 +623,10 @@ mod declaration {
             round_trip_through_automerge(&compiled[Invite::ID], &foreign_invite, &["/usher"]);
         assert_eq!(rt_foreign.kind.known(), None);
         assert_eq!(rt_foreign.status.known(), None);
-        assert_eq!(rt_foreign.notice.tier.known(), None);
+        assert_eq!(
+            rt_foreign.notice.tier,
+            InviteNoticeTier::Unknown("avatarCard".into())
+        );
 
         let foreign_bid = InviteBid {
             kind: InviteKind::Unknown("pairingV2".into()),

@@ -12,14 +12,56 @@ use crate::authority::CapId;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
-use crate::invite::Invite;
 use crate::invite::InviteAdmissionStatus;
+use crate::invite::InviteDocStatus;
 use crate::invite::InviteGrantRole;
 use crate::invite::InviteKind;
-use crate::invite::InviteNotice;
+use crate::invite::InviteNotice as StoredNotice;
+use crate::invite::InviteNoticeTier;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
 use crate::profile::VerificationStatus;
+
+/// Only what the issuer explicitly shares with anyone holding the link. An empty notice
+/// discloses nothing; neither field is inferred from the drawer or from the other field.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteNotice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
+impl From<InviteNotice> for StoredNotice {
+    fn from(mut notice: InviteNotice) -> Self {
+        // Existing invite documents require a tier. An extension must not override it.
+        notice.extra.shift_remove("tier");
+        Self {
+            tier: match (&notice.title, &notice.summary) {
+                (_, Some(_)) => InviteNoticeTier::Detailed,
+                (Some(_), None) => InviteNoticeTier::Titled,
+                (None, None) => InviteNoticeTier::Minimal,
+            },
+            title: notice.title,
+            summary: notice.summary,
+            extra: notice.extra,
+        }
+    }
+}
+
+impl From<StoredNotice> for InviteNotice {
+    fn from(notice: StoredNotice) -> Self {
+        Self {
+            title: notice.title,
+            summary: notice.summary,
+            extra: notice.extra,
+        }
+    }
+}
 
 /// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -30,8 +72,7 @@ pub struct IssueInvite {
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
     pub grant_role: KnownInviteGrantRole,
-    /// What an invitee sees before joining. An omitted title stays absent at every tier;
-    /// include it explicitly to publish it to anyone with the link.
+    /// What an invitee sees before joining. Use `{}` to share no notice text.
     pub notice: InviteNotice,
     /// If absent, a hosted invite is open for 30 days, and any other one until it is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +228,19 @@ pub struct OpenInvite {
 pub struct OpenedInvite {
     pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
-    pub invite: Invite,
+    pub invite: InvitePreview,
+}
+
+/// The recipient's preview, not the stored document used to route and verify a bid.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvitePreview {
+    pub kind: InviteKind,
+    pub status: InviteDocStatus,
+    pub notice: InviteNotice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
 }
 
 /// Mint a per-invitee bid drawer and fresh unbound target proxy `G''`, publish an `InviteBid` to

@@ -377,7 +377,6 @@ fn InviteSheet(browser: Browser) -> Element {
         return rsx! { p { role: "status", "No drawer is open." } };
     };
     let drawer = at.drawer();
-    let drawer_title = drawer_name(state.drawer(drawer), drawer);
     rsx! {
         Shell { state: "invite", title: "Invite someone".to_owned(),
             if let Some(error) = &state.people.error {
@@ -387,10 +386,10 @@ fn InviteSheet(browser: Browser) -> Element {
             CreateInviteCard {
                 browser: browser.clone(),
                 grant_role: state.people.grant_role,
+                invite_title: state.people.invite_title.clone(),
                 invite_note: state.people.invite_note.clone(),
                 creating_invite: state.people.creating_invite,
                 drawer,
-                drawer_title,
             }
 
             if let Some(issued) = &state.people.created_invite {
@@ -419,10 +418,10 @@ fn InviteSheet(browser: Browser) -> Element {
 fn CreateInviteCard(
     browser: Browser,
     grant_role: KnownInviteGrantRole,
+    invite_title: String,
     invite_note: String,
     creating_invite: bool,
     drawer: DrawerId,
-    drawer_title: String,
 ) -> Element {
     let is_edit = grant_role == KnownInviteGrantRole::Curator;
     rsx! {
@@ -453,6 +452,18 @@ fn CreateInviteCard(
                 }
             }
             label { "part": "people-field-label",
+                span { "Title for recipients (optional)" }
+                input {
+                    "part": "people-input",
+                    r#type: "text",
+                    value: "{invite_title}",
+                    oninput: {
+                        let browser = browser.clone();
+                        move |event| browser.dispatch(Event::SetInviteTitle(event.value()))
+                    },
+                }
+            }
+            label { "part": "people-field-label",
                 span { "Note for recipients (optional)" }
                 input {
                     "part": "people-input",
@@ -470,13 +481,7 @@ fn CreateInviteCard(
                     disabled: creating_invite,
                     onclick: {
                         let browser = browser.clone();
-                        let title = drawer_title.clone();
-                        move |()| {
-                            browser.dispatch(Event::CreateInvite {
-                                drawer,
-                                title: Some(title.clone()),
-                            });
-                        }
+                        move |()| browser.dispatch(Event::CreateInvite { drawer })
                     },
                     if creating_invite {
                         "Creating link…"

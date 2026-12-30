@@ -5,6 +5,7 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteBidView;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::MemberEntry;
@@ -12,9 +13,7 @@ use big_cabinet_core::drawer::service::PresentedAs;
 use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::profile::VerificationStatus;
 
 use super::*;
@@ -45,12 +44,7 @@ async fn invited(site: &Site) -> (DrawerId, IssuedInvite) {
             capability: None,
             drawer,
             grant_role: KnownInviteGrantRole::MemberRead,
-            notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Minimal.into(),
-                title: None,
-                summary: None,
-                extra: Default::default(),
-            },
+            notice: InviteNotice::default(),
             expires_at: None,
             base_url: None,
             host: None,

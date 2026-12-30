@@ -2,9 +2,7 @@
 
 use std::rc::Rc;
 
-use big_cabinet_core::DatumReference;
 use big_cabinet_core::DocId;
-use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::DatumRead;
 use big_cabinet_core::doc::DatumVersion;
@@ -12,6 +10,8 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::InviteBidView;
+use big_cabinet_core::drawer::service::InviteNotice;
+use big_cabinet_core::drawer::service::InvitePreview;
 use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::MemberStanding;
@@ -20,12 +20,9 @@ use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Standing;
-use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteKind;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::profile::VerificationStatus;
@@ -441,6 +438,26 @@ fn the_default_drawer_is_listed_first_and_the_nodes_own_not_at_all() {
     assert_eq!(listed, [3, 1, 2, 4].map(drawer));
 }
 
+#[test]
+fn invite_note_publishes_a_title_only_when_explicitly_entered() {
+    for title in [None, Some("Oak")] {
+        let mut reader = Reader::default();
+        if let Some(title) = title {
+            reader.on(Event::SetInviteTitle(title.into()));
+        }
+        reader.on(Event::SetInviteNote("Join us".into()));
+        assert_eq!(
+            reader.on(Event::CreateInvite { drawer: drawer(1) }),
+            vec![Effect::IssueInvite {
+                drawer: drawer(1),
+                grant_role: KnownInviteGrantRole::Curator,
+                title: title.map(String::from),
+                summary: Some("Join us".into()),
+            }]
+        );
+    }
+}
+
 /// Opening an invite URL at launch previews it in the Join sheet without ever submitting a bid
 /// automatically; only an explicit `SubmitJoinBid` submits the request.
 #[test]
@@ -469,23 +486,15 @@ fn initial_invite_previews_without_auto_submitting_a_bid() {
     let opened = OpenedInvite {
         invite_drawer: drawer(9),
         invite_doc: doc(9),
-        invite: Invite {
+        invite: InvitePreview {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
             notice: InviteNotice {
-                tier: InviteNoticeTier::Detailed,
                 title: Some("Demo notes".to_owned()),
                 summary: Some("Editable drawer".to_owned()),
                 extra: Default::default(),
             },
-            usher: DatumReference::new(ReferenceDocId::Concrete(doc(9)), main_note()),
-            inbox_group: None,
-            bid_at: Vec::new(),
-            collect_at: Vec::new(),
             expires_at: None,
-            nonce: "nonce".to_owned(),
-            target_commitment: "commitment".to_owned(),
-            extra: Default::default(),
         },
     };
     reader.on(Event::InviteOpened {
@@ -691,17 +700,16 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
 fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     let mut reader = Reader::default();
     let d1 = drawer(1);
-    let effects = reader.on(Event::CreateInvite {
-        drawer: d1,
-        title: Some("Team".to_owned()),
-    });
-    assert!(matches!(
-        effects[..],
-        [Effect::IssueInvite {
+    let effects = reader.on(Event::CreateInvite { drawer: d1 });
+    assert_eq!(
+        effects,
+        vec![Effect::IssueInvite {
+            drawer: d1,
             grant_role: KnownInviteGrantRole::Curator,
-            ..
+            title: None,
+            summary: None,
         }]
-    ));
+    );
     reader.on(Event::InviteCreated(Ok(IssuedInvite {
         invite_drawer: drawer(8),
         invite_doc: doc(8),

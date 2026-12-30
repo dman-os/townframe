@@ -151,7 +151,6 @@ async fn disconnected_admission(review: Review) {
             host: Some(host),
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some("Field Notes".into()),
                 summary: None,
                 extra: Default::default()
@@ -178,8 +177,11 @@ async fn disconnected_admission(review: Review) {
     tracing::info!("STEP bidder opens with issuer stopped");
     let preview = open(cluster.node(1), &issued.invite_link).await;
     assert_eq!(preview.invite.notice.title.as_deref(), Some("Field Notes"));
-    assert!(!preview.invite.bid_at.is_empty());
-    assert!(!preview.invite.collect_at.is_empty());
+    assert_eq!(preview.invite.expires_at, Some(expires));
+    // The bid and collection below exercise both hosted routes without publishing them in the preview.
+    let wire = serde_json::to_value(&preview.invite).unwrap();
+    assert_eq!(wire["notice"], serde_json::json!({"title": "Field Notes"}));
+    assert!(wire.get("bidAt").is_none() && wire.get("collectAt").is_none());
     let target = Identifier::from_bytes(drawer.id().node().0).unwrap();
     assert!(cluster.node(1).core.hive.known_as(target).await.is_none());
     tracing::info!("STEP bidder anchors bid");
@@ -351,12 +353,7 @@ async fn long_af_test_a_hosted_profile_is_read_after_its_node_has_left() {
                 drawer: drawer.id(),
                 host: Some(host),
                 grant_role: KnownInviteGrantRole::MemberEdit,
-                notice: InviteNotice {
-                    tier: KnownInviteNoticeTier::Minimal.into(),
-                    title: None,
-                    summary: None,
-                    extra: Default::default()
-                },
+                notice: InviteNotice::default(),
                 expires_at: Some(expires),
                 base_url: None,
             }
@@ -567,12 +564,7 @@ async fn no_invite_is_made_while_the_default_mother_is_away() {
             drawer: drawer.id(),
             host: None,
             grant_role: KnownInviteGrantRole::MemberEdit,
-            notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Minimal.into(),
-                title: None,
-                summary: None,
-                extra: Default::default()
-            },
+            notice: InviteNotice::default(),
             // Nobody waits longer than the invite would last. It has to outlast what the node does
             // before it asks the mother, which takes seconds on a busy machine.
             expires_at: Some(Timestamp::now() + std::time::Duration::from_secs(20)),

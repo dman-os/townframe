@@ -353,7 +353,7 @@ Use a trusted directory and share the file privately. Only the invite id goes to
   Possible values: `read`, `edit`, `curator`, `member-manager`
 
 * `--title <TITLE>` — Title visible to every link holder
-* `--summary <SUMMARY>` — Additional detail visible to every link holder
+* `--summary <SUMMARY>` — Summary visible to every link holder, with or without a title
 * `--expires-at <EXPIRES_AT>` — Expiration time, e.g. 2030-01-01T00:00:00Z
 
 

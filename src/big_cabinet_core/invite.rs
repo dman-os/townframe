@@ -309,7 +309,7 @@ impl From<KnownInviteAdmissionStatus> for InviteAdmissionStatus {
     }
 }
 
-/// Exposure tier chosen by the issuer for the human-readable [`InviteNotice`].
+/// Legacy field required by stored [`InviteNotice`] records, not an application disclosure choice.
 #[macros::datum(open_string)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InviteNoticeTier {
@@ -321,46 +321,6 @@ pub enum InviteNoticeTier {
     Detailed,
     #[datum(other)]
     Unknown(String),
-}
-
-/// Closed operational mirror of [`InviteNoticeTier`].
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum KnownInviteNoticeTier {
-    Minimal,
-    Titled,
-    Detailed,
-}
-
-impl InviteNoticeTier {
-    pub fn known(&self) -> Option<KnownInviteNoticeTier> {
-        match self {
-            Self::Minimal => Some(KnownInviteNoticeTier::Minimal),
-            Self::Titled => Some(KnownInviteNoticeTier::Titled),
-            Self::Detailed => Some(KnownInviteNoticeTier::Detailed),
-            Self::Unknown(_) => None,
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Minimal => "minimal",
-            Self::Titled => "titled",
-            Self::Detailed => "detailed",
-            Self::Unknown(value) => value.as_str(),
-        }
-    }
-}
-
-impl From<KnownInviteNoticeTier> for InviteNoticeTier {
-    fn from(tier: KnownInviteNoticeTier) -> Self {
-        match tier {
-            KnownInviteNoticeTier::Minimal => Self::Minimal,
-            KnownInviteNoticeTier::Titled => Self::Titled,
-            KnownInviteNoticeTier::Detailed => Self::Detailed,
-        }
-    }
 }
 
 /// Standing in the target drawer that admitting a bid under an [`InviteRecord`] grants.
@@ -451,7 +411,7 @@ impl From<KnownInviteGrantRole> for InviteGrantRole {
     }
 }
 
-/// Human-readable preview embedded in an [`Invite`] document at the exposure tier chosen by the issuer.
+/// Persisted invite preview. The tier is retained for existing readers of [`Invite`].
 #[macros::datum]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

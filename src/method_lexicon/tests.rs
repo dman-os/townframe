@@ -343,7 +343,7 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
         ),
         (
             "org.example.daybook.drawers.invites.issueInvite",
-            json!({"drawer": doc, "grantRole": "memberEdit", "notice": {"tier": "titled", "title": "Oak"}}),
+            json!({"drawer": doc, "grantRole": "memberEdit", "notice": {"title": "Oak"}}),
         ),
         (
             "org.example.daybook.drawers.invites.listInvites",

@@ -919,7 +919,7 @@ async fn exercise_steward_drawers_ops(
         Some(&json!({
             "drawer": drawer,
             "grantRole": "memberRead",
-            "notice": {"tier": "minimal"},
+            "notice": {},
         })),
     )
     .await;
@@ -2291,7 +2291,7 @@ async fn an_operator_installs_the_bundled_lab_and_its_grants_drive_the_drawer_ex
         json!({
             "drawer": drawer,
             "grantRole": "memberEdit",
-            "notice": {"tier": "minimal"},
+            "notice": {},
         }),
     )
     .await;

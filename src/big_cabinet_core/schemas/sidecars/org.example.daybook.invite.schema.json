@@ -76,7 +76,7 @@
     },
     "InviteNotice": {
       "additionalProperties": true,
-      "description": "Human-readable preview embedded in an [`Invite`] document at the exposure tier chosen by the issuer.",
+      "description": "Persisted invite preview. The tier is retained for existing readers of [`Invite`].",
       "properties": {
         "summary": {
           "type": [

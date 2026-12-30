@@ -1,30 +1,27 @@
 {
   "defs": {
-    "Invite": {
+    "InviteNotice": {
       "nullable": [
-        "expiresAt",
-        "inboxGroup"
+        "summary",
+        "title"
       ],
       "properties": {
-        "bidAt": {
-          "items": {
-            "ref": "org.example.daybook.defs#datumRef",
-            "type": "ref"
-          },
-          "type": "array"
-        },
-        "collectAt": {
-          "items": {
-            "ref": "org.example.daybook.defs#datumRef",
-            "type": "ref"
-          },
-          "type": "array"
-        },
-        "expiresAt": {
-          "format": "datetime",
+        "summary": {
           "type": "string"
         },
-        "inboxGroup": {
+        "title": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "InvitePreview": {
+      "nullable": [
+        "expiresAt"
+      ],
+      "properties": {
+        "expiresAt": {
+          "format": "datetime",
           "type": "string"
         },
         "kind": {
@@ -32,9 +29,6 @@
             "drawerInvite",
             "pairingInvite"
           ],
-          "type": "string"
-        },
-        "nonce": {
           "type": "string"
         },
         "notice": {
@@ -47,50 +41,12 @@
             "closed"
           ],
           "type": "string"
-        },
-        "targetCommitment": {
-          "type": "string"
-        },
-        "usher": {
-          "ref": "org.example.daybook.defs#datumRef",
-          "type": "ref"
         }
       },
       "required": [
         "kind",
         "status",
-        "notice",
-        "usher",
-        "bidAt",
-        "collectAt",
-        "nonce",
-        "targetCommitment"
-      ],
-      "type": "object"
-    },
-    "InviteNotice": {
-      "nullable": [
-        "summary",
-        "title"
-      ],
-      "properties": {
-        "summary": {
-          "type": "string"
-        },
-        "tier": {
-          "knownValues": [
-            "minimal",
-            "titled",
-            "detailed"
-          ],
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "tier"
+        "notice"
       ],
       "type": "object"
     },
@@ -114,7 +70,7 @@
     "OpenedInvite": {
       "properties": {
         "invite": {
-          "ref": "#Invite",
+          "ref": "#InvitePreview",
           "type": "ref"
         },
         "inviteDoc": {

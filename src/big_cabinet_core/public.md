@@ -378,8 +378,14 @@ struct InviteBidView {
 
 struct InviteNotice {
     summary?: Option<String>,
-    tier: "minimal" | "titled" | "detailed" | String,
     title?: Option<String>,
+}
+
+struct InvitePreview {
+    expiresAt?: Option<String>, // format datetime
+    kind: "drawerInvite" | "pairingInvite" | String,
+    notice: InviteNotice,
+    status: "open" | "closed" | String,
 }
 
 struct InviteView {
@@ -514,7 +520,7 @@ struct OpenedActor {
 }
 
 struct OpenedInvite {
-    invite: Invite,
+    invite: InvitePreview,
     inviteDoc: String,
     inviteDrawer: String,
 }
@@ -834,6 +840,7 @@ struct DrawerDescriptor {
     memberList: String,
     realmDefault?: bool,
     roles: Vec<RoleEntry>,
+    roster?: Option<String>,
     sensitiveMeta?: Option<String>,
 }
 
@@ -2990,6 +2997,8 @@ pub use invites::DrawerInvites;
 pub use invites::InviteAction;
 pub use invites::InviteAdmissionView;
 pub use invites::InviteBidView;
+pub use invites::InviteNotice;
+pub use invites::InvitePreview;
 pub use invites::InviteView;
 pub use invites::IssueInvite;
 pub use invites::IssuedInvite;
@@ -3295,6 +3304,22 @@ pub struct InviteBidView {
     pub identity: Option<Identity>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteNotice {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub extra: crate::datum::Extra,
+}
+impl From<StoredNotice> for InviteNotice;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePreview {
+    pub kind: InviteKind,
+    pub status: InviteDocStatus,
+    pub notice: InviteNotice,
+    pub expires_at: Option<Timestamp>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteView {
     pub invite_drawer: DrawerId,
@@ -3357,7 +3382,7 @@ pub struct OpenInvite {
 pub struct OpenedInvite {
     pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
-    pub invite: Invite,
+    pub invite: InvitePreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3400,6 +3425,8 @@ pub struct SubmittedInviteBid {
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
 }
+
+impl From<InviteNotice> for StoredNotice;
 ```
 
 ## big_cabinet_core::drawer::service::profiles
@@ -3700,11 +3727,6 @@ pub enum InviteNoticeTier {
     #[datum(other)]
     Unknown(String),
 }
-impl InviteNoticeTier {
-    pub fn known(&self) -> Option<KnownInviteNoticeTier>;
-    pub fn as_str(&self) -> &str;
-}
-impl From<KnownInviteNoticeTier> for InviteNoticeTier;
 
 #[macros::datum(authority = Invite::ID, name = "record")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3827,24 +3849,6 @@ impl KnownInviteKind {
     pub fn as_str(self) -> &'static str;
     pub fn link_kind(self) -> &'static str;
     pub fn from_link_kind(kind: &str) -> Option<Self>;
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize
-)]
-pub enum KnownInviteNoticeTier {
-    Minimal,
-    Titled,
-    Detailed,
 }
 
 #[derive(
