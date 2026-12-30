@@ -245,8 +245,9 @@ impl KeylineDrawers {
     }
 
     /// Change what `drawer` calls itself: `None` leaves a text as it is, and an empty one removes
-    /// it. Needs Admin over Owners, like every other write to the descriptor. With `sensitive`, the
-    /// texts go to the member-only root instead, which relays and anchors cannot read.
+    /// it. Needs Admin over Owners. With `sensitive`, the texts go to the member-only metadata doc
+    /// instead, which relays and anchors cannot read (and which Curators+ hold Edit over at the
+    /// Keyline layer).
     pub async fn change_text(
         &self,
         drawer: DrawerId,

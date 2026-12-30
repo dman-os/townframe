@@ -260,8 +260,8 @@ async fn member_list_is_readable_by_relays_but_writable_only_by_managers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sensitive_metadata_is_read_by_members_written_by_managers_and_closed_to_relays() {
-    let (hive, who) = people(5).await;
+async fn sensitive_metadata_is_read_by_members_written_by_curators_and_closed_to_relays() {
+    let (hive, who) = people(6).await;
     let (reference, _, open) = drawer(&hive, who[0]).await;
     let node = identifier(open.role_node(RoleKind::Sensitive).unwrap());
     let named = open.sensitive_meta_doc().expect("a new drawer names it");
@@ -269,21 +269,44 @@ async fn sensitive_metadata_is_read_by_members_written_by_managers_and_closed_to
     let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
     let (manager, manager_group) = invitee(&hive, who[2], reference.drawer).await;
     let (editor, editor_group) = invitee(&hive, who[3], reference.drawer).await;
-    let (_, curator_group) = invitee(&hive, who[4], reference.drawer).await;
+    let (curator, curator_group) = invitee(&hive, who[4], reference.drawer).await;
+    let (reader, reader_group) = invitee(&hive, who[5], reference.drawer).await;
     open.add_relay(relay_group).await.unwrap();
     open.add_member_manager(manager_group).await.unwrap();
     open.add_member(editor_group, Level::Edit).await.unwrap();
+    open.add_member(reader_group, Level::Read).await.unwrap();
     open.add_curator(curator_group).await.unwrap();
 
-    // An Edit member of the drawer still only reads its metadata.
+    // An Edit member of the drawer still only reads its metadata; Curators+ write it
+    // (MemberManagers reaches Edit transitively through Curators, with no direct grant).
     assert_eq!(
         hive.standing(doc, &[manager_group, editor_group, curator_group])
             .await,
-        [Some(Power::Edit), Some(Power::Read), Some(Power::Read)]
+        [Some(Power::Edit), Some(Power::Read), Some(Power::Edit)]
     );
+    // Inventories grant Edit to Members and Curators so Editors+ can pin blobs they embed,
+    // while Read-level members attenuate to Read automatically.
+    let main_inv = open.descriptor().inventory("main").unwrap();
+    let main_inv_id = Identifier::from(crate::hive::document_id(main_inv).unwrap());
+    assert_eq!(
+        hive.standing(
+            main_inv_id,
+            &[reader_group, editor_group, curator_group, relay_group]
+        )
+        .await,
+        [
+            Some(Power::Read),
+            Some(Power::Edit),
+            Some(Power::Edit),
+            Some(Power::Read),
+        ]
+    );
+    write_note(&hive, named, curator.device, "by a curator")
+        .await
+        .expect("a curator writes it");
     write_note(&hive, named, manager.device, "by a manager")
         .await
-        .expect("a member manager writes it");
+        .expect("a member manager writes it transitively");
     assert!(
         write_note(&hive, named, editor.device, "by a member")
             .await
@@ -293,6 +316,15 @@ async fn sensitive_metadata_is_read_by_members_written_by_managers_and_closed_to
     assert_eq!(
         read_note(&hive, named).await.as_deref(),
         Some("by a manager")
+    );
+    write_note(&hive, main_inv, editor.device, "by an editor")
+        .await
+        .expect("an Edit member writes inventories");
+    assert!(
+        write_note(&hive, main_inv, reader.device, "by a reader")
+            .await
+            .is_err(),
+        "a Read member does not write inventories"
     );
 
     // The relay is seated, and reaches neither the node nor the doc by any path, not even at
@@ -752,7 +784,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         [
             Some(Power::Edit),
             Some(Power::Read),
-            Some(Power::Read),
+            Some(Power::Edit),
             None,
             None,
             None
@@ -763,6 +795,24 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
             .await,
         [None, Some(Power::Edit), Some(Power::Read)]
     );
+    // Every named inventory (including one added before rotation) transfers its
+    // Members/Curators Edit grants and cuts off the old generations.
+    for name in ["main", "backup"] {
+        let inv = rotated.descriptor().inventory(name).unwrap();
+        let inv_id = Identifier::from(crate::hive::document_id(inv).unwrap());
+        assert_eq!(
+            hive.standing(inv_id, &seats).await,
+            [
+                Some(Power::Edit),
+                Some(Power::Edit),
+                Some(Power::Edit),
+                None,
+                None,
+                None
+            ],
+            "inventory {name}"
+        );
+    }
     assert!(
         write_note(&hive, &sensitive_doc, frank.device, "after removal")
             .await

@@ -34,23 +34,31 @@ impl OpenDrawer {
             .sensitive_meta_doc()
             .ok_or(DrawerError::NotADescriptor)?;
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
+        let meta = self.directory_role(RoleKind::Meta)?;
         let sensitive = self.directory_role(RoleKind::Sensitive)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let managers = self.directory_role(RoleKind::MemberManagers)?;
         let members = self.directory_role(RoleKind::Members)?;
         let curators = self.directory_role(RoleKind::Curators)?;
+        let member_list =
+            document_id(&self.descriptor.member_list).map_err(|_| DrawerError::NotADescriptor)?;
+        let member_list = Identifier::from(member_list);
         let doc = Identifier::from(document);
-        let grants = self.hive.delegations_about(&[doc, sensitive]).await;
+        let grants = self
+            .hive
+            .delegations_about(&[doc, sensitive, member_list])
+            .await;
         // Checking only for the expected grants admits a directory that
-        // names Curators twice. Both checks see Read, and the old Members
-        // grant (including its former managers) survives the rotation.
+        // names another role twice. Both checks see the power, and the old
+        // generation's grant survives the rotation. Check member_list too so
+        // a swapped MemberManagers role is refused before submitting a plan.
         for (subject, expected) in [
             (
                 doc,
                 [
-                    (sensitive, Power::Edit, true),
+                    (sensitive, Power::Read, true),
                     (owners, Power::Edit, true),
-                    (managers, Power::Edit, false),
+                    (curators, Power::Edit, false),
                 ],
             ),
             (
@@ -59,6 +67,14 @@ impl OpenDrawer {
                     (owners, Power::Edit, true),
                     (members, Power::Read, false),
                     (curators, Power::Read, false),
+                ],
+            ),
+            (
+                member_list,
+                [
+                    (meta, Power::Read, true),
+                    (owners, Power::Edit, true),
+                    (managers, Power::Edit, false),
                 ],
             ),
         ] {
@@ -135,12 +151,12 @@ impl OpenDrawer {
             .hive
             .delegations_about(&[drawer, descriptor, meta, roster])
             .await;
-        let root = |subject: Identifier, audience| {
+        let root = |subject: Identifier, audience, power| {
             grants[&subject].iter().any(|edge| {
                 edge.issuer == subject
                     && edge.audience == audience
-                    && edge.power == Power::Edit
-                    && edge.conveys == Some(Power::Edit)
+                    && edge.power == power
+                    && edge.conveys == Some(power)
             })
         };
         // A second permanent editor, or another active generation, cannot be cut by
@@ -148,7 +164,8 @@ impl OpenDrawer {
         for subject in [descriptor, roster] {
             if grants[&subject].iter().any(|edge| {
                 if edge.issuer == subject {
-                    edge.power != Power::Edit || ![meta, owners].contains(&edge.audience)
+                    !((edge.audience == owners && edge.power == Power::Edit)
+                        || (edge.audience == meta && edge.power == Power::Read))
                 } else {
                     edge.conveys >= Some(Power::Edit)
                         && (subject != roster
@@ -159,12 +176,12 @@ impl OpenDrawer {
                 return Err(DrawerError::NotADescriptor);
             }
         }
-        if !root(drawer, owners)
-            || !root(meta, owners)
-            || !root(descriptor, meta)
-            || !root(descriptor, owners)
-            || !root(roster, meta)
-            || !root(roster, owners)
+        if !root(drawer, owners, Power::Edit)
+            || !root(meta, owners, Power::Edit)
+            || !root(descriptor, meta, Power::Read)
+            || !root(descriptor, owners, Power::Edit)
+            || !root(roster, meta, Power::Read)
+            || !root(roster, owners, Power::Edit)
             || !grants[&drawer]
                 .iter()
                 .any(|edge| edge.audience == descriptor && edge.conveys == Some(Power::Relay))
