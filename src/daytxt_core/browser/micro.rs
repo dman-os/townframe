@@ -528,6 +528,7 @@ impl Browser {
             )),
             Effect::WatchInvites(drawers) => self.reconcile_invite_watches(drawers, running),
             Effect::IssueInvite {
+                generation,
                 drawer,
                 grant_role,
                 title,
@@ -539,7 +540,7 @@ impl Browser {
                     .session
                     .issue_invite(drawer, grant_role, title, summary, base_url)
                     .await;
-                Event::InviteCreated(result)
+                Event::InviteCreated(generation, result)
             })),
             Effect::CopyText(text) => {
                 if let Some(copy) = &self.0.copy_text {

@@ -563,6 +563,11 @@ fn OpenPage(browser: Browser) -> Element {
         }
     };
     let view = state.drawer(at.drawer()).cloned();
+    // As with content(), the shell can advance a frame before the reader sees Shown.
+    let draft = match &state.opened {
+        Opened::At(current) if current == &at => state.open_draft(),
+        _ => None,
+    };
     match &at {
         Destination::Drawer(drawer) => {
             let drawer = *drawer;
@@ -629,7 +634,7 @@ fn OpenPage(browser: Browser) -> Element {
                 if pin.is_some() { Pinned { browser: browser.clone(), at: at.clone() } }
                 Value {
                     browser,
-                    draft: state.open_draft().map(|(id, draft)| (id, draft.clone())),
+                    draft: draft.map(|(id, draft)| (id, draft.clone())),
                     content: content(&state, &at),
                     editable: pin.is_none() && writable(view.as_ref()),
                     tag: key.tag().to_string(),
@@ -638,7 +643,7 @@ fn OpenPage(browser: Browser) -> Element {
         },
         Destination::NewNote { .. } => rsx! {
             Shell { state: "new-note", title: "New note",
-                match state.open_draft() {
+                match draft {
                     Some((id, draft)) => rsx! {
                         Editor { key: "{id:?}", browser, id, draft: draft.clone(), found: None }
                     },
@@ -757,7 +762,7 @@ fn Value(
             if let Load::Failed(error) = content {
                 Problem { browser: browser.clone(), error }
             }
-            Editor { browser, id, draft, found: note }
+            {rsx! { Editor { key: "{id:?}", browser, id, draft, found: note } }}
         };
     }
     let read = match content {

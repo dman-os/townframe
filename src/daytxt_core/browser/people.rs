@@ -292,7 +292,7 @@ fn PendingRequestRow(
             div { "part": "drawers-actions",
                 Button {
                     size: ButtonSize::Sm,
-                    disabled: busy,
+                    disabled: busy || !request.can_admit,
                     label: "Admit {name}",
                     onclick: {
                         let browser = browser.clone();
@@ -377,22 +377,28 @@ fn InviteSheet(browser: Browser) -> Element {
         return rsx! { p { role: "status", "No drawer is open." } };
     };
     let drawer = at.drawer();
+    let can_edit = state.can_grant(drawer, KnownInviteGrantRole::Curator);
+    let can_read = state.can_grant(drawer, KnownInviteGrantRole::MemberRead);
     rsx! {
         Shell { state: "invite", title: "Invite someone".to_owned(),
             if let Some(error) = &state.people.error {
                 Alert { status: Status::Danger, title: "Couldn't update invite links", "{error}" }
             }
 
-            CreateInviteCard {
-                browser: browser.clone(),
-                grant_role: state.people.grant_role,
-                invite_title: state.people.invite_title.clone(),
-                invite_note: state.people.invite_note.clone(),
-                creating_invite: state.people.creating_invite,
-                drawer,
+            if can_edit || can_read {
+                CreateInviteCard {
+                    browser: browser.clone(),
+                    grant_role: state.people.grant_role,
+                    can_edit,
+                    can_read,
+                    invite_title: state.people.invite_title.clone(),
+                    invite_note: state.people.invite_note.clone(),
+                    creating_invite: state.people.creating_invite.is_some(),
+                    drawer,
+                }
             }
 
-            if let Some(issued) = &state.people.created_invite {
+            if let Some(issued) = state.people.created_invite.as_ref().filter(|_| state.can_manage_drawer(drawer)) {
                 IssuedInviteCard {
                     browser: browser.clone(),
                     link: issued
@@ -418,12 +424,15 @@ fn InviteSheet(browser: Browser) -> Element {
 fn CreateInviteCard(
     browser: Browser,
     grant_role: KnownInviteGrantRole,
+    can_edit: bool,
+    can_read: bool,
     invite_title: String,
     invite_note: String,
     creating_invite: bool,
     drawer: DrawerId,
 ) -> Element {
-    let is_edit = grant_role == KnownInviteGrantRole::Curator;
+    let edit_selected = can_edit && grant_role == KnownInviteGrantRole::Curator;
+    let read_selected = can_read && grant_role == KnownInviteGrantRole::MemberRead;
     rsx! {
         div { "part": "people-card",
             div { "part": "people-section-head",
@@ -433,7 +442,8 @@ fn CreateInviteCard(
                 Button {
                     variant: ButtonVariant::Outline,
                     size: ButtonSize::Sm,
-                    pressed: Some(is_edit),
+                    pressed: Some(edit_selected),
+                    disabled: !can_edit,
                     onclick: {
                         let browser = browser.clone();
                         move |()| browser.dispatch(Event::SetInviteRole(KnownInviteGrantRole::Curator))
@@ -443,7 +453,8 @@ fn CreateInviteCard(
                 Button {
                     variant: ButtonVariant::Outline,
                     size: ButtonSize::Sm,
-                    pressed: Some(!is_edit),
+                    pressed: Some(read_selected),
+                    disabled: !can_read,
                     onclick: {
                         let browser = browser.clone();
                         move |()| browser.dispatch(Event::SetInviteRole(KnownInviteGrantRole::MemberRead))
@@ -478,7 +489,7 @@ fn CreateInviteCard(
             }
             div { "part": "drawers-actions",
                 Button {
-                    disabled: creating_invite,
+                    disabled: creating_invite || !(edit_selected || read_selected),
                     onclick: {
                         let browser = browser.clone();
                         move |()| browser.dispatch(Event::CreateInvite { drawer })
@@ -720,7 +731,7 @@ fn BidDetailView(
                         }
                         div { "part": "drawers-actions",
                             Button {
-                                disabled: state.people.busy,
+                                disabled: state.people.busy || !req.can_admit,
                                 onclick: {
                                     let browser = browser.clone();
                                     move |()| {
@@ -792,9 +803,8 @@ fn MemberDetailView(
             None => rsx! { p { role: "status", "This person is not listed in this drawer." } },
             Some(member) => {
                 let name = member_name(&member);
-                let removable = can_manage
-                    && !matches!(member.standing, MemberStanding::Owner | MemberStanding::None);
                 let standing = member.standing;
+                let removable = state.can_remove(drawer, standing);
                 rsx! {
                     div { "part": "people-card",
                         div { "part": "people-row", style: "border: none; padding: 0;",
