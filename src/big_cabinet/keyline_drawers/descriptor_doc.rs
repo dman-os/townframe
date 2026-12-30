@@ -14,10 +14,13 @@ use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
 use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::datum::reconcile_json_in;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
+use big_cabinet_core::drawer::node::RoleKind;
 
 use crate::schema::core_schema;
 
@@ -66,17 +69,53 @@ pub fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> {
     }
 }
 
-/// The descriptor's founding change must name the roster. Read one field at that change,
-/// not the whole history. A later edit cannot establish the binding or let a rotation skip
-/// revoking the old curators. A source switch would need explicit evidence of the transition.
-pub(super) fn founding_roster(doc: &Automerge) -> Result<big_cabinet_core::DocId, String> {
+/// Bind each source independently to the descriptor's dependency-free change.
+/// A later edit cannot establish a binding or let rotation skip a revocation.
+/// A source switch would need explicit evidence of the transition.
+#[derive(Default)]
+pub(super) struct FoundingDirectory {
+    pub roster: Option<DocId>,
+    sensitive: Option<(DocId, GroupKey)>,
+}
+
+impl FoundingDirectory {
+    pub fn member_metadata<'a>(
+        &self,
+        directory: &'a DrawerDescriptor,
+        descriptor: &DocId,
+    ) -> Option<&'a DocId> {
+        let (expected, role) = self.sensitive.as_ref()?;
+        let source = directory.sensitive_meta.as_ref()?;
+        let mut names = directory
+            .roles
+            .iter()
+            .filter(|entry| entry.role == RoleKind::Sensitive);
+        if names.next()?.node != *role
+            || names.next().is_some()
+            || source != expected
+            || source == descriptor
+            || source == &directory.member_list
+            || source == &directory.manager_meta
+            || Some(source) == directory.roster.as_ref()
+            || directory
+                .inventories
+                .iter()
+                .any(|entry| entry.doc == *source)
+        {
+            return None;
+        }
+        Some(source)
+    }
+}
+
+pub(super) fn founding(doc: &Automerge) -> Result<FoundingDirectory, String> {
     let datums = doc.get_all(ROOT, "datums").map_err(|e| e.to_string())?;
     let [(_, map)] = datums.as_slice() else {
-        return Err("no unique descriptor map".into());
+        return Ok(FoundingDirectory::default());
     };
     let slots = doc.get_all(map, key()).map_err(|e| e.to_string())?;
     let [(_, slot)] = slots.as_slice() else {
-        return Err("no unique descriptor".into());
+        return Ok(FoundingDirectory::default());
     };
     let initial = doc
         .hash_for_opid(slot)
@@ -86,23 +125,64 @@ pub(super) fn founding_roster(doc: &Automerge) -> Result<big_cabinet_core::DocId
         .expect("a visible change has metadata")
         .deps
         .is_empty()
-        || doc
-            .get_all(slot, "roster")
-            .map_err(|e| e.to_string())?
-            .len()
-            > 1
     {
-        return Err("replaced or ambiguous roster directory".into());
+        return Ok(FoundingDirectory::default());
     }
-    let (value, _) = doc
-        .get_at(slot, "roster", &[initial])
-        .map_err(|e| e.to_string())?
-        .ok_or("missing founding roster ID")?;
-    value
-        .as_str()
-        .ok_or("invalid founding roster ID")?
-        .parse()
-        .map_err(|_| "invalid founding roster ID".to_owned())
+    // Read only the directory fields at the founding change, not a history fork.
+    // In particular an Automerge winner is not an unambiguous pointer.
+    let source = |field: &str| -> Result<Option<DocId>, automerge::AutomergeError> {
+        if doc.get_all(slot, field)?.len() != 1 {
+            return Ok(None);
+        }
+        Ok(doc
+            .get_at(slot, field, &[initial])?
+            .and_then(|(value, _)| value.as_str()?.parse().ok()))
+    };
+    let member_role = || -> Result<Option<GroupKey>, automerge::AutomergeError> {
+        // Hydration picks a winner. A conflicting role could hide another
+        // Sensitive binding or another generation to revoke.
+        let current = doc.get_all(slot, "roles")?;
+        let [(automerge::Value::Object(ObjType::List), roles)] = current.as_slice() else {
+            return Ok(None);
+        };
+        for entry in doc.list_range(roles, ..) {
+            if entry.conflict
+                || doc.get_all(entry.id(), "role")?.len() != 1
+                || doc.get_all(entry.id(), "node")?.len() != 1
+            {
+                return Ok(None);
+            }
+        }
+        let Some((automerge::Value::Object(ObjType::List), roles)) =
+            doc.get_at(slot, "roles", &[initial])?
+        else {
+            return Ok(None);
+        };
+        let mut node = None;
+        for entry in doc.list_range_at(&roles, .., &[initial]) {
+            if doc
+                .get_at(entry.id(), "role", &[initial])?
+                .is_some_and(|(role, _)| role.as_str() == Some("sensitive"))
+            {
+                if node.is_some() {
+                    return Ok(None);
+                }
+                node = doc
+                    .get_at(entry.id(), "node", &[initial])?
+                    .and_then(|(value, _)| value.as_str()?.parse().ok());
+                if node.is_none() {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(node)
+    };
+    Ok(FoundingDirectory {
+        roster: source("roster").map_err(|e| e.to_string())?,
+        sensitive: source("sensitiveMeta")
+            .map_err(|e| e.to_string())?
+            .zip(member_role().map_err(|e| e.to_string())?),
+    })
 }
 
 /// The descriptor a doc holds, `None` if it holds none.

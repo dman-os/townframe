@@ -131,8 +131,8 @@ pub struct OpenDrawer {
     acting: Realm,
     reference: DrawerRef,
     descriptor: DrawerDescriptor,
-    // Keep malformed directory evidence local to roster operations, not ordinary drawer reads.
-    founding_roster: Result<big_cabinet_core::DocId, String>,
+    // A broken source binding must not suppress unrelated metadata.
+    founding: descriptor_doc::FoundingDirectory,
     // Rewrites must not overwrite roles that arrived after this descriptor was read.
     descriptor_heads: Vec<automerge::ChangeHash>,
 }
@@ -173,7 +173,7 @@ impl OpenDrawer {
                 &[Identifier::from(acting.steward)],
             )
             .await[0]
-            .is_none()
+            < Some(Power::Read)
         {
             return Err(DrawerError::Unreadable);
         }
@@ -184,12 +184,12 @@ impl OpenDrawer {
             .get_doc(&document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
-        let (descriptor, descriptor_heads, founding_roster) = handle
+        let (descriptor, descriptor_heads, founding) = handle
             .read(|doc| {
                 Ok((
                     descriptor_doc::read(doc)?,
                     doc.get_heads(),
-                    descriptor_doc::founding_roster(doc),
+                    descriptor_doc::founding(doc)?,
                 ))
             })
             .await
@@ -213,7 +213,7 @@ impl OpenDrawer {
             reference,
             descriptor,
             descriptor_heads,
-            founding_roster,
+            founding,
         })
     }
 
@@ -241,10 +241,11 @@ impl OpenDrawer {
         &self.descriptor.member_list
     }
 
-    /// The metadata doc members read and relays do not. `None` in a drawer founded before the
-    /// Sensitive role was minted.
+    /// The member-only metadata doc, only if the original binding still holds.
+    /// Callers also have to check the acting realm's live authority on the doc.
     pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {
-        self.descriptor.sensitive_meta.as_ref()
+        self.founding
+            .member_metadata(&self.descriptor, &self.reference.descriptor)
     }
 
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
@@ -774,6 +775,7 @@ impl OpenDrawer {
         );
         // Never transfer authority to a document on the strength of a descriptor pointer alone.
         let roster = self.verified_roster_source().await?;
+        let (sensitive, sensitive_meta) = self.rotation_metadata().await?;
         let drawer = group(self.reference.drawer.node());
         let (managers, members, curators) = futures::join!(
             self.roster(old_managers),
@@ -792,11 +794,6 @@ impl OpenDrawer {
         let new_members = batch.found_group(admins(new_managers), Some(&reserved_members));
         let new_curators = batch.found_group(admins(new_managers), Some(&reserved_curators));
         let member_list = crate::hive::document_id(&self.descriptor.member_list)
-            .map_err(|_| DrawerError::NotADescriptor)?;
-        let sensitive_meta = self
-            .sensitive_meta_doc()
-            .map(crate::hive::document_id)
-            .transpose()
             .map_err(|_| DrawerError::NotADescriptor)?;
         batch
             .add(new_members, drawer, Power::Edit)
@@ -838,21 +835,15 @@ impl OpenDrawer {
             .revoke(identifier(old_members), group(meta), false)
             .revoke(identifier(old_curators), drawer, false)
             .revoke(identifier(old_curators), group(meta), false);
-        // A drawer founded before the Sensitive role was minted has neither the node nor its doc.
-        if let Some(sensitive) = self.descriptor.role(&RoleKind::Sensitive) {
-            batch
-                .add(new_members, group(sensitive), Power::Read)
-                .add(new_curators, group(sensitive), Power::Read)
-                .revoke(identifier(old_members), group(sensitive), false)
-                .revoke(identifier(old_curators), group(sensitive), false);
-        }
-        if let Some(sensitive_meta) = sensitive_meta {
-            batch.add(new_managers, sensitive_meta, Power::Edit).revoke(
-                identifier(old_managers),
-                sensitive_meta,
-                false,
-            );
-        }
+        // Every rotation must revoke both the old managers' direct Edit
+        // and the old generations' Read through the member-only role.
+        batch
+            .add(new_members, sensitive, Power::Read)
+            .add(new_curators, sensitive, Power::Read)
+            .revoke(identifier(old_members), sensitive, false)
+            .revoke(identifier(old_curators), sensitive, false)
+            .add(new_managers, sensitive_meta, Power::Edit)
+            .revoke(identifier(old_managers), sensitive_meta, false);
         let mut next = self.descriptor.clone();
         for entry in &mut next.roles {
             match entry.role {

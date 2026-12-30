@@ -1412,8 +1412,7 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
         Some("Public name".into())
     );
 
-    // A drawer founded before the member-only root existed refuses a private title, and writes
-    // nothing publicly. Simulate one by dropping the pointer from its descriptor.
+    // Deleting the binding must not redirect a private write to public storage.
     let open = drawers.get(drawer.clone()).await.unwrap();
     let mut stripped = open.descriptor().clone();
     stripped.sensitive_meta = None;

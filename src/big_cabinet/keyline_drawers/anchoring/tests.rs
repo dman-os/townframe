@@ -243,6 +243,36 @@ async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_incomplete_member_directory_cannot_bootstrap_a_relay_seat() {
+    use crate::keyline_drawers::descriptor_doc;
+    use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
+
+    let node = test_hive::node(1).await;
+    let drawers = open(&node).await;
+    let reference = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, &reference).await;
+    let proxy = Identifier::from_bytes(pending.member.unwrap().0).unwrap();
+    let root = Identifier::from_bytes(reference.drawer.node().0).unwrap();
+    let drawer = drawers.get(reference.clone()).await.unwrap();
+    let mut changed = drawer.descriptor().clone();
+    changed.sensitive_meta = None;
+    edit_hydrated(
+        &node.hive,
+        &reference.descriptor,
+        drawer.acting().steward,
+        move |tx| descriptor_doc::write(tx, &changed),
+    )
+    .await
+    .unwrap();
+    let routes = vec![DnodeAddress::iroh("host").unwrap()];
+    let result = store.place_request(id, &pending, routes).await;
+    assert!(matches!(result, Err(Error::Standing)), "{result:?}");
+    assert_eq!(node.hive.agent_access_on(proxy, root).await, None);
+    drop((drawer, store, drawers));
+    node.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
     use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::invite::decode_b64url;
