@@ -19,6 +19,8 @@ use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteGrantRole;
@@ -138,6 +140,22 @@ impl Reader {
                 _ => None,
             })
             .expect("a drawer that was not open is visited")
+    }
+
+    fn show_drawer(&mut self, view: DrawerView) -> u64 {
+        let generation = self
+            .on(Event::Shown(Opened::At(Destination::Drawer(view.drawer))))
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ListDrawers { generation } => Some(generation),
+                _ => None,
+            })
+            .unwrap();
+        self.on(Event::DrawersListed {
+            generation,
+            result: Ok(vec![view]),
+        });
+        generation
     }
 
     fn content(&self) -> &Load<Rc<DocumentRead>> {
@@ -438,10 +456,37 @@ fn the_default_drawer_is_listed_first_and_the_nodes_own_not_at_all() {
     assert_eq!(listed, [3, 1, 2, 4].map(drawer));
 }
 
+fn managed_drawer(drawer: DrawerId) -> DrawerView {
+    use KnownInviteGrantRole as Role;
+    DrawerView {
+        drawer,
+        title: None,
+        // A manager need not be an owner and may grant, but not remove, another manager.
+        standing: Standing::Member {
+            level: MemberLevel::Edit,
+        },
+        permitted: Permitted {
+            edit: true,
+            publish: true,
+            grant: vec![
+                Role::MemberRead,
+                Role::MemberEdit,
+                Role::Curator,
+                Role::MemberManager,
+            ],
+            remove: vec![Role::MemberRead, Role::MemberEdit, Role::Curator],
+        },
+        realm_default: false,
+        system: false,
+        docs: Vec::new(),
+    }
+}
+
 #[test]
 fn invite_note_publishes_a_title_only_when_explicitly_entered() {
     for title in [None, Some("Oak")] {
         let mut reader = Reader::default();
+        reader.show_drawer(managed_drawer(drawer(1)));
         if let Some(title) = title {
             reader.on(Event::SetInviteTitle(title.into()));
         }
@@ -591,43 +636,8 @@ fn a_join_request_is_from_the_nodes_own_profile_unless_a_name_is_stated() {
     }
 }
 
-/// Pending join requests across every managed drawer are watched and aggregated, and admitting or
-/// declining clears the busy flag and returns from `BidDetail` to `Overview`.
-#[test]
-fn pending_join_requests_aggregate_across_managed_drawers() {
-    let mut reader = Reader::default();
-    let d1 = drawer(1);
-    let d2 = drawer(2);
-    let effects = reader.on(Event::Shown(Opened::Nothing));
-    let [Effect::ListDrawers { generation }] = effects[..] else {
-        panic!("expected ListDrawers: {effects:?}");
-    };
-    let effects = reader.on(Event::DrawersListed {
-        generation,
-        result: Ok(vec![
-            DrawerView {
-                drawer: d1,
-                title: None,
-                standing: Standing::Owner,
-                permitted: Default::default(),
-                realm_default: true,
-                system: false,
-                docs: Vec::new(),
-            },
-            DrawerView {
-                drawer: d2,
-                title: None,
-                standing: Standing::Owner,
-                permitted: Default::default(),
-                realm_default: false,
-                system: false,
-                docs: Vec::new(),
-            },
-        ]),
-    });
-    assert!(effects.contains(&Effect::WatchInvites(vec![d1, d2])));
-
-    let invite = InviteView {
+fn pending_invite() -> InviteView {
+    InviteView {
         invite_drawer: drawer(9),
         invite_doc: doc(9),
         kind: InviteKind::DrawerInvite,
@@ -646,14 +656,151 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
             identity: None,
         }],
         admissions: Vec::new(),
+    }
+}
+
+#[test]
+fn demotion_hides_loaded_requests_and_late_invites_cannot_restore_management() {
+    let mut reader = Reader::default();
+    let d = drawer(1);
+    let mut view = managed_drawer(d);
+    let generation = reader.show_drawer(view.clone());
+    assert!(reader.state.can_manage_drawer(d));
+    assert_eq!(reader.state.invites_for(d), InvitesLoad::Loading);
+    assert_eq!(reader.on(Event::OpenInviteSheet), vec![Effect::ShowInvite]);
+    let loaded = Event::InvitesUpdated {
+        drawer: d,
+        result: Ok(vec![pending_invite()]),
     };
+    reader.on(loaded.clone());
+    assert_eq!(reader.state.total_pending_requests(), 1);
+
+    // Standing and the open drawer stay the same; only the caller's permissions changed.
+    view.permitted.grant.clear();
+    view.permitted.remove.clear();
+    let effects = reader.on(Event::DrawersListed {
+        generation,
+        result: Ok(vec![view]),
+    });
+    assert_eq!(effects, vec![Effect::WatchInvites(vec![])]);
+    reader.on(loaded);
+    assert!(!reader.state.can_manage_drawer(d));
+    assert_eq!(reader.state.invites_for(d), InvitesLoad::NotManager);
+    assert!(reader.state.all_pending_requests().is_empty());
+    assert_eq!(reader.state.pending_count_for(d), 0);
+    assert_eq!(reader.state.total_pending_requests(), 0);
+    for event in [
+        Event::OpenInviteSheet,
+        Event::CreateInvite { drawer: d },
+        Event::ManageInvite {
+            drawer: d,
+            action: InviteAction::Close {
+                invite_drawer: drawer(9),
+            },
+        },
+        Event::FetchProfile {
+            drawer: d,
+            proxy: GroupKey([11; 32]),
+        },
+        Event::RemoveMember {
+            drawer: d,
+            who: GroupKey([7; 32]),
+            standing: MemberStanding::Curator,
+        },
+    ] {
+        assert!(reader.on(event).is_empty());
+    }
+    assert!(!reader.state.people.busy && !reader.state.people.creating_invite);
+}
+
+#[test]
+fn issuing_admitting_and_removing_check_the_particular_role() {
+    use KnownInviteGrantRole as Role;
+    let mut reader = Reader::default();
+    let d = drawer(1);
+    let mut view = managed_drawer(d);
+    view.permitted.grant.retain(|role| *role != Role::Curator);
+    reader.show_drawer(view);
+    assert!(reader.on(Event::CreateInvite { drawer: d }).is_empty());
+    reader.on(Event::SetInviteRole(Role::MemberRead));
+    assert!(matches!(
+        reader.on(Event::CreateInvite { drawer: d })[..],
+        [Effect::IssueInvite {
+            grant_role: Role::MemberRead,
+            ..
+        }]
+    ));
+    assert!(
+        reader
+            .on(Event::RemoveMember {
+                drawer: d,
+                who: GroupKey([7; 32]),
+                standing: MemberStanding::MemberManager,
+            })
+            .is_empty()
+    );
+    reader.on(Event::InvitesUpdated {
+        drawer: d,
+        result: Ok(vec![pending_invite()]),
+    });
+    assert!(!reader.state.pending_requests_for(d)[0].can_admit);
+    let admit = |grant_role| Event::ManageInvite {
+        drawer: d,
+        action: InviteAction::AdmitBid {
+            invite_drawer: drawer(9),
+            invite_realm: drawer(11),
+            grant_role,
+        },
+    };
+    assert!(reader.on(admit(None)).is_empty());
+    assert!(reader.on(admit(Some(Role::Relay))).is_empty());
+    assert!(matches!(
+        reader.on(admit(Some(Role::MemberRead)))[..],
+        [Effect::ManageInvite { .. }]
+    ));
+    reader.on(Event::InviteManaged(Ok(())));
+    // Declining and closing don't grant the invite's role.
+    for action in [
+        InviteAction::RejectBid {
+            invite_drawer: drawer(9),
+            invite_realm: drawer(11),
+        },
+        InviteAction::Close {
+            invite_drawer: drawer(9),
+        },
+    ] {
+        assert!(matches!(
+            reader.on(Event::ManageInvite { drawer: d, action })[..],
+            [Effect::ManageInvite { .. }]
+        ));
+        reader.on(Event::InviteManaged(Ok(())));
+    }
+}
+
+/// Pending join requests across every managed drawer are watched and aggregated, and admitting or
+/// declining clears the busy flag and returns from `BidDetail` to `Overview`.
+#[test]
+fn pending_join_requests_aggregate_across_managed_drawers() {
+    let mut reader = Reader::default();
+    let d1 = drawer(1);
+    let d2 = drawer(2);
+    let effects = reader.on(Event::Shown(Opened::Nothing));
+    let [Effect::ListDrawers { generation }] = effects[..] else {
+        panic!("expected ListDrawers: {effects:?}");
+    };
+    let effects = reader.on(Event::DrawersListed {
+        generation,
+        result: Ok(vec![managed_drawer(d1), managed_drawer(d2)]),
+    });
+    assert!(effects.contains(&Effect::WatchInvites(vec![d1, d2])));
     reader.on(Event::InvitesUpdated {
         drawer: d2,
-        result: Ok(vec![invite]),
+        result: Ok(vec![pending_invite()]),
     });
     assert_eq!(reader.state.total_pending_requests(), 1);
     assert_eq!(reader.state.pending_count_for(d2), 1);
     assert_eq!(reader.state.pending_count_for(d1), 0);
+    assert!(reader.state.pending_requests_for(d2)[0].can_admit);
     assert!(matches!(
         reader.state.invites_for(d2),
         InvitesLoad::Ready(_)
@@ -700,6 +847,7 @@ fn pending_join_requests_aggregate_across_managed_drawers() {
 fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
     let mut reader = Reader::default();
     let d1 = drawer(1);
+    reader.show_drawer(managed_drawer(d1));
     let effects = reader.on(Event::CreateInvite { drawer: d1 });
     assert_eq!(
         effects,

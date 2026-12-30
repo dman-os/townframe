@@ -30,7 +30,6 @@ use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::DrawerView;
-use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteGrantRole;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
@@ -226,6 +225,8 @@ pub struct PendingRequest {
     pub drawer: DrawerId,
     pub invite_drawer: DrawerId,
     pub grant_role: InviteGrantRole,
+    /// Whether the caller may admit the bid at the invite's stated role.
+    pub can_admit: bool,
     pub bid: InviteBidView,
 }
 
@@ -586,37 +587,48 @@ impl State {
 
     /// Pending join requests for one drawer across all of its open invites.
     pub fn pending_requests_for(&self, drawer: DrawerId) -> Vec<PendingRequest> {
-        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
+        if let Some(view) = self.drawer(drawer) {
+            self.collect_pending(view, &mut out);
+        }
+        out
+    }
+
+    fn collect_pending(&self, view: &DrawerView, out: &mut Vec<PendingRequest>) {
+        let drawer = view.drawer;
+        let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer) else {
+            return;
+        };
+        if view.permitted.grant.is_empty() {
+            return;
+        }
         for invite in invites.iter() {
             if invite.status != InviteRecordStatus::Open {
                 continue;
             }
+            let can_admit = invite
+                .grant_role
+                .known()
+                .is_some_and(|role| view.permitted.grant.contains(&role));
             for bid in &invite.pending_bids {
                 out.push(PendingRequest {
                     drawer,
                     invite_drawer: invite.invite_drawer,
                     grant_role: invite.grant_role.clone(),
+                    can_admit,
                     bid: bid.clone(),
                 });
             }
         }
-        out
     }
 
     /// Pending join requests across every drawer this device can manage.
     pub fn all_pending_requests(&self) -> Vec<PendingRequest> {
-        let Some(drawers) = self.drawers.ready() else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for view in drawers.iter() {
-            if matches!(view.standing, Standing::Lapsed) {
-                continue;
+        if let Some(drawers) = self.drawers.ready() {
+            for view in drawers.iter() {
+                self.collect_pending(view, &mut out);
             }
-            out.extend(self.pending_requests_for(view.drawer));
         }
         out
     }
@@ -633,19 +645,36 @@ impl State {
     }
 
     pub fn total_pending_requests(&self) -> usize {
-        let Some(drawers) = self.drawers.ready() else {
-            return 0;
-        };
-        drawers
+        self.watched_invites
             .iter()
-            .filter(|view| !matches!(view.standing, Standing::Lapsed))
-            .map(|view| self.pending_count_for(view.drawer))
+            .map(|drawer| self.pending_count_for(*drawer))
             .sum()
     }
 
-    /// Whether the operator can manage invites and members in `drawer`.
+    /// Invite observations may lag a change of rights in either direction. Only the drawer
+    /// snapshot says what to offer; the node checks again when it acts.
     pub fn can_manage_drawer(&self, drawer: DrawerId) -> bool {
-        matches!(self.invites.get(&drawer), Some(InvitesLoad::Ready(_)))
+        self.drawer(drawer)
+            .is_some_and(|view| !view.permitted.grant.is_empty())
+    }
+
+    pub fn can_grant(&self, drawer: DrawerId, role: KnownInviteGrantRole) -> bool {
+        self.drawer(drawer)
+            .is_some_and(|view| view.permitted.grant.contains(&role))
+    }
+
+    pub fn can_remove(&self, drawer: DrawerId, standing: MemberStanding) -> bool {
+        use KnownInviteGrantRole as Role;
+        let role = match standing {
+            MemberStanding::MemberRead => Role::MemberRead,
+            MemberStanding::MemberEdit => Role::MemberEdit,
+            MemberStanding::Curator => Role::Curator,
+            MemberStanding::MemberManager => Role::MemberManager,
+            MemberStanding::Relay => Role::Relay,
+            MemberStanding::Owner | MemberStanding::None => return false,
+        };
+        self.drawer(drawer)
+            .is_some_and(|view| view.permitted.remove.contains(&role))
     }
 
     pub fn members_for(&self, drawer: DrawerId) -> Load<Rc<[MemberEntry]>> {
@@ -656,6 +685,9 @@ impl State {
     }
 
     pub fn invites_for(&self, drawer: DrawerId) -> InvitesLoad {
+        if !self.can_manage_drawer(drawer) {
+            return InvitesLoad::NotManager;
+        }
         self.invites
             .get(&drawer)
             .cloned()
@@ -816,6 +848,9 @@ impl State {
                 }
             }
             Event::InvitesUpdated { drawer, result } => {
+                if !self.can_manage_drawer(drawer) {
+                    return;
+                }
                 let load = match result {
                     Ok(invites) => InvitesLoad::Ready(invites.into()),
                     Err(BrowseError::Denied) => InvitesLoad::NotManager,
@@ -828,6 +863,12 @@ impl State {
                 self.people.error = None;
             }
             Event::OpenInviteSheet => {
+                if !self
+                    .opened_drawer()
+                    .is_some_and(|drawer| self.can_manage_drawer(drawer))
+                {
+                    return;
+                }
                 self.people.error = None;
                 self.people.created_invite = None;
                 self.people.copied_invite = false;
@@ -859,13 +900,12 @@ impl State {
                     return;
                 };
                 // Only a manager can fetch a member's profile.
-                let unread = self.can_manage_drawer(drawer)
-                    && self.members_for(drawer).ready().is_some_and(|members| {
-                        members.iter().any(|member| {
-                            member.proxy == proxy
-                                && member.verification == VerificationStatus::Unavailable
-                        })
-                    });
+                let unread = self.members_for(drawer).ready().is_some_and(|members| {
+                    members.iter().any(|member| {
+                        member.proxy == proxy
+                            && member.verification == VerificationStatus::Unavailable
+                    })
+                });
                 if unread {
                     self.fetch_profile(drawer, proxy, effects);
                 }
@@ -880,11 +920,21 @@ impl State {
                     self.people.error = Some(error);
                 }
             }
-            Event::SetInviteRole(role) => self.people.grant_role = role,
+            Event::SetInviteRole(role) => {
+                if self
+                    .opened_drawer()
+                    .is_some_and(|drawer| self.can_grant(drawer, role))
+                {
+                    self.people.grant_role = role;
+                }
+            }
             Event::SetInviteTitle(title) => self.people.invite_title = title,
             Event::SetInviteNote(note) => self.people.invite_note = note,
             Event::CreateInvite { drawer } => {
-                if !self.people.creating_invite {
+                if !self.people.creating_invite
+                    && self.opened_drawer() == Some(drawer)
+                    && self.can_grant(drawer, self.people.grant_role)
+                {
                     self.people.creating_invite = true;
                     self.people.error = None;
                     self.people.copied_invite = false;
@@ -897,6 +947,9 @@ impl State {
                 }
             }
             Event::InviteCreated(result) => {
+                if !self.people.creating_invite {
+                    return;
+                }
                 self.people.creating_invite = false;
                 match result {
                     Ok(issued) => {
@@ -909,7 +962,11 @@ impl State {
                 }
             }
             Event::CopyInviteLink => {
-                if let Some(issued) = &self.people.created_invite {
+                if self
+                    .opened_drawer()
+                    .is_some_and(|drawer| self.can_manage_drawer(drawer))
+                    && let Some(issued) = &self.people.created_invite
+                {
                     let text = issued
                         .invite_url
                         .clone()
@@ -926,11 +983,38 @@ impl State {
     fn apply_access(&mut self, event: Event, effects: &mut Vec<Effect>) {
         match event {
             Event::ManageInvite { drawer, action } => {
-                if !self.people.busy {
-                    self.people.busy = true;
-                    self.people.error = None;
-                    effects.push(Effect::ManageInvite { drawer, action });
+                if self.people.busy || !self.can_manage_drawer(drawer) {
+                    return;
                 }
+                // Closing and declining grant no role. Admitting without an override grants
+                // the invite's role, which the current manager may no longer be able to give.
+                if let InviteAction::AdmitBid {
+                    invite_drawer,
+                    invite_realm,
+                    grant_role,
+                } = &action
+                {
+                    let Some(InvitesLoad::Ready(invites)) = self.invites.get(&drawer) else {
+                        return;
+                    };
+                    let Some(invite) = invites.iter().find(|invite| {
+                        invite.invite_drawer == *invite_drawer
+                            && invite.status == InviteRecordStatus::Open
+                            && invite
+                                .pending_bids
+                                .iter()
+                                .any(|bid| bid.invite_realm == *invite_realm)
+                    }) else {
+                        return;
+                    };
+                    let role = grant_role.or_else(|| invite.grant_role.known());
+                    if !role.is_some_and(|role| self.can_grant(drawer, role)) {
+                        return;
+                    }
+                }
+                self.people.busy = true;
+                self.people.error = None;
+                effects.push(Effect::ManageInvite { drawer, action });
             }
             Event::InviteManaged(result) => {
                 self.people.busy = false;
@@ -948,7 +1032,7 @@ impl State {
                 who,
                 standing,
             } => {
-                if !self.people.busy {
+                if !self.people.busy && self.can_remove(drawer, standing) {
                     self.people.busy = true;
                     self.people.error = None;
                     effects.push(Effect::RemoveMember {
@@ -1014,7 +1098,7 @@ impl State {
     }
 
     fn fetch_profile(&mut self, drawer: DrawerId, proxy: PrincipalKey, effects: &mut Vec<Effect>) {
-        if self.people.fetching.insert(proxy) {
+        if self.can_manage_drawer(drawer) && self.people.fetching.insert(proxy) {
             effects.push(Effect::FetchProfile { drawer, proxy });
         }
     }
@@ -1107,23 +1191,27 @@ impl State {
     }
 
     fn sync_invite_watches(&mut self, effects: &mut Vec<Effect>) {
-        let Some(drawers) = self.drawers.ready() else {
-            return;
-        };
-        let open = self.opened_drawer();
-        let mut next: Vec<DrawerId> = drawers
-            .iter()
-            .filter(|view| {
-                !matches!(view.standing, Standing::Lapsed)
-                    && (matches!(view.standing, Standing::Owner)
-                        || open.is_some_and(|id| id == view.drawer))
-            })
+        let mut next: Vec<DrawerId> = self
+            .drawers
+            .ready()
+            .into_iter()
+            .flat_map(|drawers| drawers.iter())
+            .filter(|view| !view.permitted.grant.is_empty())
             .map(|view| view.drawer)
             .collect();
         next.sort();
         next.dedup();
         if next != self.watched_invites {
-            self.invites.retain(|id, _| next.contains(id));
+            // Drop manager-only data before rendering the changed drawer, even while a
+            // previous invite feed still has an update in flight.
+            self.invites.retain(|id, _| next.binary_search(id).is_ok());
+            if let Some(drawer) = self.opened_drawer()
+                && next.binary_search(&drawer).is_err()
+            {
+                self.people.created_invite = None;
+                self.people.creating_invite = false;
+                self.people.copied_invite = false;
+            }
             self.watched_invites = next.clone();
             effects.push(Effect::WatchInvites(next));
         }
@@ -1160,7 +1248,6 @@ impl State {
                 effects.push(Effect::Leave);
             }
             self.list_drawers(effects);
-            self.sync_invite_watches(effects);
             return;
         };
         if self.people.drawer != Some(at.drawer()) {
@@ -1180,7 +1267,6 @@ impl State {
         if !stays {
             self.visit(at.drawer(), effects);
         }
-        self.sync_invite_watches(effects);
         self.page = None;
         // The list the drawer was picked from is as new as this step. The documents it lists are
         // shown only on this page, and may have changed while another was open.
