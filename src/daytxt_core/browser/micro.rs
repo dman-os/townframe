@@ -703,16 +703,10 @@ impl Browser {
             }
             let browser = self.clone();
             let (task, handle) = futures::future::abortable(async move {
-                loop {
+                let error = 'watch: loop {
                     let mut rows = match browser.0.session.invites_feed(drawer).await {
                         Ok(rows) => rows,
-                        Err(error) => {
-                            browser.dispatch(Event::InvitesUpdated {
-                                drawer,
-                                result: Err(error),
-                            });
-                            return;
-                        }
+                        Err(error) => break error,
                     };
                     loop {
                         browser.dispatch(Event::InvitesUpdated {
@@ -722,16 +716,17 @@ impl Browser {
                         match rows.follow().await {
                             Ok(()) => {}
                             Err(BrowseError::Reset) => break,
-                            Err(error) => {
-                                browser.dispatch(Event::InvitesUpdated {
-                                    drawer,
-                                    result: Err(error),
-                                });
-                                return;
-                            }
+                            Err(error) => break 'watch error,
                         }
                     }
-                }
+                };
+                // Retire before reporting failure: a refresh must be able to acquire a new
+                // feed. Cancellation removes its own handle and never runs this path.
+                browser.0.invites_watch.borrow_mut().remove(&drawer);
+                browser.dispatch(Event::InvitesUpdated {
+                    drawer,
+                    result: Err(error),
+                });
             });
             self.0.invites_watch.borrow_mut().insert(drawer, handle);
             running.push(Box::pin(async move {

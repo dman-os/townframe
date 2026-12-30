@@ -809,6 +809,37 @@ fn demotion_hides_loaded_requests_and_late_invites_cannot_restore_management() {
 }
 
 #[test]
+fn refresh_reacquires_a_failed_invite_feed_without_a_permission_change() {
+    let mut reader = Reader::default();
+    let d = drawer(1);
+    reader.show_drawer(managed_drawer(d));
+    reader.on(Event::InvitesUpdated {
+        drawer: d,
+        result: Err(BrowseError::Node("offline".into())),
+    });
+    assert!(matches!(
+        reader.state.invites_for(d),
+        InvitesLoad::Failed(_)
+    ));
+    assert!(
+        reader
+            .on(Event::Refresh)
+            .contains(&Effect::WatchInvites(vec![d]))
+    );
+    assert_eq!(reader.state.invites_for(d), InvitesLoad::Loading);
+    reader.on(Event::InvitesUpdated {
+        drawer: d,
+        result: Ok(vec![pending_invite()]),
+    });
+    assert_eq!(reader.state.pending_count_for(d), 1);
+    assert!(
+        !reader
+            .on(Event::Refresh)
+            .contains(&Effect::WatchInvites(vec![d]))
+    );
+}
+
+#[test]
 fn regranting_management_does_not_reopen_an_old_invite_request() {
     let mut reader = Reader::default();
     let d = drawer(1);

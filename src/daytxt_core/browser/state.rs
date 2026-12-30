@@ -1298,6 +1298,7 @@ impl State {
             visit.drawer == at.drawer() && !matches!(visit.board, Load::Failed(_))
         });
         if !stays {
+            self.retry_invites(effects);
             self.visit(at.drawer(), effects);
         }
         self.page = None;
@@ -1365,7 +1366,19 @@ impl State {
         }
     }
 
+    /// Retry only on an explicit refresh or a new visit, never on every draw or feed event.
+    /// Reconciliation leaves healthy watches alone. Missing rows render as loading.
+    fn retry_invites(&mut self, effects: &mut Vec<Effect>) {
+        let before = self.invites.len();
+        self.invites
+            .retain(|_, load| !matches!(load, InvitesLoad::Failed(_) | InvitesLoad::NotManager));
+        if self.invites.len() != before {
+            effects.push(Effect::WatchInvites(self.watched_invites.clone()));
+        }
+    }
+
     fn refresh(&mut self, effects: &mut Vec<Effect>) {
+        self.retry_invites(effects);
         self.list_drawers(effects);
         let failed = self
             .visit
