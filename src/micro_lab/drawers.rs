@@ -18,6 +18,7 @@ use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::InviteView;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
@@ -30,8 +31,6 @@ use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteAdmissionStatus;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
@@ -257,12 +256,7 @@ async fn manage(node: &Node, effect: Effect) -> Event {
                     grant_role: KnownInviteGrantRole::MemberEdit,
                     // The invite says nothing about the drawer to someone who only holds the
                     // link.
-                    notice: InviteNotice {
-                        tier: InviteNoticeTier::Minimal,
-                        title: None,
-                        summary: None,
-                        extra: Default::default(),
-                    },
+                    notice: InviteNotice::default(),
                     expires_at: None,
                     base_url: None,
                     host: None,

@@ -65,14 +65,13 @@ use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
-use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::invite::encode_b64url;
 use big_node::BigNode;
 use big_node::Bindings;
@@ -590,7 +589,6 @@ impl Load {
                 }),
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
-                    tier: KnownInviteNoticeTier::Detailed.into(),
                     title: Some("Load".into()),
                     summary: None,
                     extra: Default::default(),

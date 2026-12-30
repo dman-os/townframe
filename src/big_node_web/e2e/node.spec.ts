@@ -295,7 +295,8 @@ type OpenedInviteJson = {
   inviteDoc: string;
   invite: {
     notice: {
-      title: string | null;
+      title?: string;
+      summary?: string;
     };
   };
 };
@@ -477,7 +478,7 @@ const joinThroughInvite = async (
   await waitForStatus(page, "ready");
   const opened = await page.evaluate(() => window.peerNode.openInvite());
   expect(opened.inviteDoc).toEqual(issued.inviteDoc);
-  expect(opened.invite.notice.title).toBe("Field Notes");
+  expect(opened.invite.notice).toEqual({ title: "Field Notes" });
   const holds = () =>
     page.evaluate((id) => window.peerNode.holdsDrawer(id), drawer);
   expect(await holds()).toBe(false);

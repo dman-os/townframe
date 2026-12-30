@@ -7,6 +7,7 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBidState;
@@ -16,10 +17,8 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteDocStatus;
-use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
@@ -252,7 +251,6 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
             drawer: target.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some("Project Oak".into()),
                 summary: Some("Shared workspace".into()),
                 extra: Default::default(),
@@ -476,7 +474,6 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
             drawer: target.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some("Project Cedar".into()),
                 summary: None,
                 extra: Default::default(),
@@ -642,12 +639,7 @@ async fn admitted(
             capability: None,
             drawer: target.drawer,
             grant_role: grant,
-            notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Minimal.into(),
-                title: None,
-                summary: None,
-                extra: Default::default(),
-            },
+            notice: InviteNotice::default(),
             expires_at: None,
             base_url: None,
             host: None,
@@ -803,12 +795,7 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
             capability: None,
             drawer: drawer.drawer,
             grant_role: KnownInviteGrantRole::MemberRead,
-            notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Minimal.into(),
-                title: None,
-                summary: None,
-                extra: Default::default(),
-            },
+            notice: InviteNotice::default(),
             expires_at: None,
             base_url: None,
         })
@@ -876,7 +863,6 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
             drawer: real_drawer.drawer,
             grant_role: KnownInviteGrantRole::MemberRead,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Titled.into(),
                 title: Some("Expired".into()),
                 summary: None,
                 extra: Default::default(),
@@ -926,7 +912,6 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
             drawer: real_drawer.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Titled.into(),
                 title: Some("Real".into()),
                 summary: None,
                 extra: Default::default(),
@@ -1123,12 +1108,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
                     capability: None,
                     drawer,
                     grant_role: KnownInviteGrantRole::MemberRead,
-                    notice: InviteNotice {
-                        tier: KnownInviteNoticeTier::Minimal.into(),
-                        title: None,
-                        summary: None,
-                        extra: Default::default(),
-                    },
+                    notice: InviteNotice::default(),
                     expires_at: None,
                     base_url: None,
                 })
@@ -1315,7 +1295,6 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
             drawer: target.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some("Project Elm".into()),
                 summary: None,
                 extra: Default::default(),
@@ -1570,7 +1549,6 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             drawer: target.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Detailed.into(),
                 title: Some("Project Birch".into()),
                 summary: Some("Collected while the issuer is offline".into()),
                 extra: Default::default(),
@@ -1825,9 +1803,8 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .await
         .unwrap();
 
-    let invite = async |tier: KnownInviteNoticeTier, title: Option<&str>, summary: Option<&str>| {
+    let invite = async |title: Option<&str>, summary: Option<&str>| {
         let notice = InviteNotice {
-            tier: tier.into(),
             title: title.map(Into::into),
             summary: summary.map(Into::into),
             extra: Default::default(),
@@ -1849,9 +1826,9 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         assert_eq!(shown.invite.notice, notice);
         issued
     };
-    invite(KnownInviteNoticeTier::Minimal, None, None).await;
-    invite(KnownInviteNoticeTier::Titled, Some("Join us"), None).await;
-    invite(KnownInviteNoticeTier::Titled, None, None).await;
+    invite(None, None).await;
+    invite(Some("Join us"), None).await;
+    invite(Some("Oak"), Some("Join us")).await;
 
     // A summary is not permission to publish the member-only title or the descriptor title.
     alice
@@ -1863,7 +1840,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         )
         .await
         .unwrap();
-    let issued = invite(KnownInviteNoticeTier::Detailed, None, Some("Join us")).await;
+    let issued = invite(None, Some("Join us")).await;
 
     let bid = bob
         .drawers
@@ -1876,6 +1853,12 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         })
         .await
         .unwrap();
+    let listed = bob.drawers.submitted_bids().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&listed[0].notice).unwrap(),
+        serde_json::json!({"summary": "Join us"})
+    );
     until("alice sees bob's bid", || async {
         alice
             .drawers
@@ -1953,7 +1936,6 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
                 drawer: target.drawer,
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
-                    tier: KnownInviteNoticeTier::Titled.into(),
                     title: Some(title.into()),
                     summary: None,
                     extra: Default::default(),

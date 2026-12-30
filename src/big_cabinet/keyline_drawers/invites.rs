@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::AnchorOffer;
 use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
@@ -16,6 +17,7 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::service::InvitePreview;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
@@ -395,8 +397,8 @@ impl KeylineDrawers {
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
-            // A notice tier is not consent to publish the drawer's title, which may be member-only.
-            notice: params.notice,
+            // Never fill in the drawer's title, which may be member-only.
+            notice: params.notice.into(),
             usher: document::reference::<NodeTicket>("usher"),
             inbox_group: None,
             bid_at: host
@@ -480,10 +482,25 @@ impl KeylineDrawers {
         })
     }
 
+    /// Preview without exposing the stored document's routing and verification data.
+    pub async fn open_invite(&self, raw_link: &str) -> Result<OpenedInvite, HostError> {
+        let (invite_drawer, invite_doc, invite) = self.fetch_invite(raw_link).await?;
+        Ok(OpenedInvite {
+            invite_drawer,
+            invite_doc,
+            invite: InvitePreview {
+                kind: invite.kind,
+                status: invite.status,
+                notice: invite.notice.into(),
+                expires_at: invite.expires_at,
+            },
+        })
+    }
+
     /// Decode an invite link, sync its read-only invite document as the shared invite reader, and
     /// immediately unserve/close the transient reader session so later invitees sharing `reader_id`
     /// are not starved by `conns[0]` routing on the serving node.
-    pub async fn open_invite(&self, raw_link: &str) -> Result<OpenedInvite, HostError> {
+    async fn fetch_invite(&self, raw_link: &str) -> Result<(DrawerId, DocId, Invite), HostError> {
         let InviteLink::V1(v1) =
             InviteLink::parse(raw_link).map_err(|e| InviteHostError::InvalidLink(e.to_string()))?;
         let reader_bundle = PrekeyBundle::from_bytes(v1.reader_bundle.as_slice())
@@ -522,11 +539,7 @@ impl KeylineDrawers {
         .await?
         .flatten()
         .ok_or_else(|| failed("missing invitation"))?;
-        Ok(OpenedInvite {
-            invite_drawer: v1.invite_drawer.drawer,
-            invite_doc: v1.invite_doc,
-            invite,
-        })
+        Ok((v1.invite_drawer.drawer, v1.invite_doc, invite))
     }
 
     /// Found an isolated per-invitee bid drawer and fresh unbound target proxy `G''`, grant `Read`
@@ -535,20 +548,19 @@ impl KeylineDrawers {
         self: &Arc<Self>,
         params: SubmitInviteBid,
     ) -> Result<SubmittedInviteBid, HostError> {
-        let opened = self.open_invite(&params.invite_link).await?;
-        if opened.invite.kind.known() != Some(KnownInviteKind::DrawerInvite) {
+        let (invite_drawer, invite_doc, invite) = self.fetch_invite(&params.invite_link).await?;
+        if invite.kind.known() != Some(KnownInviteKind::DrawerInvite) {
             return Err(InviteHostError::InvalidLink(format!(
                 "unsupported invite kind {}",
-                opened.invite.kind.as_str()
+                invite.kind.as_str()
             ))
             .into());
         }
-        let nonce = decode_b64url_32(&opened.invite.nonce).map_err(failed)?;
-        let commitment = decode_b64url_32(&opened.invite.target_commitment).map_err(failed)?;
-        let invite = opened.invite;
+        let nonce = decode_b64url_32(&invite.nonce).map_err(failed)?;
+        let commitment = decode_b64url_32(&invite.target_commitment).map_err(failed)?;
         let notice = invite.notice.clone();
         let expires_at = invite.expires_at;
-        let routes = read_hydrated(self.hive(), &opened.invite_doc, move |doc| {
+        let routes = read_hydrated(self.hive(), &invite_doc, move |doc| {
             Routes::read(doc, &invite)
         })
         .await?
@@ -596,10 +608,10 @@ impl KeylineDrawers {
             .realms()
             .mint_unbound(
                 offered_group,
-                opened.invite_drawer,
+                invite_drawer,
                 reference.drawer,
                 &bid_doc,
-                &opened.invite_doc,
+                &invite_doc,
                 bid_device,
                 expires_at,
                 nonce,
@@ -674,7 +686,7 @@ impl KeylineDrawers {
         self.dialer_wake.notify_one();
 
         Ok(SubmittedInviteBid {
-            invite_drawer: opened.invite_drawer,
+            invite_drawer,
             invite_realm: reference.drawer,
             bid_doc,
             offered_group,
@@ -699,7 +711,7 @@ impl KeylineDrawers {
             views.push(SubmittedBidView {
                 offered_group: bid.group,
                 invite_drawer: bid.invite_drawer,
-                notice: bid.notice,
+                notice: bid.notice.into(),
                 submitted_at: bid.submitted_at,
                 expires_at: bid.expires_at,
                 state,

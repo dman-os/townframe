@@ -15,14 +15,13 @@ use big_cabinet_core::drawer::service;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::InviteAction;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::profile::VerificationStatus;
 use utils_rs::default;
@@ -56,8 +55,8 @@ pub enum InviteCommands {
         /// Title visible to every link holder
         #[arg(long)]
         title: Option<String>,
-        /// Additional detail visible to every link holder
-        #[arg(long, requires = "title")]
+        /// Summary visible to every link holder, with or without a title
+        #[arg(long)]
         summary: Option<String>,
         /// Expiration time, e.g. 2030-01-01T00:00:00Z
         #[arg(long)]
@@ -163,13 +162,6 @@ pub(crate) async fn execute(
             expires_at,
         } => {
             super::drawers::ensure_held(client, drawer).await?;
-            let tier = if summary.is_some() {
-                InviteNoticeTier::Detailed
-            } else if title.is_some() {
-                InviteNoticeTier::Titled
-            } else {
-                InviteNoticeTier::Minimal
-            };
             // Reserve before minting. Keep the same fd across the RPC, never reopen by path.
             let mut file = create_output(&output)?;
             let issued = client
@@ -178,7 +170,6 @@ pub(crate) async fn execute(
                     drawer,
                     grant_role: role.into(),
                     notice: InviteNotice {
-                        tier,
                         title,
                         summary,
                         extra: default(),
@@ -486,6 +477,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_invite_summary_does_not_require_a_title() {
+        use clap::Parser;
+
+        let drawer = big_cabinet_core::DocId::new([1; 32]).to_string();
+        crate::Cli::try_parse_from([
+            "day",
+            "invite",
+            "issue",
+            &drawer,
+            "--output",
+            "private.link",
+            "--summary",
+            "Join us",
+        ])
+        .unwrap();
+    }
 
     #[test]
     fn invite_links_are_not_cli_arguments() {

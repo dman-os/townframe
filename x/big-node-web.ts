@@ -316,7 +316,7 @@ try {
                   JSON.parse(await client.issue_invite(JSON.stringify({
                     drawer,
                     grantRole,
-                    notice: { tier: "titled", title },
+                    notice: { title },
                     baseUrl: location.origin + location.pathname + location.search,
                   }))),
                 openInvite: async (link = location.hash) => JSON.parse(await client.open_invite(link)),

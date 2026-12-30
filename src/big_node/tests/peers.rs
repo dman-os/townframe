@@ -453,10 +453,9 @@ async fn a_pinned_listen_port_is_the_advertised_port_across_restarts() {
 async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers() {
     use std::net::Ipv4Addr;
 
+    use big_cabinet_core::drawer::service::InviteNotice;
     use big_cabinet_core::drawer::service::IssueInvite;
-    use big_cabinet_core::invite::InviteNotice;
     use big_cabinet_core::invite::KnownInviteGrantRole;
-    use big_cabinet_core::invite::KnownInviteNoticeTier;
     use iroh_relay::server::RelayConfig;
     use iroh_relay::server::Server;
     use iroh_relay::server::ServerConfig;
@@ -495,7 +494,6 @@ async fn a_node_boots_without_its_relay_and_is_reachable_once_the_relay_answers(
                 drawer,
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
-                    tier: KnownInviteNoticeTier::Detailed.into(),
                     title: None,
                     summary: None,
                     extra: Default::default(),

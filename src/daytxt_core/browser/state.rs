@@ -235,6 +235,7 @@ pub struct PeopleUi {
     pub drawer: Option<DrawerId>,
     pub view: PeopleView,
     pub grant_role: KnownInviteGrantRole,
+    pub invite_title: String,
     pub invite_note: String,
     pub creating_invite: bool,
     pub created_invite: Option<IssuedInvite>,
@@ -252,6 +253,7 @@ impl Default for PeopleUi {
             view: PeopleView::Overview,
             // "Can edit" uses Curator so collaborators' owned notes are listed and carried by hosts.
             grant_role: KnownInviteGrantRole::Curator,
+            invite_title: String::new(),
             invite_note: String::new(),
             creating_invite: false,
             created_invite: None,
@@ -366,10 +368,10 @@ pub enum Event {
         result: Result<(), BrowseError>,
     },
     SetInviteRole(KnownInviteGrantRole),
+    SetInviteTitle(String),
     SetInviteNote(String),
     CreateInvite {
         drawer: DrawerId,
-        title: Option<String>,
     },
     InviteCreated(Result<IssuedInvite, BrowseError>),
     CopyInviteLink,
@@ -775,6 +777,7 @@ impl State {
             | Event::FetchProfile { .. }
             | Event::ProfileFetched { .. }
             | Event::SetInviteRole(_)
+            | Event::SetInviteTitle(_)
             | Event::SetInviteNote(_)
             | Event::CreateInvite { .. }
             | Event::InviteCreated(_)
@@ -878,18 +881,18 @@ impl State {
                 }
             }
             Event::SetInviteRole(role) => self.people.grant_role = role,
+            Event::SetInviteTitle(title) => self.people.invite_title = title,
             Event::SetInviteNote(note) => self.people.invite_note = note,
-            Event::CreateInvite { drawer, title } => {
+            Event::CreateInvite { drawer } => {
                 if !self.people.creating_invite {
                     self.people.creating_invite = true;
                     self.people.error = None;
                     self.people.copied_invite = false;
-                    let summary = non_empty(&self.people.invite_note);
                     effects.push(Effect::IssueInvite {
                         drawer,
                         grant_role: self.people.grant_role,
-                        title,
-                        summary,
+                        title: non_empty(&self.people.invite_title),
+                        summary: non_empty(&self.people.invite_note),
                     });
                 }
             }
@@ -898,6 +901,7 @@ impl State {
                 match result {
                     Ok(issued) => {
                         self.people.created_invite = Some(issued);
+                        self.people.invite_title.clear();
                         self.people.invite_note.clear();
                         self.people.copied_invite = false;
                     }

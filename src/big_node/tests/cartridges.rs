@@ -9,10 +9,9 @@ use big_cabinet_core::DatumPin;
 use big_cabinet_core::doc::ChangeHash;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
+use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
-use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::KnownInviteGrantRole;
-use big_cabinet_core::invite::KnownInviteNoticeTier;
 use big_cabinet_core::reference::DatumReference;
 use big_cabinet_core::reference::Location;
 use big_cabinet_core::reference::ReferenceDocId;
@@ -794,12 +793,7 @@ async fn the_registry_is_rebuilt_from_its_drawer_after_a_restart() {
             capability: None,
             drawer: system.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
-            notice: InviteNotice {
-                tier: KnownInviteNoticeTier::Minimal.into(),
-                title: None,
-                summary: None,
-                extra: Default::default(),
-            },
+            notice: InviteNotice::default(),
             expires_at: None,
             base_url: None,
             host: None,
