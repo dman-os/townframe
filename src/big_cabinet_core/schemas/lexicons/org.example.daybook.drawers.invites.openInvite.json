@@ -73,16 +73,12 @@
           "ref": "#InvitePreview",
           "type": "ref"
         },
-        "inviteDoc": {
-          "type": "string"
-        },
         "inviteDrawer": {
           "type": "string"
         }
       },
       "required": [
         "inviteDrawer",
-        "inviteDoc",
         "invite"
       ],
       "type": "object"

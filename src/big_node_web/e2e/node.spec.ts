@@ -286,13 +286,12 @@ type AnchorshipEntry = {
 
 type IssuedInviteJson = {
   inviteDrawer: string;
-  inviteDoc: string;
   inviteLink: string;
   inviteUrl?: string;
 };
 
 type OpenedInviteJson = {
-  inviteDoc: string;
+  inviteDrawer: string;
   invite: {
     notice: {
       title?: string;
@@ -477,7 +476,8 @@ const joinThroughInvite = async (
   await page.goto(link);
   await waitForStatus(page, "ready");
   const opened = await page.evaluate(() => window.peerNode.openInvite());
-  expect(opened.inviteDoc).toEqual(issued.inviteDoc);
+  expect(issued.inviteDrawer).toMatch(/.+/);
+  expect(opened.inviteDrawer).toEqual(issued.inviteDrawer);
   expect(opened.invite.notice).toEqual({ title: "Field Notes" });
   const holds = () =>
     page.evaluate((id) => window.peerNode.holdsDrawer(id), drawer);
@@ -576,8 +576,9 @@ test("two browser nodes open and bid on a drawer invite over MessagePort XRPC", 
         ),
       issued.inviteLink,
     );
-    expect(opened.inviteDoc).toEqual(issued.inviteDoc);
-    expect(opened.invite.notice.title).toEqual("Browser invite");
+    expect(issued.inviteDrawer).toMatch(/.+/);
+    expect(opened.inviteDrawer).toEqual(issued.inviteDrawer);
+    expect(opened.invite.notice).toEqual({ title: "Browser invite" });
 
     const bid = await invitee.page.evaluate(
       (inviteLink) =>

@@ -395,7 +395,6 @@ struct InviteView {
     createdBy: String,
     expiresAt?: Option<String>, // format datetime
     grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay" | String,
-    inviteDoc: String,
     inviteDrawer: String,
     kind: "drawerInvite" | "pairingInvite" | String,
     pendingBids: Vec<InviteBidView>,
@@ -413,7 +412,6 @@ struct IssueInvite {
 }
 
 struct IssuedInvite {
-    inviteDoc: String,
     inviteDrawer: String,
     inviteLink: String,
     inviteUrl?: Option<String>,
@@ -521,7 +519,6 @@ struct OpenedActor {
 
 struct OpenedInvite {
     invite: InvitePreview,
-    inviteDoc: String,
     inviteDrawer: String,
 }
 
@@ -3322,7 +3319,6 @@ pub struct InvitePreview {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteView {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub kind: InviteKind,
     pub grant_role: InviteGrantRole,
     pub status: InviteRecordStatus,
@@ -3348,7 +3344,6 @@ pub struct IssueInvite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssuedInvite {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub invite_link: String,
     pub invite_url: Option<String>,
 }
@@ -3380,7 +3375,6 @@ pub struct OpenInvite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenedInvite {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub invite: InvitePreview,
 }
 

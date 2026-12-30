@@ -41,14 +41,12 @@ drawers.defaultDrawer request.capability
 drawers.describeDrawer output.realmDefault
 drawers.describeDrawer request.capability
 drawers.dismissDrawer request.capability
-drawers.invites.issueInvite output.inviteDoc
 drawers.invites.issueInvite request.capability
 drawers.invites.listInvites output.invites.admissions.bidDoc
 drawers.invites.listInvites output.invites.admissions.decidedBy
 drawers.invites.listInvites output.invites.admissions.inviteRealm
 drawers.invites.listInvites output.invites.admissions.offeredGroup
 drawers.invites.listInvites output.invites.createdBy
-drawers.invites.listInvites output.invites.inviteDoc
 drawers.invites.listInvites output.invites.pendingBids.bidDoc
 drawers.invites.listInvites output.invites.pendingBids.inviteRealm
 drawers.invites.listInvites output.invites.pendingBids.offeredGroup
@@ -57,7 +55,6 @@ drawers.invites.listSubmittedBids output.bids.offeredGroup
 drawers.invites.listSubmittedBids request.capability
 drawers.invites.manageInvite request.capability
 drawers.invites.manageInvite request.inviteRealm
-drawers.invites.openInvite output.inviteDoc
 drawers.invites.openInvite request.capability
 drawers.invites.submitInviteBid output.bidDoc
 drawers.invites.submitInviteBid output.inviteRealm

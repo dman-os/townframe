@@ -70,7 +70,6 @@ fn member_entry(byte: u8, standing: MemberStanding, name: Option<&str>) -> Membe
 fn invite_view(byte: u8, status: InviteRecordStatus, admitted_count: u64) -> InviteView {
     InviteView {
         invite_drawer: drawer_id(byte),
-        invite_doc: DocId::new([byte; 32]),
         kind: InviteKind::DrawerInvite,
         grant_role: InviteGrantRole::MemberEdit,
         status,
