@@ -10,6 +10,8 @@ use crate::hive::test_support::TestHive;
 use crate::keyline_drawers::invites::doc_ops::read_datum;
 use crate::keyline_drawers::test_hive;
 
+mod editorial;
+
 fn value(slot: &str, route: &str) -> (DatumKey, serde_json::Value) {
     (
         DatumKey::from_text(NodeTicket::ID, slot).unwrap(),
@@ -378,98 +380,6 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
         .run_until(Arc::clone(&hive), NonZeroUsize::MIN, check, &mut None)
         .await
         .unwrap();
-    hive.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn signed_add_removes_only_observed_veto_slots() {
-    use big_cabinet_core::drawer::DrawerAccess;
-    use big_cabinet_core::drawer::DrawerDocEntry;
-
-    let (hive, people) = test_hive::people(2).await;
-    let (alice, bob) = (people[0].device, people[1].device);
-    let id = doc_id(hive.reserve_doc().id());
-    // The payload is incidental: one positive slot seeds the shared datums map,
-    // and each delist of the same document gets its own occurrence slot.
-    let slot = |name| DatumKey::from_text(DrawerDocEntry::ID, name).unwrap();
-    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
-    let positive = slot("doc");
-    let veto_a = slot("doc-veto-1");
-    let veto_b = slot("doc-veto-2");
-    let mut left = stage(&hive, alice, &id, vec![(positive.clone(), entry.clone())])
-        .await
-        .unwrap();
-    let mut right = left.fork();
-
-    // Stage against each offline fork, not a live handle's latest heads.
-    let write = async |doc: &mut Automerge, by: IndividualId, set, remove| {
-        doc.set_actor(doc_actor(&by.to_bytes(), &id));
-        let mut plan = Draft::new(by, by, set, remove)
-            .unwrap()
-            .against(doc)
-            .unwrap()
-            .plan(&hive, &id)
-            .await
-            .unwrap();
-        let mut tx = doc.transaction();
-        let claims = CODEC.stage(&mut tx, &mut plan, None).unwrap();
-        tx.rollback();
-        let signed = signatures(&hive, by, &claims).await.unwrap();
-        let mut tx = doc.transaction();
-        CODEC
-            .stage(&mut tx, &mut plan, Some((&claims, &signed)))
-            .unwrap();
-        tx.commit();
-    };
-    // Distinguish a signed removal (Some(false)) from an unseen slot (None).
-    let present =
-        |doc: &Automerge, key: &DatumKey| match Gate::new(doc, &doc.get_heads()).verify(key) {
-            Verdict::Accepted {
-                native,
-                datum_heads,
-                ..
-            } => (!datum_heads.is_empty()).then_some(native.is_some()),
-            other => panic!("{key}: {other:?}"),
-        };
-    let add = async |doc: &mut Automerge| {
-        let observed = [&veto_a, &veto_b]
-            .into_iter()
-            .filter(|key| present(doc, key) == Some(true))
-            .cloned()
-            .collect();
-        write(doc, alice, vec![], observed).await;
-    };
-    for (doc, by, veto) in [(&mut left, alice, &veto_a), (&mut right, bob, &veto_b)] {
-        write(
-            doc,
-            by,
-            vec![(veto.clone(), entry.clone())],
-            BTreeSet::new(),
-        )
-        .await;
-        assert_eq!(present(doc, veto), Some(true));
-    }
-
-    // Alice can only remove her own veto while partitioned.
-    assert_eq!(present(&left, &veto_b), None);
-    add(&mut left).await;
-    assert_eq!(present(&left, &veto_a), Some(false));
-    left.merge(&mut right).unwrap();
-    right.merge(&mut left).unwrap();
-    for doc in [&left, &right] {
-        assert_eq!(present(doc, &positive), Some(true));
-        assert_eq!(present(doc, &veto_a), Some(false));
-        assert_eq!(present(doc, &veto_b), Some(true));
-    }
-
-    // Only an explicit Add after seeing Bob's veto clears it on both replicas.
-    add(&mut left).await;
-    right.merge(&mut left).unwrap();
-    for doc in [&left, &right] {
-        assert_eq!(present(doc, &positive), Some(true));
-        assert_eq!(present(doc, &veto_a), Some(false));
-        assert_eq!(present(doc, &veto_b), Some(false));
-    }
     hive.shutdown().await;
 }
 
