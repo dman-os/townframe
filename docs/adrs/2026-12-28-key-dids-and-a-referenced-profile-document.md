@@ -1,12 +1,15 @@
 ---
-status: proposed
+status: superseded
+superseded_by: [identities-and-optional-profiles]
 date: 2026-12-28
 related: [participant-identity-and-drawer-association, keyhive-native-invites, invitations-across-disconnected-lifetimes, a-core-text-datum-titles-documents-and-drawers]
 ---
 
 # Key DIDs and a referenced profile document
 
-**Status:** Proposed (2026-12-28). Revises the profile and identity-verification design in
+**Status:** Superseded on 2026-12-30 by [independent identities and optional profiles](2026-12-30-identities-and-optional-profiles.md). Retained for the deployed `did:key` verification and ticket mechanism, not as a singleton requirement.
+
+**Original proposal (2026-12-28):** Revises the profile and identity-verification design in
 [participant identity and drawer association](2026-12-21-participant-identity-and-drawer-association.md)
 (ADR 086). ADR 086's `nodeTicket`, `identity`, `identity.did`, `profile` and `drawer.member`
 datums are built, but profiles are still provisional drawer-owned placeholders (§4 of ADR 086) and

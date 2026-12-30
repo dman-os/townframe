@@ -2,7 +2,7 @@
 
 Status: Active
 Owner: Townframe maintainers
-Updated: 2026-12-26
+Updated: 2026-12-30
 Scope: The nodules lane's decision ledger: the standing decisions made with the operator, the current state of the stack, the to-do list, what is deferred and what awaits the operator. Read this first after any context compaction, together with AGENTS.md, `.agents/skills/pr-stacks/SKILL.md` and the ADRs it points at. History, measurements and per-slice landing notes are in `nodule-runtime-ledger-archive.md`.
 
 ## How to use this ledger
@@ -252,6 +252,12 @@ The December 9 realm-session gaps below are cases to explain, not an instruction
 - The atmosphere border (D48, ADR 048 draft, the spaces experiment) and dpaths (FDR dpaths-and-checkouts). The operator will talk to the other lanes before starting.
 
 ## Current state (2026-12-23)
+
+### Cabinet protocol replacement (operator, 2026-12-30)
+
+The [whole application protocol](../superpowers/plans/2026-12-30-cabinet-protocol.md) is being replaced in parallel with the [Automerge roster migration](../superpowers/plans/2026-12-30-automerge-rosters.md). The first worker projection (#748) is not a listing cutover. Keyline remains the authority backend. The route visible in a drawer is not an upper bound on independently held authority, and application scope and the acting principal still constrain every operation. The singleton profile direction below is superseded by [independent identities and optional profiles](../adrs/2026-12-30-identities-and-optional-profiles.md). Membership does not require either.
+
+### Earlier stack baseline
 
 Stack 612 landed on `main` at `6a2266820`. For actual review sections and the **separate** release comparison tree see the [marshal ledger](pr-marshal-ledger.md#qualification-and-submission). Paths below describe `5a30c5f06` unless noted; `git show 5a30c5f06:<path>` works even where this checkout lacks the integrated files. These are decisions, source observations and questions, **not** a new run or a shipping claim.
 
@@ -776,6 +782,8 @@ Prior art: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architec
 ## To do
 
 Items are open unless noted; verify against the stack before starting.
+
+- **Cabinet reset (2026-12-30):** use the [method inventory and migration tracks](../superpowers/plans/2026-12-30-cabinet-protocol.md) alongside the [roster gates](../superpowers/plans/2026-12-30-automerge-rosters.md). In particular, replace the current singleton, do not extend it. Validate bid disclosure and membership independently. A read-only member must be able to update their own participant document without management rights. Keep the shared-reader and offline-delivery work below separate from identity resolution.
 
 - **Two nodes connected under one identity must both be served (operator, 2026-12-28: "a serious bug").** A node keeps one connection per remote identity, the newest, so two nodes that hold the same identity put each other out. It happens today to everybody who opens the same invite link or fetches the same profile, because they all connect as the one reader it names.
   - **Seen:** three nodes opened one link at the same moment, four times over. Each time one got in after about 2 s and the other two failed after 60 s.
