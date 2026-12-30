@@ -373,6 +373,8 @@
 //!    never left with `frontier_rev < known_rev` and nothing in flight, parked or blocked.
 //!    A frontier is never ahead of what was applied, and a frontier's epoch is never ahead of the
 //!    key epoch nor left behind it once the document is up to date (the frontier's epoch above).
+//!    Hydration also checks the published heads: author filtering can change the visible
+//!    document without moving the tree revision or the key epoch.
 //! 6. **Parked means blocked.** A document that could read none of its content lacks keys for it
 //!    (one that read some is `Live` and blocked, whether it hydrated or was read live), and leaves
 //!    `Parked` on `epoch_moved` or `tree_changed` by trying again (a hydration that answers
@@ -449,7 +451,9 @@
 //!     once the document is live (a cold or hydrating one applied nothing: what it hydrates is judged
 //!     afresh) and never while one is out. The driver answers [`Document::audited`] with whether the
 //!     backend found an applied change that no longer stands; `true` makes the machine hydrate again
-//!     from storage, which leaves the change out, once no write holds the live document. A document
+//!     from storage, which leaves the change out, once no write holds the live document. The
+//!     rebuild waits for any publication to settle so the snapshot sees its row. In heads scope
+//!     a retraction still owes this check after the last handle or interest goes away. A document
 //!     with an audit out or due is not evictable. (Whether a change stands is the backend's; the
 //!     machine's law is only when to ask and what to do with the answer. Old `big_repo` never
 //!     re-judged applied content, so it had no counterpart.)
@@ -635,12 +639,9 @@ pub struct Materialized {
     /// Applied before `changes`, which may depend on them.
     pub bundles: Vec<Vec<u8>>,
     pub rev: Rev,
-    /// The revision the published frontier row reflects, read in the same snapshot. After a
-    /// commit that was left undecided this is how the machine learns whether its frontier row
-    /// was written.
-    pub frontier_rev: Rev,
-    /// The key epoch the published frontier reflects, read with `frontier_rev`.
-    pub frontier_epoch: Epoch,
+    /// The published row read before the tree. Its revision and epoch can match even
+    /// when an author audit has since changed which heads may be shown.
+    pub frontier: crate::executor::Frontier,
     pub blocked: Vec<ContentRef>,
     /// Whether the read left out stored items because their author has never held `Edit` over the
     /// document. The machine does not park or block on them (the document is complete as far as

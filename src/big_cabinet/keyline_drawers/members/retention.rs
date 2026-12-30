@@ -214,63 +214,101 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     pull(&alice, a, b).await;
     assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
 
-    bob.endpoint.unserve(b).await;
-    let (handle, edit) =
-        signed::prepare_as::<Infallible>(remote, b, b, &source, vec![late], remove)
+    // Bob already applied the offline edit when he learns of removal. His worker must
+    // retract it and later reapply it without a fresh roster write in either direction.
+    let index = bob.drawers.listing().datum_set();
+    let projected = async |target: u8| {
+        let expected = std::collections::BTreeMap::from([(entry(target).0, DrawerAccess::Read)]);
+        let mut settled = index.subscribe_settled();
+        let observe = async {
+            while index.roster_entries(&source).await.unwrap() != expected {
+                settled.changed().await.unwrap();
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(10), observe)
             .await
-            .unwrap()
-            .unwrap();
-    handle.edit(b, edit).await.unwrap();
-    drop(handle);
-    let offline = there.read(inspect.clone()).await.unwrap();
-    let (offline_heads, [removed, added]) = &offline;
-    assert_ne!(offline_heads, heads);
-    // Unlike a never-written slot, a signed deletion has a signature at the new head.
-    assert!(matches!(
-        removed,
-        Verdict::Accepted { native: None, datum_heads, .. } if datum_heads == offline_heads
-    ));
-    assert!(matches!(
-        added,
-        Verdict::Accepted { native: Some(_), datum_heads, .. } if datum_heads == offline_heads
-    ));
-    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
-    owner.remove_curator(proxy).await.unwrap();
-    assert_eq!(
-        local.standing(roster.into(), &[b.into()]).await,
-        [Some(Power::Read)]
-    );
-    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
-    let before = local.doc_head_state(&roster).await.unwrap().tree_rev;
+            .is_err()
+        {
+            panic!(
+                "expected target {target}, got {:?}, live heads: {:?}, worker position: {:?}",
+                index.roster_entries(&source).await.unwrap(),
+                there.read(Automerge::get_heads).await.unwrap(),
+                index.source_revision().await
+            );
+        }
+    };
+    let check = async {
+        projected(42).await;
+        bob.endpoint.unserve(b).await;
+        let (handle, edit) =
+            signed::prepare_as::<Infallible>(remote, b, b, &source, vec![late], remove)
+                .await
+                .unwrap()
+                .unwrap();
+        handle.edit(b, edit).await.unwrap();
+        drop(handle);
+        let offline = there.read(inspect.clone()).await.unwrap();
+        let (offline_heads, [removed, added]) = &offline;
+        assert_ne!(offline_heads, heads);
+        // Unlike a never-written slot, a signed deletion has a signature at the new head.
+        assert!(matches!(
+            removed,
+            Verdict::Accepted { native: None, datum_heads, .. } if datum_heads == offline_heads
+        ));
+        assert!(matches!(
+            added,
+            Verdict::Accepted { native: Some(_), datum_heads, .. } if datum_heads == offline_heads
+        ));
+        assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+        projected(43).await;
+        owner.remove_curator(proxy).await.unwrap();
+        assert_eq!(
+            local.standing(roster.into(), &[b.into()]).await,
+            [Some(Power::Read)]
+        );
+        assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+        let before = local.doc_head_state(&roster).await.unwrap().tree_rev;
 
-    bob.endpoint.serve(b).await;
-    connect().await;
-    pull(&alice, a, b).await;
-    pull(&bob, b, a).await;
-    assert_eq!(
-        remote.standing(roster.into(), &[b.into()]).await,
-        [Some(Power::Read)]
-    );
-    // Bob's offline commit is the only new content since the owner last pulled.
-    // Compare applied heads and signed slots separately from storage progress.
-    assert!(
-        local.doc_head_state(&roster).await.unwrap().tree_rev > before,
-        "the owner's stored roster must advance past the removal cut"
-    );
-    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
-    assert_eq!(there.read(inspect.clone()).await.unwrap(), cut);
+        bob.endpoint.serve(b).await;
+        connect().await;
+        pull(&alice, a, b).await;
+        pull(&bob, b, a).await;
+        assert_eq!(
+            remote.standing(roster.into(), &[b.into()]).await,
+            [Some(Power::Read)]
+        );
+        // Bob's offline commit is the only new content since the owner last pulled.
+        // Compare applied heads and signed slots separately from storage progress.
+        assert!(
+            local.doc_head_state(&roster).await.unwrap().tree_rev > before,
+            "the owner's stored roster must advance past the removal cut"
+        );
+        assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+        assert_eq!(there.read(inspect.clone()).await.unwrap(), cut);
+        projected(42).await;
 
-    // Restoring Edit to the same device reapplies its original deletion and addition.
-    // No one writes a new roster change: Gate must see the same signed heads.
-    owner.add_curator(proxy).await.unwrap();
-    pull(&bob, b, a).await;
-    pull(&alice, a, b).await;
-    assert_eq!(
-        remote.standing(roster.into(), &[b.into()]).await,
-        [Some(Power::Edit)]
-    );
-    assert_eq!(here.read(inspect.clone()).await.unwrap(), offline);
-    assert_eq!(there.read(inspect).await.unwrap(), offline);
+        // Restoring Edit to the same device reapplies its original deletion and addition.
+        // No one writes a new roster change: Gate must see the same signed heads.
+        owner.add_curator(proxy).await.unwrap();
+        pull(&bob, b, a).await;
+        pull(&alice, a, b).await;
+        assert_eq!(
+            remote.standing(roster.into(), &[b.into()]).await,
+            [Some(Power::Edit)]
+        );
+        assert_eq!(here.read(inspect.clone()).await.unwrap(), offline);
+        assert_eq!(there.read(inspect).await.unwrap(), offline);
+        projected(43).await;
+    };
+    index
+        .run_until(
+            std::sync::Arc::clone(remote),
+            std::num::NonZeroUsize::MIN,
+            check,
+            &mut None,
+        )
+        .await
+        .unwrap();
     drop((here, there, owner));
     bob.shutdown().await;
     alice.shutdown().await;

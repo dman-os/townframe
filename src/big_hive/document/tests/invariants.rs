@@ -22,7 +22,10 @@ impl<O> Document<O> {
         }
         let mut calls = vec![];
         match &self.phase {
-            Phase::Hydrating { call } => calls.push(*call),
+            Phase::Hydrating { call } => {
+                assert!(!matches!(self.frontier, Frontier::Publishing { .. }));
+                calls.push(*call);
+            }
             Phase::Live(live) => {
                 assert!(
                     self.frontier_rev <= live.applied_rev && live.applied_rev <= self.known_rev,
@@ -73,8 +76,11 @@ impl<O> Document<O> {
             }
             if matches!(self.phase, Phase::Cold) {
                 assert!(
-                    !self.wanted() || self.backing_off() || self.awaiting_actor.is_some(),
-                    "a wanted cold document is hydrating"
+                    !self.wanted()
+                        || self.backing_off()
+                        || self.awaiting_actor.is_some()
+                        || matches!(self.frontier, Frontier::Publishing { .. }),
+                    "a wanted cold document hydrates once unblocked"
                 );
             }
         }

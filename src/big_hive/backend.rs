@@ -174,23 +174,14 @@ impl Extend<SealedId> for Seen {
     }
 }
 
-/// What a document's published frontier reflects ([`Backend::frontiers`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Published {
-    pub rev: Rev,
-    pub epoch: Epoch,
-}
-
 /// What [`Backend::read`] found.
 #[derive(Debug)]
 pub struct Read {
     /// The tree's revision, read in the same snapshot as the commits.
     pub rev: Rev,
-    /// The revision the document's published frontier reflects. Read before the tree, so it can
-    /// only be older than the tree, never ahead of it.
-    pub frontier_rev: Rev,
-    /// The key epoch the published frontier reflects, read with `frontier_rev`.
-    pub frontier_epoch: Epoch,
+    /// Read before the tree, so the published revision can only be older than the
+    /// tree, never ahead of it. Keep its heads for comparison after materialization.
+    pub frontier: Frontier,
     /// The stored commits and fragments the caller had not seen, and may materialize: those
     /// whose author holds `Edit`, or held it and made them before its revocation's watermark.
     pub sealed: Vec<Sealed>,
@@ -385,9 +376,9 @@ pub trait Backend {
     /// The change feed. A clone of the store's own, so every stream shares its commit watch.
     fn trees(&self) -> Self::Trees;
 
-    /// The revision and key epoch each document's published frontier reflects, in the order
-    /// asked (both 0 for a document that never published one). One batched read.
-    fn frontiers(&self, docs: &[DocId]) -> impl Future<Output = Vec<Published>>;
+    /// Each document's published heads, revision and key epoch, in the order asked.
+    /// An unpublished row has no heads and zero counters. One batched read.
+    fn frontiers(&self, docs: &[DocId]) -> impl Future<Output = Vec<Frontier>>;
 
     /// The key epoch of each document now, in the order asked (0 for a document keyhive holds no
     /// CGKA operation of). Read **after** [`frontiers`](Self::frontiers) when the two are
@@ -667,7 +658,7 @@ where
             .expect("the keyhive store failed a read")
     }
 
-    async fn frontiers(&self, docs: &[DocId]) -> Vec<Published> {
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<Frontier> {
         let frontiers: Vec<_> = docs
             .iter()
             .map(|doc| self.translator.names(*doc).frontier)
@@ -679,16 +670,11 @@ where
             .expect("the part store failed a read")
             .into_iter()
             .map(|state| {
-                state.and_then(|state| state.content).map_or_else(
-                    Published::default,
-                    |(payload, _)| {
-                        let frontier = Frontier::from_payload(&payload);
-                        Published {
-                            rev: frontier.rev,
-                            epoch: frontier.epoch,
-                        }
-                    },
-                )
+                state
+                    .and_then(|state| state.content)
+                    .map_or_else(Frontier::default, |(payload, _)| {
+                        Frontier::from_payload(&payload)
+                    })
             })
             .collect()
     }
@@ -780,10 +766,7 @@ where
 
     async fn read(&self, doc: DocId, seen: Arc<Seen>) -> Read {
         let names = self.translator.names(doc);
-        let Published {
-            rev: frontier_rev,
-            epoch: frontier_epoch,
-        } = self.frontiers(&[doc]).await.remove(0);
+        let frontier = self.frontiers(&[doc]).await.remove(0);
         let unseen = self
             .trees
             .unseen(names.tree, &seen.commits, &seen.fragments)
@@ -890,8 +873,7 @@ where
             .collect();
         Read {
             rev: unseen.rev,
-            frontier_rev,
-            frontier_epoch,
+            frontier,
             withheld: total - sealed.len(),
             sealed,
         }

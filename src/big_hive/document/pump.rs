@@ -78,7 +78,8 @@ impl<O> Document<O> {
             return false;
         }
         match &self.phase {
-            Phase::Cold => self.publishes && self.frontier_behind(),
+            Phase::Cold => self.publishes && matches!(self.frontier, Frontier::Stale),
+            Phase::Live(live) if live.rebuild => true,
             Phase::Live(live) => match live.remote {
                 Remote::Behind | Remote::Applying { .. } => true,
                 Remote::UpToDate => self.publishes && matches!(self.frontier, Frontier::Stale),
@@ -135,7 +136,7 @@ impl<O> Document<O> {
                 || self.interest > 0
                 || !self.queue.is_empty()
                 || !self.reads.is_empty()
-                || (self.publishes && self.frontier_behind()))
+                || (self.publishes && matches!(self.frontier, Frontier::Stale)))
     }
 
     fn pump(&mut self) {
@@ -153,7 +154,13 @@ impl<O> Document<O> {
             }
             match &self.phase {
                 Phase::Cold => {
-                    if self.wanted() && !self.backing_off() && self.awaiting_actor.is_none() {
+                    // Hydration compares the rebuilt heads to the stored row. Do not
+                    // let a publication replace that row after the snapshot is taken.
+                    if self.wanted()
+                        && !self.backing_off()
+                        && self.awaiting_actor.is_none()
+                        && !matches!(self.frontier, Frontier::Publishing { .. })
+                    {
                         let call = self.fresh_call();
                         self.phase = Phase::Hydrating { call };
                         self.pending.push(Command::Hydrate { call });
@@ -269,10 +276,12 @@ impl<O> Document<O> {
             self.stopping.insert(call);
             self.pending.push(Command::Cancel { call });
         }
+        // Carry a positive audit across the loss of the live document, even after
+        // a write landed a row with matching counters. A publication still out
+        // settles itself as stale since there is no longer a live document.
+        let rebuild = matches!(&self.phase, Phase::Live(live) if live.rebuild);
         self.phase = Phase::Cold;
-        // A frontier that was current for what was applied is stale for the tree. (One being
-        // published stays: its call is still out, and its outcome settles it.)
-        if self.frontier_behind() && matches!(self.frontier, Frontier::Current) {
+        if (rebuild || self.frontier_behind()) && matches!(self.frontier, Frontier::Current) {
             self.frontier = Frontier::Stale;
         }
     }

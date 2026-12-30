@@ -189,15 +189,15 @@ module document {
 
   pure def hasCatchUp(s: S): bool =
     if (not(s.readable)) false
-    else if (s.phase == "cold") s.known > s.frev
+    else if (s.phase == "cold") s.frontier == "stale"
     else if (s.phase == "hyd") true
     else if (s.phase == "parked") false
-    else if (s.remote == "behind" or s.remote == "applying") true
+    else if (s.rebuild or s.remote == "behind" or s.remote == "applying") true
     else if (s.remote == "up") s.frontier == "stale"
     else false
 
   pure def wanted(s: S): bool =
-    s.readable and (s.h or s.interest or s.queue.length() > 0 or s.reads or s.known > s.frev)
+    s.readable and (s.h or s.interest or s.queue.length() > 0 or s.reads or s.frontier == "stale")
 
   // `cover_due`: the checkpoint question is worth asking. The heads scope is not modelled (every
   // document is in it), and the writes are never held for a plan.
@@ -225,7 +225,8 @@ module document {
     val x1 = upd(x, { ...s, phase: "cold", missing: Set(), remote: "-", applied: Set(),
       rebuild: false,
       appliedRev: 0, dsnap: Set(), stopping: s.stopping + (if (cancel and not(ATOMIC_CANCEL)) 1 else 0),
-      frontier: if (s.known > s.frev and s.frontier == "cur") "stale" else s.frontier })
+      // The audit debt outlives the live document, even with matching counters.
+      frontier: if ((s.rebuild or s.known > s.frev) and s.frontier == "cur") "stale" else s.frontier })
     if (cancel) emit(x1, CANCEL) else x1
   }
 
@@ -331,7 +332,7 @@ module document {
       else {
         val known1 = max2(s.known, rev)
         val frev1 = max2(s.frev, s.wfrev)
-        val frontier1 = if (s.frontier == "pub") "pub" else if (frev1 >= rev) "cur" else "stale"
+        val frontier1 = if (frev1 >= rev and found == prefixSet(s.tree, s.wfrev)) "cur" else "stale"
         val remote1 = if (known1 > rev) "behind" else if (blocked.size() > 0) "blocked" else "up"
         val tell = HYDRATE_NOTIFIES and s.h and found != s.told
         val s1 = { ...s, phase: "live", missing: if (remote1 == "blocked") blocked else Set(), remote: remote1,
@@ -466,7 +467,7 @@ module document {
     val x1 = if (x1r.s.phase == "live" and x1r.s.rebuild and x1r.s.writes == "idle") goCold(x1r) else x1r
     val s = x1.s
     if (s.phase == "cold") {
-      if (wanted(s) and not(s.backoff) and not(s.aw))
+      if (wanted(s) and s.frontier != "pub" and not(s.backoff) and not(s.aw))
         emit(check(upd(x1, { ...s, phase: "hyd", hsnap: s.keys }), "law8", not(s.readable)), cmd("Hydrate"))
       else x1
     } else if (s.phase == "hyd" or s.phase == "parked") x1
@@ -621,9 +622,13 @@ module document {
     else if (k == "cancel_report") pump(upd(x0, { ...s, stopping: s.stopping - 1 }))
     else if (k == "actor") pump(upd(x0, { ...s, aw: false }))
     else if (k == "tick") pump(upd(x0, { ...s, backoff: false }))
-    // the driver answers the audit: a retraction makes the live document rebuild (one that is not
-    // live applied nothing, and what it hydrates next is judged afresh)
-    else if (k == "aud_ans") pump(upd(x0, { ...s, audIn: false, rebuild: s.rebuild or (e.res == "retracted" and s.phase == "live") }))
+    // An audit may outlast a failed write's live document. Its row still needs checking.
+    else if (k == "aud_ans") {
+      val retract = e.res == "retracted"
+      val live = s.phase == "live"
+      pump(upd(x0, { ...s, audIn: false, rebuild: s.rebuild or (retract and live),
+        frontier: if (retract and not(live) and s.frontier == "cur") "stale" else s.frontier }))
+    }
     else if (k == "stop_req") x0.upd({ ...s, stopReq: true })
     else {
       // stop_ans: the driver grants a stop only if the machine is evictable and nothing waits
@@ -740,6 +745,8 @@ module document {
   val s16 = and {
     (st.phase == "live" and not(st.audIn)) implies not(st.aud),
     st.rebuild implies st.phase == "live",
+    st.phase == "hyd" implies st.frontier != "pub",
+    (st.phase == "cold" and st.readable and st.frontier == "stale") implies (st.aw or st.backoff),
     // a keyhive move is never missed: a live document with no audit out has asked since the last
     GHOSTS implies ((st.phase == "live" and not(st.audIn)) implies st.asked == st.moves),
   }

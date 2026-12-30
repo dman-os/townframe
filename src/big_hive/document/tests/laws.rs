@@ -210,8 +210,7 @@ fn law_12_a_writer_whose_own_change_is_held_back_takes_another_actor_before_it_w
         changes: changes[1..].to_vec(),
         bundles: vec![],
         rev: 1,
-        frontier_rev: 0,
-        frontier_epoch: 0,
+        frontier: Default::default(),
         blocked: vec![],
         withheld: false,
     };
@@ -863,8 +862,7 @@ fn law_6_a_cold_hydrated_blocked_document_is_rebuilt_when_a_change_is_retracted(
         changes,
         bundles: vec![],
         rev: 1,
-        frontier_rev: 0,
-        frontier_epoch: 0,
+        frontier: Default::default(),
         blocked: blocked.clone(),
         withheld: false,
     };
@@ -1015,8 +1013,7 @@ fn law_6_a_hydration_and_a_live_read_of_the_same_answer_agree_on_the_phase() {
         },
         bundles: vec![],
         rev,
-        frontier_rev: 0,
-        frontier_epoch: 0,
+        frontier: Default::default(),
         blocked: if lacking { blocked.clone() } else { vec![] },
         withheld: false,
     };
@@ -1182,8 +1179,7 @@ fn law_6_a_hydration_blocked_at_a_revision_older_than_the_tree_reads_again() {
             changes: vec![],
             bundles: vec![],
             rev: 1,
-            frontier_rev: 0,
-            frontier_epoch: 0,
+            frontier: Default::default(),
             blocked: vec![ContentRef([1; 32])],
             withheld: false,
         }),
@@ -1530,8 +1526,7 @@ fn a_document_out_of_the_heads_scope_is_not_hydrated_for_its_heads_and_publishes
             changes: vec![],
             bundles: vec![],
             rev: 1,
-            frontier_rev: 0,
-            frontier_epoch: 0,
+            frontier: Default::default(),
             blocked: vec![],
             withheld: false,
         }),
@@ -1593,8 +1588,10 @@ mod checkpoint_trigger {
             changes: vec![],
             bundles: vec![],
             rev,
-            frontier_rev: rev,
-            frontier_epoch: 0,
+            frontier: crate::executor::Frontier {
+                rev,
+                ..Default::default()
+            },
             blocked: vec![],
             withheld: false,
         })
@@ -1615,6 +1612,34 @@ mod checkpoint_trigger {
         let call = calls.next();
         assert!(calls.next().is_none(), "one question at a time: {out:?}");
         call
+    }
+
+    /// An audit can retract a stored change after its frontier was published. A cold
+    /// read then sees the same revision and epoch but a different set of visible heads.
+    #[test]
+    fn law_5_hydration_repairs_a_frontier_with_stale_heads_at_the_same_revision_and_epoch() {
+        for stale in [false, true] {
+            let mut doc = start(true, 1);
+            let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+                panic!("an interest hydrates it");
+            };
+            let Outcome::Done(mut read) = found(1) else {
+                unreachable!();
+            };
+            read.withheld = true;
+            if stale {
+                read.frontier.heads.push(automerge::ChangeHash([7; 32]));
+            }
+            doc.hydrated(call, Outcome::Done(read));
+            let out = flush(&mut doc);
+            assert_eq!(
+                out.iter().any(|command| matches!(command,
+                    Command::PublishFrontier { heads, rev: 1, epoch: 0, .. } if heads.is_empty()
+                )),
+                stale,
+                "publish exactly when the stored heads differ: {out:?}"
+            );
+        }
     }
 
     /// A document hydrated at `rev` and asked about it, the question answered.
@@ -1824,6 +1849,79 @@ mod checkpoint_trigger {
             audit(&flush(&mut doc)).is_none(),
             "an unreadable move asks nothing"
         );
+    }
+
+    /// A retraction must not take its comparison snapshot before an outstanding
+    /// publication lands: the old row and rebuilt heads would agree, yet the new
+    /// row would name the change that was just retracted.
+    #[test]
+    fn law_5_retraction_orders_hydration_after_publication() {
+        use automerge::transaction::Transactable;
+
+        let mut author = automerge::Automerge::new();
+        let mut tx = author.transaction();
+        tx.put(automerge::ROOT, "later", true).unwrap();
+        tx.commit();
+        let mut doc = start(true, 1);
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("an interest hydrates it");
+        };
+        let Outcome::Done(mut read) = found(1) else {
+            unreachable!()
+        };
+        read.changes.push(author.get_last_local_change().unwrap());
+        doc.hydrated(call, Outcome::Done(read));
+        doc.epoch_moved(true, 0);
+        let out = flush(&mut doc);
+        let publish = out
+            .iter()
+            .find_map(|command| match command {
+                Command::PublishFrontier { call, heads, .. } if *heads == author.get_heads() => {
+                    Some(*call)
+                }
+                _ => None,
+            })
+            .expect("publishing the newly visible change");
+        doc.covered(cover(&out).unwrap(), Outcome::Done(()));
+        doc.audited(audit(&out).unwrap(), Outcome::Done(true));
+        assert!(
+            flush(&mut doc).is_empty(),
+            "the old row is not a safe snapshot"
+        );
+        doc.published(publish, Outcome::Done(()));
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("rebuild once the row has landed");
+        };
+        let Outcome::Done(mut read) = found(1) else {
+            unreachable!()
+        };
+        read.frontier.heads = author.get_heads();
+        read.withheld = true;
+        doc.hydrated(call, Outcome::Done(read));
+        assert!(matches!(&flush(&mut doc)[..],
+            [Command::PublishFrontier { heads, rev: 1, epoch: 0, .. }] if heads.is_empty()));
+    }
+
+    #[test]
+    fn law_16_retraction_is_owed_without_interest_even_after_cancelled_hydration() {
+        let mut doc = asked(true, 1);
+        doc.epoch_moved(true, 0);
+        let out = flush(&mut doc);
+        doc.covered(cover(&out).unwrap(), Outcome::Done(()));
+        doc.interest_released();
+        doc.audited(audit(&out).unwrap(), Outcome::Done(true));
+        assert!(!doc.evictable(), "an audit found a retraction");
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("the frontier needs checking even without a reader");
+        };
+        doc.hydrated(call, Outcome::Cancelled);
+        assert!(!doc.evictable());
+        let [Command::Hydrate { call }] = flush(&mut doc)[..] else {
+            panic!("cancellation did not check the frontier");
+        };
+        doc.hydrated(call, found(1));
+        assert!(flush(&mut doc).is_empty(), "matching heads need no write");
+        assert!(doc.evictable());
     }
 
     /// An audit that found a change ruled out makes the live document hydrate again from storage;

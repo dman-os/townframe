@@ -250,7 +250,7 @@ impl Backend for Turned {
         }
     }
 
-    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::backend::Published> {
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::executor::Frontier> {
         let turn = self.0.turn.lock().unwrap().clone();
         match turn {
             Some((turn, _)) => turn.take(self.0.frontiers(docs)).await,
