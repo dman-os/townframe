@@ -456,8 +456,10 @@ async fn failed_docs_recovery_unwinds_the_partial_node() {
     };
     assert!(
         matches!(
-            error.downcast_ref::<big_cabinet_core::drawer::service::DrawersError>(),
-            Some(big_cabinet_core::drawer::service::DrawersError::Failed(message))
+            error.downcast_ref::<big_cabinet::keyline_drawers::host::HostError>(),
+            Some(big_cabinet::keyline_drawers::host::HostError::Commands(
+                big_cabinet_core::doc::DocsError::Repository(message)
+            ))
                 if message.contains("command ledger:") && message.contains("no such column: kind")
         ),
         "unexpected boot error: {error:#}"

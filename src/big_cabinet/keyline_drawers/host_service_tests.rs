@@ -37,6 +37,43 @@ use crate::keyline_drawers::invites::NoopInviteNetwork;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::node;
 
+/// Direct and IRPC clients receive the enum, not just its Display text. Do not put
+/// implementation diagnostics or even fragments of a malformed link in that enum.
+#[test]
+fn drawer_errors_keep_diagnostics_out_of_application_replies() {
+    use big_cabinet_core::authority::AuthorityServiceError;
+
+    use crate::keyline_drawers::invites::InviteHostError;
+
+    let private = "internal path or invitation bytes";
+    let drawer = DrawerId::new(big_cabinet_core::drawer::GroupKey([37; 32]));
+    for (error, name) in [
+        (
+            InviteHostError::InvalidLink(private.into()),
+            "InvalidInviteLink",
+        ),
+        (InviteHostError::Failed(private.into()), "Failed"),
+        (InviteHostError::AmbiguousBid(drawer), "AmbiguousInviteBid"),
+        (InviteHostError::NotFound(drawer), "InviteNotFound"),
+        (InviteHostError::MotherUnavailable, "HostingUnavailable"),
+    ] {
+        let reply = super::host_error(error.into(), None);
+        assert_eq!(serde_json::to_value(&reply).unwrap(), name);
+        assert!(!reply.to_string().contains(private));
+    }
+    let failure = super::authority_error(ClientError::Method(AuthorityServiceError::Storage(
+        private.into(),
+    )));
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        "AuthorityUnavailable"
+    );
+    assert_eq!(
+        super::authority_error(ClientError::Method(AuthorityServiceError::Escalation)),
+        DrawersError::Denied
+    );
+}
+
 struct TestHost {
     hive: Arc<crate::hive::Hive>,
     people: Vec<crate::keyline_drawers::test_hive::Person>,

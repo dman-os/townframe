@@ -3016,9 +3016,8 @@ fn dispatch_error(error: ClientError<DispatchError>) -> NodulesError {
 fn drawers_error(error: ClientError<DrawersError>) -> NodulesError {
     match error {
         ClientError::Method(DrawersError::Context(error)) => error.into(),
-        ClientError::Method(DrawersError::Authority(error)) => NodulesError::Authority(error),
-        ClientError::Method(DrawersError::AuthorityUnavailable(msg)) => {
-            NodulesError::AuthorityUnavailable(msg)
+        ClientError::Method(DrawersError::AuthorityUnavailable) => {
+            NodulesError::AuthorityUnavailable(DrawersError::AuthorityUnavailable.to_string())
         }
         ClientError::Method(other) => NodulesError::Rejected(other.to_string()),
         ClientError::Transport { message, .. } => NodulesError::Storage(message),

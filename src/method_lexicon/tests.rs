@@ -151,7 +151,8 @@ fn an_error_envelope_names_a_variant_its_methods_lexicon_declares() {
     envelope_error_is_declared::<docs::ReadDatums>(docs::DocsError::Denied);
     envelope_error_is_declared::<docs::WriteDatums>(docs::DocsError::Access("no".to_owned()));
     envelope_error_is_declared::<drawers::ListDrawers>(drawers::DrawersError::Denied);
-    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed("disk".to_owned()));
+    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed);
+    envelope_error_is_declared::<drawers::IssueInvite>(drawers::DrawersError::HostingUnavailable);
     envelope_error_is_declared::<blobs::ReadBlob>(blobs::BlobsError::NotFound);
     envelope_error_is_declared::<nodules::ListNodules>(nodules::NodulesError::Denied);
 }

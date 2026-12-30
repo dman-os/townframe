@@ -574,7 +574,7 @@ async fn no_invite_is_made_while_the_default_mother_is_away() {
     assert!(
         matches!(
             refused,
-            Err(ClientError::Method(DrawersError::MotherUnavailable))
+            Err(ClientError::Method(DrawersError::HostingUnavailable))
         ),
         "{refused:?}"
     );

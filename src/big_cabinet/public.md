@@ -1193,7 +1193,7 @@ pub struct DrawersService { /* private fields */ }
 
 pub async fn boot_host(
     config: DrawersConfig,
-) -> Result<(Drawers, StopToken), DrawersError>;
+) -> Result<(Drawers, StopToken), HostError>;
 ```
 
 ## big_cabinet::keyline_drawers::invites

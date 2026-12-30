@@ -7,7 +7,7 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, Authority, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, MotherUnavailable, Failed
+// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, Failed
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
@@ -3128,8 +3128,7 @@ pub struct DrawerViews {
 pub enum DrawersError {
     Context(ContextError),
     Denied,
-    Authority(AuthorityServiceError),
-    AuthorityUnavailable(String),
+    AuthorityUnavailable,
     CommandReused { command: crate::doc::CommandId },
     CommandInFlight { command: crate::doc::CommandId },
     NotListed { doc: DocId },
@@ -3139,14 +3138,14 @@ pub enum DrawersError {
     InvalidKey(PrincipalKey),
     NotAMember(PrincipalKey),
     InvalidDoc(DocId),
-    InvalidInviteLink(String),
-    InviteNotFound(DrawerId),
+    InvalidInviteLink,
+    InviteNotFound,
     InviteClosed,
     InviteExpired,
     DuplicateInviteBid,
-    AmbiguousInviteBid(DrawerId),
-    MotherUnavailable,
-    Failed(String),
+    AmbiguousInviteBid,
+    HostingUnavailable,
+    Failed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

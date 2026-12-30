@@ -20,7 +20,6 @@ use super::views::AddDoc;
 use super::views::AddedDoc;
 use super::views::DrawerView;
 use super::views::MemberLevel;
-use crate::authority::AuthorityServiceError;
 use crate::authority::CapId;
 use crate::authority::Capability;
 use crate::authority::Rights;
@@ -101,10 +100,9 @@ pub enum DrawersError {
     /// The caller or their capability does not permit this operation.
     #[error("not authorized for this drawer operation")]
     Denied,
-    #[error("authority failed: {0}")]
-    Authority(AuthorityServiceError),
-    #[error("authority transport failed: {0}")]
-    AuthorityUnavailable(String),
+    /// Permission could not be checked. This is not a refusal.
+    #[error("unable to check permissions")]
+    AuthorityUnavailable,
     #[error("command {command} was used for a different request")]
     CommandReused { command: crate::doc::CommandId },
     #[error("command {command} has not settled yet")]
@@ -118,8 +116,8 @@ pub enum DrawersError {
     /// ([`DrawerView::system`]).
     #[error("this drawer holds the node's own documents and can't be shared")]
     SystemDrawer,
-    /// This node holds no realm in the drawer, or cannot read its descriptor.
-    #[error("{0:?} is not a drawer this node can read")]
+    /// The drawer is unknown or unreadable here.
+    #[error("{0} is not a drawer this node can read")]
     UnknownDrawer(DrawerId),
     /// A request named a key that is not a valid public key.
     #[error("{0} is not a valid key")]
@@ -130,32 +128,30 @@ pub enum DrawersError {
     /// A request named a value that is not a doc id.
     #[error("{0} is not a doc id")]
     InvalidDoc(DocId),
-    /// An invite link token or URL could not be parsed or names an unsupported envelope/transport.
-    #[error("invalid invite link: {0}")]
-    InvalidInviteLink(String),
-    /// No matching invite record or bid exists for the named drawer.
-    #[error("invite {0:?} was not found")]
-    InviteNotFound(DrawerId),
+    /// The link is malformed or unsupported.
+    #[error("invalid invite link")]
+    InvalidInviteLink,
+    /// No matching invitation or bid exists for this drawer.
+    #[error("invitation or bid not found")]
+    InviteNotFound,
     /// The invite was closed and no longer accepts bids or admissions.
     #[error("the invite is closed")]
     InviteClosed,
     /// The invite's expiry timestamp has passed.
     #[error("the invite has expired")]
     InviteExpired,
-    /// The bid or offered realm proxy was already decided or admitted.
+    /// The bid was already decided or the applicant already admitted.
     #[error("the invite bid has already been decided")]
     DuplicateInviteBid,
-    /// The named bid realm roots more than one document, so which one is the bid is ambiguous.
-    #[error("the invite bid realm {0:?} roots more than one document")]
-    AmbiguousInviteBid(DrawerId),
-    /// The mother node that was to keep an invite, its drawer or a presented profile did not answer
-    /// in time. Nothing was made, and the call can be repeated.
-    #[error("the mother node did not answer; try again when it is online")]
-    MotherUnavailable,
-    /// The hive did not commit the change, or the service's storage failed; nothing the caller
-    /// named is at fault.
-    #[error("the change did not commit: {0}")]
-    Failed(String),
+    /// The submitted material does not identify a unique bid.
+    #[error("the invitation bid is ambiguous")]
+    AmbiguousInviteBid,
+    /// Hosting could not be confirmed in time. The caller can try again.
+    #[error("hosting is unavailable; try again later")]
+    HostingUnavailable,
+    /// The service could not complete the operation.
+    #[error("the drawer operation failed")]
+    Failed,
 }
 
 /// Mint a handle narrowed to `scope`, as the old service's mint does: from the handle `capability`
