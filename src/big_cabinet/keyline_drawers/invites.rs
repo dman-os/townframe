@@ -686,7 +686,6 @@ impl KeylineDrawers {
         Ok(SubmittedInviteBid {
             invite_drawer,
             invite_realm: reference.drawer,
-            bid_doc,
             offered_group,
         })
     }

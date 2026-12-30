@@ -421,7 +421,7 @@ fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
 
     let mut review = json!({
         "inviteRealm": DrawerId::new(group(1)),
-        "bidDoc": doc(3), "offeredGroup": group(4), "displayName": "Alice",
+        "offeredGroup": group(4), "displayName": "Alice",
         "verification": "claimed", "identity": identity
     });
     let pending: InviteBidView = serde_json::from_value(review.clone()).unwrap();

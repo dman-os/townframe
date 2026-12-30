@@ -44,9 +44,6 @@
         "profileDoc"
       ],
       "properties": {
-        "bidDoc": {
-          "type": "string"
-        },
         "decidedAt": {
           "format": "datetime",
           "type": "string"
@@ -77,7 +74,6 @@
       },
       "required": [
         "inviteRealm",
-        "bidDoc",
         "offeredGroup",
         "status"
       ],
@@ -89,9 +85,6 @@
         "identity"
       ],
       "properties": {
-        "bidDoc": {
-          "type": "string"
-        },
         "displayName": {
           "type": "string"
         },
@@ -112,7 +105,6 @@
       },
       "required": [
         "inviteRealm",
-        "bidDoc",
         "offeredGroup",
         "verification"
       ],

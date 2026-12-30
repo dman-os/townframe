@@ -10,7 +10,6 @@ use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
-use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 
@@ -20,6 +19,7 @@ use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::invites::tests::Mesh;
 use crate::keyline_drawers::invites::tests::Site;
 use crate::keyline_drawers::invites::tests::until;
+use crate::keyline_drawers::realm::UnboundRealm;
 use crate::keyline_drawers::signed;
 
 async fn issue(manager: &Site) -> (DrawerRef, IssuedInvite) {
@@ -40,8 +40,8 @@ async fn issue(manager: &Site) -> (DrawerRef, IssuedInvite) {
     (target, issued)
 }
 
-async fn submit(bidder: &Site, invite: &IssuedInvite) -> SubmittedInviteBid {
-    bidder
+async fn submit(bidder: &Site, invite: &IssuedInvite) -> UnboundRealm {
+    let submitted = bidder
         .drawers
         .submit_invite_bid(SubmitInviteBid {
             present_profile: false,
@@ -51,7 +51,18 @@ async fn submit(bidder: &Site, invite: &IssuedInvite) -> SubmittedInviteBid {
             identity: None,
         })
         .await
+        .unwrap();
+    // Leases are keyed by document, not by the public submission receipt.
+    let attempt = bidder
+        .drawers
+        .realms()
+        .unbound_realm(submitted.offered_group)
+        .await
         .unwrap()
+        .unwrap();
+    assert_eq!(attempt.invite_drawer, invite.invite_drawer);
+    assert_eq!(attempt.invite_realm, submitted.invite_realm);
+    attempt
 }
 
 #[tokio::test(flavor = "multi_thread")]

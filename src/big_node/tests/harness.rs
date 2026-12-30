@@ -19,6 +19,7 @@ use std::sync::atomic::Ordering;
 
 use big_cabinet::doc::access::DocAccess;
 use big_cabinet::keyline_drawers::access::KeylineAccess;
+use big_cabinet::keyline_drawers::realm::Realms;
 use big_cabinet_core::doc::BranchDoc;
 use big_cabinet_core::doc::MergeDoc;
 use big_cabinet_core::doc::WriteDatums;
@@ -341,6 +342,27 @@ impl Cluster {
 
     pub(super) fn sql(&self, index: usize) -> &Database {
         &self.members[index].running.as_ref().unwrap().sql
+    }
+
+    /// Look up the bidder's private document before admission binds its offered group.
+    pub(super) async fn pending_bid_document(
+        &self,
+        index: usize,
+        offered_group: GroupKey,
+    ) -> DocId {
+        let realms = Realms::open(
+            self.sql(index).clone(),
+            Arc::clone(&self.members[index].secrets),
+            &self.node(index).core.node_id,
+        )
+        .await
+        .unwrap();
+        realms
+            .unbound_realm(offered_group)
+            .await
+            .unwrap()
+            .expect("a pending bid has an unbound realm")
+            .bid_doc
     }
 
     pub(super) fn node(&self, index: usize) -> &BigNode {

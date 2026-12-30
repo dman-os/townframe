@@ -3,7 +3,6 @@ use big_cabinet::keyline_drawers::anchoring::Store;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::anchoring::Status;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::invite::InviteLink;
@@ -50,6 +49,15 @@ async fn placed(cluster: &Cluster, writer: usize, doc: &DocId) {
 async fn invite_placed(cluster: &Cluster, issued: &IssuedInvite) {
     let InviteLink::V1(link) = InviteLink::parse(&issued.invite_link).unwrap();
     placed(cluster, 0, &link.invite_doc).await;
+}
+
+/// Wait for the host to receive Bob's bid and retain its address for the isolation check.
+async fn bid_placed(cluster: &Cluster, submitted: &SubmittedInviteBid) -> DocId {
+    let request = cluster
+        .pending_bid_document(1, submitted.offered_group)
+        .await;
+    placed(cluster, 1, &request).await;
+    request
 }
 
 /// Have the host keep `drawer`. Answers it as an invite names it, how long an invite there may last,
@@ -194,7 +202,7 @@ async fn disconnected_admission(review: Review) {
     assert!(cluster.node(1).core.hive.known_as(target).await.is_none());
     tracing::info!("STEP bidder anchors bid");
     let submitted = bid(cluster.node(1), &issued.invite_link, "Bob").await;
-    placed(&cluster, 1, &submitted.bid_doc).await;
+    let request = bid_placed(&cluster, &submitted).await;
     cluster.stop(1).await;
     cluster.restart(manager).await;
     tracing::info!(manager, "STEP manager watches as usher with bidder stopped");
@@ -204,10 +212,12 @@ async fn disconnected_admission(review: Review) {
                 .await
                 .invites
                 .iter()
-                .any(|i| {
-                    i.pending_bids.iter().any(|b| {
-                        b.bid_doc == submitted.bid_doc && b.display_name.as_deref() == Some("Bob")
-                    })
+                .filter(|invite| invite.invite_drawer == issued.invite_drawer)
+                .flat_map(|invite| &invite.pending_bids)
+                .any(|bid| {
+                    bid.invite_realm == submitted.invite_realm
+                        && bid.offered_group == submitted.offered_group
+                        && bid.display_name.as_deref() == Some("Bob")
                 })
         })
         .await;
@@ -255,7 +265,7 @@ async fn disconnected_admission(review: Review) {
             target,
             proxy,
             Identifier::from_bytes(submitted.invite_realm.node().0).unwrap(),
-            document_id(&submitted.bid_doc).unwrap().into(),
+            document_id(&request).unwrap().into(),
             document_id(&note).unwrap().into(),
         ] {
             assert!(
@@ -374,33 +384,14 @@ async fn long_af_test_a_hosted_profile_is_read_after_its_node_has_left() {
                 identity: None,
             }
         );
-        placed(&cluster, 1, &submitted.bid_doc).await;
-        bids.push((drawer, submitted.offered_group));
+        bid_placed(&cluster, &submitted).await;
+        bids.push((drawer, submitted));
     }
     placed(&cluster, 1, &profile.doc).await;
     cluster.stop(1).await;
 
-    for (drawer, proxy) in bids {
-        let bid = async |cluster: &Cluster| {
-            listed(cluster.node(0), &drawer)
-                .await
-                .invites
-                .into_iter()
-                .flat_map(|invite| invite.pending_bids)
-                .find(|bid| bid.offered_group == proxy)
-        };
-        cluster.until(async |c| bid(c).await.is_some()).await;
-        call!(
-            cluster.node(0),
-            FetchProfile {
-                capability: None,
-                drawer: drawer.id(),
-                proxy,
-            }
-        );
-        let bid = bid(&cluster).await.unwrap();
-        assert_eq!(bid.display_name.as_deref(), Some("Bob"));
-        assert_eq!(bid.verification, VerificationStatus::Verified);
+    for (drawer, submitted) in bids {
+        reads_bob(&cluster, &drawer, &submitted).await;
     }
     cluster.stop_all().await;
 }
@@ -432,14 +423,15 @@ async fn name_bob(cluster: &Cluster) -> DocId {
 }
 
 /// Alice waits for the request and reads the profile it presents, which must be Bob's.
-async fn reads_bob(cluster: &Cluster, drawer: &SharedDrawer, proxy: GroupKey) {
+async fn reads_bob(cluster: &Cluster, drawer: &SharedDrawer, submitted: &SubmittedInviteBid) {
     let bid = async |cluster: &Cluster| {
         listed(cluster.node(0), drawer)
             .await
             .invites
             .into_iter()
+            .filter(|invite| invite.invite_drawer == submitted.invite_drawer)
             .flat_map(|invite| invite.pending_bids)
-            .find(|bid| bid.offered_group == proxy)
+            .find(|bid| bid.invite_realm == submitted.invite_realm)
     };
     cluster.until(async |c| bid(c).await.is_some()).await;
     call!(
@@ -447,10 +439,11 @@ async fn reads_bob(cluster: &Cluster, drawer: &SharedDrawer, proxy: GroupKey) {
         FetchProfile {
             capability: None,
             drawer: drawer.id(),
-            proxy,
+            proxy: submitted.offered_group,
         }
     );
     let bid = bid(cluster).await.unwrap();
+    assert_eq!(bid.offered_group, submitted.offered_group);
     assert_eq!(bid.display_name.as_deref(), Some("Bob"));
     assert_eq!(bid.verification, VerificationStatus::Verified);
 }
@@ -485,12 +478,12 @@ async fn default_mother(keeps_drawer: bool) {
     let preview = open(cluster.node(1), &issued.invite_link).await;
     assert_preview(&preview, &issued, "Field Notes");
     let submitted = present(cluster.node(1), &issued).await;
-    placed(&cluster, 1, &submitted.bid_doc).await;
+    bid_placed(&cluster, &submitted).await;
     placed(&cluster, 1, &profile).await;
     cluster.stop(1).await;
 
     cluster.restart(0).await;
-    reads_bob(&cluster, &drawer, submitted.offered_group).await;
+    reads_bob(&cluster, &drawer, &submitted).await;
     admit(
         cluster.node(0),
         &drawer,
@@ -552,7 +545,7 @@ async fn long_af_test_a_profile_presented_to_a_direct_invite_is_kept_by_the_bidd
         })
         .await;
     cluster.stop(1).await;
-    reads_bob(&cluster, &drawer, submitted.offered_group).await;
+    reads_bob(&cluster, &drawer, &submitted).await;
     cluster.stop_all().await;
 }
 

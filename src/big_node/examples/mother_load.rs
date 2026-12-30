@@ -641,7 +641,10 @@ impl Load {
                 }
             );
             let pending = |view: &big_cabinet_core::drawer::service::InviteView| {
-                view.pending_bids.iter().any(|b| b.bid_doc == bid.bid_doc)
+                view.invite_drawer == issued.invite_drawer
+                    && view.pending_bids.iter().any(|b| {
+                        b.invite_realm == bid.invite_realm && b.offered_group == bid.offered_group
+                    })
             };
             if listed.invites.iter().any(pending) {
                 break;

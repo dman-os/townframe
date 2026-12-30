@@ -102,7 +102,6 @@ pub struct IssuedInvite {
 #[serde(rename_all = "camelCase")]
 pub struct InviteBidView {
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,7 +120,6 @@ pub struct InviteBidView {
 #[serde(rename_all = "camelCase")]
 pub struct InviteAdmissionView {
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
@@ -266,7 +264,6 @@ pub struct SubmitInviteBid {
 pub struct SubmittedInviteBid {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     /// The bid's own ID, new for every submission. [`ListSubmittedBids`] lists the bid by it, and
     /// once the bidder has joined it is the bidder's `proxy` in the drawer's member list.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]

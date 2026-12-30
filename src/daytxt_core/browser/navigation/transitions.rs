@@ -657,7 +657,6 @@ fn initial_invite_previews_without_auto_submitting_a_bid() {
     reader.on(Event::JoinBidSubmitted(Ok(SubmittedInviteBid {
         invite_drawer: drawer(9),
         invite_realm: drawer(10),
-        bid_doc: doc(10),
         offered_group: GroupKey([10; 32]),
     })));
     assert!(reader.state.join.submitted.is_some());
@@ -742,7 +741,6 @@ fn pending_invite() -> InviteView {
         admitted_count: 0,
         pending_bids: vec![InviteBidView {
             invite_realm: drawer(11),
-            bid_doc: doc(11),
             offered_group: GroupKey([11; 32]),
             display_name: Some("Alice".to_owned()),
             verification: VerificationStatus::Unavailable,

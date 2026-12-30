@@ -52,9 +52,6 @@
     },
     "SubmittedInviteBid": {
       "properties": {
-        "bidDoc": {
-          "type": "string"
-        },
         "inviteDrawer": {
           "type": "string"
         },
@@ -68,7 +65,6 @@
       "required": [
         "inviteDrawer",
         "inviteRealm",
-        "bidDoc",
         "offeredGroup"
       ],
       "type": "object"

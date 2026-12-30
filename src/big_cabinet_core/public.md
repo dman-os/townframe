@@ -357,7 +357,6 @@ struct InventoryMetadata {
 }
 
 struct InviteAdmissionView {
-    bidDoc: String,
     decidedAt?: Option<String>, // format datetime
     decidedBy?: Option<String>,
     displayName?: Option<String>,
@@ -368,7 +367,6 @@ struct InviteAdmissionView {
 }
 
 struct InviteBidView {
-    bidDoc: String,
     displayName?: Option<String>,
     identity?: Option<Identity>,
     inviteRealm: String,
@@ -686,7 +684,6 @@ struct SubmittedBids {
 }
 
 struct SubmittedInviteBid {
-    bidDoc: String,
     inviteDrawer: String,
     inviteRealm: String,
     offeredGroup: String,
@@ -3281,7 +3278,6 @@ pub enum InviteAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteAdmissionView {
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub profile_doc: Option<DocId>,
     pub display_name: Option<String>,
@@ -3293,7 +3289,6 @@ pub struct InviteAdmissionView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InviteBidView {
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub display_name: Option<String>,
     pub verification: VerificationStatus,
@@ -3415,7 +3410,6 @@ pub struct SubmittedBids {
 pub struct SubmittedInviteBid {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
-    pub bid_doc: DocId,
     pub offered_group: GroupKey,
 }
 
