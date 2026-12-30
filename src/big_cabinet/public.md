@@ -732,6 +732,7 @@ impl DatumSetStore {
         &self,
         source: &DocId,
     ) -> Res<BTreeMap<DatumKey, DrawerAccess>>;
+    pub async fn roster_shards(&self, source: &DocId) -> Res<BTreeSet<DocId>>;
 }
 impl RevisionedStore for DatumSetStore;
 ```

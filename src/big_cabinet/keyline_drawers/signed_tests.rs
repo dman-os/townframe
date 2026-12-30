@@ -482,3 +482,81 @@ async fn the_index_follows_a_signed_anchor_to_the_selected_devices_address() {
     assert_eq!(edge.target.datum_key, address);
     hive.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn roster_shard_links_project_retract_and_backfill_through_the_worker() {
+    use big_cabinet_core::drawer::DrawerRosterShard;
+
+    let (hive, db, people) = test_hive::hive_with_db(&[29]).await;
+    let device = people[0];
+    let reservation = hive.reserve_doc();
+    let source = doc_id(reservation.id());
+    let target = DocId::new([77; 32]);
+    let invalid_target = DocId::new([78; 32]);
+    let key = DatumKey::from_text(DrawerRosterShard::ID, target.to_string()).unwrap();
+    let invalid_key =
+        DatumKey::from_text(DrawerRosterShard::ID, invalid_target.to_string()).unwrap();
+    let shard_value = serde_json::to_value(DrawerRosterShard::link()).unwrap();
+    let doc = stage(
+        &hive,
+        device,
+        &source,
+        vec![
+            (key.clone(), shard_value),
+            (invalid_key.clone(), serde_json::json!({"empty": false})),
+        ],
+    )
+    .await
+    .unwrap();
+    let document = Founding::new()
+        .reserved(&reservation)
+        .with_history(doc)
+        .found(&hive, device)
+        .await
+        .unwrap();
+    let handle = hive
+        .get_doc(&document, OpenOptions::default())
+        .await
+        .unwrap();
+    let index = test_hive::index(&db).await;
+    let check = async {
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert_eq!(
+            index.roster_shards(&source).await.unwrap(),
+            BTreeSet::from([target.clone()]),
+            "only valid DrawerRosterShard slots project"
+        );
+
+        // Signed removal retracts the shard link in the same transaction.
+        let (_, remove_edit) = prepare_as::<std::convert::Infallible>(
+            &hive,
+            device,
+            device,
+            &source,
+            vec![],
+            BTreeSet::from([key]),
+        )
+        .await
+        .unwrap()
+        .expect("signed removal of shard link");
+        handle.edit(device, remove_edit).await.unwrap();
+        let after_remove = handle.read(Automerge::get_heads).await.unwrap();
+        index
+            .settled_through(&hive, &source, &after_remove)
+            .await
+            .unwrap();
+        assert!(index.roster_shards(&source).await.unwrap().is_empty());
+    };
+    index
+        .run_until(
+            Arc::clone(&hive),
+            std::num::NonZeroUsize::MIN,
+            check,
+            &mut None,
+        )
+        .await
+        .unwrap();
+    drop(handle);
+    hive.shutdown().await;
+}

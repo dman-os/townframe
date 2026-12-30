@@ -2,6 +2,7 @@
 //! a drawer selected this source, nor that anyone has access to the target.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
@@ -9,6 +10,7 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::DrawerRosterShard;
 use serde::Deserialize;
 use serde_json::Value;
 use utils_rs::prelude::Res;
@@ -16,14 +18,36 @@ use utils_rs::prelude::Res;
 use super::DatumSetStore;
 use super::queries;
 
-pub(super) const TAGS: [&str; 2] = [DrawerDocEntry::ID, DrawerChildEntry::ID];
+pub(super) const TAGS: [&str; 3] = [
+    DrawerDocEntry::ID,
+    DrawerChildEntry::ID,
+    DrawerRosterShard::ID,
+];
+
+#[derive(Clone, Copy)]
+pub(super) enum RosterValue {
+    Entry(DrawerAccess),
+    Shard,
+}
 
 /// An absent, undecodable or unverified value retracts what the slot used to
 /// say. The raw datum still lives in the frontier, including unknown vocabulary.
-pub(super) fn access(key: &DatumKey, value: &Value) -> Option<DrawerAccess> {
+pub(super) fn value(key: &DatumKey, raw: &Value) -> Option<RosterValue> {
     match key.tag().as_str() {
-        DrawerDocEntry::ID => DrawerDocEntry::deserialize(value).ok()?.access.known(),
-        DrawerChildEntry::ID => DrawerChildEntry::deserialize(value).ok()?.access.known(),
+        DrawerDocEntry::ID => DrawerDocEntry::deserialize(raw)
+            .ok()?
+            .access
+            .known()
+            .map(RosterValue::Entry),
+        DrawerChildEntry::ID => DrawerChildEntry::deserialize(raw)
+            .ok()?
+            .access
+            .known()
+            .map(RosterValue::Entry),
+        DrawerRosterShard::ID => DrawerRosterShard::deserialize(raw)
+            .ok()
+            .filter(|shard| shard.empty != Some(false))
+            .map(|_| RosterValue::Shard),
         _ => None,
     }
 }
@@ -32,7 +56,7 @@ pub(super) async fn write(
     db: &impl crate::sqlite_rs_alias::Executor,
     source: &str,
     key: &DatumKey,
-    access: Option<DrawerAccess>,
+    projected: Option<RosterValue>,
 ) -> Res<()> {
     let tag = key.tag().as_str();
     debug_assert!(TAGS.contains(&tag));
@@ -46,8 +70,20 @@ pub(super) async fn write(
     if target.to_string() != slot {
         return Ok(());
     }
-    match access {
-        Some(access) => {
+    if tag == DrawerRosterShard::ID {
+        match projected {
+            Some(RosterValue::Shard) => {
+                queries::put_roster_shard(db, source.to_owned(), slot.to_owned()).await?;
+            }
+            None => {
+                queries::delete_roster_shard(db, source.to_owned(), slot.to_owned()).await?;
+            }
+            Some(RosterValue::Entry(_)) => {}
+        }
+        return Ok(());
+    }
+    match projected {
+        Some(RosterValue::Entry(access)) => {
             queries::put_roster_entry(
                 db,
                 source.to_owned(),
@@ -61,6 +97,7 @@ pub(super) async fn write(
             queries::delete_roster_entry(db, source.to_owned(), tag.to_owned(), slot.to_owned())
                 .await?;
         }
+        Some(RosterValue::Shard) => {}
     }
     Ok(())
 }
@@ -78,6 +115,17 @@ impl DatumSetStore {
                     row.access.parse()?,
                 ))
             })
+            .collect()
+    }
+
+    /// Verified `drawer.rosterShard/<docId>` link targets from a single source document.
+    /// These links are projected facts only; callers must still verify each shard's
+    /// Keyline grants, depth bound, and cycle freedom.
+    pub async fn roster_shards(&self, source: &DocId) -> Res<BTreeSet<DocId>> {
+        queries::roster_shards(&self.sql, source.to_string())
+            .await?
+            .into_iter()
+            .map(|target| Ok(target.parse()?))
             .collect()
     }
 }

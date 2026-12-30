@@ -18,7 +18,6 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::query::Predicate;
 use big_hive::OpenOptions;
 use big_sync_core::keyed_frontier::FrontierEntry;
@@ -161,7 +160,7 @@ struct DocState {
 
 #[derive(Default)]
 struct Derived {
-    roster: Vec<(DatumKey, Option<DrawerAccess>)>,
+    roster: Vec<(DatumKey, Option<roster::RosterValue>)>,
     edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,
 }
 
@@ -267,9 +266,9 @@ struct Prepared {
     previous: Option<DocState>,
     slots: BTreeMap<DatumKey, DatumMembership>,
     replace_all: bool,
-    /// Only gate-accepted, decodable roster entries. A touched slot absent
+    /// Only gate-accepted, decodable roster entries and shard links. A touched slot absent
     /// from this map retracts its row in the same transaction as the frontier.
-    roster: BTreeMap<DatumKey, DrawerAccess>,
+    roster: BTreeMap<DatumKey, roster::RosterValue>,
     /// The declared references of every gate-accepted route this projection
     /// scanned, keyed by origin. A route whose tag declares no reference
     /// position is absent rather than empty, so `settle` replaces only the
@@ -1089,8 +1088,8 @@ impl DatumSetStore {
         let roster = values
             .into_iter()
             .filter_map(|(route, value)| {
-                let access = roster::access(&route.datum_key, &value?)?;
-                Some((route.datum_key, access))
+                let projected = roster::value(&route.datum_key, &value?)?;
+                Some((route.datum_key, projected))
             })
             .collect();
         Ok(Some(Prepared {
@@ -1277,8 +1276,8 @@ impl DatumSetStore {
                 };
                 let value = values.get(&route).and_then(Option::as_ref);
                 if roster::TAGS.contains(&route.datum_key.tag().as_str()) {
-                    let access = value.and_then(|value| roster::access(&route.datum_key, value));
-                    derived.roster.push((route.datum_key.clone(), access));
+                    let projected = value.and_then(|value| roster::value(&route.datum_key, value));
+                    derived.roster.push((route.datum_key.clone(), projected));
                 }
                 if schema.compiled().declares_references() {
                     derived
