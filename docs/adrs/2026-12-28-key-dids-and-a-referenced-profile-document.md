@@ -444,7 +444,7 @@ Per `lexicon-authoring`, `Profile` (revised), `DidKeyAttestation`, `DocTicket` a
 1. **Declaration:** `Declaration::of::<T>()` succeeds.
 2. **Publication:** registered in `big_cabinet_core::UNIVERSE` (including union member types
    `DidKeyAttestation` and `PrekeyBundleAccess`); lexicons and sidecars generated under
-   `schemas/big_cabinet_core/lexicons/` and `sidecars/`.
+   `src/big_cabinet_core/schemas/lexicons/` and `schemas/sidecars/`.
 3. **Admission:** `Bundle::validate_lexicon` accepts every published file with all others carried.
 4. **Codec round-trip:** unknown fields, unknown `attestation` variants and unknown `access`
    variants decode, re-encode byte-identically, and report `Claimed` / `Unavailable` at the

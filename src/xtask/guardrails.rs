@@ -86,7 +86,7 @@ pub enum GuardrailsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Judge how the contracts in `schemas/` changed since the branch left `base`.
+    /// Judge how the contracts in `src/<crate>/schemas/` changed since the branch left `base`.
     Wire {
         #[arg(long, default_value = "origin/main")]
         base: String,

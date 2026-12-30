@@ -66,7 +66,7 @@ closed union wearing a database costume.
 1. **Declaration**: `Declaration::of::<T>()` succeeds (alignment gate).
 2. **Publication**: the type appears in `Universe::collect([...])` beside the datums that
    reference it; union members are declared too — admission requires their lexicons
-   carried. The crate's `contract` test then writes the type's Lexicon to `schemas/<crate>`
+   carried. The crate's `contract` test then writes the type's Lexicon to `src/<crate>/schemas/`
    ([wire contracts](../../../src/xtask/README.md#wire-contracts)).
 3. **Admission**: `Bundle::validate_lexicon(id, file, &carried_others)` succeeds for every
    published lexicon, with all others carried (this is what service boot does).
