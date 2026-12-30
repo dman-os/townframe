@@ -282,26 +282,34 @@ fn authority_error(error: ClientError<AuthorityServiceError>) -> DocsError {
             | AuthorityServiceError::UnrecognizedActor,
         ) => DocsError::Denied,
         ClientError::Method(error) => DocsError::Authority(error),
-        ClientError::Transport { message, .. } => DocsError::AuthorityUnavailable(message),
+        ClientError::Transport { message, .. } => {
+            tracing::warn!(%message, "authority service transport error");
+            DocsError::AuthorityUnavailable("authority unavailable".into())
+        }
     }
 }
 
 fn access_error(error: AccessError) -> DocsError {
     match error {
         AccessError::Refused(_) => DocsError::Denied,
-        AccessError::Unavailable(_) => DocsError::Access(error.to_string()),
+        AccessError::Unavailable(reason) => {
+            tracing::warn!(%reason, "document access unavailable");
+            DocsError::Access("access unavailable".into())
+        }
     }
 }
 
 fn repository(error: impl std::fmt::Display) -> DocsError {
-    DocsError::Repository(error.to_string())
+    tracing::warn!(%error, "document repository error");
+    DocsError::Repository("repository error".into())
 }
 
 /// A request the hive refused that no caller of cabinet can tell apart from a repository fault:
 /// the refusals a caller can act on (a denied write, heads the document does not hold) are
 /// matched where they are made.
 fn rejected(error: impl std::fmt::Debug) -> DocsError {
-    DocsError::Repository(format!("{error:?}"))
+    tracing::warn!(?error, "document repository rejected request");
+    DocsError::Repository("repository error".into())
 }
 
 fn sorted(mut heads: Vec<ChangeHash>) -> Vec<ChangeHash> {

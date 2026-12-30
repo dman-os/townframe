@@ -167,12 +167,27 @@ impl From<AuthorityError> for AuthorityServiceError {
             AuthorityError::UnrecognizedActor => Self::UnrecognizedActor,
             AuthorityError::InvalidActorPath => Self::InvalidActorPath,
             AuthorityError::ActorNotFound => Self::ActorNotFound,
-            AuthorityError::StateCorrupt(message) => Self::StateCorrupt(message),
-            AuthorityError::Storage(error) => Self::Storage(error.to_string()),
+            AuthorityError::StateCorrupt(message) => {
+                tracing::warn!(%message, "authority state corrupt");
+                Self::StateCorrupt("corrupt state".into())
+            }
+            AuthorityError::Storage(error) => {
+                tracing::warn!(%error, "authority storage error");
+                Self::Storage("storage error".into())
+            }
             // A sealed key that does not open is the same fault as a corrupt row.
-            AuthorityError::Secrets(error) => Self::StateCorrupt(error.to_string()),
-            AuthorityError::Claim(error) => Self::Claim(error.to_string()),
-            AuthorityError::Attribution(error) => Self::Claim(error.to_string()),
+            AuthorityError::Secrets(error) => {
+                tracing::warn!(%error, "authority secrets error");
+                Self::StateCorrupt("corrupt state".into())
+            }
+            AuthorityError::Claim(error) => {
+                tracing::warn!(%error, "authority claim error");
+                Self::Claim("invalid claim".into())
+            }
+            AuthorityError::Attribution(error) => {
+                tracing::warn!(%error, "authority attribution error");
+                Self::Claim("invalid claim".into())
+            }
         }
     }
 }

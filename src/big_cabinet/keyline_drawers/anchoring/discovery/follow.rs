@@ -169,10 +169,29 @@ impl Discovery {
         if let Some(view) = self.views.get(&id)
             && view.scope == scope
         {
+            // Scope IDs do not change when a plain member is removed: drop any
+            // existing supply lease whose publisher lost standing in the drawer.
+            let existing: Vec<(DocId, Identifier)> = view
+                .supplies
+                .iter()
+                .map(|(doc, supply)| (doc.clone(), supply.proxy))
+                .collect();
+            if !existing.is_empty() {
+                let proxies: Vec<Identifier> = existing.iter().map(|(_, p)| *p).collect();
+                let standings = hive.standing(scope.drawer, &proxies).await;
+                for ((doc, proxy), standing) in existing.into_iter().zip(standings) {
+                    if scope.roles.contains(&proxy)
+                        || scope.drawer == proxy
+                        || standing < Some(Power::Relay)
+                    {
+                        self.release(id, &doc);
+                    }
+                }
+            }
             dirty
                 .entry(id)
                 .or_default()
-                .extend(view.selected.keys().cloned());
+                .extend(self.views[&id].selected.keys().cloned());
             return Ok(());
         }
         self.retire(drawers, id);
@@ -215,10 +234,24 @@ impl Discovery {
             self.release(id, doc);
             return false;
         };
+        // Check eligibility (not a role/drawer node, live standing >= Relay) and
+        // enforce MAX_ANCHORS *before* acquiring an Interest lease so removed or
+        // excess supplies never force unbounded sync downloads.
+        if scope.roles.contains(&proxy)
+            || scope.drawer == proxy
+            || drawers.hive().standing(scope.drawer, &[proxy]).await[0] < Some(Power::Relay)
+        {
+            self.release(id, doc);
+            return false;
+        }
         if let Some(existing) = self.views[&id].supplies.get(doc)
             && existing.proxy == proxy
         {
             return true;
+        }
+        let is_new = !self.views[&id].supplies.contains_key(doc);
+        if is_new && self.views[&id].supplies.len() >= MAX_ANCHORS {
+            return false;
         }
         let device = scope.realm.device;
         self.release(id, doc);

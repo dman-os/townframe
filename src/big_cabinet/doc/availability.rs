@@ -239,18 +239,22 @@ impl AvailabilityObserver {
                     Some(Ok(CapabilityChange { status: CapabilityStatus::Live })) => {}
                     Some(Ok(CapabilityChange { status: CapabilityStatus::Retracted })) => return Ok(()),
                     Some(Err(error)) => return Err(authority_error(error)),
-                    None => return Err(DocsError::AuthorityUnavailable(
-                        "authority change stream ended without retraction".into(),
-                    )),
+                    None => {
+                        tracing::warn!("authority change stream ended without retraction");
+                        return Err(DocsError::AuthorityUnavailable(
+                            "authority unavailable".into(),
+                        ));
+                    }
                 },
                 change = async {
                     match policy_changes.as_mut() {
                         Some(changes) => changes.changed().await,
                         None => std::future::pending().await,
                     }
-                } => change.map_err(|_| DocsError::Access(
-                    "access policy change stream ended".into(),
-                ))?,
+                } => change.map_err(|_| {
+                    tracing::warn!("access policy change stream ended");
+                    DocsError::Access("access unavailable".into())
+                })?,
             }
             self.authorize().await?;
         }

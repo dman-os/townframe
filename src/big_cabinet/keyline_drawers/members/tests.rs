@@ -1437,3 +1437,78 @@ async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
     drop(open);
     hive.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_editors() {
+    // 1. Links role rotates with MemberManagers so a removed manager loses Admin over Links.
+    {
+        let (hive, who) = people(3).await;
+        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+        let (parent, _, parent_open) = drawer(&hive, who[2]).await;
+        let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+        open.add_member_manager(manager_group).await.unwrap();
+        open.add_links_role().await.unwrap();
+        open.include(parent.drawer, Level::Read, true)
+            .await
+            .unwrap();
+        let old_links = open.role_node(RoleKind::Links).unwrap();
+        assert_eq!(
+            power(&hive, &manager, old_links).await,
+            Some(Power::Admin),
+            "manager administers Links before rotation"
+        );
+
+        open.rotate(manager_group).await.unwrap();
+        let new_links = open.role_node(RoleKind::Links).unwrap();
+        assert_ne!(new_links, old_links);
+        assert_eq!(
+            hive.standing(
+                identifier(reference.drawer.node()),
+                &[identifier(old_links), identifier(new_links)],
+            )
+            .await,
+            [None, Some(Power::Edit)],
+            "old Links loses Edit on drawer and new Links gains Edit"
+        );
+        assert_eq!(
+            power(&hive, &manager, new_links).await,
+            None,
+            "removed manager holds no standing on new Links"
+        );
+        assert_eq!(
+            hive.standing(identifier(new_links), &[identifier(parent.drawer.node())],)
+                .await,
+            [Some(Power::Read)],
+            "existing parent inclusion survives Links rotation"
+        );
+        drop((open, parent_open, owner));
+        hive.shutdown().await;
+    }
+
+    // 2. Extra non-root Edit on Meta or ManagerMeta refuses rotation before submitting a plan.
+    for target_role in [RoleKind::Meta, RoleKind::ManagerMeta] {
+        let (hive, who) = people(3).await;
+        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+        let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+        let (_, stranger_group) = invitee(&hive, who[2], reference.drawer).await;
+        open.add_member_manager(manager_group).await.unwrap();
+        let role_id = group(open.role_node(target_role.clone()).unwrap());
+        let mut batch = MembershipBatch::new();
+        batch.add(stranger_group, role_id, Power::Edit);
+        let mut plan = Plan::<_, Infallible>::new(&hive);
+        plan.memberships(owner.steward, batch);
+        hive.write_docs(plan).await.unwrap();
+
+        let version = hive.certificate_version().await;
+        assert!(
+            matches!(
+                open.rotate(manager_group).await,
+                Err(DrawerError::NotADescriptor)
+            ),
+            "extra non-root Edit on {target_role:?} must refuse rotation"
+        );
+        assert_eq!(hive.certificate_version().await, version);
+        drop(open);
+        hive.shutdown().await;
+    }
+}
