@@ -13,12 +13,10 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::views::AddDoc;
 use big_cabinet_core::drawer::views::EntryState;
-use big_cabinet_core::drawer::views::Standing;
 
-use super::found::Reserved;
 use super::host::HostError;
-use super::host::Judged;
 use super::host::KeylineDrawers;
+use super::host::create_local;
 use super::listing::ListingError;
 use super::realm::DrawerUse;
 
@@ -37,23 +35,7 @@ impl Placement {
     /// their settings and grants, and which of them are installed. Whoever can edit those decides
     /// what runs here, so it is kept apart from the default drawer, which a person may share.
     pub async fn system(drawers: Arc<KeylineDrawers>) -> Result<Self, HostError> {
-        drawers.listing().catch_up().await?;
-        for entry in drawers.realms().system_entries().await? {
-            if matches!(
-                drawers.judge(&entry).await?,
-                Judged::Stands(Standing::Owner)
-            ) {
-                let reference = entry.reference();
-                return Ok(Self { drawers, reference });
-            }
-        }
-        let reference = drawers
-            .create_reserved(
-                Reserved::new(drawers.hive()),
-                DocKind::everything(),
-                DrawerUse::System,
-            )
-            .await?;
+        let reference = create_local(&drawers, DocKind::everything(), DrawerUse::System).await?;
         Ok(Self { drawers, reference })
     }
 

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
@@ -10,10 +11,16 @@ use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_hive::NewDoc;
+use futures::future::BoxFuture;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use tokio::sync::Notify;
 
 use super::HostError;
 use super::KeylineDrawers;
+use super::Realm;
+use super::RealmObserver;
+use crate::hive::DocRealms;
 use crate::keyline_drawers::descriptor_doc;
 use crate::keyline_drawers::found::NewDrawer;
 use crate::keyline_drawers::found::Reserved;
@@ -22,6 +29,7 @@ use crate::keyline_drawers::invites::NoopInviteNetwork;
 use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::DrawerUse;
+use crate::keyline_drawers::realm::keyring_name;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::node;
@@ -104,6 +112,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
             Err(DocsError::CommandReused { .. })
         ));
         if minted {
+            let reserved = reserved.record(&test.db).await.unwrap();
             let realm = drawers
                 .realms
                 .mint(
@@ -213,59 +222,69 @@ async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_foun
     test.hive.shutdown().await;
 }
 
+enum AfterRegistration {
+    LoseDevice(Arc<secret_utils_rs::SecretStore>),
+    Pause(Arc<Notify>),
+}
+
+struct FirstMint {
+    realm: OnceLock<Realm>,
+    action: AfterRegistration,
+}
+
+impl RealmObserver for FirstMint {
+    fn minted<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if self.realm.set(*realm).is_err() {
+                return;
+            }
+            match &self.action {
+                AfterRegistration::LoseDevice(secrets) => {
+                    let (service, name) =
+                        keyring_name(NODE, "seed", "device", &realm.drawer.node().0);
+                    assert!(secrets.delete_secret(service, &name).await.unwrap());
+                }
+                AfterRegistration::Pause(registered) => {
+                    registered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            }
+        })
+    }
+    fn forgotten<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
+        assert_eq!(self.realm.get(), Some(realm));
+        Box::pin(async {})
+    }
+    fn serve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
+        unreachable!()
+    }
+    fn unserve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
+        unreachable!()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_initial_signing_releases_both_hive_registrations() {
-    use std::sync::OnceLock;
-
-    use futures::future::BoxFuture;
-    use keyhive_core::principal::individual::id::IndividualId;
-
     use super::FoundError;
-    use super::Realm;
-    use super::RealmObserver;
-    use crate::hive::DocRealms;
-    use crate::keyline_drawers::realm::keyring_name;
 
     // Simulate the keyring losing the device just after registration. The
     // descriptor seed is the first thing the device must sign.
-    struct LoseDevice {
-        secrets: Arc<secret_utils_rs::SecretStore>,
-        lost: OnceLock<Realm>,
-    }
-    impl RealmObserver for LoseDevice {
-        fn minted<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                if self.lost.set(*realm).is_ok() {
-                    let (service, name) =
-                        keyring_name(NODE, "seed", "device", &realm.drawer.node().0);
-                    assert!(self.secrets.delete_secret(service, &name).await.unwrap());
-                }
-            })
-        }
-        fn forgotten<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
-            assert_eq!(self.lost.get(), Some(realm));
-            Box::pin(async {})
-        }
-        fn serve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
-            unreachable!()
-        }
-        fn unserve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
-            unreachable!()
-        }
-    }
     let test = node(1).await;
     let drawers = service(&test).await;
     let before = test.hive.individuals();
-    let observer = Arc::new(LoseDevice {
-        secrets: Arc::clone(&test.secrets),
-        lost: OnceLock::new(),
+    let observer = Arc::new(FirstMint {
+        realm: OnceLock::new(),
+        action: AfterRegistration::LoseDevice(Arc::clone(&test.secrets)),
     });
-    drawers.observe_realms(observer.clone()).await.unwrap();
+    drawers
+        .observe_realms(Arc::<FirstMint>::clone(&observer))
+        .await
+        .unwrap();
     assert!(matches!(
         drawers.default_drawer().await,
         Err(HostError::Found(FoundError::Content(_)))
     ));
-    let lost = observer.lost.get().unwrap();
+    let lost = observer.realm.get().unwrap();
     assert!(drawers.realms.get(lost.drawer).await.unwrap().is_none());
     assert_eq!(test.hive.individuals(), before);
     assert!(!drawers.is_steward(lost.steward));
@@ -274,6 +293,326 @@ async fn failed_initial_signing_releases_both_hive_registrations() {
     assert_eq!(drawers.held_drawers().await.unwrap(), [retry]);
     drop(drawers);
     test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_use_founds_one_default_and_one_system_drawer() {
+    use crate::keyline_drawers::placement::Placement;
+
+    let test = node(1).await;
+    let drawers = Arc::new(service(&test).await);
+    let lookup = async || {
+        let default = drawers.default_drawer().await.unwrap();
+        let system = Placement::system(Arc::clone(&drawers)).await.unwrap();
+        [default, system.reference().clone()]
+    };
+    let (a, b, explicit) = tokio::join!(
+        lookup(),
+        lookup(),
+        drawers.create(DocKind::everything(), true)
+    );
+    assert_eq!(a, b);
+    assert_eq!(
+        explicit.unwrap(),
+        a[0],
+        "explicit default bypassed first-use lookup"
+    );
+    assert_ne!(a[0], a[1]);
+    assert_eq!(drawers.realm_entries().await.unwrap().len(), 2);
+    drop(drawers);
+    test.hive.shutdown().await;
+}
+
+async fn check_interrupted_creation(used_as: DrawerUse) {
+    use crate::keyline_drawers::placement::Placement;
+
+    let lookup = async |drawers: &Arc<KeylineDrawers>| match used_as {
+        DrawerUse::Default => drawers.default_drawer().await.unwrap(),
+        DrawerUse::System => Placement::system(Arc::clone(drawers))
+            .await
+            .unwrap()
+            .reference()
+            .clone(),
+        DrawerUse::Ordinary => unreachable!(),
+    };
+    let test = node(1).await;
+    let drawers = Arc::new(service(&test).await);
+    let before = test.hive.individuals();
+    let registered = Arc::new(Notify::new());
+    let observer = Arc::new(FirstMint {
+        realm: OnceLock::new(),
+        action: AfterRegistration::Pause(Arc::clone(&registered)),
+    });
+    drawers
+        .observe_realms(Arc::<FirstMint>::clone(&observer))
+        .await
+        .unwrap();
+
+    // Drop the creation future inside minted, before signing. An ordinary
+    // error would run the caller's cleanup instead of testing recovery.
+    tokio::select! {
+        () = registered.notified() => {},
+        _ = lookup(&drawers) => panic!("creation finished without pausing"),
+    }
+    let interrupted = *observer.realm.get().unwrap();
+    let during = test.hive.individuals();
+    assert!(during.contains(&interrupted.steward));
+    assert!(during.contains(&interrupted.device));
+    assert!(drawers.is_steward(interrupted.steward));
+    if used_as == DrawerUse::Default {
+        assert!(matches!(
+            drawers.default_drawer().await,
+            Err(HostError::Drawer(super::DrawerError::Absent))
+        ));
+        assert_eq!(drawers.realm_entries().await.unwrap().len(), 1);
+    }
+    drop(drawers);
+
+    if used_as == DrawerUse::System {
+        // A cold start must not try to load the abandoned keys before it
+        // can clean them up, even if the keyring lost one of them.
+        test.hive.unregister_individual(interrupted.steward).await;
+        test.hive.unregister_individual(interrupted.device).await;
+        let (service, name) = keyring_name(NODE, "seed", "device", &interrupted.drawer.node().0);
+        assert!(test.secrets.delete_secret(service, &name).await.unwrap());
+    }
+    let reopened = Arc::new(service(&test).await);
+    assert_eq!(test.hive.individuals(), before, "unfinished registrations");
+    assert!(!reopened.is_steward(interrupted.steward));
+    assert!(reopened.realm_entries().await.unwrap().is_empty());
+    // Look directly in the keyring: removing the index row alone would
+    // already make Realms::seed and Realms::kek report unavailable.
+    for role in ["steward", "device"] {
+        for kind in ["seed", "kek"] {
+            let (service, name) = keyring_name(NODE, kind, role, &interrupted.drawer.node().0);
+            assert!(
+                test.secrets
+                    .get_secret(service, &name)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "orphaned {role} {kind}"
+            );
+        }
+    }
+
+    let retry = lookup(&reopened).await;
+    assert_ne!(retry.drawer, interrupted.drawer);
+    assert_eq!(lookup(&reopened).await, retry);
+    assert_eq!(reopened.held_drawers().await.unwrap(), [retry]);
+    drop(reopened);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_mint_does_not_let_recovery_overtake_the_keyring() {
+    for teardown in [false, true] {
+        check_cancelled_mint(teardown).await;
+    }
+}
+
+async fn check_cancelled_mint(teardown: bool) {
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
+    let drawer = reserved.drawer();
+    let (service, name) = keyring_name(NODE, "seed", "device", &drawer.node().0);
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    let secrets = Arc::clone(&test.secrets);
+    let key = name.clone();
+    // A native keyring operation already dispatched to the blocking pool
+    // finishes even when nobody is waiting for the original call.
+    let write = async move {
+        started.send(()).unwrap();
+        resume.await.unwrap();
+        secrets.set_secret(service, &key, &[1; 32]).await.unwrap();
+    };
+    tokio::select! {
+        _ = crate::keyline_drawers::realm::mint::complete(drawer, write) => panic!("write should be blocked"),
+        result = entered => result.unwrap(),
+    }
+    let mut recovery = Box::pin(async {
+        if teardown {
+            super::Realms::delete_all(&test.db, &test.secrets, NODE)
+                .await
+                .unwrap();
+        } else {
+            drawers.recover_drawers().await.unwrap();
+        }
+    });
+    tokio::select! {
+        () = &mut recovery => panic!("cleanup overtook the write: teardown={teardown}"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+    }
+    release.send(()).unwrap();
+    recovery.await;
+    assert!(
+        test.secrets
+            .get_secret(service, &name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(drawers);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopen_preserves_the_receipt_between_commit_and_directory_publication() {
+    use big_cabinet_core::dmeta::Uuid7;
+    use big_cabinet_core::doc::CommandId;
+
+    use crate::keyline_drawers::listing::sqlite;
+
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let command = CommandId::try_from("drawer.pendingPublication".to_owned()).unwrap();
+    let actor = Uuid7::new();
+    let digest = [7; 32];
+    let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
+    let drawer = reserved.drawer();
+    let reference = DrawerRef {
+        drawer,
+        descriptor: reserved.descriptor(),
+    };
+    drawers
+        .commands
+        .claim_drawer(&command, digest, actor, &reference)
+        .await
+        .unwrap();
+    let realm = drawers
+        .realms
+        .mint(
+            drawer,
+            reserved.proxy(),
+            &reference.descriptor,
+            DrawerUse::Ordinary,
+        )
+        .await
+        .unwrap();
+    // Model the boundary where the Hive transaction is durable but directory
+    // lookup still hides its reserved descriptor. Neither a failed boot nor
+    // a retry allocating a second identity is a valid outcome.
+    sqlite::commit_local_founding(&test.db, drawer.node().0.to_vec())
+        .await
+        .unwrap();
+    drop(drawers);
+    let reopened = service(&test).await;
+    assert_eq!(
+        reopened
+            .commands
+            .replay_drawer(&command, digest, actor)
+            .await
+            .unwrap(),
+        Some(reference)
+    );
+    assert_eq!(reopened.realm(drawer).await.unwrap(), realm);
+    assert!(reopened.pending.lock().unwrap().contains_key(&drawer));
+    drop(reopened);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founding_that_lost_its_reservation_must_not_commit() {
+    use crate::keyline_drawers::listing::sqlite;
+
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
+    let drawer = reserved.drawer();
+    let descriptor = reserved.descriptor();
+    let realm = drawers
+        .realms
+        .mint(drawer, reserved.proxy(), &descriptor, DrawerUse::Default)
+        .await
+        .unwrap();
+    realm.register(&drawers).await.unwrap();
+    // Simulate recovery winning the writer before the abandoned Hive plan.
+    // Even with signing keys still available, the entire plan must roll back.
+    sqlite::retire_local_foundings(&test.db).await.unwrap();
+    let before = test.hive.certificate_version().await;
+    let result = found_drawer(
+        &test.hive,
+        reserved,
+        &realm,
+        NewDrawer {
+            realm_default: true,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(super::FoundError::Plan(
+                big_hive::coordinator::PlanError::Rows(sqlite_rs::SqlError::NoRows)
+            ))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(test.hive.certificate_version().await, before);
+    assert!(
+        test.hive
+            .doc_head_state(&crate::hive::document_id(&descriptor).unwrap())
+            .await
+            .is_none()
+    );
+    drop(drawers);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopen_tracks_a_local_founding_committed_before_its_reply() {
+    use crate::keyline_drawers::listing::sqlite;
+
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
+    let drawer = reserved.drawer();
+    let descriptor = reserved.descriptor();
+    let realm = drawers
+        .realms
+        .mint(drawer, reserved.proxy(), &descriptor, DrawerUse::Default)
+        .await
+        .unwrap();
+    realm.register(&drawers).await.unwrap();
+    let founded = found_drawer(
+        &test.hive,
+        reserved,
+        &realm,
+        NewDrawer {
+            realm_default: true,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .unwrap();
+    assert!(!drawers.listing.is_tracked(drawer).await.unwrap());
+    drop(drawers);
+    test.hive.unregister_individual(realm.device).await;
+    test.hive.unregister_individual(realm.steward).await;
+
+    let reopened = service(&test).await;
+    assert!(reopened.listing.is_tracked(drawer).await.unwrap());
+    assert_eq!(reopened.default_drawer().await.unwrap(), founded.reference);
+    assert!(test.hive.individuals().contains(&realm.device));
+    assert!(reopened.is_steward(realm.steward));
+    assert!(sqlite::local_foundings(&test.db).await.unwrap().is_empty());
+    drop(reopened);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopen_retires_an_interrupted_default_drawer_before_retry() {
+    check_interrupted_creation(DrawerUse::Default).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopen_retires_an_interrupted_system_drawer_before_retry() {
+    check_interrupted_creation(DrawerUse::System).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
