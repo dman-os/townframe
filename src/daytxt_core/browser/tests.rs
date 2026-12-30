@@ -175,9 +175,9 @@ impl RemoteXrpc for Wire {
 
 pub(super) struct Rig {
     /// Kept, so that the node's directory outlives every test that uses it.
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     node: clay_node::NodeComposition,
-    _composition: clay_node::RemoteComposition,
+    composition: clay_node::RemoteComposition,
     pub(super) operator: Operator,
     pub(super) wire: Wire,
 }
@@ -205,9 +205,9 @@ impl Rig {
         let composition = clay_node::RemoteComposition::open(wire.clone(), wire.clone());
         let operator = composition.operator();
         Self {
-            _root: root,
+            root,
             node,
-            _composition: composition,
+            composition,
             operator,
             wire,
         }
@@ -378,9 +378,22 @@ impl Rig {
     }
 
     pub(super) async fn stop(self) {
-        let Self { node, .. } = self;
+        let Self {
+            root,
+            node,
+            composition,
+            operator,
+            wire,
+        } = self;
+        // The remote composition owns a handle follower that calls the node. Shut it down
+        // and release the in-process transports before stopping the services they use.
+        phase("stop the remote composition");
+        composition.stop().await;
+        drop((operator, wire));
         phase("stop the node");
         node.stop().await.unwrap();
+        phase("remove the node directory");
+        root.close().unwrap();
     }
 }
 
