@@ -85,6 +85,12 @@ fn the_roster_marker_is_an_empty_object() {
         serde_json::from_value::<DrawerRoster>(value).unwrap(),
         DrawerRoster::inline()
     );
+    let shard = serde_json::to_value(DrawerRosterShard::link()).unwrap();
+    assert_eq!(shard, json!({ "empty": true }));
+    assert_eq!(
+        serde_json::from_value::<DrawerRosterShard>(shard).unwrap(),
+        DrawerRosterShard::link()
+    );
 }
 
 #[test]
@@ -155,6 +161,7 @@ mod declaration {
             Declaration::of::<SelfDocLayout>().unwrap(),
             Declaration::of::<SingleGroupLayout>().unwrap(),
             Declaration::of::<DrawerRoster>().unwrap(),
+            Declaration::of::<DrawerRosterShard>().unwrap(),
             Declaration::of::<DrawerDocEntry>().unwrap(),
             Declaration::of::<DrawerChildEntry>().unwrap(),
             Declaration::of::<DrawerMetaDoc>().unwrap(),
@@ -178,6 +185,7 @@ mod declaration {
                 SelfDocLayout::ID,
                 SingleGroupLayout::ID,
                 DrawerRoster::ID,
+                DrawerRosterShard::ID,
                 DrawerDocEntry::ID,
                 DrawerChildEntry::ID,
                 DrawerMetaDoc::ID,
@@ -187,7 +195,7 @@ mod declaration {
         );
         let bundle = Bundle::new(&universe, Vec::new());
         let lexicons = bundle.lexicons().unwrap();
-        assert_eq!(lexicons.len(), 9);
+        assert_eq!(lexicons.len(), 10);
         let drawer = &lexicons[0].file;
         assert_eq!(drawer["id"], Drawer::ID);
         let layout = &drawer["defs"]["main"]["properties"]["layout"];

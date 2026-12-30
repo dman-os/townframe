@@ -1,8 +1,18 @@
 //! The directory can be checked before the source's bytes have arrived. A marker in a
 //! curator-editable document could neither bootstrap a lease nor authorize a rotation.
 
+use std::collections::BTreeSet;
+
+use automerge::ObjType;
+use automerge::ROOT;
+use automerge::ReadDoc;
+use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::DrawerRosterShard;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_hive::Known;
+use big_hive::OpenOptions;
+use big_hive::certificates::Delegated;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
@@ -10,7 +20,95 @@ use keyline::power::Power;
 
 use super::DrawerError;
 use super::OpenDrawer;
+use crate::hive::doc_id;
 use crate::hive::document_id;
+
+/// Maximum hop count when traversing chained roster shards from the founding root shard.
+pub(super) const MAX_ROSTER_SHARD_DEPTH: usize = 32;
+
+fn check_exact_grants(
+    edges: &[Delegated],
+    subject: Identifier,
+    expected: &[(Identifier, Power, bool)],
+) -> Result<(), DrawerError> {
+    let mut seen = vec![false; expected.len()];
+    for edge in edges {
+        let Some(power) = edge.conveys else { continue };
+        let actual = (edge.audience, power, edge.issuer == subject);
+        let Some(index) = expected.iter().position(|grant| *grant == actual) else {
+            return Err(DrawerError::NotADescriptor);
+        };
+        if edge.power != power {
+            return Err(DrawerError::NotADescriptor);
+        }
+        seen[index] = true;
+    }
+    if seen.contains(&false) {
+        return Err(DrawerError::NotADescriptor);
+    }
+    Ok(())
+}
+
+fn check_sole_roots(
+    edges: &[Delegated],
+    subject: Identifier,
+    expected_roots: &[(Identifier, Power)],
+) -> Result<(), DrawerError> {
+    let mut seen = vec![false; expected_roots.len()];
+    for edge in edges {
+        if edge.issuer != subject {
+            continue;
+        }
+        let Some(power) = edge.conveys else { continue };
+        let actual = (edge.audience, power);
+        let Some(index) = expected_roots.iter().position(|root| *root == actual) else {
+            return Err(DrawerError::NotADescriptor);
+        };
+        if edge.power != power {
+            return Err(DrawerError::NotADescriptor);
+        }
+        seen[index] = true;
+    }
+    if seen.contains(&false) {
+        return Err(DrawerError::NotADescriptor);
+    }
+    Ok(())
+}
+
+fn shard_link_targets(doc: &automerge::Automerge) -> Result<Vec<DocId>, DrawerError> {
+    let prefix = format!("{}/", DrawerRosterShard::ID);
+    let Some((automerge::Value::Object(ObjType::Map), datums)) = doc
+        .get(ROOT, "datums")
+        .map_err(|error| DrawerError::Descriptor(error.to_string()))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut targets = BTreeSet::new();
+    for key in doc.keys(&datums) {
+        let Some(slot) = key.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Ok(target) = slot.parse::<DocId>() else {
+            continue;
+        };
+        // A second spelling must never alias the canonical shard DocId.
+        if target.to_string() != slot {
+            continue;
+        }
+        // Accept a slot when at least one live value is a map so concurrent
+        // identical links merge cleanly while tombstones/non-objects are ignored.
+        let values = doc
+            .get_all(&datums, key.as_str())
+            .map_err(|error| DrawerError::Descriptor(error.to_string()))?;
+        if values
+            .iter()
+            .any(|(value, _)| matches!(value, automerge::Value::Object(ObjType::Map)))
+        {
+            targets.insert(target);
+        }
+    }
+    Ok(targets.into_iter().collect())
+}
 
 impl OpenDrawer {
     fn directory_role(&self, kind: RoleKind) -> Result<Identifier, DrawerError> {
@@ -26,75 +124,241 @@ impl OpenDrawer {
         Identifier::from_bytes(entry.node.0).map_err(|_| DrawerError::NotADescriptor)
     }
 
-    /// A rewritten role directory must not let a rotation claim success
-    /// while the real generation still has its direct grants. The plan's
-    /// certificate guard keeps this snapshot current through the switch.
+    fn optional_directory_role(&self, kind: RoleKind) -> Result<Option<Identifier>, DrawerError> {
+        let mut names = self
+            .descriptor
+            .roles
+            .iter()
+            .filter(|entry| entry.role == kind);
+        let Some(entry) = names.next() else {
+            return Ok(None);
+        };
+        if names.next().is_some() {
+            return Err(DrawerError::NotADescriptor);
+        }
+        Identifier::from_bytes(entry.node.0)
+            .map(Some)
+            .map_err(|_| DrawerError::NotADescriptor)
+    }
+
+    fn is_reserved_non_roster_doc(&self, candidate: &DocId) -> bool {
+        let directory = &self.descriptor;
+        candidate == &self.reference.descriptor
+            || candidate == &directory.member_list
+            || candidate == &directory.manager_meta
+            || directory.sensitive_meta.as_ref() == Some(candidate)
+            || directory
+                .inventories
+                .iter()
+                .any(|entry| &entry.doc == candidate)
+    }
+
+    /// Verify every role group's sole root edge matches the drawer's authority,
+    /// and verify exact live grants on `descriptor`, `sensitive_meta`, `sensitive`,
+    /// `member_list`, and every named inventory.
+    ///
+    /// A rewritten role directory must not let a rotation claim success while the
+    /// real generation or an extra root edge survives. The plan's certificate guard
+    /// keeps this snapshot current through the switch.
     pub(super) async fn rotation_metadata(&self) -> Result<(GroupId, DocumentId), DrawerError> {
         let source = self
             .sensitive_meta_doc()
             .ok_or(DrawerError::NotADescriptor)?;
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
+        let drawer = Identifier::from_bytes(self.descriptor.drawer.0)
+            .map_err(|_| DrawerError::NotADescriptor)?;
+        let descriptor = Identifier::from(
+            document_id(&self.reference.descriptor).map_err(|_| DrawerError::NotADescriptor)?,
+        );
         let meta = self.directory_role(RoleKind::Meta)?;
+        let manager_meta = self.directory_role(RoleKind::ManagerMeta)?;
         let sensitive = self.directory_role(RoleKind::Sensitive)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let managers = self.directory_role(RoleKind::MemberManagers)?;
         let members = self.directory_role(RoleKind::Members)?;
         let curators = self.directory_role(RoleKind::Curators)?;
+        let relays = self.directory_role(RoleKind::Relays)?;
+        let shared = self.optional_directory_role(RoleKind::Shared)?;
+        let delisted = self.optional_directory_role(RoleKind::Delisted)?;
         let member_list =
             document_id(&self.descriptor.member_list).map_err(|_| DrawerError::NotADescriptor)?;
         let member_list = Identifier::from(member_list);
         let doc = Identifier::from(document);
-        let grants = self
-            .hive
-            .delegations_about(&[doc, sensitive, member_list])
-            .await;
-        // Checking only for the expected grants admits a directory that
-        // names another role twice. Both checks see the power, and the old
-        // generation's grant survives the rotation. Check member_list too so
-        // a swapped MemberManagers role is refused before submitting a plan.
-        for (subject, expected) in [
-            (
-                doc,
-                [
-                    (sensitive, Power::Read, true),
-                    (owners, Power::Edit, true),
-                    (curators, Power::Edit, false),
-                ],
-            ),
-            (
-                sensitive,
-                [
-                    (owners, Power::Edit, true),
-                    (members, Power::Read, false),
-                    (curators, Power::Read, false),
-                ],
-            ),
-            (
-                member_list,
-                [
-                    (meta, Power::Read, true),
-                    (owners, Power::Edit, true),
-                    (managers, Power::Edit, false),
-                ],
-            ),
-        ] {
-            let mut seen = [false; 3];
-            for edge in &grants[&subject] {
-                let Some(power) = edge.conveys else { continue };
-                let actual = (edge.audience, power, edge.issuer == subject);
-                let Some(index) = expected.iter().position(|grant| *grant == actual) else {
-                    return Err(DrawerError::NotADescriptor);
-                };
-                if edge.power != power {
-                    return Err(DrawerError::NotADescriptor);
-                }
-                seen[index] = true;
-            }
-            if seen.contains(&false) {
+
+        let mut role_ids = vec![
+            drawer,
+            meta,
+            manager_meta,
+            sensitive,
+            owners,
+            managers,
+            members,
+            curators,
+            relays,
+        ];
+        role_ids.extend(shared);
+        role_ids.extend(delisted);
+        if role_ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| role_ids[..i].contains(id))
+        {
+            return Err(DrawerError::NotADescriptor);
+        }
+
+        let mut inventory_ids = Vec::with_capacity(self.descriptor.inventories.len());
+        for entry in &self.descriptor.inventories {
+            let inv =
+                Identifier::from(document_id(&entry.doc).map_err(|_| DrawerError::NotADescriptor)?);
+            if inv == descriptor
+                || inv == member_list
+                || inv == doc
+                || self.descriptor.manager_meta == entry.doc
+                || inventory_ids.contains(&inv)
+            {
                 return Err(DrawerError::NotADescriptor);
             }
+            inventory_ids.push(inv);
+        }
+
+        let mut subjects = Vec::with_capacity(role_ids.len() + 3 + inventory_ids.len());
+        subjects.extend_from_slice(&role_ids);
+        subjects.extend_from_slice(&[descriptor, doc, member_list]);
+        subjects.extend_from_slice(&inventory_ids);
+        let grants = self.hive.delegations_about(&subjects).await;
+
+        // Every role group's sole root edge must match the drawer's authority.
+        for (subject, expected_roots) in [
+            (meta, [(owners, Power::Edit)].as_slice()),
+            (manager_meta, [(owners, Power::Edit)].as_slice()),
+            (sensitive, [(owners, Power::Edit)].as_slice()),
+            (managers, [(owners, Power::Admin)].as_slice()),
+            (members, [(managers, Power::Admin)].as_slice()),
+            (curators, [(managers, Power::Admin)].as_slice()),
+            (relays, [(owners, Power::Admin)].as_slice()),
+            (drawer, [(owners, Power::Edit)].as_slice()),
+        ] {
+            check_sole_roots(&grants[&subject], subject, expected_roots)?;
+        }
+        if let Some(shared) = shared {
+            check_sole_roots(&grants[&shared], shared, &[(drawer, Power::Edit)])?;
+        }
+        if let Some(delisted) = delisted {
+            check_sole_roots(&grants[&delisted], delisted, &[(drawer, Power::Read)])?;
+        }
+
+        // Checking only for the expected grants admits a directory that names
+        // another role twice. Both checks see the power, and the old generation's
+        // grant survives the rotation. Check descriptor, sensitive_meta, sensitive,
+        // member_list, and every named inventory before submitting a plan.
+        check_exact_grants(
+            &grants[&descriptor],
+            descriptor,
+            &[(meta, Power::Read, true), (owners, Power::Edit, true)],
+        )?;
+        check_exact_grants(
+            &grants[&doc],
+            doc,
+            &[
+                (sensitive, Power::Read, true),
+                (owners, Power::Edit, true),
+                (curators, Power::Edit, false),
+            ],
+        )?;
+        check_exact_grants(
+            &grants[&sensitive],
+            sensitive,
+            &[
+                (owners, Power::Edit, true),
+                (members, Power::Read, false),
+                (curators, Power::Read, false),
+            ],
+        )?;
+        check_exact_grants(
+            &grants[&member_list],
+            member_list,
+            &[
+                (meta, Power::Read, true),
+                (owners, Power::Edit, true),
+                (managers, Power::Edit, false),
+            ],
+        )?;
+        for inv in inventory_ids {
+            check_exact_grants(
+                &grants[&inv],
+                inv,
+                &[
+                    (meta, Power::Read, true),
+                    (owners, Power::Edit, true),
+                    (members, Power::Edit, false),
+                    (curators, Power::Edit, false),
+                ],
+            )?;
         }
         Ok((GroupId::from(sensitive), document))
+    }
+
+    async fn verify_roster_shard(
+        &self,
+        source: &DocId,
+        owners: Identifier,
+        meta: Identifier,
+        curators: Identifier,
+    ) -> Result<DocumentId, DrawerError> {
+        if self.is_reserved_non_roster_doc(source) {
+            return Err(DrawerError::NotADescriptor);
+        }
+        let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
+        let shard = Identifier::from(document);
+        match self.hive.known_as(shard).await {
+            None | Some(Known::Delegated) => return Err(DrawerError::Absent),
+            Some(Known::Document) => {}
+            Some(Known::Agent) => return Err(DrawerError::NotADescriptor),
+        }
+        let grants = self.hive.delegations_about(&[shard]).await;
+        Self::check_roster_shard_grants(&grants[&shard], shard, owners, meta, curators)?;
+        Ok(document)
+    }
+
+    fn check_roster_shard_grants(
+        edges: &[Delegated],
+        shard: Identifier,
+        owners: Identifier,
+        meta: Identifier,
+        curators: Identifier,
+    ) -> Result<(), DrawerError> {
+        // A second permanent editor, or another active generation, cannot be cut by
+        // transferring the one Curators grant. Refuse rather than leave a surviving writer.
+        if edges.iter().any(|edge| {
+            if edge.issuer == shard {
+                !((edge.audience == owners && edge.power == Power::Edit)
+                    || (edge.audience == meta && edge.power == Power::Read))
+            } else {
+                edge.conveys >= Some(Power::Edit)
+                    && (edge.audience != curators || edge.power != Power::Edit)
+            }
+        }) {
+            return Err(DrawerError::NotADescriptor);
+        }
+        let has_root = |audience, power| {
+            edges.iter().any(|edge| {
+                edge.issuer == shard
+                    && edge.audience == audience
+                    && edge.power == power
+                    && edge.conveys == Some(power)
+            })
+        };
+        if !has_root(meta, Power::Read)
+            || !has_root(owners, Power::Edit)
+            || !edges.iter().any(|edge| {
+                edge.audience == curators
+                    && edge.issuer != shard
+                    && edge.conveys == Some(Power::Edit)
+            })
+        {
+            return Err(DrawerError::Absent);
+        }
+        Ok(())
     }
 
     /// Require the separately founded source even when its bytes have not arrived.
@@ -111,14 +375,7 @@ impl OpenDrawer {
             .ok_or(DrawerError::NotADescriptor)?;
         if directory.roster.as_ref() != Some(source)
             || self.acting.drawer != self.reference.drawer
-            || source == &self.reference.descriptor
-            || source == &directory.member_list
-            || source == &directory.manager_meta
-            || directory.sensitive_meta.as_ref() == Some(source)
-            || directory
-                .inventories
-                .iter()
-                .any(|entry| &entry.doc == source)
+            || self.is_reserved_non_roster_doc(source)
         {
             return Err(DrawerError::NotADescriptor);
         }
@@ -159,42 +416,107 @@ impl OpenDrawer {
                     && edge.conveys == Some(power)
             })
         };
-        // A second permanent editor, or another active generation, cannot be cut by
-        // transferring the one Curators grant. Refuse rather than leave a surviving writer.
-        for subject in [descriptor, roster] {
-            if grants[&subject].iter().any(|edge| {
-                if edge.issuer == subject {
-                    !((edge.audience == owners && edge.power == Power::Edit)
-                        || (edge.audience == meta && edge.power == Power::Read))
-                } else {
-                    edge.conveys >= Some(Power::Edit)
-                        && (subject != roster
-                            || edge.audience != curators
-                            || edge.power != Power::Edit)
-                }
-            }) {
-                return Err(DrawerError::NotADescriptor);
+        if grants[&descriptor].iter().any(|edge| {
+            if edge.issuer == descriptor {
+                !((edge.audience == owners && edge.power == Power::Edit)
+                    || (edge.audience == meta && edge.power == Power::Read))
+            } else {
+                edge.conveys >= Some(Power::Edit)
             }
+        }) {
+            return Err(DrawerError::NotADescriptor);
         }
+        Self::check_roster_shard_grants(&grants[&roster], roster, owners, meta, curators)?;
         if !root(drawer, owners, Power::Edit)
             || !root(meta, owners, Power::Edit)
             || !root(descriptor, meta, Power::Read)
             || !root(descriptor, owners, Power::Edit)
-            || !root(roster, meta, Power::Read)
-            || !root(roster, owners, Power::Edit)
             || !grants[&drawer]
                 .iter()
                 .any(|edge| edge.audience == descriptor && edge.conveys == Some(Power::Relay))
-            || ![drawer, roster].into_iter().all(|subject| {
-                grants[&subject].iter().any(|edge| {
-                    edge.audience == curators
-                        && edge.issuer != subject
-                        && edge.conveys == Some(Power::Edit)
-                })
+            || !grants[&drawer].iter().any(|edge| {
+                edge.audience == curators
+                    && edge.issuer != drawer
+                    && edge.conveys == Some(Power::Edit)
             })
         {
             return Err(DrawerError::Absent);
         }
         Ok(document)
+    }
+
+    /// Resolve and verify the entire roster shard chain starting at the founding root
+    /// shard. Rejects cycles, excessive hop depth, reserved-doc collisions, and shards
+    /// with extra roots or unrevocable editors. Deduplicates DAG diamonds.
+    pub(in crate::keyline_drawers) async fn verified_roster_chain(
+        &self,
+    ) -> Result<Vec<DocumentId>, DrawerError> {
+        let root_doc = self.verified_roster_source().await?;
+        let meta = self.directory_role(RoleKind::Meta)?;
+        let owners = self.directory_role(RoleKind::Owners)?;
+        let curators = self.directory_role(RoleKind::Curators)?;
+        let root_id = doc_id(root_doc);
+
+        let mut on_path = BTreeSet::from([root_id.clone()]);
+        let mut visited = BTreeSet::from([root_id.clone()]);
+        let mut chain = vec![root_doc];
+        let mut stack: Vec<(DocumentId, Vec<DocId>, usize, usize)> = Vec::new();
+
+        let children = self.read_shard_links(&root_doc).await?;
+        if !children.is_empty() {
+            stack.push((root_doc, children, 0, 0));
+        }
+
+        while let Some((_doc, children, next_index, depth)) = stack.last_mut() {
+            if *next_index >= children.len() {
+                let (finished, _, _, _) = stack.pop().expect("non-empty stack");
+                on_path.remove(&doc_id(finished));
+                continue;
+            }
+            let target = children[*next_index].clone();
+            *next_index += 1;
+            let next_depth = *depth + 1;
+            if next_depth > MAX_ROSTER_SHARD_DEPTH {
+                return Err(DrawerError::NotADescriptor);
+            }
+            if on_path.contains(&target) {
+                return Err(DrawerError::NotADescriptor);
+            }
+            if !visited.insert(target.clone()) {
+                continue;
+            }
+            let target_doc = self
+                .verify_roster_shard(&target, owners, meta, curators)
+                .await?;
+            let target_children = self.read_shard_links(&target_doc).await?;
+            chain.push(target_doc);
+            if !target_children.is_empty() {
+                on_path.insert(target);
+                stack.push((target_doc, target_children, 0, next_depth));
+            }
+        }
+
+        Ok(chain)
+    }
+
+    async fn read_shard_links(&self, shard: &DocumentId) -> Result<Vec<DocId>, DrawerError> {
+        let Some(head_state) = self.hive.doc_head_state(shard).await else {
+            return Err(DrawerError::Absent);
+        };
+        if head_state.tree_rev == 0 {
+            return Err(DrawerError::Absent);
+        }
+        let handle = self
+            .hive
+            .get_doc(shard, OpenOptions::default())
+            .await
+            .map_err(|_| DrawerError::Draining)?;
+        handle
+            .read(shard_link_targets)
+            .await
+            .map_err(|rejected| match rejected {
+                big_hive::document::Rejected::Unreadable => DrawerError::Unreadable,
+                other => DrawerError::Descriptor(format!("{other:?}")),
+            })?
     }
 }

@@ -783,7 +783,7 @@ impl OpenDrawer {
             self.role(RoleKind::ManagerMeta)?,
         );
         // Never transfer authority to a document on the strength of a descriptor pointer alone.
-        let roster = self.verified_roster_source().await?;
+        let roster_chain = self.verified_roster_chain().await?;
         let (sensitive, sensitive_meta) = self.rotation_metadata().await?;
         let drawer = group(self.reference.drawer.node());
         let (managers, members, curators) = futures::join!(
@@ -812,10 +812,15 @@ impl OpenDrawer {
             .add(new_managers, group(manager_meta), Power::Edit)
             .revoke(identifier(old_managers), group(manager_meta), false)
             .add(new_managers, member_list, Power::Edit)
-            .revoke(identifier(old_managers), member_list, false)
-            // The roster's Meta and Owners roots stay put, but the old class must lose Edit.
-            .add(new_curators, roster, Power::Edit)
-            .revoke(identifier(old_curators), roster, false);
+            .revoke(identifier(old_managers), member_list, false);
+        // Every shard's Meta and Owners roots stay put, and the old Curators class must lose Edit.
+        for shard in roster_chain {
+            batch.add(new_curators, shard, Power::Edit).revoke(
+                identifier(old_curators),
+                shard,
+                false,
+            );
+        }
         self.revoke_profiles(&mut batch, removed).await?;
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted

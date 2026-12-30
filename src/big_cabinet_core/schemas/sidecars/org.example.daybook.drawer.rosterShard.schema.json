@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "DrawerRosterShard": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.drawer.rosterShard/<docId>`: links another shard document from an\nexisting roster shard, forming a verifiable shard chain/DAG. Using a keyed slot per target\nkeeps concurrent shard splits conflict-free in Automerge. The pointer itself is not authority:\nreaders verify every shard's roots and revocable `Curators` grant against the drawer before\nfollowing or rotating it.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "DrawerRosterShard",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.rosterShard"
+    }
+  },
+  "$ref": "#/$defs/DrawerRosterShard",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
