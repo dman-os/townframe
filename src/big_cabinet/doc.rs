@@ -253,9 +253,8 @@ pub struct DocsService {
     commands: Commands,
     datum_set: Option<Arc<DatumSetStore>>,
     datum_ref: Option<Arc<DatumRefStore>>,
-    /// Spawns the service's long-lived per-subscription tasks (the
-    /// `ObserveDocAvailability` pumps). Stopped after the host and the mint
-    /// spawner, in reverse construction order.
+    /// Owns availability pumps and command settlement. Shutdown drains them after
+    /// the host and local callers, before retiring the signing namespace.
     tasks: Spawner,
 }
 
@@ -353,9 +352,29 @@ fn unaccepted(verdict: Verdict) -> Result<Vec<ChangeHash>, Unaccepted> {
 }
 
 impl DocsService {
+    /// Datum requests select a scoped docs grant in the envelope. `source` checks the
+    /// live signer against its subject. Identity and operator credentials can mint a
+    /// grant, but neither can stand in for one here.
+    async fn datum_invocation(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+    ) -> Result<Invocation<DocScope>, DocsError> {
+        let authorization = Authorization::from_metadata(metadata)?;
+        let caller = self
+            .capabilities
+            .source(context, authorization)
+            .await
+            .map_err(authority_error)?;
+        match caller.authority {
+            DomainAuthority::Scoped(_) => Ok(caller),
+            DomainAuthority::Operator | DomainAuthority::Identity(_) => Err(DocsError::Denied),
+        }
+    }
+
     /// The invocation of a request whose body carries `capability`: who may present it, and who a
     /// request that signs signs as, is [`DomainCapabilities::resolve`]'s. For the requests that
-    /// sign (a create, write, branch or merge) a credential whose `authority` is this request's
+    /// sign (a create, branch or merge) a credential whose `authority` is this request's
     /// handle names the handle the call signs through, which is how a service signs on behalf of
     /// its authenticated caller without being introduced to the caller's actor.
     async fn invocation(
@@ -780,7 +799,7 @@ pub type DocsHandler = Arc<DocsService>;
 
 pub struct DocsRepo {
     service: Arc<DocsService>,
-    mint_spawner: Spawner,
+    local_calls: Spawner,
     pub host: Arc<Host<DocsHandler>>,
     pub client: Client<DocsProtocol>,
 }
@@ -792,9 +811,9 @@ impl DocsRepo {
         subject: Uuid7,
     ) -> Result<Capability, DocsError> {
         let service = Arc::clone(&self.service);
-        let owner = self.mint_spawner.clone();
+        let owner = self.local_calls.clone();
         let task = self
-            .mint_spawner
+            .local_calls
             .spawn(async move {
                 let mint = async {
                     let context = RequestContext::root();
@@ -878,10 +897,10 @@ pub async fn prepare(config: DocsConfig) -> Result<(DocsRepo, StopToken), DocsEr
         datum_ref: config.datum_ref,
         tasks: service_spawner,
     });
-    let (mint_stop, mint_spawner) = StopToken::new();
+    let (local_stop, local_calls) = StopToken::new();
     let (host, host_stop) = Host::new(Arc::clone(&service));
     let stop = host_stop
-        .then(mint_stop)
+        .then(local_stop)
         .then(service_stop)
         .then(service.capabilities.stop_token());
     let client = Client::new(Transport::direct(
@@ -891,7 +910,7 @@ pub async fn prepare(config: DocsConfig) -> Result<(DocsRepo, StopToken), DocsEr
     Ok((
         DocsRepo {
             service,
-            mint_spawner,
+            local_calls,
             host,
             client,
         },

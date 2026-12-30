@@ -582,7 +582,6 @@ fn write_datums_wire() {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: capability(1),
                 command: Some(command("write-1")),
                 doc_id: document(1),
                 mode: WriteMode::IfDocUnchanged {
@@ -598,7 +597,6 @@ fn write_datums_wire() {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: capability(1),
                 command: None,
                 doc_id: document(1),
                 mode: WriteMode::AtCurrent,
@@ -617,7 +615,6 @@ fn read_datums_wire() {
         (
             "read_datums_all",
             ReadDatums {
-                capability: capability(1),
                 doc_id: document(1),
                 at: At::Current,
                 datums: None,
@@ -627,7 +624,6 @@ fn read_datums_wire() {
         (
             "read_datums_named_optimistic",
             ReadDatums {
-                capability: capability(1),
                 doc_id: document(1),
                 at: At::Heads(vec![hash(1)]),
                 datums: Some(BTreeSet::from([key("main")])),

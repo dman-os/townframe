@@ -469,7 +469,7 @@ impl DocScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MintDocCapability {
-    /// The handle to mint from, a body capability like every resource method's: it must be live,
+    /// The parent grant to narrow. This explicit delegation operand must be live,
     /// bound to the presenting actor (ADR 037, #348) and carry `Rights::NARROW`, and the new scope
     /// must be covered by its own. `None` mints from the request's `Authorization` credential
     /// instead, which is how the operator mints any scope and how a service mints for its own actor.
@@ -504,7 +504,6 @@ pub struct CreateDoc {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriteDatums {
-    pub capability: CapId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandId>,
     /// The drawer the write is made through: the write is signed, attributed and sealed as this
@@ -549,7 +548,6 @@ pub struct MergeDoc {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadDatums {
-    pub capability: CapId,
     pub doc_id: DocId,
     pub at: At,
     #[serde(default, skip_serializing_if = "Option::is_none")]

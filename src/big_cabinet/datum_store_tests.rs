@@ -462,10 +462,10 @@ async fn load_mutate_at_and_noop_preserve_sibling_datums() {
 
     let full_read = harness
         .client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(rw_cap).metadata(),
             ReadDatums {
-                capability: rw_cap,
                 doc_id: doc_id.clone(),
                 at: At::Current,
                 datums: None,
@@ -521,13 +521,13 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
 
     harness
         .client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(rw_cap).metadata(),
             WriteDatums {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),
                 mode: WriteMode::AtCurrent,
@@ -570,13 +570,13 @@ async fn concurrent_foreign_write_merges_at_loaded_heads_and_watch_streams_updat
 
     harness
         .client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(rw_cap).metadata(),
             WriteDatums {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: rw_cap,
                 command: None,
                 doc_id: doc_id.clone(),
                 mode: WriteMode::AtCurrent,

@@ -123,6 +123,7 @@ impl Row {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Commands {
     sql: Database,
 }

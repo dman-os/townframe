@@ -303,6 +303,12 @@ impl DocsRepo {
         subject: Uuid7,
     ) -> Result<Capability, DocsError>;
     pub async fn recover(&self) -> Result<(), DocsError>;
+    pub async fn write_on_behalf(
+        &self,
+        context: &RequestContext,
+        authorization: Authorization,
+        params: WriteDatums,
+    ) -> Result<WriteReceipt, DocsError>;
 }
 
 pub struct DocsService { /* private fields */ }

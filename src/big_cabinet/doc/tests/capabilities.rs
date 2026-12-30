@@ -49,7 +49,402 @@ async fn mint(
 }
 
 #[tokio::test]
-async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_caller_presents() {
+async fn datum_requests_require_a_live_docs_grant_bound_to_the_presenter() {
+    let node = Node::boot().await;
+    let owner = node.writer("owner").await;
+    let other = actor(&node, "other", Rights::USE).await;
+    let created = node
+        .create(&owner, "create", [(key("main"), note("before"))])
+        .await
+        .unwrap();
+    let grant = mint(
+        &node,
+        Authorization::identity(owner.capability),
+        DocScope {
+            write: BTreeMap::from([(created.doc_id.clone(), DatumKinds::All)]),
+            ..DocScope::default()
+        },
+        Rights::USE,
+    )
+    .await;
+    let read_only = mint(
+        &node,
+        Authorization::identity(owner.capability),
+        DocScope {
+            read: DocScope::read_all([created.doc_id.clone()]),
+            ..DocScope::default()
+        },
+        Rights::USE,
+    )
+    .await;
+    let read = ReadDatums {
+        doc_id: created.doc_id.clone(),
+        at: At::Current,
+        datums: None,
+        optimistic: false,
+    };
+    let write = WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
+            [0; 32],
+        )),
+        command: None,
+        doc_id: created.doc_id,
+        mode: WriteMode::AtCurrent,
+        set: BTreeMap::from([(key("main"), note("after"))]),
+        remove: BTreeSet::new(),
+    };
+    let client = node.client();
+    let context = RequestContext::root();
+    let cancelled = RequestContext::root();
+    cancelled.cancel();
+    let trusted = Authorization {
+        authority: grant.capability_id,
+        signer: other.capability,
+    };
+    assert_eq!(
+        node.docs
+            .as_ref()
+            .unwrap()
+            .write_on_behalf(&cancelled, trusted, write.clone())
+            .await,
+        Err(DocsError::Context(ContextError::Cancelled))
+    );
+    let presented = |signer| {
+        Authorization {
+            authority: grant.capability_id,
+            signer,
+        }
+        .metadata()
+    };
+    for (metadata, error) in [
+        (
+            HttpMetadata::default(),
+            DocsError::Context(ContextError::Unauthenticated),
+        ),
+        (
+            HttpMetadata {
+                authorization: Some("Bearer malformed".into()),
+                ..HttpMetadata::default()
+            },
+            DocsError::Context(ContextError::Unauthenticated),
+        ),
+        (presented(other.capability), DocsError::Denied),
+    ] {
+        assert_eq!(
+            op(client
+                .call_with(context.child(), metadata.clone(), read.clone())
+                .await),
+            Err(error.clone())
+        );
+        assert_eq!(
+            op(client
+                .call_with(context.child(), metadata, write.clone())
+                .await),
+            Err(error)
+        );
+    }
+    let restricted = Authorization::identity(read_only.capability_id).metadata();
+    assert_eq!(
+        op(client
+            .call_with(context.child(), restricted.clone(), write.clone())
+            .await),
+        Err(DocsError::Denied)
+    );
+    let before = client
+        .call_with(context.child(), restricted.clone(), read.clone())
+        .await
+        .unwrap();
+    assert_eq!(before.heads, created.heads);
+    client
+        .call_with(context.child(), presented(owner.capability), write.clone())
+        .await
+        .unwrap();
+    let after = client
+        .call_with(context.child(), restricted, read.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted(&after.datums[&key("main")]).0, &note("after"));
+    // Suspend a second write after resolving its invocation. The separate signing
+    // handle stays live, but it cannot carry a retracted grant through staging.
+    let service = &node.docs.as_ref().unwrap().service;
+    let pending = service
+        .datum_invocation(&context, &presented(owner.capability))
+        .await
+        .unwrap();
+    node.authority
+        .client
+        .call(
+            context.child(),
+            RetractCapability {
+                via: grant.capability_id,
+                capability: grant.capability_id,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service.write(&context, pending, write.clone()).await,
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(client
+            .call_with(context.child(), presented(owner.capability), read)
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(client
+            .call_with(context.child(), presented(owner.capability), write)
+            .await),
+        Err(DocsError::Denied)
+    );
+    node.stop().await;
+}
+
+async fn conditional_edit(node: &Node) -> (WriteReceipt, Authorization, WriteDatums) {
+    let owner = node.writer("owner").await;
+    let created = node
+        .create(&owner, "create", [(key("main"), note("before"))])
+        .await
+        .unwrap();
+    let grant = node
+        .capability(
+            &owner,
+            DocScope {
+                write: BTreeMap::from([(created.doc_id.clone(), DatumKinds::All)]),
+                ..DocScope::default()
+            },
+        )
+        .await
+        .unwrap();
+    let authorization = Authorization {
+        authority: grant,
+        signer: owner.capability,
+    };
+    let write = WriteDatums {
+        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
+            [0; 32],
+        )),
+        command: Some(CommandId::try_from("edit".to_owned()).unwrap()),
+        doc_id: created.doc_id.clone(),
+        mode: WriteMode::IfDocUnchanged {
+            heads: created.heads.clone(),
+        },
+        set: BTreeMap::from([(key("main"), note("after"))]),
+        remove: BTreeSet::new(),
+    };
+    (created, authorization, write)
+}
+
+#[tokio::test]
+async fn an_empty_write_still_requires_a_live_separate_signer() {
+    let node = Node::boot().await;
+    let (created, mut authorization, mut empty) = conditional_edit(&node).await;
+    let signer = actor(&node, "plugin", Rights::USE).await;
+    authorization.signer = signer.capability;
+    empty.set.clear();
+    let service = &node.docs.as_ref().unwrap().service;
+    let context = RequestContext::root();
+    let pending = service
+        .capabilities
+        .on_behalf(&context, authorization)
+        .await
+        .unwrap();
+    node.authority
+        .client
+        .call(
+            context.child(),
+            RetractCapability {
+                via: signer.capability,
+                capability: signer.capability,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service.write(&context, pending, empty).await,
+        Err(DocsError::Denied)
+    );
+    assert_eq!(node.live_heads(&created.doc_id).await, created.heads);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn cancelling_a_local_write_before_submission_leaves_its_command_retryable() {
+    use big_cabinet_core::drawer::node::DrawerId;
+    use futures::future::BoxFuture;
+    use keyhive_core::principal::individual::id::IndividualId;
+    use tokio::sync::Notify;
+
+    // Suspend the actual write between authorization and staging. No edit has reached Hive.
+    struct Resolving(Notify);
+    impl crate::hive::DocRealms for Resolving {
+        fn is_steward(&self, _: IndividualId) -> bool {
+            false
+        }
+        fn for_drawer(&self, _: DrawerId) -> BoxFuture<'_, Option<IndividualId>> {
+            self.0.notify_one();
+            Box::pin(std::future::pending())
+        }
+        fn for_listed<'a>(&'a self, _: &'a DocId) -> BoxFuture<'a, Option<IndividualId>> {
+            unreachable!()
+        }
+        fn for_placement<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<IndividualId>> {
+            unreachable!()
+        }
+        fn sign<'a>(
+            &'a self,
+            _: IndividualId,
+            _: &'a [u8],
+        ) -> BoxFuture<'a, Result<[u8; 64], big_hive::KeyUnavailable>> {
+            unreachable!()
+        }
+    }
+    let mut node = Node::boot().await;
+    let (created, mut authorization, mut write) = conditional_edit(&node).await;
+    authorization.signer = actor(&node, "plugin", Rights::USE).await.capability;
+    let docs = node.docs.as_ref().unwrap();
+    let blocked = Arc::new(Resolving(Notify::new()));
+    node.hive().acting.bind(blocked.clone());
+    for reason in ["drop", "deadline", "cancel"] {
+        let command = CommandId::try_from(reason.to_owned()).unwrap();
+        write.command = Some(command.clone());
+        let mut context = RequestContext::root();
+        if reason == "deadline" {
+            context = context.with_time_budget(std::time::Duration::from_secs(1));
+        }
+        let mut call = Box::pin(docs.write_on_behalf(&context, authorization, write.clone()));
+        tokio::select! {
+            _ = blocked.0.notified() => {},
+            result = &mut call => panic!("write did not reach realm lookup: {result:?}"),
+        }
+        match reason {
+            "drop" => drop(call),
+            "deadline" => assert_eq!(
+                call.await,
+                Err(DocsError::Context(ContextError::DeadlineExceeded))
+            ),
+            "cancel" => {
+                context.cancel();
+                assert_eq!(call.await, Err(DocsError::Context(ContextError::Cancelled)));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            docs.service.commands.get(&command).await.unwrap().is_none(),
+            "{reason} stranded a command"
+        );
+        assert_eq!(node.live_heads(&created.doc_id).await, created.heads);
+    }
+    node.hive().acting.unbind();
+    let context = RequestContext::root();
+    let done = docs
+        .write_on_behalf(&context, authorization, write.clone())
+        .await
+        .unwrap();
+    assert_ne!(done.heads, created.heads);
+    assert_eq!(
+        docs.write_on_behalf(&context, authorization, write.clone())
+            .await
+            .unwrap(),
+        done
+    );
+
+    node.hive().acting.bind(blocked.clone());
+    write.command = Some(CommandId::try_from("shutdown".to_owned()).unwrap());
+    let mut call = Box::pin(docs.write_on_behalf(&context, authorization, write.clone()));
+    tokio::select! {
+        _ = blocked.0.notified() => {},
+        result = &mut call => panic!("write did not reach realm lookup: {result:?}"),
+    }
+    node.docs_stop.take().unwrap().stop().await;
+    assert_eq!(call.await, Err(DocsError::Context(ContextError::Cancelled)));
+    assert_eq!(docs.local_calls.live_tasks(), 0);
+    assert_eq!(
+        docs.write_on_behalf(&context, authorization, write).await,
+        Err(DocsError::Context(ContextError::Cancelled))
+    );
+    node.hive().acting.unbind();
+    assert_eq!(node.live_heads(&created.doc_id).await, done.heads);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_datum_command_replayed_over_irpc_still_requires_the_live_grant() {
+    let node = Node::boot().await;
+    let (created, authorization, write) = conditional_edit(&node).await;
+    let grant = authorization.authority;
+    let context = RequestContext::root();
+    let read = ReadDatums {
+        doc_id: created.doc_id,
+        at: At::Current,
+        datums: None,
+        optimistic: false,
+    };
+    let receipt = node
+        .client()
+        .call_with(context.child(), authorization.metadata(), write.clone())
+        .await
+        .unwrap();
+    let (irpc, stop) = service_utils_rs::IrpcAdapter::local::<_, DocsProtocol>(
+        DocsBinding::new(Arc::clone(&node.docs.as_ref().unwrap().host)),
+        service_utils_rs::Admission::new(4, 1),
+        8,
+    );
+    let client = Client::new(Transport::irpc(irpc, CallOrigin::LocalNode));
+    let replay = client
+        .call_with(context.child(), authorization.metadata(), write.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay, receipt);
+    // The drawer selects the attributing device. Changing it is not a retry, even
+    // for a grant that reaches the same document through either drawer.
+    let mut elsewhere = write.clone();
+    elsewhere.drawer =
+        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([1; 32]));
+    assert_eq!(
+        op(client
+            .call_with(context.child(), authorization.metadata(), elsewhere)
+            .await),
+        Err(DocsError::CommandReused {
+            command: write.command.clone().unwrap()
+        })
+    );
+    let current = client
+        .call_with(context.child(), authorization.metadata(), read.clone())
+        .await
+        .unwrap();
+    assert_eq!(current.heads, receipt.heads);
+    assert_eq!(accepted(&current.datums[&key("main")]).0, &note("after"));
+    node.authority
+        .client
+        .call(
+            context.child(),
+            RetractCapability {
+                via: grant,
+                capability: grant,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        op(client
+            .call_with(context.child(), authorization.metadata(), write)
+            .await),
+        Err(DocsError::Denied)
+    );
+    assert_eq!(
+        op(client
+            .call_with(context.child(), authorization.metadata(), read)
+            .await),
+        Err(DocsError::Denied)
+    );
+    stop.stop().await;
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_trusted_service_can_sign_on_behalf_without_lending_the_signer_its_grant() {
     let node = Node::boot().await;
     let owner = node.writer("owner").await;
     let signer = actor(&node, "plugin", Rights::USE).await;
@@ -129,46 +524,42 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
             &signer,
         ),
         (2, rebound.capability_id, Some(owner.capability), &owner),
-        // Presented bare, a handle signs as its own subject.
+        // Present the grant itself as signer to sign as its own subject.
         (3, bound.capability_id, None, &owner),
     ] {
         let write = WriteDatums {
             drawer: big_cabinet_core::drawer::node::DrawerId::new(
                 big_cabinet_core::drawer::GroupKey([0; 32]),
             ),
-            capability,
             command: None,
             doc_id: created.doc_id.clone(),
             mode: WriteMode::AtCurrent,
             set: BTreeMap::from([(key("main"), note(&format!("write {index}")))]),
             remove: BTreeSet::new(),
         };
-        match signing {
-            Some(signer) => node
-                .client()
-                .call_with(
-                    RequestContext::root(),
-                    Authorization {
-                        authority: capability,
-                        signer,
-                    }
-                    .metadata(),
-                    write,
-                )
-                .await
-                .unwrap(),
-            None => node
-                .client()
-                .call(RequestContext::root(), write)
-                .await
-                .unwrap(),
+        let authorization = Authorization {
+            authority: capability,
+            signer: signing.unwrap_or(capability),
         };
+        if expected_signer.actor.actor_id != owner.actor.actor_id {
+            node.docs
+                .as_ref()
+                .unwrap()
+                .write_on_behalf(&RequestContext::root(), authorization, write)
+                .await
+                .unwrap();
+        } else {
+            node.client()
+                .call_with(RequestContext::root(), authorization.metadata(), write)
+                .await
+                .unwrap();
+        }
         let read = node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 ReadDatums {
-                    capability,
                     doc_id: created.doc_id.clone(),
                     at: At::Current,
                     datums: Some(BTreeSet::from([key("main")])),
@@ -205,10 +596,10 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(bound.capability_id).metadata(),
                 ReadDatums {
-                    capability: bound.capability_id,
                     doc_id: other.doc_id.clone(),
                     at: At::Current,
                     datums: None,
@@ -259,13 +650,13 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(narrowed.capability_id).metadata(),
                 WriteDatums {
                     drawer: big_cabinet_core::drawer::node::DrawerId::new(
                         big_cabinet_core::drawer::GroupKey([0; 32])
                     ),
-                    capability: narrowed.capability_id,
                     command: None,
                     doc_id: created.doc_id,
                     mode: WriteMode::AtCurrent,
@@ -276,6 +667,69 @@ async fn a_handle_stays_bound_to_its_subject_and_signs_as_whichever_handle_the_c
             .await),
         Err(DocsError::Denied)
     );
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn a_write_condition_cannot_observe_a_datum_outside_the_grant() {
+    let node = Node::boot().await;
+    let owner = node.writer("owner").await;
+    let created = node
+        .create(&owner, "create", [(key("main"), note("before"))])
+        .await
+        .unwrap();
+    let allowed = DatumKinds::Only(BTreeSet::from([key("main").tag().clone()]));
+    let hidden: DatumKey = format!("{TEXT_NOTE}/main").parse().unwrap();
+    let metadata: DatumKey = format!("{}/main", Dmeta::ID).parse().unwrap();
+    for (kinds, condition, error) in [
+        (allowed, hidden, DocsError::Denied),
+        (
+            DatumKinds::All,
+            metadata.clone(),
+            DocsError::SystemDatum {
+                datum_key: metadata,
+            },
+        ),
+    ] {
+        let grant = node
+            .capability(
+                &owner,
+                DocScope {
+                    write: BTreeMap::from([(created.doc_id.clone(), kinds)]),
+                    ..DocScope::default()
+                },
+            )
+            .await
+            .unwrap();
+        let write = WriteDatums {
+            drawer: big_cabinet_core::drawer::node::DrawerId::new(
+                big_cabinet_core::drawer::GroupKey([0; 32]),
+            ),
+            command: None,
+            doc_id: created.doc_id.clone(),
+            mode: WriteMode::IfDatumsUnchanged {
+                datums: BTreeMap::from([(condition, DatumVersion::default())]),
+            },
+            set: BTreeMap::from([(key("main"), note("after"))]),
+            remove: BTreeSet::new(),
+        };
+        assert_eq!(
+            op(node
+                .client()
+                .call_with(
+                    RequestContext::root(),
+                    Authorization::identity(grant).metadata(),
+                    write
+                )
+                .await),
+            Err(error)
+        );
+    }
+    let read = node
+        .read(&owner, &created.doc_id, At::Current, false)
+        .await
+        .unwrap();
+    assert_eq!(read.heads, created.heads);
     node.stop().await;
 }
 
@@ -303,13 +757,13 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
     assert!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 WriteDatums {
                     drawer: big_cabinet_core::drawer::node::DrawerId::new(
                         big_cabinet_core::drawer::GroupKey([0; 32])
                     ),
-                    capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
                     mode: WriteMode::AtCurrent,
@@ -324,13 +778,13 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 WriteDatums {
                     drawer: big_cabinet_core::drawer::node::DrawerId::new(
                         big_cabinet_core::drawer::GroupKey([0; 32])
                     ),
-                    capability,
                     command: None,
                     doc_id: created.doc_id.clone(),
                     mode: WriteMode::AtCurrent,
@@ -344,13 +798,13 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 WriteDatums {
                     drawer: big_cabinet_core::drawer::node::DrawerId::new(
                         big_cabinet_core::drawer::GroupKey([0; 32])
                     ),
-                    capability,
                     command: None,
                     doc_id: created.doc_id,
                     mode: WriteMode::AtCurrent,
@@ -417,10 +871,10 @@ async fn a_document_capability_filters_reads_to_its_datum_kinds() {
 
     let read = node
         .client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(capability).metadata(),
             ReadDatums {
-                capability,
                 doc_id: created.doc_id.clone(),
                 at: At::Current,
                 datums: None,
@@ -435,10 +889,10 @@ async fn a_document_capability_filters_reads_to_its_datum_kinds() {
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 ReadDatums {
-                    capability,
                     doc_id: created.doc_id,
                     at: At::Current,
                     datums: Some(BTreeSet::from([other_key])),
@@ -628,7 +1082,6 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
                         drawer: big_cabinet_core::drawer::node::DrawerId::new(
                             big_cabinet_core::drawer::GroupKey([0; 32])
                         ),
-                        capability: delegate.capability_id,
                         command: None,
                         doc_id: created.doc_id.clone(),
                         mode: WriteMode::AtCurrent,
@@ -641,13 +1094,13 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         );
     }
     node.client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(delegate.capability_id).metadata(),
             WriteDatums {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: delegate.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,
@@ -683,13 +1136,13 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
     .unwrap();
     assert_eq!(introduced.subject, Some(agent.actor.actor_id));
     node.client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(introduced.capability_id).metadata(),
             WriteDatums {
                 drawer: big_cabinet_core::drawer::node::DrawerId::new(
                     big_cabinet_core::drawer::GroupKey([0; 32]),
                 ),
-                capability: introduced.capability_id,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,
@@ -822,10 +1275,10 @@ async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id:
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 ReadDatums {
-                    capability,
                     doc_id: doc_id.clone(),
                     at: At::Current,
                     datums: None,
@@ -853,11 +1306,11 @@ async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id:
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 WriteDatums {
                     drawer: dummy_drawer,
-                    capability,
                     command: None,
                     doc_id: doc_id.clone(),
                     mode: WriteMode::AtCurrent,
@@ -1699,10 +2152,10 @@ async fn identity_mint_proves_the_whole_scope_once_and_retains_every_grant_depen
             assert_eq!(
                 op(node
                     .client()
-                    .call(
+                    .call_with(
                         context.child(),
+                        Authorization::identity(capability).metadata(),
                         ReadDatums {
-                            capability,
                             doc_id: write_doc.clone(),
                             at: At::Current,
                             datums: None,
@@ -1882,8 +2335,11 @@ async fn a_held_handle_named_in_the_body_narrows_onto_a_descendant_and_never_wid
     .unwrap();
     assert_eq!(narrowed.subject, Some(agent.actor.actor_id));
     // The agent reads the first document and not the second.
-    let read = |capability: CapId, doc_id: DocId| ReadDatums {
-        capability,
+    let authorization = Authorization {
+        authority: narrowed.capability_id,
+        signer: agent.capability,
+    };
+    let read = |doc_id: DocId| ReadDatums {
         doc_id,
         at: At::Current,
         datums: None,
@@ -1892,8 +2348,8 @@ async fn a_held_handle_named_in_the_body_narrows_onto_a_descendant_and_never_wid
     node.client()
         .call_with(
             RequestContext::root(),
-            Authorization::identity(agent.capability).metadata(),
-            read(narrowed.capability_id, first.doc_id.clone()),
+            authorization.metadata(),
+            read(first.doc_id.clone()),
         )
         .await
         .unwrap();
@@ -1902,8 +2358,8 @@ async fn a_held_handle_named_in_the_body_narrows_onto_a_descendant_and_never_wid
             .client()
             .call_with(
                 RequestContext::root(),
-                Authorization::identity(agent.capability).metadata(),
-                read(narrowed.capability_id, second.doc_id.clone()),
+                authorization.metadata(),
+                read(second.doc_id.clone()),
             )
             .await),
         Err(DocsError::Denied)
@@ -1920,6 +2376,27 @@ async fn a_held_handle_named_in_the_body_narrows_onto_a_descendant_and_never_wid
             None,
         )
         .await,
+        Err(DocsError::Denied)
+    );
+    // Repeating the explicit parent as envelope authority does not authorize on-behalf minting.
+    assert_eq!(
+        op(node
+            .client()
+            .call_with(
+                RequestContext::root(),
+                Authorization {
+                    authority: both.capability_id,
+                    signer: intruder.capability
+                }
+                .metadata(),
+                MintDocCapability {
+                    capability: Some(both.capability_id),
+                    scope: only_first.clone(),
+                    rights: Rights::USE,
+                    subject: None
+                },
+            )
+            .await),
         Err(DocsError::Denied)
     );
     // Another actor presenting the holder's handle id is refused.
@@ -1987,10 +2464,10 @@ async fn mint_requires_narrow_bounded_rights_and_current_source_entitlements() {
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(old_capability).metadata(),
                 ReadDatums {
-                    capability: old_capability,
                     doc_id: created.doc_id.clone(),
                     at: At::Current,
                     datums: None,
@@ -2001,10 +2478,10 @@ async fn mint_requires_narrow_bounded_rights_and_current_source_entitlements() {
         Err(DocsError::Denied)
     );
     node.client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(capability).metadata(),
             ReadDatums {
-                capability,
                 doc_id: created.doc_id,
                 at: At::Current,
                 datums: None,
@@ -2085,12 +2562,18 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
                 .unwrap(),
         );
     }
-    let read = |capability| ReadDatums {
-        capability,
-        doc_id: created.doc_id.clone(),
-        at: At::Current,
-        datums: None,
-        optimistic: false,
+    let read = async |node: &Node, capability| {
+        let request = ReadDatums {
+            doc_id: created.doc_id.clone(),
+            at: At::Current,
+            datums: None,
+            optimistic: false,
+        };
+        let metadata = Authorization::identity(capability).metadata();
+        op(node
+            .client()
+            .call_with(context.child(), metadata, request)
+            .await)
     };
     let inspect = |capability| InspectDatumClaims {
         capability,
@@ -2098,21 +2581,17 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
         datum_key: key("main"),
         heads: created.heads.clone(),
     };
-    let expected_read = node
-        .client()
-        .call(context.child(), read(attenuated.capability_id))
-        .await
-        .unwrap();
+    let expected_read = read(&node, attenuated.capability_id).await.unwrap();
     let expected_claims = node
         .client()
         .call(context.child(), inspect(inspection.capability_id))
         .await
         .unwrap();
     let docs = node.docs.as_ref().unwrap();
-    let mint_tasks = docs.mint_spawner.clone();
+    let local_tasks = docs.local_calls.clone();
     let service_tasks = docs.service.tasks.clone();
     let mut phases = Vec::new();
-    for tasks in [mint_tasks.clone(), service_tasks.clone()] {
+    for tasks in [local_tasks.clone(), service_tasks.clone()] {
         let (release, released) = tokio::sync::oneshot::channel();
         let cancellation = tasks.clone();
         let task = tasks
@@ -2126,14 +2605,11 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
     let stopping = tokio::spawn(node.docs_stop.take().unwrap().stop());
     for (index, (tasks, release, task)) in phases.into_iter().enumerate() {
         tasks.cancelled().await;
-        assert!(mint_tasks.is_cancelled());
+        assert!(local_tasks.is_cancelled());
         assert_eq!(service_tasks.is_cancelled(), index == 1);
         assert!(!stopping.is_finished());
         assert_eq!(
-            op(node
-                .client()
-                .call(context.child(), read(resource.capability_id))
-                .await),
+            read(&node, resource.capability_id).await,
             Err(DocsError::Context(ContextError::Cancelled))
         );
         assert_eq!(
@@ -2160,7 +2636,7 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
         task.await.unwrap();
     }
     stopping.await.unwrap();
-    assert_eq!(mint_tasks.live_tasks(), 0);
+    assert_eq!(local_tasks.live_tasks(), 0);
     assert_eq!(service_tasks.live_tasks(), 0);
     for capability in &capabilities {
         assert_eq!(
@@ -2221,13 +2697,7 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
     ));
     let fresh = node.capability(&owner, scope).await.unwrap();
     assert_ne!(fresh, resource.capability_id);
-    assert_eq!(
-        node.client()
-            .call(context.child(), read(fresh))
-            .await
-            .unwrap(),
-        expected_read
-    );
+    assert_eq!(read(&node, fresh).await.unwrap(), expected_read);
     let fresh_inspection = node
         .docs
         .as_ref()
@@ -2260,10 +2730,7 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
         );
     }
     for capability in [resource.capability_id, attenuated.capability_id] {
-        assert_eq!(
-            op(node.client().call(context.child(), read(capability)).await),
-            Err(DocsError::Denied)
-        );
+        assert_eq!(read(&node, capability).await, Err(DocsError::Denied));
     }
     assert_eq!(
         op(node
@@ -2542,10 +3009,10 @@ async fn a_document_id_that_is_not_32_bytes_is_refused_and_the_node_keeps_servin
             .unwrap();
         let read = node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(handle).metadata(),
                 ReadDatums {
-                    capability: handle,
                     doc_id: bad.clone(),
                     at: At::Current,
                     datums: None,

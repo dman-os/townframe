@@ -4,6 +4,7 @@ use std::future::Future;
 
 use automerge::ChangeHash;
 use big_cabinet_core::DatumKey;
+use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::doc::At;
@@ -386,10 +387,10 @@ impl<S: DatumStore> StoreOwner<S> {
             .collect();
         let write_result = with_context(
             context,
-            self.docs.call(
+            self.docs.call_with(
                 context.child(),
+                Authorization::identity(self.capability).metadata(),
                 WriteDatums {
-                    capability: self.capability,
                     command: command.clone(),
                     drawer: self.drawer,
                     doc_id: self.doc_id.clone(),
@@ -805,10 +806,10 @@ async fn read_owned<S: DatumStore>(
 ) -> Result<DatumsRead, StoreError> {
     let mut read = with_context(
         context,
-        docs.call(
+        docs.call_with(
             context.child(),
+            Authorization::identity(capability).metadata(),
             ReadDatums {
-                capability,
                 doc_id: doc_id.clone(),
                 at,
                 datums,

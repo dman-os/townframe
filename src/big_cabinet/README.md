@@ -25,8 +25,11 @@ already follows them.
 - **Publish only what the caller selected.** Joining, founding and inviting do not imply consent to publish a name,
   a profile or the drawer's title. Missing evidence is not invalid evidence, and neither is a refusal of access.
 - **Expose operations, not recipes for driving the backend.** Bind the caller's authority to the invocation, not a
-  second credential in the business payload. Let applications compose primitives without learning the storage
-  layout, reproducing authorization checks or choosing a sync peer.
+  second credential in the business payload. `readDatums` and `writeDatums` expect a live scoped docs grant as
+  `Authorization.authority` in the envelope and a live signer for its subject. A dispatch grant selects operations,
+  not documents. A trusted service signing for another subject uses `DocsRepo::write_on_behalf`, never a wire flag.
+  Let applications compose primitives without learning the storage layout, reproducing authorization checks or
+  choosing a sync peer.
 - **State exactly what changed.** Removing a listing is not revoking access. Withdrawing one grant does not remove
   independent grants or recall old copies. A receipt for a local commit is not evidence of remote delivery.
 

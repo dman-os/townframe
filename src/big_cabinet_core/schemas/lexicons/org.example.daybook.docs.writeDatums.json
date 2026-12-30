@@ -5,9 +5,6 @@
         "command"
       ],
       "properties": {
-        "capability": {
-          "type": "string"
-        },
         "command": {
           "type": "string"
         },
@@ -32,7 +29,6 @@
         }
       },
       "required": [
-        "capability",
         "drawer",
         "docId",
         "mode"

@@ -285,10 +285,10 @@ impl Model {
         for optimistic in [false, true] {
             let actual = op(node
                 .client()
-                .call(
+                .call_with(
                     RequestContext::root(),
+                    Authorization::identity(capability).metadata(),
                     ReadDatums {
-                        capability,
                         doc_id: self.document.clone(),
                         at: at.clone(),
                         datums: Some(SLOTS.map(key).into_iter().collect()),
@@ -473,7 +473,7 @@ enum Op {
 #[derive(Clone)]
 enum Request {
     Create(OpenedActor, CreateDoc),
-    Write(OpenedActor, WriteDatums),
+    Write(OpenedActor, CapId, WriteDatums),
 }
 
 impl Request {
@@ -483,9 +483,13 @@ impl Request {
                 .client()
                 .call(RequestContext::root(), request.clone())
                 .await),
-            Self::Write(_, request) => op(node
+            Self::Write(_, capability, request) => op(node
                 .client()
-                .call(RequestContext::root(), request.clone())
+                .call_with(
+                    RequestContext::root(),
+                    Authorization::identity(*capability).metadata(),
+                    request.clone(),
+                )
                 .await),
         }
     }
@@ -500,9 +504,9 @@ impl Request {
                     ..DocScope::default()
                 },
             ),
-            Self::Write(actor, request) => (
+            Self::Write(actor, capability, request) => (
                 actor,
-                &mut request.capability,
+                capability,
                 DocScope {
                     write: std::collections::BTreeMap::from([(
                         request.doc_id.clone(),
@@ -587,11 +591,11 @@ async fn run(
                 };
                 let request = Request::Write(
                     actor.clone(),
+                    node.capability(actor, scope).await.unwrap(),
                     WriteDatums {
                         drawer: big_cabinet_core::drawer::node::DrawerId::new(
                             big_cabinet_core::drawer::GroupKey([0; 32]),
                         ),
-                        capability: node.capability(actor, scope).await.unwrap(),
                         command: Some(format!("{case}/{step}").try_into().unwrap()),
                         doc_id: model.document.clone(),
                         mode: mode.request(&model),

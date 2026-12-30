@@ -337,15 +337,30 @@ async fn a_replayed_command_returns_its_receipt_without_acting_again() {
         drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
             [0; 32],
         )),
-        capability,
         command: Some(command("write")),
         doc_id: created.doc_id.clone(),
         mode: WriteMode::AtCurrent,
         set: datum_map(&[(&key("main"), note("y"))]),
         remove: BTreeSet::new(),
     };
-    let first = op(node.client().call(RequestContext::root(), write()).await).unwrap();
-    let again = op(node.client().call(RequestContext::root(), write()).await).unwrap();
+    let first = op(node
+        .client()
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(capability).metadata(),
+            write(),
+        )
+        .await)
+    .unwrap();
+    let again = op(node
+        .client()
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(capability).metadata(),
+            write(),
+        )
+        .await)
+    .unwrap();
     assert_eq!(again, first);
     let read = node
         .read(&alice, &created.doc_id, At::Current, false)
@@ -398,7 +413,6 @@ async fn a_refused_write_releases_its_command() {
         drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
             [0; 32],
         )),
-        capability,
         command: Some(command("write")),
         doc_id: created.doc_id.clone(),
         mode: WriteMode::IfDocUnchanged { heads },
@@ -409,7 +423,11 @@ async fn a_refused_write_releases_its_command() {
     assert!(
         op(node
             .client()
-            .call(RequestContext::root(), write(stale))
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(capability).metadata(),
+                write(stale),
+            )
             .await)
         .is_err()
     );

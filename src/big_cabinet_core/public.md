@@ -610,7 +610,6 @@ struct QueryDatumRefs {
 
 struct ReadDatums {
     at: At,
-    capability: String,
     datums?: Option<Vec<String>>,
     docId: String,
     optimistic?: bool,
@@ -716,7 +715,6 @@ struct VerifiedSignatureEvidence {
 }
 
 struct WriteDatums {
-    capability: String,
     command?: Option<String>,
     docId: String,
     drawer: String,
@@ -2525,7 +2523,6 @@ pub struct QueryDatumRefs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadDatums {
-    pub capability: CapId,
     pub doc_id: DocId,
     pub at: At,
     pub datums: Option<BTreeSet<DatumKey>>,
@@ -2591,7 +2588,6 @@ pub struct VerifiedSignatureEvidence {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WriteDatums {
-    pub capability: CapId,
     pub command: Option<CommandId>,
     pub drawer: DrawerId,
     pub doc_id: DocId,
