@@ -32,6 +32,131 @@ fn every_builtin_method_publishes_a_lexicon_that_passes_the_frame_check() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Review the methods, not every datum a node can store. In particular a stored invitation can
+/// contain routing data without putting it in a reply. Walk the source schemas because Lexicon
+/// projection flattens variants and publishes only the names and descriptions of errors. Keep
+/// separate paths to the same type, but stop cycles on the current path.
+#[test]
+fn cabinet_application_boundary() {
+    use std::collections::BTreeSet;
+
+    fn walk(
+        schema: &Value,
+        definitions: &serde_json::Map<String, Value>,
+        path: &str,
+        active: &mut BTreeSet<String>,
+        found: &mut BTreeSet<String>,
+    ) {
+        if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+            let name = reference
+                .strip_prefix("#/$defs/")
+                .expect("local method definition");
+            if active.insert(name.to_owned()) {
+                walk(&definitions[name], definitions, path, active, found);
+                active.remove(name);
+            }
+        }
+        for (field, child) in schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            let at = format!("{path}.{field}");
+            let lower = field.to_ascii_lowercase();
+            if [
+                "descriptor",
+                "realm",
+                "proxy",
+                "group",
+                "keyline",
+                "hive",
+                "certificate",
+                "steward",
+                "mother",
+                "credential",
+                "authorization",
+                "capability",
+                "signingkey",
+                "invitedoc",
+                "biddoc",
+                "createdby",
+                "decidedby",
+            ]
+            .iter()
+            .any(|term| lower.contains(term))
+            {
+                found.insert(at.clone());
+            }
+            walk(child, definitions, &at, active, found);
+        }
+        for key in [
+            "items",
+            "additionalProperties",
+            "oneOf",
+            "allOf",
+            "anyOf",
+            "prefixItems",
+        ] {
+            match schema.get(key) {
+                Some(Value::Array(variants)) => {
+                    for variant in variants {
+                        walk(variant, definitions, path, active, found);
+                    }
+                }
+                Some(child) => walk(child, definitions, path, active, found),
+                None => {}
+            }
+        }
+    }
+
+    let mut surface = BTreeSet::new();
+    for (method, owner, assemble, schemas) in super::builtin_list() {
+        if *owner != "big_cabinet_core" {
+            continue;
+        }
+        let name = method.nsid.strip_prefix("org.example.daybook.").unwrap();
+        let schema = schemas();
+        for (position, root) in [
+            ("request", schema.request),
+            ("output", schema.output),
+            ("error", schema.error),
+        ] {
+            walk(
+                &serde_json::to_value(root).unwrap(),
+                &schema.definitions,
+                &format!("{name} {position}"),
+                &mut BTreeSet::new(),
+                &mut surface,
+            );
+        }
+        let errors = assemble().unwrap()["defs"]["main"]["errors"]
+            .to_string()
+            .to_ascii_lowercase();
+        for term in [
+            "descriptor",
+            "realm",
+            "proxy",
+            "keyline",
+            "hive",
+            "mother",
+            "certificate",
+        ] {
+            assert!(
+                !errors.contains(term),
+                "{name} publishes {term} in its errors"
+            );
+        }
+    }
+    // Shrink this inventory as each slice moves to invocation binding and logical IDs. A
+    // capability being administered is an operand; a second credential on a read is not.
+    assert!(
+        !surface.is_empty(),
+        "expected the authority administration operands"
+    );
+    insta::assert_snapshot!(surface.into_iter().collect::<Vec<_>>().join("\n"));
+}
+
 fn lexicon_of<M: MethodSchema>() -> Value {
     lexicon::<M>().expect("the method publishes a Lexicon")
 }
