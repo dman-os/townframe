@@ -49,9 +49,7 @@
           "name": "Denied"
         },
         {
-          "name": "Authority"
-        },
-        {
+          "description": "Permission could not be checked. This is not a refusal.",
           "name": "AuthorityUnavailable"
         },
         {
@@ -72,7 +70,7 @@
           "name": "SystemDrawer"
         },
         {
-          "description": "This node holds no realm in the drawer, or cannot read its descriptor.",
+          "description": "The drawer is unknown or unreadable here.",
           "name": "UnknownDrawer"
         },
         {
@@ -88,11 +86,11 @@
           "name": "InvalidDoc"
         },
         {
-          "description": "An invite link token or URL could not be parsed or names an unsupported envelope/transport.",
+          "description": "The link is malformed or unsupported.",
           "name": "InvalidInviteLink"
         },
         {
-          "description": "No matching invite record or bid exists for the named drawer.",
+          "description": "No matching invitation or bid exists for this drawer.",
           "name": "InviteNotFound"
         },
         {
@@ -104,19 +102,19 @@
           "name": "InviteExpired"
         },
         {
-          "description": "The bid or offered realm proxy was already decided or admitted.",
+          "description": "The bid was already decided or the applicant already admitted.",
           "name": "DuplicateInviteBid"
         },
         {
-          "description": "The named bid realm roots more than one document, so which one is the bid is ambiguous.",
+          "description": "The submitted material does not identify a unique bid.",
           "name": "AmbiguousInviteBid"
         },
         {
-          "description": "The mother node that was to keep an invite, its drawer or a presented profile did not answer\nin time. Nothing was made, and the call can be repeated.",
-          "name": "MotherUnavailable"
+          "description": "Hosting could not be confirmed in time. The caller can try again.",
+          "name": "HostingUnavailable"
         },
         {
-          "description": "The hive did not commit the change, or the service's storage failed; nothing the caller\nnamed is at fault.",
+          "description": "The service could not complete the operation.",
           "name": "Failed"
         }
       ],

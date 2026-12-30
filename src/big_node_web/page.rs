@@ -1408,7 +1408,7 @@ impl PageClient {
             .await
         {
             Ok(()) => Ok(true),
-            Err(service_utils_rs::ClientError::Method(DrawersError::Failed(_))) => Ok(false),
+            Err(service_utils_rs::ClientError::Method(DrawersError::Failed)) => Ok(false),
             Err(error) => Err(failure(error)),
         }
     }

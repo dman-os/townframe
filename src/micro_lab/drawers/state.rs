@@ -151,9 +151,9 @@ impl Notice {
         "Access ended",
         "This device was removed from the drawer. What it already has stays until you remove it.",
     );
-    pub(super) const NO_MOTHER: Self = Self::new(
+    pub(super) const HOSTING_UNAVAILABLE: Self = Self::new(
         Status::Warning,
-        "The mother node did not answer",
+        "The hosting device did not answer",
         "Nothing was sent or made. Try again when it is online.",
     );
     pub(super) const NOT_LISTED: Self = Self::new(
@@ -171,13 +171,13 @@ impl From<ClientError<DrawersError>> for Notice {
                 ..
             })) => Self::NOT_GRANTED,
             ClientError::Method(DrawersError::Denied) => Self::DENIED,
-            ClientError::Method(DrawersError::InvalidInviteLink(_)) => Self::BAD_LINK,
-            ClientError::Method(DrawersError::InviteNotFound(_)) => Self::INVITE_UNREACHABLE,
+            ClientError::Method(DrawersError::InvalidInviteLink) => Self::BAD_LINK,
+            ClientError::Method(DrawersError::InviteNotFound) => Self::INVITE_UNREACHABLE,
             ClientError::Method(DrawersError::InviteClosed | DrawersError::InviteExpired) => {
                 Self::INVITE_OVER
             }
             ClientError::Method(DrawersError::DuplicateInviteBid) => Self::ALREADY_DECIDED,
-            ClientError::Method(DrawersError::MotherUnavailable) => Self::NO_MOTHER,
+            ClientError::Method(DrawersError::HostingUnavailable) => Self::HOSTING_UNAVAILABLE,
             ClientError::Method(_) => Self::FAILED,
         }
     }

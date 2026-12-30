@@ -761,7 +761,7 @@ impl Cluster {
                 .await
             {
                 Ok(()) => {}
-                Err(ClientError::Method(DrawersError::Failed(_))) => waiting.push(admission),
+                Err(ClientError::Method(DrawersError::Failed)) => waiting.push(admission),
                 // The service refuses to share a system drawer, so the member is added past it. As above,
                 // an error is a group the owner does not know yet.
                 Err(ClientError::Method(DrawersError::SystemDrawer)) => {

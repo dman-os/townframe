@@ -371,8 +371,8 @@ fn drawers_error_maps_to_poll_failure() {
         PollFailure::Denied
     ));
     assert!(matches!(
-        PollFailure::from(DrawersError::Failed("boom".to_owned())),
-        PollFailure::Unavailable(msg) if msg.contains("boom")
+        PollFailure::from(DrawersError::Failed),
+        PollFailure::Unavailable(msg) if msg == DrawersError::Failed.to_string()
     ));
 }
 

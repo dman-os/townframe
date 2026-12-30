@@ -164,9 +164,7 @@ impl Drawers {
             .await
             .map_err(|error| match error {
                 ClientError::Method(error) => error,
-                ClientError::Transport { message, .. } => {
-                    DrawersError::AuthorityUnavailable(message)
-                }
+                ClientError::Transport { .. } => DrawersError::AuthorityUnavailable,
             })
     }
 }
@@ -177,18 +175,23 @@ fn authority_error(error: ClientError<AuthorityServiceError>) -> DrawersError {
         ClientError::Method(
             AuthorityServiceError::InvalidCapability
             | AuthorityServiceError::Unauthorized
-            | AuthorityServiceError::UnrecognizedActor,
+            | AuthorityServiceError::UnrecognizedActor
+            | AuthorityServiceError::Escalation
+            | AuthorityServiceError::ActorNotFound
+            | AuthorityServiceError::InvalidActorPath,
         ) => DrawersError::Denied,
-        ClientError::Method(error) => DrawersError::Authority(error),
-        ClientError::Transport { message, .. } => DrawersError::AuthorityUnavailable(message),
+        ClientError::Method(
+            AuthorityServiceError::Storage(_)
+            | AuthorityServiceError::StateCorrupt(_)
+            | AuthorityServiceError::Claim(_),
+        )
+        | ClientError::Transport { .. } => DrawersError::AuthorityUnavailable,
     }
 }
 
 fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
-    let unknown = |drawer: Option<DrawerId>, error: &HostError| match drawer {
-        Some(drawer) => DrawersError::UnknownDrawer(drawer),
-        None => DrawersError::Failed(error.to_string()),
-    };
+    // This enum is returned directly to local clients too. Redacting Display alone
+    // would still expose private storage diagnostics and invitation material.
     match &error {
         HostError::Drawer(DrawerError::Denied { .. }) => DrawersError::Denied,
         HostError::Drawer(DrawerError::NotAMember(who)) => DrawersError::NotAMember(*who),
@@ -197,24 +200,20 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         }
         HostError::Drawer(
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
-        ) => unknown(drawer, &error),
-        HostError::NoRealm(_) => unknown(drawer, &error),
+        )
+        | HostError::NoRealm(_) => drawer.map_or(DrawersError::Failed, DrawersError::UnknownDrawer),
         HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::NotADoc(doc) => DrawersError::InvalidDoc(doc.clone()),
-        HostError::Invite(InviteHostError::InvalidLink(msg)) => {
-            DrawersError::InvalidInviteLink(msg.clone())
-        }
-        HostError::Invite(InviteHostError::NotFound(id)) => DrawersError::InviteNotFound(*id),
+        HostError::Invite(InviteHostError::InvalidLink(_)) => DrawersError::InvalidInviteLink,
+        HostError::Invite(InviteHostError::NotFound(_)) => DrawersError::InviteNotFound,
         HostError::Invite(InviteHostError::Closed) => DrawersError::InviteClosed,
         HostError::Invite(InviteHostError::Expired) => DrawersError::InviteExpired,
         HostError::Invite(InviteHostError::DuplicateBid) => DrawersError::DuplicateInviteBid,
-        HostError::Invite(InviteHostError::AmbiguousBid(id)) => {
-            DrawersError::AmbiguousInviteBid(*id)
-        }
-        HostError::Invite(InviteHostError::MotherUnavailable) => DrawersError::MotherUnavailable,
-        HostError::Invite(InviteHostError::Failed(msg)) => DrawersError::Failed(msg.clone()),
+        HostError::Invite(InviteHostError::AmbiguousBid(_)) => DrawersError::AmbiguousInviteBid,
+        HostError::Invite(InviteHostError::MotherUnavailable) => DrawersError::HostingUnavailable,
+        HostError::Invite(InviteHostError::Failed(_)) => DrawersError::Failed,
         HostError::Commands(big_cabinet_core::doc::DocsError::CommandInFlight { command }) => {
             DrawersError::CommandInFlight {
                 command: command.clone(),
@@ -232,7 +231,7 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         | HostError::Found(_)
         | HostError::Realm(_)
         | HostError::Proxy(_)
-        | HostError::Doc(_) => DrawersError::Failed(error.to_string()),
+        | HostError::Doc(_) => DrawersError::Failed,
     }
 }
 
@@ -946,7 +945,7 @@ service_utils_rs::bind_service_protocol! {
 }
 
 /// Boot the service on the node's database and host the handlers.
-pub async fn boot_host(config: DrawersConfig) -> Result<(Drawers, StopToken), DrawersError> {
+pub async fn boot_host(config: DrawersConfig) -> Result<(Drawers, StopToken), HostError> {
     let capabilities = DomainCapabilities::new(
         config.authority,
         config.namespace,
@@ -961,8 +960,7 @@ pub async fn boot_host(config: DrawersConfig) -> Result<(Drawers, StopToken), Dr
             &config.node,
             config.invite_net,
         )
-        .await
-        .map_err(|error| host_error(error, None))?,
+        .await?,
     );
     // Dropping a stop token stops nothing, and the retirement task holds the authority (and so the
     // node's database) until it is told to. It starts only once nothing here can fail.

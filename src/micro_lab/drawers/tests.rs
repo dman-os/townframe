@@ -323,13 +323,18 @@ fn a_refusal_is_told_apart_and_its_reply_never_reaches_the_panel() {
             ClientError::transport("PRIVATE reply body: Denied", false),
             Notice::NO_NODE,
         ),
+        (ClientError::Method(DrawersError::Failed), Notice::FAILED),
         (
-            ClientError::Method(DrawersError::Failed("PRIVATE path".into())),
-            Notice::FAILED,
+            ClientError::Method(DrawersError::InvalidInviteLink),
+            Notice::BAD_LINK,
         ),
         (
-            ClientError::Method(DrawersError::InvalidInviteLink("PRIVATE link".into())),
-            Notice::BAD_LINK,
+            ClientError::Method(DrawersError::InviteNotFound),
+            Notice::INVITE_UNREACHABLE,
+        ),
+        (
+            ClientError::Method(DrawersError::HostingUnavailable),
+            Notice::HOSTING_UNAVAILABLE,
         ),
     ];
     let docs: Vec<(ClientError<DocsError>, Notice)> = vec![

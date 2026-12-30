@@ -454,13 +454,13 @@ fn invite_error(error: CallError<DrawersError>) -> eyre::Report {
     use DrawersError::*;
     let reason = match error {
         CallError::Method { error, .. } => match error {
-            InvalidInviteLink(_) => "invalid invite link",
-            InviteNotFound(_) => "invite or bid not found",
+            InvalidInviteLink => "invalid invite link",
+            InviteNotFound => "invite or bid not found",
             InviteClosed => "invite is closed",
             InviteExpired => "invite expired",
             DuplicateInviteBid => "bid already decided",
-            AmbiguousInviteBid(_) => "ambiguous bid realm",
-            MotherUnavailable => "the mother node did not answer; try again when it is online",
+            AmbiguousInviteBid => "could not identify a unique bid",
+            HostingUnavailable => "the hosting device did not answer; try again when it is online",
             Denied => "not authorized for this invite",
             _ => "invite operation failed; check drawer access and peer connectivity",
         },
@@ -576,7 +576,16 @@ mod tests {
             CallError::Method {
                 status: 400,
                 name: secret.into(),
-                error: DrawersError::InvalidInviteLink(secret.into()),
+                error: DrawersError::InvalidInviteLink,
+            },
+            CallError::Method {
+                status: 403,
+                name: "MissingAuthority".into(),
+                error: DrawersError::Context(method_core::ContextError::MissingAuthority {
+                    cartridge: secret.into(),
+                    permbind: secret.into(),
+                    request: None,
+                }),
             },
             CallError::Refused {
                 status: 403,
