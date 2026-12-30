@@ -66,6 +66,45 @@ pub fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> {
     }
 }
 
+/// The first directory is fixed by the descriptor's founding change. Read one field at
+/// that change, not the whole history. A missing field there means legacy; deleting it
+/// later must not let a rotation skip revoking the old curators. A future source switch
+/// will need explicit evidence of the transition, not just a replacement pointer.
+pub(super) fn founding_roster(doc: &Automerge) -> Result<Option<big_cabinet_core::DocId>, String> {
+    let datums = doc.get_all(ROOT, "datums").map_err(|e| e.to_string())?;
+    let [(_, map)] = datums.as_slice() else {
+        return Err("no unique descriptor map".into());
+    };
+    let slots = doc.get_all(map, key()).map_err(|e| e.to_string())?;
+    let [(_, slot)] = slots.as_slice() else {
+        return Err("no unique descriptor".into());
+    };
+    let initial = doc
+        .hash_for_opid(slot)
+        .expect("a visible object has a change");
+    if !doc
+        .get_change_meta_by_hash(&initial)
+        .expect("a visible change has metadata")
+        .deps
+        .is_empty()
+        || doc
+            .get_all(slot, "roster")
+            .map_err(|e| e.to_string())?
+            .len()
+            > 1
+    {
+        return Err("replaced or ambiguous roster directory".into());
+    }
+    doc.get_at(slot, "roster", &[initial])
+        .map_err(|e| e.to_string())?
+        .map(|(value, _)| {
+            let id = value.as_str().ok_or("invalid founding roster ID")?;
+            id.parse()
+                .map_err(|_| "invalid founding roster ID".to_owned())
+        })
+        .transpose()
+}
+
 /// The descriptor a doc holds, `None` if it holds none.
 pub fn read(doc: &Automerge) -> Result<Option<DrawerDescriptor>, String> {
     let Some((automerge::Value::Object(ObjType::Map), datums)) =

@@ -49,6 +49,7 @@
     },
     "main": {
       "nullable": [
+        "roster",
         "sensitiveMeta"
       ],
       "properties": {
@@ -90,6 +91,9 @@
             "type": "ref"
           },
           "type": "array"
+        },
+        "roster": {
+          "type": "string"
         },
         "sensitiveMeta": {
           "type": "string"

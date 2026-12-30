@@ -198,6 +198,18 @@ impl KeylineDrawers {
                 Err(err) => return Err(err),
             };
             wanted.push((open.acting().device, open.descriptor().member_list.clone()));
+            // Source bytes are not a prerequisite for fetching them. Bind the directory to
+            // the current grants first. Partial replication or an invalid directory drops
+            // this lease, not unrelated metadata watches; the next move re-evaluates it.
+            match open.verified_roster_source().await {
+                Ok(Some(source)) => {
+                    if open.readable_by_realm(source).await {
+                        wanted.push((open.acting().device, crate::hive::doc_id(source)));
+                    }
+                }
+                Ok(None) | Err(DrawerError::Absent | DrawerError::NotADescriptor) => {}
+                Err(err) => return Err(err.into()),
+            }
             // A relay opens the same descriptor, which names this doc, but holds nothing over it:
             // an interest of its device could never be served.
             if let Some(sensitive) = open.sensitive_meta_doc() {
