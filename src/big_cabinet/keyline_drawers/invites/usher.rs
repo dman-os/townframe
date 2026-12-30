@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use automerge::Automerge;
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::NodeTicket;
@@ -13,9 +15,11 @@ use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteBid;
 use big_cabinet_core::invite::InviteKind;
 use big_cabinet_core::invite::InviteRecord;
+use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::invite::drawer_invite_commitment;
@@ -25,13 +29,17 @@ use big_hive::PrekeyBundle;
 use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 
 use super::InviteHostError;
 use super::doc_ops::read_all_datums;
 use super::doc_ops::read_datum;
+use super::doc_ops::read_each_datum;
 use super::doc_ops::read_hydrated;
 use super::document::contact;
 use super::document::resolve;
+use crate::doc::gate::Gate;
+use crate::doc::gate::Verdict;
 use crate::keyline_drawers::doc_ticket::MAX_VIA;
 use crate::keyline_drawers::follow::InviteWatches;
 use crate::keyline_drawers::follow::UnboundWatch;
@@ -41,6 +49,10 @@ use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::realm::BidOutcome;
+
+// Per open link: one descriptor/bid pair per pending attempt. Only an approved,
+// graph-bound delivery may keep its one pinned document outside this budget.
+const MAX_WATCHED_BIDS: usize = 32;
 
 pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostError> {
     let bytes =
@@ -180,7 +192,24 @@ impl KeylineDrawers {
         &self,
         watches: &mut InviteWatches,
     ) -> Result<Vec<(IndividualId, DocId)>, HostError> {
+        self.project_metadata(watches, MAX_WATCHED_BIDS).await
+    }
+
+    async fn project_metadata(
+        &self,
+        watches: &mut InviteWatches,
+        pending_limit: usize,
+    ) -> Result<Vec<(IndividualId, DocId)>, HostError> {
         let mut previous = std::mem::take(&mut watches.ushers);
+        // Skip signature checks on unrelated wakes. A graph invalidation clears
+        // `visited`; ManagerMeta heads catch both directions of a decision change.
+        let cached = Arc::new(
+            previous
+                .iter()
+                .filter(|(_, watch)| !watch.visited.is_empty())
+                .map(|(id, watch)| (*id, watch.manager_heads.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        );
         let mut wanted: Vec<_> = watches
             .unbound
             .values()
@@ -227,10 +256,61 @@ impl KeylineDrawers {
             let manager_meta = open.manager_meta_doc();
             wanted.push((open.acting().device, manager_meta.clone()));
 
-            let Some(records) = read_hydrated(self.hive(), manager_meta, |doc| {
-                read_all_datums::<InviteRecord>(doc)
-            })
-            .await?
+            let prior = Arc::clone(&cached);
+            let snapshot = move |doc: &Automerge| {
+                let records = read_all_datums::<InviteRecord>(doc)?;
+                let heads = doc.get_heads();
+                let mut changed = BTreeMap::new();
+                for (_, record) in &records {
+                    if record.status.known() == Some(KnownInviteRecordStatus::Open)
+                        && prior.get(&record.invite_drawer) != Some(&heads)
+                    {
+                        // An empty map also matters: the last decision was withdrawn.
+                        changed.insert(record.invite_drawer, BTreeMap::new());
+                    }
+                }
+                if changed.is_empty() {
+                    return Ok((records, heads, changed));
+                }
+                // Only manager-signed decisions at their own link/attempt slot
+                // can retire an attempt or justify an uncapped delivery lease.
+                let gate = Gate::new(doc, &heads);
+                for (slot, decision) in read_each_datum::<InviteAdmission>(doc)? {
+                    let Ok(decision) = decision else { continue };
+                    let Some(decisions) = changed.get_mut(&decision.invite_drawer) else {
+                        continue;
+                    };
+                    let invite = DrawerId::new(decision.invite_drawer);
+                    let realm = DrawerId::new(decision.invite_realm);
+                    if slot != format!("{invite}:{realm}")
+                        || !matches!(
+                            decision.status.known(),
+                            Some(
+                                KnownInviteAdmissionStatus::Admitted
+                                    | KnownInviteAdmissionStatus::Rejected
+                            )
+                        )
+                    {
+                        continue;
+                    }
+                    let key = DatumKey::from_text(InviteAdmission::ID, &slot)
+                        .expect("a pair of drawer IDs is a valid admission slot");
+                    if let Ok(id) = Identifier::from_bytes(decision.invite_realm.0)
+                        && matches!(
+                            gate.verify(&key),
+                            Verdict::Accepted {
+                                native: Some(_),
+                                ..
+                            }
+                        )
+                    {
+                        decisions.insert(id, decision);
+                    }
+                }
+                Ok((records, heads, changed))
+            };
+            let Some((records, heads, mut changed)) =
+                read_hydrated(self.hive(), manager_meta, snapshot).await?
             else {
                 continue;
             };
@@ -246,6 +326,7 @@ impl KeylineDrawers {
                     _ => {
                         let (usher, _, owner) = self.import_record_custody(&record, true).await?;
                         UsherWatch {
+                            manager_heads: Vec::new(),
                             record,
                             usher,
                             owner,
@@ -254,10 +335,18 @@ impl KeylineDrawers {
                         }
                     }
                 };
-                // Even a watch with no bids visits the usher itself. An empty
-                // dependency set therefore means a new or invalidated watch.
-                if watch.visited.is_empty() {
-                    watch.docs = self.usher_bid_docs(watch.usher, &mut watch.visited).await;
+                if let Some(decisions) = changed.remove(&id) {
+                    watch.visited.clear();
+                    watch.docs = self
+                        .usher_bid_docs(
+                            watch.usher,
+                            open.acting().drawer,
+                            &mut watch.visited,
+                            &decisions,
+                            pending_limit,
+                        )
+                        .await;
+                    watch.manager_heads.clone_from(&heads);
                 }
                 wanted.push((watch.owner, watch.record.invite_descriptor.clone()));
                 wanted.push((watch.owner, watch.record.invite_doc.clone()));
@@ -269,26 +358,29 @@ impl KeylineDrawers {
     }
 
     /// Content is rooted in the bid drawer. A curator's separate attestation is not another bid.
+    /// Two distinct document roots prove ambiguity; neither review nor leasing needs a third.
     async fn rooted_bid_docs(
         &self,
         drawer: Identifier,
-        visited: Option<&mut BTreeSet<Identifier>>,
+        mut visited: Option<&mut BTreeSet<Identifier>>,
     ) -> Vec<DocId> {
-        let roots: BTreeSet<_> = self
-            .hive()
-            .supplies_into(drawer)
-            .await
-            .into_iter()
-            .filter(|grant| grant.conveys.is_some() && grant.issuer == grant.subject)
-            .map(|grant| grant.subject)
-            .collect();
-        if let Some(visited) = visited {
-            visited.extend(roots.iter().copied());
-        }
+        let mut seen = BTreeSet::new();
         let mut docs = Vec::new();
-        for root in roots {
+        for grant in self.hive().supplies_into(drawer).await {
+            let root = grant.subject;
+            if grant.conveys.is_none() || grant.issuer != root || !seen.insert(root) {
+                continue;
+            }
+            // An establishment can arrive after the delegation. Remember even
+            // an unclassified subject so the access feed can invalidate the walk.
+            if let Some(visited) = visited.as_deref_mut() {
+                visited.insert(root);
+            }
             if self.hive().known_as(root).await == Some(Known::Document) {
                 docs.push(DocId::new(root.to_bytes()));
+                if docs.len() == 2 {
+                    break;
+                }
             }
         }
         docs
@@ -316,31 +408,125 @@ impl KeylineDrawers {
         None
     }
 
-    /// Every descriptor and content document in per-invitee bid realms granted to `usher`.
+    /// Validate only the approved addresses, independently of how far the
+    /// pending walk gets. The manager pins a particular bid, never a right to
+    /// choose another document later. The delivery dialer checks its contents
+    /// (offered proxy and device card) before dialing, once the bytes arrive.
+    async fn delivery_docs(
+        &self,
+        target: DrawerId,
+        roles: &BTreeSet<Identifier>,
+        decisions: &BTreeMap<Identifier, InviteAdmission>,
+        visited: &mut BTreeSet<Identifier>,
+    ) -> Vec<DocId> {
+        let target = Identifier::from_bytes(target.node().0).expect("an open drawer is a key");
+        // Point the graph reads at the decisions, not at every unreviewed
+        // applicant. Batch the checks so each kind sees one Keyline snapshot.
+        let mut approved = Vec::new();
+        let mut groups = Vec::new();
+        let mut subjects = Vec::new();
+        for (&realm, decision) in decisions {
+            if decision.status.known() != Some(KnownInviteAdmissionStatus::Admitted) {
+                continue;
+            }
+            let (Ok(group), Ok(descriptor), Ok(bid)) = (
+                Identifier::from_bytes(decision.offered_group.0),
+                crate::hive::document_id(&decision.invite_realm_descriptor),
+                crate::hive::document_id(&decision.bid_doc),
+            ) else {
+                continue;
+            };
+            let descriptor = Identifier::from(descriptor);
+            let bid = Identifier::from(bid);
+            visited.extend([target, group, realm, descriptor, bid]);
+            groups.push(group);
+            subjects.extend([realm, bid]);
+            approved.push((realm, descriptor, bid, &decision.bid_doc));
+        }
+        if approved.is_empty() {
+            return Vec::new();
+        }
+        let standing = self.hive().standing(target, &groups).await;
+        let about = self.hive().delegations_about(&subjects).await;
+        let mut docs = Vec::new();
+        for ((realm, descriptor, bid, doc), access) in approved.into_iter().zip(standing) {
+            // As in demands::delivery, a relay may receive its committed grant.
+            // The usher, by contrast, needs Read through this bid realm's role.
+            let links = &about[&realm];
+            if access.is_none()
+                || !links
+                    .iter()
+                    .any(|edge| edge.audience == descriptor && edge.conveys == Some(Power::Relay))
+                || !links
+                    .iter()
+                    .any(|edge| roles.contains(&edge.audience) && edge.conveys >= Some(Power::Read))
+            {
+                continue;
+            }
+            // A readable document, or even a curator's attestation, is not
+            // enough. Its own founding must root it in the recorded realm.
+            if about[&bid].iter().any(|grant| {
+                grant.issuer == bid && grant.audience == realm && grant.conveys >= Some(Power::Read)
+            }) && self.hive().known_as(descriptor).await == Some(Known::Document)
+                && self.hive().known_as(bid).await == Some(Known::Document)
+            {
+                docs.push(doc.clone());
+            }
+        }
+        docs
+    }
+
+    /// Project whole descriptor/bid pairs, never a prefix of a realm's roots.
+    /// An attempt is its realm, not the bidder's optional profile or identity.
     async fn usher_bid_docs(
         &self,
         usher: IndividualId,
+        target: DrawerId,
         visited: &mut BTreeSet<Identifier>,
+        decisions: &BTreeMap<Identifier, InviteAdmission>,
+        limit: usize,
     ) -> Vec<DocId> {
-        let mut docs = Vec::new();
         let mut seen_drawers = BTreeSet::new();
         visited.insert(Identifier::from(usher));
-        for role_grant in self.hive().supplies_into(Identifier::from(usher)).await {
-            visited.insert(role_grant.subject);
-            if role_grant.conveys.is_none() {
-                continue;
+        // Keyline does not promise a row order. Traverse distinct live roles
+        // and drawers in key order so a refresh keeps the same bounded set.
+        let mut roles = BTreeSet::new();
+        for grant in self.hive().supplies_into(Identifier::from(usher)).await {
+            visited.insert(grant.subject);
+            if grant.conveys >= Some(Power::Read) {
+                roles.insert(grant.subject);
             }
-            for drawer_grant in self.hive().supplies_into(role_grant.subject).await {
-                let drawer = drawer_grant.subject;
+        }
+        let mut docs = self.delivery_docs(target, &roles, decisions, visited).await;
+        let mut remaining = limit;
+        if remaining == 0 {
+            return docs;
+        }
+        for role in roles {
+            let mut grants = self.hive().supplies_into(role).await;
+            grants.sort_unstable_by_key(|grant| grant.subject);
+            for grant in grants {
+                let drawer = grant.subject;
+                if decisions.contains_key(&drawer) {
+                    continue;
+                }
                 visited.insert(drawer);
-                if drawer_grant.conveys.is_none() || !seen_drawers.insert(drawer) {
+                if grant.conveys < Some(Power::Read) || !seen_drawers.insert(drawer) {
                     continue;
                 }
                 let Some(descriptor) = self.watched_descriptor(drawer, visited).await else {
                     continue;
                 };
+                let roots = self.rooted_bid_docs(drawer, Some(visited)).await;
+                if roots.len() != 1 {
+                    continue;
+                }
                 docs.push(descriptor);
-                docs.extend(self.rooted_bid_docs(drawer, Some(visited)).await);
+                docs.extend(roots);
+                remaining -= 1;
+                if remaining == 0 {
+                    return docs;
+                }
             }
         }
         docs
@@ -381,7 +567,6 @@ impl KeylineDrawers {
                 if rooted.len() > 1 {
                     tracing::warn!(
                         ?bid_drawer,
-                        documents = rooted.len(),
                         "bid realm roots more than one document; refusing to guess the bid"
                     );
                     bids.push((reference, DiscoveredBid::Ambiguous));
@@ -580,10 +765,88 @@ impl KeylineDrawers {
 
 #[cfg(test)]
 mod tests {
+    use big_hive::Principal;
+    use keyline::power::Power;
+
     use super::*;
+    use crate::hive::Founding;
+    use crate::keyline_drawers::invites::doc_ops::stage_datum;
     use crate::keyline_drawers::invites::doc_ops::write_datum;
     use crate::keyline_drawers::invites::document::node;
     use crate::keyline_drawers::invites::document::reference;
+    use crate::keyline_drawers::invites::tests::Mesh;
+    use crate::keyline_drawers::invites::tests::Site;
+    use crate::keyline_drawers::members::OpenDrawer;
+
+    mod rejection;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_usher_stops_probing_and_never_leases_an_ambiguous_pair() {
+        let mesh = Mesh::start();
+        let site = Site::boot(0, &mesh).await;
+        let hive = &site.test.hive;
+        let usher = PrekeyBundle::mint_single_prekey(&mut rand08::rngs::OsRng);
+        let card = usher.contact_card();
+        let attempt = async || {
+            let realms = site.drawers.realms();
+            let steward = realms.mint_invite_individual(hive, false).await.unwrap();
+            let device = realms.mint_invite_individual(hive, true).await.unwrap();
+            site.drawers
+                .found_temporary(steward, device, &card)
+                .await
+                .unwrap()
+        };
+        // Only the graph is needed. No bid content or identity has been reviewed.
+        let root = async |open: &OpenDrawer| {
+            let drawer = Identifier::from_bytes(open.reference().drawer.node().0).unwrap();
+            let reservation = hive.reserve_doc();
+            Founding::new()
+                .rooted(vec![(Principal::Id(drawer), Power::Edit)])
+                .with_history(stage_datum("main", &node(&card.to_bytes(), &[])).unwrap())
+                .reserved(&reservation)
+                .found(hive, open.acting().device)
+                .await
+                .unwrap();
+            crate::hive::doc_id(reservation.id())
+        };
+        let a = attempt().await;
+        let wanted = async |visited: &mut BTreeSet<Identifier>| {
+            site.drawers
+                .usher_bid_docs(
+                    usher.individual_id(),
+                    a.reference().drawer,
+                    visited,
+                    &BTreeMap::new(),
+                    1,
+                )
+                .await
+        };
+        assert!(wanted(&mut BTreeSet::new()).await.is_empty());
+        let doc_a = root(&a).await;
+        let b = attempt().await;
+        let doc_b = root(&b).await;
+        let mut visited = BTreeSet::new();
+        let pair = wanted(&mut visited).await;
+        let (selected, waiting, waiting_doc) = if pair.contains(&doc_a) {
+            assert_eq!(pair, [a.reference().descriptor.clone(), doc_a]);
+            (&a, &b, doc_b)
+        } else {
+            assert_eq!(pair, [b.reference().descriptor.clone(), doc_b]);
+            (&b, &a, doc_a)
+        };
+        let deferred = Identifier::from(crate::hive::document_id(&waiting_doc).unwrap());
+        assert!(!visited.contains(&deferred), "overflow roots were probed");
+        root(selected).await;
+        assert_eq!(
+            wanted(&mut BTreeSet::new()).await,
+            [waiting.reference().descriptor.clone(), waiting_doc]
+        );
+        waiting.remove_member(card.id().into()).await.unwrap();
+        assert!(wanted(&mut BTreeSet::new()).await.is_empty());
+        drop((a, b));
+        site.shutdown().await;
+        mesh.shutdown().await;
+    }
 
     #[test]
     fn bid_requires_its_named_datums_and_uses_the_earlier_deadline() {

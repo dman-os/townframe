@@ -56,6 +56,8 @@ pub(super) struct UnboundWatch {
 }
 
 pub(super) struct UsherWatch {
+    // A decision can be added, replaced or withdrawn without a graph move.
+    pub manager_heads: Vec<automerge::ChangeHash>,
     pub record: InviteRecord,
     pub usher: IndividualId,
     pub owner: IndividualId,
