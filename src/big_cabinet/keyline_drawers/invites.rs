@@ -465,7 +465,7 @@ impl KeylineDrawers {
         let link = InviteLink::V1(InviteLinkV1 {
             kind: KnownInviteKind::DrawerInvite.link_kind().to_owned(),
             invite_drawer: reference.clone(),
-            invite_doc: invite_doc.clone(),
+            invite_doc,
             reader_bundle: SecretBytes::from(reader_bundle.to_bytes().as_slice()),
             addresses,
             node_card,
@@ -476,7 +476,6 @@ impl KeylineDrawers {
 
         Ok(IssuedInvite {
             invite_drawer: reference.drawer,
-            invite_doc,
             invite_link,
             invite_url,
         })
@@ -484,10 +483,9 @@ impl KeylineDrawers {
 
     /// Preview without exposing the stored document's routing and verification data.
     pub async fn open_invite(&self, raw_link: &str) -> Result<OpenedInvite, HostError> {
-        let (invite_drawer, invite_doc, invite) = self.fetch_invite(raw_link).await?;
+        let (invite_drawer, _, invite) = self.fetch_invite(raw_link).await?;
         Ok(OpenedInvite {
             invite_drawer,
-            invite_doc,
             invite: InvitePreview {
                 kind: invite.kind,
                 status: invite.status,

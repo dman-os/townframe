@@ -91,7 +91,6 @@ pub struct IssueInvite {
 #[serde(rename_all = "camelCase")]
 pub struct IssuedInvite {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub invite_link: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_url: Option<String>,
@@ -144,7 +143,6 @@ pub struct InviteAdmissionView {
 #[serde(rename_all = "camelCase")]
 pub struct InviteView {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub kind: InviteKind,
     pub grant_role: InviteGrantRole,
     pub status: InviteRecordStatus,
@@ -227,7 +225,6 @@ pub struct OpenInvite {
 #[serde(rename_all = "camelCase")]
 pub struct OpenedInvite {
     pub invite_drawer: DrawerId,
-    pub invite_doc: DocId,
     pub invite: InvitePreview,
 }
 

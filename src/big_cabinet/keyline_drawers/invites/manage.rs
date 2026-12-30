@@ -317,7 +317,6 @@ impl KeylineDrawers {
 
             views.push(InviteView {
                 invite_drawer: DrawerId::new(record.invite_drawer),
-                invite_doc: record.invite_doc,
                 kind: record.kind,
                 grant_role: record.grant_role,
                 status: effective_status,

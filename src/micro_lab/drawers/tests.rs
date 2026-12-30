@@ -91,7 +91,6 @@ fn invite() -> InviteView {
     admitted["status"] = json!("admitted");
     serde_json::from_value(json!({
         "inviteDrawer": drawer(8),
-        "inviteDoc": doc(8),
         "kind": "drawerInvite",
         "grantRole": "memberEdit",
         "status": "open",

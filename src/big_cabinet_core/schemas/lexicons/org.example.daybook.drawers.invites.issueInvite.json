@@ -67,9 +67,6 @@
         "inviteUrl"
       ],
       "properties": {
-        "inviteDoc": {
-          "type": "string"
-        },
         "inviteDrawer": {
           "type": "string"
         },
@@ -82,7 +79,6 @@
       },
       "required": [
         "inviteDrawer",
-        "inviteDoc",
         "inviteLink"
       ],
       "type": "object"

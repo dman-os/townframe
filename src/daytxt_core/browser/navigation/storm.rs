@@ -230,7 +230,6 @@ impl Held {
             "issueInvite" => {
                 serde_json::to_value(big_cabinet_core::drawer::service::IssuedInvite {
                     invite_drawer: drawer(9),
-                    invite_doc: DocId::new([9; 32]),
                     invite_link: "u-storm-link".to_owned(),
                     invite_url: Some("daytxt-unstable://invite#u-storm-link".to_owned()),
                 })

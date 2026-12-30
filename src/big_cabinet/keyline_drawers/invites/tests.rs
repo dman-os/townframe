@@ -274,7 +274,8 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         Some("Project Oak")
     );
     let carol_opened = carol.drawers.open_invite(url).await.unwrap();
-    assert_eq!(carol_opened.invite_doc, issued.invite_doc);
+    assert_eq!(carol_opened.invite_drawer, issued.invite_drawer);
+    assert_eq!(carol_opened.invite, bob_opened.invite);
 
     let bob_bid = bob
         .drawers
@@ -424,7 +425,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         "closing an invite revokes its invite reader"
     );
     let invite_after: big_cabinet_core::invite::Invite =
-        read_hydrated(&alice.test.hive, &issued.invite_doc, |doc| {
+        read_hydrated(&alice.test.hive, &record.invite_doc, |doc| {
             read_datum(doc, "main")
         })
         .await
@@ -1541,6 +1542,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         .create(DocKind::everything(), false)
         .await
         .unwrap();
+    let notice = InviteNotice {
+        title: Some("Project Birch".into()),
+        summary: Some("Collected while the issuer is offline".into()),
+        extra: Default::default(),
+    };
     let issued = alice
         .drawers
         .issue_invite(IssueInvite {
@@ -1548,11 +1554,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             capability: None,
             drawer: target.drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
-            notice: InviteNotice {
-                title: Some("Project Birch".into()),
-                summary: Some("Collected while the issuer is offline".into()),
-                extra: Default::default(),
-            },
+            notice: notice.clone(),
             expires_at: None,
             base_url: None,
         })
@@ -1565,7 +1567,8 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         .open_invite(issued.invite_link.as_str())
         .await
         .unwrap();
-    assert_eq!(carol_opened.invite_doc, issued.invite_doc);
+    assert_eq!(carol_opened.invite_drawer, issued.invite_drawer);
+    assert_eq!(carol_opened.invite.notice, notice);
 
     let bob_bid = bob
         .drawers

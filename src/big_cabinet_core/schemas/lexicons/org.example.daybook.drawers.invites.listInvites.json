@@ -155,9 +155,6 @@
           ],
           "type": "string"
         },
-        "inviteDoc": {
-          "type": "string"
-        },
         "inviteDrawer": {
           "type": "string"
         },
@@ -186,7 +183,6 @@
       },
       "required": [
         "inviteDrawer",
-        "inviteDoc",
         "kind",
         "grantRole",
         "status",

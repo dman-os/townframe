@@ -625,7 +625,6 @@ fn initial_invite_previews_without_auto_submitting_a_bid() {
 
     let opened = OpenedInvite {
         invite_drawer: drawer(9),
-        invite_doc: doc(9),
         invite: InvitePreview {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
@@ -734,7 +733,6 @@ fn a_join_request_is_from_the_nodes_own_profile_unless_a_name_is_stated() {
 fn pending_invite() -> InviteView {
     InviteView {
         invite_drawer: drawer(9),
-        invite_doc: doc(9),
         kind: InviteKind::DrawerInvite,
         grant_role: InviteGrantRole::Curator,
         status: InviteRecordStatus::Open,
@@ -1015,7 +1013,6 @@ fn invite_creation_member_removal_and_lapsed_dismissal_transitions() {
         generation,
         Ok(IssuedInvite {
             invite_drawer: drawer(8),
-            invite_doc: doc(8),
             invite_link: "u-bare".to_owned(),
             invite_url: Some("https://demo.example/invite-unstable#u-bare".to_owned()),
         }),

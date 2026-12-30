@@ -88,6 +88,17 @@ async fn open(invitee: &BigNode, link: &str) -> OpenedInvite {
     )
 }
 
+fn assert_preview(opened: &OpenedInvite, issued: &IssuedInvite, title: &str) {
+    assert_eq!(opened.invite_drawer, issued.invite_drawer);
+    assert_eq!(
+        opened.invite.notice,
+        InviteNotice {
+            title: Some(title.into()),
+            ..Default::default()
+        }
+    );
+}
+
 /// `invitee` submits a bid under its own name for the invite in `link`.
 async fn bid(invitee: &BigNode, link: &str, name: &str) -> SubmittedInviteBid {
     call!(
@@ -147,13 +158,10 @@ async fn unacquainted_nodes_join_a_drawer_through_an_invite_link_and_sync_notes(
     // Both Bob and Carol open the exact same invite link over Iroh (proving Bob's transient
     // `reader_id` session is closed and unserved so Carol is never starved on `D_io`) and submit
     // isolated bids.
-    let bob_preview = open(cluster.node(1), &invite_url).await;
-    assert_eq!(
-        bob_preview.invite.notice.title.as_deref(),
-        Some("Field Notes")
-    );
-    let carol_preview = open(cluster.node(2), &invite_url).await;
-    assert_eq!(carol_preview.invite_doc, issued.invite_doc);
+    for invitee in [1, 2] {
+        let preview = open(cluster.node(invitee), &invite_url).await;
+        assert_preview(&preview, &issued, "Field Notes");
+    }
     let bob_bid = bid(cluster.node(1), &invite_url, "Bob").await;
     let carol_bid = bid(cluster.node(2), &invite_url, "Carol").await;
 
@@ -296,7 +304,7 @@ async fn several_nodes_open_one_invite_link_at_once() {
     let opened =
         futures::future::join_all([1, 2, 3].map(|node| open(cluster.node(node), link))).await;
     for preview in opened {
-        assert_eq!(preview.invite_doc, issued.invite_doc);
+        assert_preview(&preview, &issued, "Field Notes");
     }
     cluster.stop_all().await;
 }
@@ -314,7 +322,7 @@ async fn a_bid_made_while_the_issuer_is_offline_is_delivered_after_both_nodes_re
         .clone()
         .expect("base_url produces fragment URL");
     let preview = open(cluster.node(1), &invite_url).await;
-    assert_eq!(preview.invite_doc, issued.invite_doc);
+    assert_preview(&preview, &issued, "Field Notes");
 
     // The issuer goes away before the invitee decides. The bid is persisted with the attempt.
     cluster.stop(0).await;

@@ -6,6 +6,7 @@ use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::FetchProfile;
+use big_cabinet_core::invite::InviteLink;
 use big_cabinet_core::invite::encode_b64url;
 use big_cabinet_core::profile::VerificationStatus;
 use keyhive_crypto::identifier::Identifier;
@@ -42,6 +43,13 @@ async fn placed(cluster: &Cluster, writer: usize, doc: &DocId) {
             .values()
             .all(|(d, _)| *d == big_node_core::peers::Direction::Incoming)
     );
+}
+
+// Only the replication barrier needs the bulletin's storage address. Wait for the host to
+// receive it before taking the issuer offline.
+async fn invite_placed(cluster: &Cluster, issued: &IssuedInvite) {
+    let InviteLink::V1(link) = InviteLink::parse(&issued.invite_link).unwrap();
+    placed(cluster, 0, &link.invite_doc).await;
 }
 
 /// Have the host keep `drawer`. Answers it as an invite names it, how long an invite there may last,
@@ -159,14 +167,14 @@ async fn disconnected_admission(review: Review) {
             base_url: None,
         }
     );
-    placed(&cluster, 0, &issued.invite_doc).await;
+    invite_placed(&cluster, &issued).await;
     if manager != 0 {
         cluster
             .until(async |c| {
                 try_call!(c.node(manager), list_request(&drawer)).is_ok_and(|list| {
                     list.invites
                         .iter()
-                        .any(|i| i.invite_doc == issued.invite_doc)
+                        .any(|i| i.invite_drawer == issued.invite_drawer)
                 })
             })
             .await;
@@ -176,7 +184,7 @@ async fn disconnected_admission(review: Review) {
     cluster.restart(1).await;
     tracing::info!("STEP bidder opens with issuer stopped");
     let preview = open(cluster.node(1), &issued.invite_link).await;
-    assert_eq!(preview.invite.notice.title.as_deref(), Some("Field Notes"));
+    assert_preview(&preview, &issued, "Field Notes");
     assert_eq!(preview.invite.expires_at, Some(expires));
     // The bid and collection below exercise both hosted routes without publishing them in the preview.
     let wire = serde_json::to_value(&preview.invite).unwrap();
@@ -241,10 +249,8 @@ async fn disconnected_admission(review: Review) {
         // A different bearer opens the hosted bulletin after the bid and
         // decision exist. Neither the issuer nor the bidder is available.
         let visitor = cluster.node(3);
-        assert_eq!(
-            open(visitor, &issued.invite_link).await.invite_doc,
-            issued.invite_doc
-        );
+        let opened = open(visitor, &issued.invite_link).await;
+        assert_preview(&opened, &issued, "Field Notes");
         for hidden in [
             target,
             proxy,
@@ -472,12 +478,12 @@ async fn default_mother(keeps_drawer: bool) {
         .as_hours()
         / 24;
     assert!((29..=30).contains(&days), "{days}");
-    placed(&cluster, 0, &issued.invite_doc).await;
+    invite_placed(&cluster, &issued).await;
     cluster.stop(0).await;
 
     cluster.restart(1).await;
     let preview = open(cluster.node(1), &issued.invite_link).await;
-    assert_eq!(preview.invite.notice.title.as_deref(), Some("Field Notes"));
+    assert_preview(&preview, &issued, "Field Notes");
     let submitted = present(cluster.node(1), &issued).await;
     placed(&cluster, 1, &submitted.bid_doc).await;
     placed(&cluster, 1, &profile).await;
