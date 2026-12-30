@@ -382,8 +382,11 @@ impl World {
                 .collect(),
             bundles: Vec::new(),
             rev: model.tree_rev,
-            frontier_rev: self.frontier_rev(doc),
-            frontier_epoch: self.frontier_epoch(doc),
+            frontier: crate::executor::Frontier {
+                rev: self.frontier_rev(doc),
+                epoch: self.frontier_epoch(doc),
+                heads: self.frontier_heads(doc),
+            },
             blocked: model
                 .changes
                 .iter()

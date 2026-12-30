@@ -110,7 +110,7 @@ pub fn access_subject(obj: &ObjKey) -> Option<Identifier>;
 pub trait Backend {
     type Trees: RevSource<Key = SedimentreeId, Value = (), Selector = ()>;
     fn trees(&self) -> Self::Trees;
-    fn frontiers(&self, docs: &[DocId]) -> impl Future<Output = Vec<Published>>;
+    fn frontiers(&self, docs: &[DocId]) -> impl Future<Output = Vec<Frontier>>;
     fn epochs(&self, docs: &[DocId]) -> impl Future<Output = Vec<Epoch>>;
     fn tree_rev(&self, doc: DocId) -> impl Future<Output = Rev>;
     fn tree_heads(&self, doc: DocId) -> impl Future<Output = Vec<(CommitId, Vec<u8>)>>;
@@ -135,17 +135,10 @@ pub trait Backend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub struct CommitFailed;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Published {
-    pub rev: Rev,
-    pub epoch: Epoch,
-}
-
 #[derive(Debug)]
 pub struct Read {
     pub rev: Rev,
-    pub frontier_rev: Rev,
-    pub frontier_epoch: Epoch,
+    pub frontier: Frontier,
     pub sealed: Vec<Sealed>,
     pub withheld: usize,
 }
@@ -671,8 +664,7 @@ pub struct Materialized {
     pub changes: Vec<Change>,
     pub bundles: Vec<Vec<u8>>,
     pub rev: Rev,
-    pub frontier_rev: Rev,
-    pub frontier_epoch: Epoch,
+    pub frontier: crate::executor::Frontier,
     pub blocked: Vec<ContentRef>,
     pub withheld: bool,
 }
@@ -1025,7 +1017,7 @@ pub struct Fault {
     /* private fields */
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Frontier {
     pub heads: Vec<ChangeHash>,
     pub rev: Rev,

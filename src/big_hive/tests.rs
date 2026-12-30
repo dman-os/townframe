@@ -358,7 +358,7 @@ impl Backend for Faulty {
         self.inner.trees()
     }
 
-    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::backend::Published> {
+    async fn frontiers(&self, docs: &[DocId]) -> Vec<crate::executor::Frontier> {
         self.inner.frontiers(docs).await
     }
 

@@ -104,8 +104,9 @@ The graphs have no ghost variables; `check`, `live*` and the safety mutants have
   other, so "the heads moved" is "the set changed". Changes never depend on each other beyond that.
 * **Revisions.** A revision is an index in the tree plus one, so the tree's revision is its
   length; a remote change or a whole batch is one revision. `known`, `appliedRev` and the frontier's `frev` are the machine's, `wfrev` the stored row's.
-  The frontier row's heads (compared by the simulation's oracle) are checked only at publication
-  (`law5_pub`).
+  The model has no author filtering, so a published row names exactly the tree prefix at `wfrev`.
+  Hydration compares this set with the rebuilt document. The same-revision cases where a change
+  is withheld or restored are exercised with real Automerge heads in `tests/laws.rs`.
 * **A read is a snapshot of the keys at issue.** A hydration or decryption answers with the tree as
   it is at the answer and the keys as they were when the call was issued (`hsnap`, `dsnap`). That is
   the race of a key that arrives mid-read: the answer says `blocked` for a change whose key has
@@ -157,8 +158,9 @@ The graphs have no ghost variables; `check`, `live*` and the safety mutants have
   call in flight, `auditStep`) and what the answer does (`rebuild`: the live document is thrown away
   and hydrated again once no write holds it, in `pump`); whether a change stands is the backend's,
   and the model has no Keyline. So the answer is the environment's free choice, the event
-  `aud_ans` with the result `clean` or `retracted` (a retraction of a document that is not live
-  changes nothing: what it hydrates next is judged afresh). Unlike the checkpoint question the
+  `aud_ans` with the result `clean` or `retracted`. A retraction marks the frontier stale when
+  the document goes cold (or if it already did), so a rebuild is owed even without readers.
+  A publication in flight settles before hydration can take its snapshot. Unlike the checkpoint question the
   audit is a call in flight (the driver reads the Keyline, and `Document::audited` answers
   later), so its answer is an event of its own. The model lets a retraction be answered every
   time the machine asks, however little the world moved, which over-approximates the Keyline: a
@@ -228,7 +230,9 @@ mutant is reported by `noViolation`; `GHOSTS` turns them on):
   which `s7` and the stop's guard use).
 * **Law 16** (`s16`): a live document with no audit in flight owes none (`aud` is clear, so a move is
   never missed; the ghosts `moves` and `asked` (kept only with GHOSTS, so the graphs are unchanged) also make a forgotten trigger a violation: a live document with no audit out has asked since the last readable epoch move; planting the omission fails `livePark` at once), and `rebuild` is set only on a live document (`goCold` clears it). An evictable
-  machine owes no audit (`evictable` includes `not(audIn)` and `not(audPending)`).
+  machine owes no audit (`evictable` includes `not(audIn)` and `not(audPending)`). A hydration
+  never overlaps publication. A readable cold document with a stale frontier can wait only for
+  backoff or a replacement actor; dropping the last interest cannot strand it.
 * **The key's order** (`sKeyOrder`): at most one preparation (a batch) is unsettled, and it is exactly the
   write in flight, so a batch's encryption is prepared only after the previous one was settled. (The Rust
   rig also checks the order of the machine's own commands: `PrepareEncrypt` never follows a
@@ -332,17 +336,17 @@ state)` it evaluates, and writes the graph: `nodes` (text, see `node` in `docume
 
 | fixture              | module         | nodes | edges  | size    |
 |----------------------|----------------|-------|--------|---------|
-| `park.graph.json`    | `graphPark`    | 2,863 | 18,329 | 0.47 MB |
-| `write.graph.json`   | `graphWrite`   | 2,593 | 13,826 | 0.43 MB |
+| `park.graph.json`    | `graphPark`    | 2,509 | 15,923 | 0.41 MB |
+| `write.graph.json`   | `graphWrite`   | 2,749 | 14,446 | 0.45 MB |
 | `writers.graph.json` | `graphWriters` | 644   | 3,137  | 0.11 MB |
-| `mixed.graph.json`   | `graphMixed`   | 3,166 | 18,068 | 0.54 MB |
-| `cancel.graph.json`  | `graphCancel`  | 9,617 | 63,441 | 1.61 MB |
-| total                |                | 18,883 | 116,801 | 3.16 MB |
+| `mixed.graph.json`   | `graphMixed`   | 3,098 | 17,624 | 0.53 MB |
+| `cancel.graph.json`  | `graphCancel`  | 8,073 | 52,849 | 1.34 MB |
+| total                |                | 17,073 | 103,979 | 2.85 MB |
 
-(Counts of the regeneration that added the writers; the earlier table predated the checkpoint and
-audit variables. Nodes are the machine's whole projection, which now names each queued write's
-and the write in flight's writer, and TLC's distinct states are unchanged for the four
-one-writer graphs. `graphWriters` is TLC's 3,183 states generated, 666 distinct.)
+Counts after ordering hydration behind publication and keeping a retracted frontier stale across
+`goCold`. Nodes are the machine's whole projection, including each queued write's and the write in
+flight's writer. `graphWriters` has no membership changes and is unchanged (3,183 states generated,
+666 distinct).
 
 Regenerate with `python3 document.py regen` (about 10 minutes; `regen graphWriters` alone, or any
 other module by name, takes under two). `quint compile` starts an Apalache

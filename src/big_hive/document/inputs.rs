@@ -278,8 +278,8 @@ impl<O> Document<O> {
 
     /// A [`Command::Audit`] ended. `Done(true)`: a change the live document applied is no longer
     /// admissible (a revocation arrived whose watermark does not reach it), so the document is
-    /// rebuilt from storage, which leaves the change out. A document that is not live holds
-    /// nothing applied: whatever it hydrates next is judged afresh. `Done(false)` changes
+    /// rebuilt from storage, which leaves the change out. If it has already gone cold,
+    /// its frontier still needs checking. `Done(false)` changes
     /// nothing; a cancelled audit never reached the backend and is asked again.
     pub fn audited(&mut self, call: CallId, outcome: Outcome<bool>) {
         if self.auditing != Some(call) {
@@ -291,6 +291,10 @@ impl<O> Document<O> {
             Outcome::Done(true) => {
                 if let Phase::Live(live) = &mut self.phase {
                     live.rebuild = true;
+                } else if matches!(self.frontier, Frontier::Current) {
+                    // A failed write may already have dropped the live document.
+                    // Its published row still needs checking against a fresh read.
+                    self.frontier = Frontier::Stale;
                 }
             }
             Outcome::Cancelled => self.audit_due = true,
@@ -431,16 +435,20 @@ impl<O> Document<O> {
                     return;
                 }
                 self.known_rev = self.known_rev.max(found.rev);
-                self.frontier_rev = self.frontier_rev.max(found.frontier_rev);
-                self.frontier_epoch = self.frontier_epoch.max(found.frontier_epoch);
-                // (a publication still out settles itself when it reports)
-                if !matches!(self.frontier, Frontier::Publishing { .. }) {
-                    self.frontier = if self.frontier_rev >= found.rev && !self.epoch_owed() {
-                        Frontier::Current
-                    } else {
-                        Frontier::Stale
-                    };
-                }
+                self.frontier_rev = self.frontier_rev.max(found.frontier.rev);
+                self.frontier_epoch = self.frontier_epoch.max(found.frontier.epoch);
+                // A revocation can retract changes after publication, without changing
+                // the stored tree or key epoch. A matching revision alone would leave
+                // followers waiting for heads absent from the rebuilt document.
+                let heads = doc.get_heads();
+                self.frontier = if self.frontier_rev >= found.rev
+                    && !self.epoch_owed()
+                    && found.frontier.heads == heads
+                {
+                    Frontier::Current
+                } else {
+                    Frontier::Stale
+                };
                 let mut live = Live {
                     doc,
                     stuck,
@@ -464,7 +472,6 @@ impl<O> Document<O> {
                 // they are what was last announced (law 9). The origin is `Remote`: the
                 // content came from the tree, not from a write of a handle that is waiting
                 // for its own answer.
-                let heads = live.doc.get_heads();
                 if !self.handles.is_empty() && heads != self.told {
                     self.told.clone_from(&heads);
                     self.pending.push(Command::Notify {

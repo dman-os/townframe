@@ -764,8 +764,7 @@ async fn read<B: Backend, C: Cipher>(
 ) -> Done {
     let crate::backend::Read {
         rev,
-        frontier_rev,
-        frontier_epoch,
+        frontier,
         sealed,
         withheld,
     } = backend.read(doc, seen).await;
@@ -789,7 +788,7 @@ async fn read<B: Backend, C: Cipher>(
                 .filter(|item| matches!(item, crate::cipher::Opened::NoKey))
                 .count(); // INSTR
             let read_items = opened.len(); // INSTR
-            let mut found = translate::materialize(rev, frontier_rev, frontier_epoch, &ids, opened);
+            let mut found = translate::materialize(rev, frontier, &ids, opened);
             found.materialized.withheld = withheld > 0;
             tracing::info!(
                 hydrate,

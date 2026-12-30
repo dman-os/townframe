@@ -670,8 +670,7 @@ pub(crate) struct Found {
 /// skipped instead of crashing the machine.
 pub(crate) fn materialize(
     rev: Rev,
-    frontier_rev: Rev,
-    frontier_epoch: Epoch,
+    frontier: crate::executor::Frontier,
     ids: &[SealedId],
     opened: Vec<Opened>,
 ) -> Found {
@@ -713,8 +712,7 @@ pub(crate) fn materialize(
             changes,
             bundles,
             rev,
-            frontier_rev,
-            frontier_epoch,
+            frontier,
             blocked,
             // the backend left items out before they were opened: the driver says so
             withheld: false,

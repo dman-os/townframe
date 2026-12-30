@@ -230,6 +230,7 @@ struct Rig {
     tree: Vec<Vec<usize>>,
     keys: BTreeSet<usize>,
     wfrev: Rev,
+    published_heads: Vec<ChangeHash>,
     epoch: u64,
     enc_ep: u64,
     hub_keys: BTreeSet<usize>,
@@ -308,6 +309,7 @@ impl Rig {
             tree: vec![],
             keys: BTreeSet::new(),
             wfrev: 0,
+            published_heads: Vec::new(),
             epoch: 0,
             enc_ep: 0,
             hub_keys: BTreeSet::new(),
@@ -668,8 +670,11 @@ impl Rig {
             changes,
             bundles: vec![],
             rev: self.tree.len() as Rev,
-            frontier_rev: self.wfrev,
-            frontier_epoch: 0,
+            frontier: crate::executor::Frontier {
+                rev: self.wfrev,
+                epoch: 0,
+                heads: self.published_heads.clone(),
+            },
             blocked,
             withheld: false,
         }
@@ -734,12 +739,11 @@ impl Rig {
                     self.tree.push(ids);
                     let rev = self.tree.len() as Rev;
                     // the store writes the frontier row only if the tree was where it expected
-                    if plan
-                        .frontier
-                        .as_ref()
-                        .is_some_and(|row| row.if_prior_rev == prior)
+                    if let Some(row) = &plan.frontier
+                        && row.if_prior_rev == prior
                     {
                         self.wfrev = rev;
+                        self.published_heads.clone_from(&row.heads);
                     }
                     landed = Some(Landed {
                         rev,
@@ -755,10 +759,11 @@ impl Rig {
                 self.m.committed(call, outcome);
             }
             "pub" => {
-                let (call, _, rev) = self.publishing.take().unwrap();
+                let (call, heads, rev) = self.publishing.take().unwrap();
                 let outcome = match res {
                     "done" => {
                         self.wfrev = rev;
+                        self.published_heads = heads;
                         Outcome::Done(())
                     }
                     "fail" => Outcome::Failed,

@@ -361,7 +361,7 @@ impl<T: ContentRef, W> Default for CommitPlan<T, W> {
 /// reflect (`frontier_rev`), and the key epoch the document was materialized at. A row whose
 /// epoch differs is a different payload, so an epoch move with unchanged heads still draws a new
 /// revision of the frontier object for a consumer following it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Frontier {
     pub heads: Vec<ChangeHash>,
     pub rev: Rev,
