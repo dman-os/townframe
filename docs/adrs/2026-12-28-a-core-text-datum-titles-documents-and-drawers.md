@@ -202,10 +202,10 @@ the `daytxt_web` tests migrate. New code targets `org.example.daybook.text`.
 
 A prospective invitee holds no standing and has not synced the target drawer, so `InviteNotice`
 (`tier`, `title`, `summary` on `org.example.daybook.invite`) stays embedded in the invite document.
-`issueInvite` seeds `notice.title` by default from the invited drawer's
-`org.example.daybook.text/title` slot when present (respecting the chosen `InviteNoticeTier`), so
-link previews (OpenGraph-style) can read it without touching the target drawer. Embedding at a fetch
-boundary is deliberate; everything behind the boundary uses datum references.
+`issueInvite` embeds only the preview the issuer supplied. A tier permits disclosure; it does not select
+metadata to disclose. An omitted `notice.title` stays absent even for a detailed notice with a summary.
+In particular, the issuer's ability to read a members-only title is not consent to publish it to anyone
+with the link. Link previews can read an explicitly supplied title without touching the target drawer.
 
 ## Verification chain (when implemented)
 
