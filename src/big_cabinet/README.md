@@ -42,7 +42,8 @@ head forever. Return a local receipt. Where the contract requires read-your-writ
 projection and wait for coverage of **that receipt**, including a later revision that already contains it. This says
 nothing about remote delivery. Recheck authorization at the operation, not from a possibly stale navigation index.
 
-See the [roster migration plan](../../docs/superpowers/plans/2026-12-30-automerge-rosters.md) for the concurrency
+See the [protocol replacement plan](../../docs/superpowers/plans/2026-12-30-cabinet-protocol.md) for the method-by-method cut
+and the [roster migration plan](../../docs/superpowers/plans/2026-12-30-automerge-rosters.md) for the concurrency
 case that rules out using authority changes as editorial history.
 
 A useful review test: if the roster representation, authority backend or identity resolver changed, which application

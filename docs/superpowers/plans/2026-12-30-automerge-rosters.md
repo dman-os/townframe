@@ -10,7 +10,7 @@ Now partition two managers. Each rotates the management role to remove a differe
 
 ## Work order and acceptance gates
 
-Each section can land as a small draft layer on the fp stack. Start with a failing test, run the named filter with `nix develop -c cargo nextest run -p big_cabinet <filter>`, then Clippy and the affected suites. Do not activate partial readers for a drawer while other readers infer its contents from authority.
+Run the [Cabinet protocol replacement](2026-12-30-cabinet-protocol.md) alongside this work, not as cleanup after §5. Invocation, public IDs, generic metadata and resolver work can start now. The roster gates below block the corresponding reader and participant cutovers, not the design of their application contracts. Use topical draft layers, write regression tests first and batch builds, Clippy and affected suites at the combined tip. Do not activate partial readers for a drawer while other readers infer its contents from authority.
 
 ### 1. Isolate the base and the disclosure fix
 
