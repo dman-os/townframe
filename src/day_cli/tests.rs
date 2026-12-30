@@ -1172,6 +1172,13 @@ mod blackbox {
         run_cases("intxt");
     }
 
+    /// Two server boots, real Git hooks and a checkpoint recovery. Keep that sequence in one
+    /// sandbox, but don't charge it to the same deadline as the independent Intxt cases.
+    #[test]
+    fn intxt_follow_cases() {
+        run_cases("intxt_follow");
+    }
+
     /// Parallel commands against one node (as a capture hook firing several times at once does)
     /// do not fight over the node lock: one boots it and serves the rest over its socket.
     #[test]
