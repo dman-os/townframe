@@ -76,21 +76,13 @@
     },
     "InviteNotice": {
       "additionalProperties": true,
-      "description": "Persisted invite preview. The tier is retained for existing readers of [`Invite`].",
+      "description": "Only what the issuer explicitly shares with anyone holding the link. An empty notice\ndiscloses nothing; neither field is inferred from the drawer or from the other field.",
       "properties": {
         "summary": {
           "type": [
             "string",
             "null"
           ]
-        },
-        "tier": {
-          "knownValues": [
-            "minimal",
-            "titled",
-            "detailed"
-          ],
-          "type": "string"
         },
         "title": {
           "type": [
@@ -99,9 +91,6 @@
           ]
         }
       },
-      "required": [
-        "tier"
-      ],
       "type": "object"
     }
   },

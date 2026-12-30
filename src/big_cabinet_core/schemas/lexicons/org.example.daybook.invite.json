@@ -9,21 +9,10 @@
         "summary": {
           "type": "string"
         },
-        "tier": {
-          "knownValues": [
-            "minimal",
-            "titled",
-            "detailed"
-          ],
-          "type": "string"
-        },
         "title": {
           "type": "string"
         }
       },
-      "required": [
-        "tier"
-      ],
       "type": "object"
     },
     "main": {

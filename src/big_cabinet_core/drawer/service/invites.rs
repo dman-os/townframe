@@ -16,52 +16,10 @@ use crate::invite::InviteAdmissionStatus;
 use crate::invite::InviteDocStatus;
 use crate::invite::InviteGrantRole;
 use crate::invite::InviteKind;
-use crate::invite::InviteNotice as StoredNotice;
-use crate::invite::InviteNoticeTier;
+use crate::invite::InviteNotice;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
 use crate::profile::VerificationStatus;
-
-/// Only what the issuer explicitly shares with anyone holding the link. An empty notice
-/// discloses nothing; neither field is inferred from the drawer or from the other field.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InviteNotice {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(flatten)]
-    pub extra: crate::datum::Extra,
-}
-
-impl From<InviteNotice> for StoredNotice {
-    fn from(mut notice: InviteNotice) -> Self {
-        // Existing invite documents require a tier. An extension must not override it.
-        notice.extra.shift_remove("tier");
-        Self {
-            tier: match (&notice.title, &notice.summary) {
-                (_, Some(_)) => InviteNoticeTier::Detailed,
-                (Some(_), None) => InviteNoticeTier::Titled,
-                (None, None) => InviteNoticeTier::Minimal,
-            },
-            title: notice.title,
-            summary: notice.summary,
-            extra: notice.extra,
-        }
-    }
-}
-
-impl From<StoredNotice> for InviteNotice {
-    fn from(notice: StoredNotice) -> Self {
-        Self {
-            title: notice.title,
-            summary: notice.summary,
-            extra: notice.extra,
-        }
-    }
-}
 
 /// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

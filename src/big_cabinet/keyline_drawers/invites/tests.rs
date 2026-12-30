@@ -7,7 +7,6 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
-use big_cabinet_core::drawer::service::InviteNotice;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBidState;
@@ -17,6 +16,7 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteDocStatus;
+use big_cabinet_core::invite::InviteNotice;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
@@ -1545,7 +1545,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let notice = InviteNotice {
         title: Some("Project Birch".into()),
         summary: Some("Collected while the issuer is offline".into()),
-        extra: Default::default(),
+        extra: [("banner".into(), serde_json::json!({"theme": "birch"}))].into(),
     };
     let issued = alice
         .drawers
@@ -1581,6 +1581,8 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         })
         .await
         .unwrap();
+    let submitted = bob.drawers.submitted_bids().await.unwrap();
+    assert_eq!(submitted[0].notice, notice);
     until("alice sees bob's bid", || async {
         alice
             .drawers
