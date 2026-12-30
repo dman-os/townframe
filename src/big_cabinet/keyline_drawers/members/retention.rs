@@ -46,7 +46,7 @@ async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_remova
     let editor = drawers.realm(owner.reference().drawer).await.unwrap();
     let proxy = identifier(editor.group);
     owner.add_curator(proxy).await.unwrap();
-    let roster = owner.verified_roster_source().await.unwrap().unwrap();
+    let roster = owner.verified_roster_source().await.unwrap();
     let source = doc_id(roster);
     let device = editor.device;
     let (key, value) = entry(42);
@@ -157,7 +157,7 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     // Keep a separate read path so removal cannot explain a missing edit by a refused pull.
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
     owner.add_curator(proxy).await.unwrap();
-    let roster = owner.verified_roster_source().await.unwrap().unwrap();
+    let roster = owner.verified_roster_source().await.unwrap();
     let source = doc_id(roster);
     let card = local.local_keyhive_contact_card(a).await.to_bytes();
     let connect = async || {

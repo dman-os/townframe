@@ -132,7 +132,7 @@ pub struct OpenDrawer {
     reference: DrawerRef,
     descriptor: DrawerDescriptor,
     // Keep malformed directory evidence local to roster operations, not ordinary drawer reads.
-    founding_roster: Result<Option<big_cabinet_core::DocId>, String>,
+    founding_roster: Result<big_cabinet_core::DocId, String>,
     // Rewrites must not overwrite roles that arrived after this descriptor was read.
     descriptor_heads: Vec<automerge::ChangeHash>,
 }
@@ -734,8 +734,8 @@ impl OpenDrawer {
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
     /// still revoke is live afterwards. The member list keeps its Meta root and the
     /// sensitive doc its Sensitive root, but the new generation replaces the old manager Edit
-    /// grants and the removed manager's direct placeholder grant is revoked. For a drawer with
-    /// a roster, only the new Curators generation keeps the revocable Edit grant.
+    /// grants and the removed manager's direct placeholder grant is revoked. Only the new
+    /// Curators generation keeps the revocable Edit grant on the verified roster.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
     /// generation is retired from the Drawer node, Meta and Sensitive in the same batch. The new
@@ -772,6 +772,8 @@ impl OpenDrawer {
             self.role(RoleKind::Meta)?,
             self.role(RoleKind::ManagerMeta)?,
         );
+        // Never transfer authority to a document on the strength of a descriptor pointer alone.
+        let roster = self.verified_roster_source().await?;
         let drawer = group(self.reference.drawer.node());
         let (managers, members, curators) = futures::join!(
             self.roster(old_managers),
@@ -804,16 +806,10 @@ impl OpenDrawer {
             .add(new_managers, group(manager_meta), Power::Edit)
             .revoke(identifier(old_managers), group(manager_meta), false)
             .add(new_managers, member_list, Power::Edit)
-            .revoke(identifier(old_managers), member_list, false);
-        // The roster's Meta and Owners roots stay put. Never transfer authority to a document on
-        // the strength of a descriptor pointer alone, or keep the old class as a writer.
-        if let Some(roster) = self.verified_roster_source().await? {
-            batch.add(new_curators, roster, Power::Edit).revoke(
-                identifier(old_curators),
-                roster,
-                false,
-            );
-        }
+            .revoke(identifier(old_managers), member_list, false)
+            // The roster's Meta and Owners roots stay put, but the old class must lose Edit.
+            .add(new_curators, roster, Power::Edit)
+            .revoke(identifier(old_curators), roster, false);
         self.revoke_profiles(&mut batch, removed).await?;
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted

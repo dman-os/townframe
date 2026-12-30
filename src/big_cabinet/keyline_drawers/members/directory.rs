@@ -12,24 +12,20 @@ use super::OpenDrawer;
 use crate::hive::document_id;
 
 impl OpenDrawer {
-    /// Only an original legacy descriptor may omit the source. Treat incomplete authority
-    /// evidence as unavailable, never as an empty directory. The caller rotating roles guards
-    /// both this certificate snapshot and the heads captured when opening the drawer.
+    /// Require the separately founded source even when its bytes have not arrived.
+    /// Rotation guards both this certificate snapshot and the descriptor heads captured
+    /// when opening the drawer.
     pub(in crate::keyline_drawers) async fn verified_roster_source(
         &self,
-    ) -> Result<Option<DocumentId>, DrawerError> {
+    ) -> Result<DocumentId, DrawerError> {
         let directory = &self.descriptor;
-        let initial = self
+        let source = self
             .founding_roster
             .as_ref()
             .map_err(|_| DrawerError::NotADescriptor)?;
-        if initial != &directory.roster || self.acting.drawer != self.reference.drawer {
-            return Err(DrawerError::NotADescriptor);
-        }
-        let Some(source) = initial else {
-            return Ok(None);
-        };
-        if source == &self.reference.descriptor
+        if directory.roster.as_ref() != Some(source)
+            || self.acting.drawer != self.reference.drawer
+            || source == &self.reference.descriptor
             || source == &directory.member_list
             || source == &directory.manager_meta
             || directory.sensitive_meta.as_ref() == Some(source)
@@ -120,6 +116,6 @@ impl OpenDrawer {
         {
             return Err(DrawerError::Absent);
         }
-        Ok(Some(document))
+        Ok(document)
     }
 }
