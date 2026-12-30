@@ -72,6 +72,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
     for (minted, committed) in [(false, false), (true, false), (true, true)] {
         let test = node(1).await;
         let drawers = service(&test).await;
+        let before = test.hive.individuals();
         let actor = Uuid7::new();
         let command = CommandId::try_from("root.createDrawer".to_owned()).unwrap();
         let digest = [3; 32];
@@ -132,6 +133,13 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
         // No tracking or success row survived. Reopen on the durable store.
         drop(drawers);
         let reopened = service(&test).await;
+        if !committed {
+            assert_eq!(
+                test.hive.individuals(),
+                before,
+                "uncommitted realm registrations survived recovery"
+            );
+        }
         assert_eq!(
             reopened
                 .realms
@@ -202,6 +210,206 @@ async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_foun
     let again = service(&test).await;
     assert_eq!(again.default_drawer().await.unwrap(), first);
     drop((drawers, again));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_initial_signing_releases_both_hive_registrations() {
+    use std::sync::OnceLock;
+
+    use futures::future::BoxFuture;
+    use keyhive_core::principal::individual::id::IndividualId;
+
+    use super::FoundError;
+    use super::Realm;
+    use super::RealmObserver;
+    use crate::hive::DocRealms;
+    use crate::keyline_drawers::realm::keyring_name;
+
+    // Simulate the keyring losing the device just after registration. The
+    // descriptor seed is the first thing the device must sign.
+    struct LoseDevice {
+        secrets: Arc<secret_utils_rs::SecretStore>,
+        lost: OnceLock<Realm>,
+    }
+    impl RealmObserver for LoseDevice {
+        fn minted<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.lost.set(*realm).is_ok() {
+                    let (service, name) =
+                        keyring_name(NODE, "seed", "device", &realm.drawer.node().0);
+                    assert!(self.secrets.delete_secret(service, &name).await.unwrap());
+                }
+            })
+        }
+        fn forgotten<'a>(&'a self, realm: &'a Realm) -> BoxFuture<'a, ()> {
+            assert_eq!(self.lost.get(), Some(realm));
+            Box::pin(async {})
+        }
+        fn serve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
+            unreachable!()
+        }
+        fn unserve_individual(&self, _: IndividualId) -> BoxFuture<'_, ()> {
+            unreachable!()
+        }
+    }
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let before = test.hive.individuals();
+    let observer = Arc::new(LoseDevice {
+        secrets: Arc::clone(&test.secrets),
+        lost: OnceLock::new(),
+    });
+    drawers.observe_realms(observer.clone()).await.unwrap();
+    assert!(matches!(
+        drawers.default_drawer().await,
+        Err(HostError::Found(FoundError::Content(_)))
+    ));
+    let lost = observer.lost.get().unwrap();
+    assert!(drawers.realms.get(lost.drawer).await.unwrap().is_none());
+    assert_eq!(test.hive.individuals(), before);
+    assert!(!drawers.is_steward(lost.steward));
+    let retry = drawers.default_drawer().await.unwrap();
+    assert_ne!(retry.drawer, lost.drawer);
+    assert_eq!(drawers.held_drawers().await.unwrap(), [retry]);
+    drop(drawers);
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_on_reopen() {
+    use std::convert::Infallible;
+
+    use automerge::Automerge;
+    use big_cabinet_core::DatumKey;
+    use big_cabinet_core::datum::DatumMember;
+    use big_cabinet_core::text::DESCRIPTION;
+    use big_cabinet_core::text::TITLE;
+    use big_cabinet_core::text::TextDatum;
+
+    use crate::doc::ClaimHistoryResult;
+    use crate::doc::HistoryBudget;
+    use crate::doc::gate::Gate;
+    use crate::doc::gate::Verdict;
+    use crate::doc::reconstruct_current_claims;
+    use crate::keyline_drawers::invites::doc_ops::read_datum;
+    use crate::keyline_drawers::placement::Placement;
+    use crate::keyline_drawers::signed;
+
+    async fn lookup(drawers: &Arc<KeylineDrawers>) -> [DrawerRef; 2] {
+        let default = drawers.default_drawer().await.unwrap();
+        let system = Placement::system(Arc::clone(drawers)).await.unwrap();
+        [default, system.reference().clone()]
+    }
+
+    let test = node(1).await;
+    let drawers = Arc::new(service(&test).await);
+    let references = lookup(&drawers).await;
+    let expected = [
+        (
+            "Main drawer",
+            "Made by this node for documents that were given no other drawer.",
+        ),
+        (
+            "This node",
+            "Cartridges, their settings and grants, and which are installed. Never shared.",
+        ),
+    ];
+    let key = |slot: &'static str| DatumKey::from_text(TextDatum::ID, slot).unwrap();
+    let mut cleared = Vec::new();
+    for (reference, (title, description)) in references.iter().zip(expected) {
+        let open = drawers.open_drawer(reference.drawer).await.unwrap();
+        let roster = open.verified_roster_source().await.unwrap();
+        assert_eq!(
+            roster,
+            crate::hive::document_id(open.descriptor().roster.as_ref().unwrap()).unwrap()
+        );
+        let device = open.acting().device;
+        let descriptor = reference.descriptor.clone();
+        read_hydrated(&test.hive, &reference.descriptor, move |doc| {
+            // A signed follow-up edit would pass Gate too, but leave a crash window.
+            let heads = doc.get_heads();
+            let [founding] = heads.as_slice() else {
+                panic!("expected one founding head for {title}")
+            };
+            assert!(
+                doc.get_change_meta_by_hash(founding)
+                    .unwrap()
+                    .deps
+                    .is_empty(),
+                "{title} was edited after founding"
+            );
+            let gate = Gate::new(doc, &heads);
+            for (slot, value) in [(TITLE, title), (DESCRIPTION, description)] {
+                let verdict = gate.verify(&key(slot));
+                let Verdict::Accepted {
+                    native: Some(_),
+                    datum_heads,
+                    ..
+                } = verdict
+                else {
+                    panic!("{title} {slot}: {verdict:?}")
+                };
+                assert_eq!(datum_heads, heads);
+                let claims =
+                    reconstruct_current_claims(doc, &key(slot), &heads, HistoryBudget::default())
+                        .unwrap();
+                let [entry] = claims.as_slice() else {
+                    panic!("expected one founding signature")
+                };
+                let ClaimHistoryResult::Accepted(claim) = &entry.result else {
+                    panic!("{entry:?}")
+                };
+                assert_eq!(claim.actor_public_key.as_bytes(), &device.to_bytes());
+                assert_eq!(claim.claim.origin_document, descriptor);
+                assert_eq!(
+                    read_datum::<TextDatum>(doc, slot)?,
+                    Some(TextDatum::plain(value))
+                );
+            }
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .expect("the founded descriptor is readable");
+
+        let (handle, removal) = signed::prepare_as::<Infallible>(
+            &test.hive,
+            device,
+            device,
+            &reference.descriptor,
+            vec![],
+            [key(TITLE), key(DESCRIPTION)].into(),
+        )
+        .await
+        .unwrap()
+        .expect("the owner can remove both texts");
+        handle.edit(device, removal).await.unwrap();
+        cleared.push((roster, handle.read(Automerge::get_heads).await.unwrap()));
+    }
+    drop(drawers);
+
+    let reopened = Arc::new(service(&test).await);
+    assert_eq!(lookup(&reopened).await, references);
+    for (reference, (roster, heads)) in references.iter().zip(cleared) {
+        let open = reopened.open_drawer(reference.drawer).await.unwrap();
+        assert_eq!(open.verified_roster_source().await.unwrap(), roster);
+        read_hydrated(&test.hive, &reference.descriptor, move |doc| {
+            assert_eq!(
+                doc.get_heads(),
+                heads,
+                "reopening must not write the descriptor"
+            );
+            for slot in [TITLE, DESCRIPTION] {
+                assert_eq!(read_datum::<TextDatum>(doc, slot)?, None);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap()
+        .expect("the cleared descriptor is readable");
+    }
+    drop(reopened);
     test.hive.shutdown().await;
 }
 

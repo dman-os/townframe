@@ -70,7 +70,13 @@ impl KeylineDrawers {
                 self.listing.track(&open).await?;
                 self.commands.finish_drawer(&command).await?;
             } else {
-                self.realms.forget(reference.drawer).await?;
+                // Registration at open includes realms whose founding never committed.
+                if let Some(realm) = self.realms.get(reference.drawer).await? {
+                    realm.retire(self).await?;
+                } else {
+                    // Minting can leave keyring entries before inserting the realm row.
+                    self.realms.forget(reference.drawer).await?;
+                }
                 self.commands.discard(&command).await?;
             }
         }
