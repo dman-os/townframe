@@ -81,7 +81,6 @@ use big_hive::Principal;
 use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
-use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -259,60 +258,24 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         "the founder's realm group is the one reserved"
     );
     let descriptor = reserved.describe(new);
-    let Reserved {
-        proxy,
-        drawer,
-        roles:
-            [
-                owners,
-                meta,
-                manager_meta,
-                sensitive,
-                member_managers,
-                members,
-                curators,
-                relays,
-                shared,
-                delisted,
-            ],
-        descriptor: descriptor_doc,
-        manager_meta_doc,
-        member_list,
-        roster,
-        sensitive_meta_doc,
-        main_inventory,
-    } = reserved;
     let by = founder.steward;
-
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
-
     let FoundingBatch {
         batch,
         owners_ref,
         meta_ref,
         manager_meta_ref,
         sensitive_ref,
-    } = build_founding_batch(
-        founder,
-        &proxy,
-        &drawer,
-        [
-            &owners,
-            &meta,
-            &manager_meta,
-            &sensitive,
-            &member_managers,
-            &members,
-            &curators,
-            &relays,
-            &shared,
-            &delisted,
-        ],
-        descriptor_doc.id(),
-        member_list.id(),
-        roster.id(),
-        sensitive_meta_doc.id(),
-    );
+    } = build_founding_batch(founder, &reserved);
+    let Reserved {
+        descriptor: descriptor_doc,
+        manager_meta_doc,
+        member_list,
+        roster,
+        sensitive_meta_doc,
+        main_inventory,
+        ..
+    } = reserved;
     let founder_history = super::signed::stage(
         hive,
         founder.device,
@@ -402,27 +365,33 @@ struct FoundingBatch {
     sensitive_ref: GroupRef,
 }
 
-fn build_founding_batch(
-    founder: &Realm,
-    proxy: &GroupReservation,
-    drawer: &GroupReservation,
-    [
-        owners,
-        meta,
-        manager_meta,
-        sensitive,
-        member_managers,
-        members,
-        curators,
-        relays,
-        shared,
-        delisted,
-    ]: [&GroupReservation; 10],
-    descriptor_doc: DocumentId,
-    member_list: DocumentId,
-    roster: DocumentId,
-    sensitive_meta: DocumentId,
-) -> FoundingBatch {
+fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
+    let Reserved {
+        proxy,
+        drawer,
+        roles:
+            [
+                owners,
+                meta,
+                manager_meta,
+                sensitive,
+                member_managers,
+                members,
+                curators,
+                relays,
+                shared,
+                delisted,
+            ],
+        descriptor,
+        member_list,
+        roster,
+        sensitive_meta_doc,
+        ..
+    } = reserved;
+    let descriptor_doc = descriptor.id();
+    let member_list = member_list.id();
+    let roster = roster.id();
+    let sensitive_meta = sensitive_meta_doc.id();
     let mut batch = MembershipBatch::new();
     let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
     // the founder's realm proxy group: its steward is its root Admin (and signs this plan), its

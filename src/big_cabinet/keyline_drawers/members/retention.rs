@@ -1,5 +1,5 @@
-//! Local removal cut: the second edit is signed but not yet committed. This does not
-//! exercise a remote commit arriving late or a subsequent re-grant to the same signer.
+//! Curator removal cuts: a prepared local edit versus a remote commit unseen by the
+//! owner. Re-granting Edit separates what Hive will apply from what Cabinet should list.
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -10,7 +10,13 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::views::MemberLevel;
+use big_hive::OpenOptions;
+use big_hive::SyncDocReceipt;
 use big_hive::coordinator::PlanError;
+use keyhive_core::principal::individual::id::IndividualId;
 use keyline::power::Power;
 
 use super::identifier;
@@ -21,7 +27,18 @@ use crate::doc::gate::Verdict;
 use crate::doc::reconstruct_current_claims;
 use crate::hive::doc_id;
 use crate::keyline_drawers::access::editor_fixture;
+use crate::keyline_drawers::invites::InviteNetwork;
+use crate::keyline_drawers::invites::tests::Mesh;
+use crate::keyline_drawers::invites::tests::MeshEndpoint;
+use crate::keyline_drawers::invites::tests::Site;
 use crate::keyline_drawers::signed;
+
+fn entry(target: u8) -> (DatumKey, serde_json::Value) {
+    let key =
+        DatumKey::from_text(DrawerDocEntry::ID, DocId::new([target; 32]).to_string()).unwrap();
+    let value = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    (key, value)
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_removal() {
@@ -32,12 +49,6 @@ async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_remova
     let roster = owner.verified_roster_source().await.unwrap().unwrap();
     let source = doc_id(roster);
     let device = editor.device;
-    let entry = |target| {
-        let key =
-            DatumKey::from_text(DrawerDocEntry::ID, DocId::new([target; 32]).to_string()).unwrap();
-        let value = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
-        (key, value)
-    };
     let (key, value) = entry(42);
     signed::edit(&hive, device, &source, vec![(key.clone(), value)])
         .await
@@ -115,4 +126,146 @@ async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_remova
     assert_eq!(retained, accepted);
     drop((handle, drawers, owner));
     hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regrant() {
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let drawer = alice
+        .drawers
+        .create(DocKind::everything(), /*realm_default*/ false)
+        .await
+        .unwrap();
+    let owner = alice.drawers.get(drawer.clone()).await.unwrap();
+    let offer = bob.drawers.prepare_admission(drawer).await.unwrap();
+    let proxy = identifier(offer.group);
+    let steward = owner.acting().steward;
+    let a = owner.acting().device;
+    let b = offer.card.id();
+    let local = &alice.test.hive;
+    let remote = &bob.test.hive;
+    local
+        .receive_keyhive_contact_card(steward, &offer.card)
+        .await
+        .unwrap();
+    local
+        .welcome_keyhive_events(steward, proxy, b.into(), &offer.proof)
+        .await
+        .unwrap();
+    // Keep a separate read path so removal cannot explain a missing edit by a refused pull.
+    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    owner.add_curator(proxy).await.unwrap();
+    let roster = owner.verified_roster_source().await.unwrap().unwrap();
+    let source = doc_id(roster);
+    let card = local.local_keyhive_contact_card(a).await.to_bytes();
+    let connect = async || {
+        bob.endpoint
+            .connect_individual(
+                &[MeshEndpoint::addr(alice.endpoint.site)],
+                GroupKey(b.to_bytes()),
+                &card,
+            )
+            .await
+            .unwrap();
+    };
+    let pull = async |site: &Site, by: IndividualId, peer: IndividualId| {
+        let hive = &site.test.hive;
+        hive.sync_keyhive_with_peer(by, peer.into()).await.unwrap();
+        assert_eq!(
+            hive.sync_doc_with_peer(by, roster, peer.into())
+                .await
+                .unwrap(),
+            SyncDocReceipt::Applied
+        );
+    };
+    connect().await;
+    pull(&bob, b, a).await;
+    let here = local
+        .get_doc(&roster, OpenOptions::default())
+        .await
+        .unwrap();
+    let there = remote
+        .get_doc(&roster, OpenOptions::default())
+        .await
+        .unwrap();
+    let first = entry(42);
+    let late = entry(43);
+    let (seen, unseen) = (first.0.clone(), late.0.clone());
+    let inspect = move |doc: &Automerge| {
+        let heads = doc.get_heads();
+        let gate = Gate::new(doc, &heads);
+        let slots = [gate.verify(&seen), gate.verify(&unseen)];
+        (heads, slots)
+    };
+    signed::edit(remote, b, &source, vec![first]).await.unwrap();
+    let cut = there.read(inspect.clone()).await.unwrap();
+    let (heads, [accepted, absent]) = &cut;
+    assert!(matches!(
+        accepted,
+        Verdict::Accepted {
+            native: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(absent, Verdict::Accepted { native: None, .. }));
+    pull(&alice, a, b).await;
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+
+    bob.endpoint.unserve(b).await;
+    signed::edit(remote, b, &source, vec![late]).await.unwrap();
+    let (offline, [retained, added]) = there.read(inspect.clone()).await.unwrap();
+    assert_ne!(&offline, heads);
+    assert_eq!(&retained, accepted);
+    assert!(matches!(
+        added,
+        Verdict::Accepted {
+            native: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+    owner.remove_curator(proxy).await.unwrap();
+    assert_eq!(
+        local.standing(roster.into(), &[b.into()]).await,
+        [Some(Power::Read)]
+    );
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+    let before = local.doc_head_state(&roster).await.unwrap().tree_rev;
+
+    bob.endpoint.serve(b).await;
+    connect().await;
+    pull(&alice, a, b).await;
+    pull(&bob, b, a).await;
+    assert_eq!(
+        remote.standing(roster.into(), &[b.into()]).await,
+        [Some(Power::Read)]
+    );
+    // Bob's offline commit is the only new content since the owner last pulled.
+    // Compare applied heads and signed slots separately from storage progress.
+    assert!(
+        local.doc_head_state(&roster).await.unwrap().tree_rev > before,
+        "the owner's stored roster must advance past the removal cut"
+    );
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
+    assert_eq!(there.read(inspect.clone()).await.unwrap(), cut);
+
+    // Characterize the storage layer, NOT the desired listing semantics. A fresh grant to
+    // the same device makes its old commit applicable again. No one writes a new roster
+    // change. Gate alone cannot distinguish this from an authorized new editorial act.
+    owner.add_curator(proxy).await.unwrap();
+    pull(&bob, b, a).await;
+    pull(&alice, a, b).await;
+    assert_eq!(
+        remote.standing(roster.into(), &[b.into()]).await,
+        [Some(Power::Edit)]
+    );
+    let restored = (offline, [retained, added]);
+    assert_eq!(here.read(inspect.clone()).await.unwrap(), restored);
+    assert_eq!(there.read(inspect).await.unwrap(), restored);
+    drop((here, there, owner));
+    bob.shutdown().await;
+    alice.shutdown().await;
+    mesh.shutdown().await;
 }
