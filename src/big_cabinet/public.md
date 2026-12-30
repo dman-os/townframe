@@ -687,6 +687,12 @@ pub enum DatumSetQuery {
 pub struct DatumSetStore { /* private fields */ }
 impl DatumSetStore {
     pub async fn new(sql: Database, schemas: Arc<SchemaRepo>) -> Res<Self>;
+    pub async fn settled_through(
+        &self,
+        hive: &Arc<Hive>,
+        doc_id: &DocId,
+        heads: &[ChangeHash],
+    ) -> Res<()>;
     pub async fn open_all(
         &self,
         after: u64,
@@ -716,6 +722,10 @@ impl DatumSetStore {
         docs: &BTreeSet<DocId>,
     ) -> Res<BTreeSet<DocId>>;
     pub async fn run(&self, hive: Arc<Hive>, concurrency: NonZeroUsize) -> Res<()>;
+    pub async fn roster_entries(
+        &self,
+        source: &DocId,
+    ) -> Res<BTreeMap<DatumKey, DrawerAccess>>;
 }
 impl RevisionedStore for DatumSetStore;
 ```

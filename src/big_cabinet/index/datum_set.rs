@@ -18,6 +18,7 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
+use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::query::Predicate;
 use big_hive::OpenOptions;
 use big_sync_core::keyed_frontier::FrontierEntry;
@@ -26,7 +27,6 @@ use big_sync_core::keyed_frontier::KeyedFrontierError;
 use big_sync_core::revisioned_store::KeyedFrontierRevisionReader;
 use big_sync_core::revisioned_store::RevisionedStore;
 use futures::StreamExt;
-use futures::stream::FuturesUnordered;
 use keyed_frontier_sqlite::SqliteFrontierCodec;
 use keyed_frontier_sqlite::SqliteFrontierSelector;
 use keyed_frontier_sqlite::SqliteKeyedFrontier;
@@ -51,6 +51,7 @@ mod queries {
     include!("datum_set/sqlite/gen.rs");
 }
 
+mod roster;
 mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";
@@ -152,6 +153,107 @@ struct DocState {
     heads: Option<Vec<ChangeHash>>,
     /// The key epoch the heads were published at (`big_hive::executor::Frontier::epoch`).
     epoch: Option<u64>,
+    /// A new projection couldn't read this source during upgrade. Even an
+    /// unchanged-head hint must recompute all slots once it becomes available.
+    #[serde(default)]
+    pending_backfill: bool,
+}
+
+#[derive(Default)]
+struct Derived {
+    roster: Vec<(DatumKey, Option<DrawerAccess>)>,
+    edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,
+}
+
+#[derive(Default)]
+struct Backfill {
+    tags: BTreeSet<String>,
+    docs: Vec<DocId>,
+    retry: bool,
+}
+
+impl Backfill {
+    async fn pass(
+        &mut self,
+        store: &DatumSetStore,
+        hive: &Arc<Hive>,
+        concurrency: NonZeroUsize,
+    ) -> Res<()> {
+        let tags = &self.tags;
+        let retry = self.retry;
+        // Opening documents to probe them can itself wake followers. Check the
+        // registered readers in one snapshot before taking any document holds,
+        // including when a still-running machine outlives its last reader.
+        let documents = self
+            .docs
+            .iter()
+            .map(crate::hive::document_id)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| ferr!("{err:?}"))?;
+        let readers = hive
+            .individuals_with_access(&documents, keyline::power::Power::Read)
+            .await;
+        let docs = std::mem::take(&mut self.docs).into_iter().zip(readers);
+        let mut tasks = futures::stream::iter(docs)
+            .map(|(id, readers)| async move {
+                let mut state = store
+                    .doc_state(&id)
+                    .await?
+                    .expect("a stored entry belongs to a settled document");
+                if retry && !state.pending_backfill {
+                    return Res::<Option<DocId>>::Ok(None);
+                }
+                let rows = if !readers.is_empty() {
+                    let heads = state.heads.as_ref().expect("a live entry has a document");
+                    store.backfill_doc(hive, tags, id.clone(), heads).await?
+                } else {
+                    None
+                };
+                let pending = rows.is_none();
+                if pending && state.pending_backfill {
+                    return Ok(Some(id));
+                }
+                let source = id.to_string();
+                let tx = store.sql.begin_write().await?;
+                // Only retries overlap the walk. If it settled a full replacement
+                // or removal while we read, its newer projection wins.
+                if retry {
+                    let bytes = queries::doc_state(&tx, source.clone()).await?.unwrap();
+                    if serde_json::from_slice::<DocState>(&bytes)? != state {
+                        tx.commit().await?;
+                        return Ok(None);
+                    }
+                }
+                if let Some(rows) = rows {
+                    for (key, access) in rows.roster {
+                        roster::write(&tx, &source, &key, access).await?;
+                    }
+                    write_edges(&tx, rows.edges).await?;
+                }
+                if state.pending_backfill != pending {
+                    state.pending_backfill = pending;
+                    queries::put_doc(&tx, source, serde_json::to_vec(&state)?).await?;
+                }
+                tx.commit().await?;
+                if !pending {
+                    store.settled.send_modify(|settles| *settles += 1);
+                }
+                Ok(pending.then_some(id))
+            })
+            .buffer_unordered(concurrency.get());
+        while let Some(result) = tasks.next().await {
+            self.docs.extend(result?);
+        }
+        self.retry = true;
+        if self.docs.is_empty() {
+            let tx = store.sql.begin_write().await?;
+            for tag in tags {
+                queries::put_ref_tag(&tx, tag.clone()).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -165,6 +267,9 @@ struct Prepared {
     previous: Option<DocState>,
     slots: BTreeMap<DatumKey, DatumMembership>,
     replace_all: bool,
+    /// Only gate-accepted, decodable roster entries. A touched slot absent
+    /// from this map retracts its row in the same transaction as the frontier.
+    roster: BTreeMap<DatumKey, DrawerAccess>,
     /// The declared references of every gate-accepted route this projection
     /// scanned, keyed by origin. A route whose tag declares no reference
     /// position is absent rather than empty, so `settle` replaces only the
@@ -214,6 +319,70 @@ impl DatumSetStore {
     #[cfg(test)]
     pub(crate) fn subscribe_settled(&self) -> tokio::sync::watch::Receiver<u64> {
         self.settled.subscribe()
+    }
+
+    /// Wait for the worker to cover a local receipt, never for a moving global
+    /// cursor. A subsequent merge may already include the receipt's heads. An
+    /// unknown head is not covered just because it isn't in `get_changes_meta`.
+    pub async fn settled_through(
+        &self,
+        hive: &Arc<Hive>,
+        doc_id: &DocId,
+        heads: &[ChangeHash],
+    ) -> Res<()> {
+        let mut settled = self.settled.subscribe();
+        let handle = held(hive, doc_id)
+            .await?
+            .ok_or_else(|| ferr!("cannot project {doc_id} locally"))?;
+        let receipt = heads.to_vec();
+        let known = handle
+            .read(move |doc| {
+                receipt
+                    .iter()
+                    .all(|head| doc.get_change_meta_by_hash(head).is_some())
+            })
+            .await
+            .map_err(|error| ferr!("{error:?}"))?;
+        if !known {
+            return Err(ferr!("unknown receipt heads for {doc_id}"));
+        }
+        let mut checked = None;
+        loop {
+            if let Some(state) = self.doc_state(doc_id).await? {
+                if state.pending_backfill {
+                    return Err(ferr!("projection of {doc_id} is awaiting backfill"));
+                }
+                let Some(projected) = state.heads else {
+                    return Err(ferr!("document {doc_id} was removed"));
+                };
+                if heads.iter().all(|head| projected.contains(head)) {
+                    return Ok(());
+                }
+                if checked.as_ref() != Some(&projected) {
+                    let receipt = heads.to_vec();
+                    checked = Some(projected.clone());
+                    let covered = handle
+                        .read(move |doc| {
+                            projected
+                                .iter()
+                                .all(|head| doc.get_change_meta_by_hash(head).is_some())
+                                && !doc
+                                    .get_changes_meta(&projected)
+                                    .iter()
+                                    .any(|change| receipt.contains(&change.hash))
+                        })
+                        .await
+                        .map_err(|error| ferr!("{error:?}"))?;
+                    if covered {
+                        return Ok(());
+                    }
+                }
+            }
+            settled
+                .changed()
+                .await
+                .expect("the store owns the settle counter");
+        }
     }
 
     /// The subset of `docs` that has an entry, of any state, in one of `drawers`: the documents a
@@ -481,7 +650,16 @@ impl DatumSetStore {
         let stored: Option<DocState> = stored
             .map(|bytes| serde_json::from_slice(&bytes))
             .transpose()?;
-        if stored != prepared.previous {
+        // A registration-triggered backfill can finish after preparation, but
+        // cannot move heads or epoch. A job prepared while pending is already
+        // a full projection, so it is safe to apply after that marker clears.
+        let mut previous = prepared.previous;
+        if let Some(previous) = &mut previous
+            && stored.as_ref().is_some_and(|state| !state.pending_backfill)
+        {
+            previous.pending_backfill = false;
+        }
+        if stored != previous {
             return Err(ferr!(
                 "datum-set document changed during preparation: {doc_id}"
             ));
@@ -514,6 +692,16 @@ impl DatumSetStore {
                 .await?;
         }
         for (key, value) in slots {
+            let tag = key.tag().as_str();
+            if roster::TAGS.contains(&tag) {
+                roster::write(
+                    &transaction,
+                    &doc_id,
+                    &key,
+                    prepared.roster.get(&key).copied(),
+                )
+                .await?;
+            }
             match value {
                 DatumMembership::Present {
                     doc_heads,
@@ -752,7 +940,9 @@ impl<'a> DocView<'a> {
                         continue;
                     }
                     let key = match (name(1), name(2), name(3)) {
-                        (None, _, _) => {
+                        (None, _, _) | (Some(DMETA_KEY), Some("datums"), None) => {
+                            // Replacing either map can invalidate every signed slot
+                            // without writing any of the individual keys.
                             full = true;
                             None
                         }
@@ -821,7 +1011,7 @@ impl DatumSetStore {
             let doc_id = work.doc_id.clone();
             let baseline = previous
                 .clone()
-                .filter(|state| state.epoch == work.state.epoch);
+                .filter(|state| !state.pending_backfill && state.epoch == work.state.epoch);
             handle
                 .read(move |doc| -> Res<Option<Slots>> {
                     if !doc.get_missing_deps(&heads).is_empty() {
@@ -832,9 +1022,10 @@ impl DatumSetStore {
                     let mut wanted = Vec::new();
                     for (key, membership) in &slots {
                         let tag = key.tag().as_str();
-                        let hydrates = schemas
-                            .resolve_for_read(tag)
-                            .is_some_and(|schema| schema.compiled().declares_references());
+                        let hydrates = roster::TAGS.contains(&tag)
+                            || schemas
+                                .resolve_for_read(tag)
+                                .is_some_and(|schema| schema.compiled().declares_references());
                         if matches!(membership, DatumMembership::Present { .. }) && hydrates {
                             let route = DatumRoute {
                                 doc_id: doc_id.clone(),
@@ -864,7 +1055,7 @@ impl DatumSetStore {
         };
         if previous
             .as_ref()
-            .is_some_and(|state| state.heads == work.state.heads)
+            .is_some_and(|state| !state.pending_backfill && state.heads == work.state.heads)
         {
             // Only the key epoch moved: the projection is a full one (a baseline is only valid at
             // its epoch), but the document states what it stated, so what the index already holds
@@ -895,11 +1086,19 @@ impl DatumSetStore {
             return Ok(None);
         };
         let ref_edges = self.reference_edges(&work.doc_id, &slots, &values);
+        let roster = values
+            .into_iter()
+            .filter_map(|(route, value)| {
+                let access = roster::access(&route.datum_key, &value?)?;
+                Some((route.datum_key, access))
+            })
+            .collect();
         Ok(Some(Prepared {
             work,
             previous,
             slots,
             replace_all,
+            roster,
             ref_edges,
         }))
     }
@@ -919,7 +1118,7 @@ impl DatumSetStore {
         }
         let schemas = Arc::clone(&self.schemas);
         let read = handle
-            .read_at(heads, move |tx| -> Res<_> {
+            .try_read_at(heads, move |tx| -> Res<_> {
                 let Some((Value::Object(ObjType::Map), datums)) = tx.get(ROOT, "datums")? else {
                     return Ok(routes.into_iter().map(|route| (route, None)).collect());
                 };
@@ -944,8 +1143,12 @@ impl DatumSetStore {
         match read {
             Ok(values) => Ok(Some(values?)),
             // the live document does not hold the heads (yet), or is not readable now
-            Err(big_hive::ReadError::UnknownHeads(_) | big_hive::ReadError::NotYet(_)) => Ok(None),
-            Err(error) => Err(ferr!("{error:?}")),
+            Err(
+                big_hive::ReadError::UnknownHeads(_)
+                | big_hive::ReadError::NotYet(_)
+                | big_hive::ReadError::Unreadable
+                | big_hive::ReadError::Absent,
+            ) => Ok(None),
         }
     }
 
@@ -982,98 +1185,74 @@ impl DatumSetStore {
         edges
     }
 
-    /// Catch the reference edges up with the tags this build newly declares references on.
+    /// Backfill derived rows when a build first understands a tag. The historical
+    /// `big_cabinet_datum_set_ref_tags` checkpoint covers both declared references
+    /// and roster entries. The walk may already have passed these documents.
+    /// Re-extract references at the recorded slot heads and verify rosters at
+    /// the settled source heads. Neither may get ahead of the frontier.
     ///
-    /// The worker extracts edges only for the revisions it projects, so a tag whose schema starts
-    /// declaring a `reference` position has stored entries and no edges: the heads part has
-    /// already moved past them. `big_cabinet_datum_set_ref_tags` records the tags caught up this
-    /// way; at boot, before the worker walks anything, every unseen reference tag re-extracts from
-    /// its stored entries at the `doc_heads` each entry recorded — the revision that entry itself
-    /// describes, so the edges agree with the membership beside them.
-    ///
-    /// A tag is marked seen only once every document holding its entries was read and every one of
-    /// its routes extracted. One that is not local stays unseen and is retried at the next boot:
-    /// the walk does not re-emit a document that materializes at heads the index already
-    /// settled, so skipping it here would leave its edges empty for good.
-    pub(crate) async fn backfill_reference_tags(
-        &self,
-        hive: &Arc<Hive>,
-        concurrency: NonZeroUsize,
-    ) -> Res<()> {
+    /// The tag checkpoint is written last. Missed documents are durable in
+    /// `DocState` and retried on reader registration as well as by the walk.
+    async fn backfill_tags(&self, hive: &Arc<Hive>, concurrency: NonZeroUsize) -> Res<Backfill> {
         let seen: BTreeSet<String> = queries::ref_tags(&self.sql).await?.into_iter().collect();
         let unseen: BTreeSet<String> = self
             .schemas
             .reference_tags()
             .into_iter()
+            .chain(roster::TAGS.map(str::to_owned))
             .filter(|tag| !seen.contains(tag))
             .collect();
-        if unseen.is_empty() {
-            return Ok(());
+        let mut backfill = Backfill::default();
+        if !unseen.is_empty() {
+            backfill.docs = queries::ref_tag_docs(&self.sql, serde_json::to_string(&unseen)?)
+                .await?
+                .into_iter()
+                .map(|id| Ok(id.parse()?))
+                .collect::<Res<_>>()?;
+            backfill.tags = unseen;
+            backfill.pass(self, hive, concurrency).await?;
         }
-        let unseen = Arc::new(unseen);
-        let mut docs = queries::ref_tag_docs(&self.sql, serde_json::to_string(&unseen)?)
-            .await?
-            .into_iter()
-            .map(|doc_id| Ok(doc_id.parse::<DocId>()?))
-            .collect::<Res<Vec<DocId>>>()?
-            .into_iter();
-        let tasks = FuturesUnordered::new();
-        tokio::pin!(tasks);
-        let mut complete = true;
-        loop {
-            while tasks.len() < concurrency.get() {
-                let Some(doc_id) = docs.next() else {
-                    break;
-                };
-                let store = self.clone();
-                let hive = Arc::clone(hive);
-                let unseen = Arc::clone(&unseen);
-                tasks.push(async move { store.backfill_doc(&hive, &unseen, doc_id).await });
-            }
-            let Some(extracted) = tasks.next().await else {
-                break;
-            };
-            complete &= extracted?;
-        }
-        if complete {
-            let transaction = self.sql.begin_write().await?;
-            for tag in unseen.iter() {
-                queries::put_ref_tag(&transaction, tag.clone()).await?;
-            }
-            transaction.commit().await?;
-        }
-        Ok(())
+        Ok(backfill)
     }
 
-    /// Whether every one of `doc`'s stored routes in `tags` had its edges extracted.
+    /// Read before opening the write transaction: Hive can use the same database.
+    /// Nothing from this source is published until every slot can be checked.
     async fn backfill_doc(
         &self,
         hive: &Arc<Hive>,
         tags: &BTreeSet<String>,
         doc_id: DocId,
-    ) -> Res<bool> {
+        settled_heads: &[ChangeHash],
+    ) -> Res<Option<Derived>> {
         let Some(handle) = held(hive, &doc_id).await? else {
-            return Ok(false);
+            return Ok(None);
         };
         // The routes that were stored at the same heads are read together.
         let mut by_heads: BTreeMap<Vec<ChangeHash>, Vec<DatumRoute>> = BTreeMap::new();
         for record in self.query(DatumSetQuery::Doc(doc_id)).await? {
-            if tags.contains(record.route.datum_key.tag().as_str()) {
-                by_heads
-                    .entry(record.doc_heads)
-                    .or_default()
-                    .push(record.route);
+            let tag = record.route.datum_key.tag().as_str();
+            if tags.contains(tag) {
+                // Older workers missed replacement of the entire signatures map.
+                // A slot's last edit may still be valid at its own heads, but no
+                // longer at the document frontier this roster must describe.
+                let heads = if roster::TAGS.contains(&tag) {
+                    settled_heads.to_vec()
+                } else {
+                    record.doc_heads
+                };
+                by_heads.entry(heads).or_default().push(record.route);
             }
         }
-        let mut edges = BTreeMap::new();
-        let mut extracted = true;
+        let mut derived = Derived::default();
         for (heads, routes) in by_heads {
             // Stored heads the document no longer carries cannot be read; leave the tag
-            // unseen so a later boot retries once the changes are local.
+            // unseen until the history is available.
             let first = {
                 let (heads, routes) = (heads.clone(), routes.clone());
+                // A cold handle can park during hydration. Boot cannot wait on
+                // missing keys; the worker rechecks availability after Hive moves.
                 handle
-                    .read(move |doc| {
+                    .try_read(move |doc| {
                         doc.get_missing_deps(&heads).is_empty().then(|| {
                             routes
                                 .into_iter()
@@ -1082,15 +1261,12 @@ impl DatumSetStore {
                         })
                     })
                     .await
-                    .map_err(|error| ferr!("{error:?}"))?
             };
-            let Some(accepted_routes) = first else {
-                extracted = false;
-                continue;
+            let Ok(Some(accepted_routes)) = first else {
+                return Ok(None);
             };
             let Some(values) = self.hydrate(&handle, heads, accepted_routes).await? else {
-                extracted = false;
-                continue;
+                return Ok(None);
             };
             for route in routes {
                 let Some(schema) = self
@@ -1100,11 +1276,18 @@ impl DatumSetStore {
                     continue;
                 };
                 let value = values.get(&route).and_then(Option::as_ref);
-                edges.insert(route.clone(), edges_from(&route, value, schema.compiled()));
+                if roster::TAGS.contains(&route.datum_key.tag().as_str()) {
+                    let access = value.and_then(|value| roster::access(&route.datum_key, value));
+                    derived.roster.push((route.datum_key.clone(), access));
+                }
+                if schema.compiled().declares_references() {
+                    derived
+                        .edges
+                        .insert(route.clone(), edges_from(&route, value, schema.compiled()));
+                }
             }
         }
-        write_edges(&self.sql, edges).await?;
-        Ok(extracted)
+        Ok(Some(derived))
     }
 
     /// The projection of `work`'s document, ready to settle: `None` when it cannot be made yet
@@ -1117,18 +1300,17 @@ impl DatumSetStore {
                 previous,
                 slots: BTreeMap::new(),
                 replace_all: true,
+                roster: BTreeMap::new(),
                 ref_edges: BTreeMap::new(),
             }));
         }
-        if previous
-            .as_ref()
-            .is_some_and(|state| state.heads == work.state.heads && state.epoch == work.state.epoch)
-        {
+        if previous.as_ref() == Some(&work.state) {
             return Ok(Some(Prepared {
                 work,
                 previous,
                 slots: BTreeMap::new(),
                 replace_all: false,
+                roster: BTreeMap::new(),
                 ref_edges: BTreeMap::new(),
             }));
         }
@@ -1154,8 +1336,29 @@ impl DatumSetStore {
         // Before walking anything: the walk only carries documents the worker has not settled
         // yet, so the edges of a tag that newly declares references would never be extracted from
         // the entries already stored for it.
-        self.backfill_reference_tags(&hive, concurrency).await?;
-        worker::drive(self, hive, concurrency, shutdown, ready).await
+        // Registering an individual with an existing grant can restore Read
+        // without moving either heads or epoch. Subscribe before the boot pass.
+        let mut moves = hive.moves();
+        let mut backfill = self.backfill_tags(&hive, concurrency).await?;
+        let walk = worker::drive(self, Arc::clone(&hive), concurrency, shutdown, ready);
+        tokio::pin!(walk);
+        if !backfill.docs.is_empty() {
+            let resume = async {
+                while !backfill.docs.is_empty() {
+                    moves.changed().await.expect("worker owns the hive");
+                    // The registry changes before the Hub delivers readability
+                    // to live documents. Compare availability, not reader sets:
+                    // an earlier wake can see the new set but not its effects.
+                    backfill.pass(self, &hive, concurrency).await?;
+                }
+                Res::<()>::Ok(())
+            };
+            tokio::select! {
+                result = &mut walk => return result,
+                result = resume => result?,
+            }
+        }
+        walk.await
     }
 }
 
@@ -1201,7 +1404,11 @@ async fn held(hive: &Arc<Hive>, doc_id: &DocId) -> Res<Option<DocHandle>> {
     }
     // held for others (no individual of the hive reads it): nothing to index
     match handle.try_read(|_| ()).await {
-        Err(big_hive::ReadError::Unreadable) => Ok(None),
+        Err(
+            big_hive::ReadError::Unreadable
+            | big_hive::ReadError::Absent
+            | big_hive::ReadError::NotYet(big_hive::NotYet::Parked),
+        ) => Ok(None),
         _ => Ok(Some(handle)),
     }
 }

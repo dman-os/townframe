@@ -8,6 +8,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_ref_tags.sql", sql: include_str!("migrations/002_ref_tags.sql") },
     Migration { version: 3, name: "003_walk.sql", sql: include_str!("migrations/003_walk.sql") },
+    Migration { version: 4, name: "004_roster_entries.sql", sql: include_str!("migrations/004_roster_entries.sql") },
 ];
 
 pub const DELETE_EDGES_SQL: &str = include_str!("queries/delete_edges.sql");
@@ -18,6 +19,11 @@ pub async fn delete_edges(db: &impl crate::sqlite_rs_alias::Executor, origin_doc
 pub const DELETE_ENTRY_SQL: &str = include_str!("queries/delete_entry.sql");
 pub async fn delete_entry(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, datum_key: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(DELETE_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(datum_key)]).await
+}
+
+pub const DELETE_ROSTER_ENTRY_SQL: &str = include_str!("queries/delete_roster_entry.sql");
+pub async fn delete_roster_entry(db: &impl crate::sqlite_rs_alias::Executor, source: String, datum_tag: String, target: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(DELETE_ROSTER_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source), crate::sqlite_rs_alias::IntoValue::into_value(datum_tag), crate::sqlite_rs_alias::IntoValue::into_value(target)]).await
 }
 
 pub const DOC_KEYS_SQL: &str = include_str!("queries/doc_keys.sql");
@@ -52,6 +58,11 @@ pub async fn put_ref_tag(db: &impl crate::sqlite_rs_alias::Executor, tag: String
     db.execute(PUT_REF_TAG_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tag)]).await
 }
 
+pub const PUT_ROSTER_ENTRY_SQL: &str = include_str!("queries/put_roster_entry.sql");
+pub async fn put_roster_entry(db: &impl crate::sqlite_rs_alias::Executor, source: String, datum_tag: String, target: String, access: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_ROSTER_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source), crate::sqlite_rs_alias::IntoValue::into_value(datum_tag), crate::sqlite_rs_alias::IntoValue::into_value(target), crate::sqlite_rs_alias::IntoValue::into_value(access)]).await
+}
+
 pub const PUT_WALK_POSITION_SQL: &str = include_str!("queries/put_walk_position.sql");
 pub async fn put_walk_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_WALK_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
@@ -66,6 +77,25 @@ pub async fn ref_tag_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, tags:
 pub const REF_TAGS_SQL: &str = include_str!("queries/ref_tags.sql");
 pub async fn ref_tags(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<String>> {
     let set = db.query(REF_TAGS_SQL, &[]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterEntriesRow {
+    pub datum_tag: String,
+    pub target: String,
+    pub access: String,
+}
+impl crate::sqlite_rs_alias::FromRow for RosterEntriesRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(3)?;
+        Ok(RosterEntriesRow { datum_tag: row.get::<String>("datum_tag")?, target: row.get::<String>("target")?, access: row.get::<String>("access")? })
+    }
+}
+
+pub const ROSTER_ENTRIES_SQL: &str = include_str!("queries/roster_entries.sql");
+pub async fn roster_entries(db: &impl crate::sqlite_rs_alias::QueryExecutor, source: String) -> SqlResult<Vec<RosterEntriesRow>> {
+    let set = db.query(ROSTER_ENTRIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source)]).await?;
     set.all()
 }
 
