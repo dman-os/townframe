@@ -148,6 +148,332 @@ async fn a_steward_authored_edit_carries_the_devices_signature() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service() {
+    use big_cabinet_core::drawer::DrawerAccess;
+    use big_cabinet_core::drawer::DrawerChildEntry;
+    use big_cabinet_core::drawer::DrawerDocEntry;
+
+    let (hive, db, people) = test_hive::hive_with_db(&[11]).await;
+    let device = people[0];
+    let reservation = hive.reserve_doc();
+    let source = doc_id(reservation.id());
+    let target = DocId::new([42; 32]);
+    let key = DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap();
+    let child = DatumKey::from_text(DrawerChildEntry::ID, target.to_string()).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let history = stage(
+        &hive,
+        device,
+        &source,
+        vec![
+            (key.clone(), entry.clone()),
+            (
+                DatumKey::from_text(DrawerDocEntry::ID, "bad id").unwrap(),
+                entry,
+            ),
+            (
+                child.clone(),
+                serde_json::to_value(DrawerChildEntry::new(DrawerAccess::Write)).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    let receipt = history.get_heads();
+    Founding::new()
+        .reserved(&reservation)
+        .with_history(history)
+        .found(&hive, device)
+        .await
+        .unwrap();
+    let index = test_hive::index(&db).await;
+    let check = async {
+        index
+            .settled_through(&hive, &source, &receipt)
+            .await
+            .unwrap();
+        let rows = || index.roster_entries(&source);
+        assert_eq!(
+            rows().await.unwrap(),
+            BTreeMap::from([
+                (key.clone(), DrawerAccess::Read),
+                (child.clone(), DrawerAccess::Write),
+            ])
+        );
+        // Unknown access remains a signed, portable value, not an actionable
+        // entry. Replacing the same slot with known access reinstates the row.
+        for (value, expected) in [("Future", None), ("Admin", Some(DrawerAccess::Admin))] {
+            let (handle, edit) = prepare_as::<Infallible>(
+                &hive,
+                device,
+                device,
+                &source,
+                vec![(key.clone(), serde_json::json!({"access": value}))],
+                BTreeSet::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            handle.edit(device, edit).await.unwrap();
+            let heads = handle.read(Automerge::get_heads).await.unwrap();
+            index.settled_through(&hive, &source, &heads).await.unwrap();
+            assert_eq!(rows().await.unwrap().get(&key).copied(), expected);
+        }
+        // Removing one slot must not touch a child entry for the same target.
+        let (handle, removal) = prepare_as::<Infallible>(
+            &hive,
+            device,
+            device,
+            &source,
+            vec![],
+            BTreeSet::from([key]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handle.edit(device, removal).await.unwrap();
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert_eq!(
+            rows().await.unwrap(),
+            BTreeMap::from([(child, DrawerAccess::Write)])
+        );
+        // A raw change can remove every signature without touching a single
+        // content slot. The child must no longer be counted as verified.
+        handle
+            .edit(
+                device,
+                DocEdit::plain(|tx| {
+                    use automerge::transaction::Transactable;
+                    let datums = tx.get(automerge::ROOT, "datums")?.unwrap().1;
+                    let meta = tx
+                        .get(&datums, "org.example.daybook.dmeta/main")?
+                        .unwrap()
+                        .1;
+                    tx.delete(&meta, "datums")?;
+                    Ok(())
+                }),
+            )
+            .await
+            .unwrap();
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert!(rows().await.unwrap().is_empty());
+    };
+    index
+        .run_until(
+            Arc::clone(&hive),
+            std::num::NonZeroUsize::MIN,
+            check,
+            &mut None,
+        )
+        .await
+        .unwrap();
+    // The previous worker missed deletion of the whole signature map. Its
+    // stored child membership can still point to a valid, older revision.
+    db.execute_batch(include_str!(
+        "../index/datum_set/sqlite/fixtures/pre_roster.sql"
+    ))
+    .await
+    .unwrap();
+    sqlite_rs::Sql::new("UPDATE big_cabinet_datum_set_entries SET doc_heads = ")
+        .bind(serde_json::to_vec(&receipt).unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    let verify_upgrade = async {
+        index
+            .settled_through(&hive, &source, &receipt)
+            .await
+            .unwrap();
+        assert!(index.roster_entries(&source).await.unwrap().is_empty());
+    };
+    index
+        .run_until(
+            Arc::clone(&hive),
+            std::num::NonZeroUsize::MIN,
+            verify_upgrade,
+            &mut None,
+        )
+        .await
+        .unwrap();
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_heads() {
+    use std::num::NonZeroUsize;
+
+    use big_automata::rev::RevSource;
+    use big_cabinet_core::drawer::DrawerAccess;
+    use big_cabinet_core::drawer::DrawerDocEntry;
+
+    let (hive, db, people) = test_hive::hive_with_db(&[19]).await;
+    let device = people[0];
+    let reservation = hive.reserve_doc();
+    let source = doc_id(reservation.id());
+    let key = DatumKey::from_text(DrawerDocEntry::ID, DocId::new([7; 32]).to_string()).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let history = stage(&hive, device, &source, vec![(key.clone(), entry)])
+        .await
+        .unwrap();
+    let receipt = history.get_heads();
+    Founding::new()
+        .reserved(&reservation)
+        .with_history(history)
+        .found(&hive, device)
+        .await
+        .unwrap();
+    let index = test_hive::index(&db).await;
+    let parts = hive.automerge_heads_part_store();
+    let walked = async {
+        index
+            .settled_through(&hive, &source, &receipt)
+            .await
+            .unwrap();
+        loop {
+            let state = hive.doc_head_state(&reservation.id()).await.unwrap();
+            if state.automerge_heads_epoch > 0
+                && state.automerge_heads_rev == state.tree_rev
+                && index.source_revision().await.unwrap()
+                    == RevSource::latest_rev(&parts).await.unwrap()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    index
+        .run_until(Arc::clone(&hive), NonZeroUsize::MIN, walked, &mut None)
+        .await
+        .unwrap();
+    let position = index.source_revision().await.unwrap();
+    // A pre-upgrade database has the original memberships and walk position,
+    // but neither the derived rows nor the new tag checkpoints.
+    db.execute_batch(include_str!(
+        "../index/datum_set/sqlite/fixtures/pre_roster.sql"
+    ))
+    .await
+    .unwrap();
+    hive.unregister_individual(device).await;
+    let check = async {
+        assert!(index.roster_entries(&source).await.unwrap().is_empty());
+        let mut settled = index.subscribe_settled();
+        hive.register_individual(device).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), settled.changed())
+            .await
+            .expect("a returning reader wakes backfill")
+            .unwrap();
+        index
+            .settled_through(&hive, &source, &receipt)
+            .await
+            .unwrap();
+        assert_eq!(
+            index.roster_entries(&source).await.unwrap(),
+            BTreeMap::from([(key, DrawerAccess::Read)])
+        );
+        assert_eq!(RevSource::latest_rev(&parts).await.unwrap(), position);
+    };
+    index
+        .run_until(Arc::clone(&hive), NonZeroUsize::MIN, check, &mut None)
+        .await
+        .unwrap();
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_add_removes_only_observed_veto_slots() {
+    use big_cabinet_core::drawer::DrawerAccess;
+    use big_cabinet_core::drawer::DrawerDocEntry;
+
+    let (hive, people) = test_hive::people(2).await;
+    let (alice, bob) = (people[0].device, people[1].device);
+    let id = doc_id(hive.reserve_doc().id());
+    // The payload is incidental: one positive slot seeds the shared datums map,
+    // and each delist of the same document gets its own occurrence slot.
+    let slot = |name| DatumKey::from_text(DrawerDocEntry::ID, name).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let positive = slot("doc");
+    let veto_a = slot("doc-veto-1");
+    let veto_b = slot("doc-veto-2");
+    let mut left = stage(&hive, alice, &id, vec![(positive.clone(), entry.clone())])
+        .await
+        .unwrap();
+    let mut right = left.fork();
+
+    // Stage against each offline fork, not a live handle's latest heads.
+    let write = async |doc: &mut Automerge, by: IndividualId, set, remove| {
+        doc.set_actor(doc_actor(&by.to_bytes(), &id));
+        let mut plan = Draft::new(by, by, set, remove)
+            .unwrap()
+            .against(doc)
+            .unwrap()
+            .plan(&hive, &id)
+            .await
+            .unwrap();
+        let mut tx = doc.transaction();
+        let claims = CODEC.stage(&mut tx, &mut plan, None).unwrap();
+        tx.rollback();
+        let signed = signatures(&hive, by, &claims).await.unwrap();
+        let mut tx = doc.transaction();
+        CODEC
+            .stage(&mut tx, &mut plan, Some((&claims, &signed)))
+            .unwrap();
+        tx.commit();
+    };
+    // Distinguish a signed removal (Some(false)) from an unseen slot (None).
+    let present =
+        |doc: &Automerge, key: &DatumKey| match Gate::new(doc, &doc.get_heads()).verify(key) {
+            Verdict::Accepted {
+                native,
+                datum_heads,
+                ..
+            } => (!datum_heads.is_empty()).then_some(native.is_some()),
+            other => panic!("{key}: {other:?}"),
+        };
+    let add = async |doc: &mut Automerge| {
+        let observed = [&veto_a, &veto_b]
+            .into_iter()
+            .filter(|key| present(doc, key) == Some(true))
+            .cloned()
+            .collect();
+        write(doc, alice, vec![], observed).await;
+    };
+    for (doc, by, veto) in [(&mut left, alice, &veto_a), (&mut right, bob, &veto_b)] {
+        write(
+            doc,
+            by,
+            vec![(veto.clone(), entry.clone())],
+            BTreeSet::new(),
+        )
+        .await;
+        assert_eq!(present(doc, veto), Some(true));
+    }
+
+    // Alice can only remove her own veto while partitioned.
+    assert_eq!(present(&left, &veto_b), None);
+    add(&mut left).await;
+    assert_eq!(present(&left, &veto_a), Some(false));
+    left.merge(&mut right).unwrap();
+    right.merge(&mut left).unwrap();
+    for doc in [&left, &right] {
+        assert_eq!(present(doc, &positive), Some(true));
+        assert_eq!(present(doc, &veto_a), Some(false));
+        assert_eq!(present(doc, &veto_b), Some(true));
+    }
+
+    // Only an explicit Add after seeing Bob's veto clears it on both replicas.
+    add(&mut left).await;
+    right.merge(&mut left).unwrap();
+    for doc in [&left, &right] {
+        assert_eq!(present(doc, &positive), Some(true));
+        assert_eq!(present(doc, &veto_a), Some(false));
+        assert_eq!(present(doc, &veto_b), Some(false));
+    }
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn matching_unsigned_content_is_not_a_successful_no_op() {
     let test = TestHive::open(43).await;
     let data = value("main", "untrusted");

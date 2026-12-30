@@ -579,9 +579,10 @@ mod tests {
         };
         // the owner seat is the founder's realm group, never a key of the realm
         let me = identifier(founder.group);
-        let drawer = identifier(founded.reference.drawer.node());
-        let descriptor_doc =
-            Identifier::from_bytes(founded.reference.descriptor.to_bytes32().unwrap()).unwrap();
+        let drawer = identifier(descriptor.drawer);
+        let doc = |id: &DocId| Identifier::from_bytes(id.to_bytes32().unwrap()).unwrap();
+        let descriptor_doc = doc(&founded.reference.descriptor);
+        assert_ne!(drawer, descriptor_doc, "content has its own group");
 
         // each role holds its portfolio over the Drawer node
         let direct = hive.members_of(&[drawer], Reach::Direct).await;
@@ -637,7 +638,7 @@ mod tests {
             .sensitive_meta
             .as_ref()
             .expect("the sensitive doc is named");
-        let sensitive_doc = Identifier::from_bytes(sensitive_doc.to_bytes32().unwrap()).unwrap();
+        let sensitive_doc = doc(sensitive_doc);
         let doc_members = hive.members_of(&[sensitive_doc], Reach::Direct).await;
         assert_eq!(
             doc_members[&sensitive_doc],
@@ -660,17 +661,33 @@ mod tests {
                 "{role:?}"
             );
         }
-        assert!(power(me, descriptor_doc).await >= Some(Power::Edit));
 
         // the main blob inventory was founded with the drawer, named by the descriptor, and is rooted
         // in Meta: the founder writes it and every role that reads metadata reads it
         let main = descriptor
             .inventory(MAIN_INVENTORY)
             .expect("the main inventory is named");
-        let main = Identifier::from_bytes(main.to_bytes32().unwrap()).unwrap();
-        assert!(power(me, main).await >= Some(Power::Edit));
+        let main = doc(main);
         let members = identifier(roles[&RoleKind::Members]);
         assert_eq!(power(members, main).await, Some(Power::Read));
+
+        // Admin over roles must stop at Edit on content and every document founded in the plan,
+        // even for the steward who signed it.
+        let founder_keys = [me, founder.steward.into(), founder.device.into()];
+        for (name, subject) in [
+            ("content group", drawer),
+            ("descriptor", descriptor_doc),
+            ("member list", doc(&descriptor.member_list)),
+            ("manager metadata", doc(&descriptor.manager_meta)),
+            ("sensitive metadata", sensitive_doc),
+            ("main inventory", main),
+        ] {
+            assert_eq!(
+                hive.standing(subject, &founder_keys).await,
+                [Some(Power::Edit); 3],
+                "{name}: founder group, steward, device"
+            );
+        }
 
         // the descriptor is found from the drawer id alone
         assert_eq!(

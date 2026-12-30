@@ -119,11 +119,13 @@ impl Env {
                 DocState {
                     heads: Some(heads),
                     epoch: Some(frontier.epoch),
+                    pending_backfill: false,
                 }
             }
             None => DocState {
                 heads: None,
                 epoch: None,
+                pending_backfill: false,
             },
         })
     }

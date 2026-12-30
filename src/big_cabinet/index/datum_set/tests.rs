@@ -115,6 +115,7 @@ fn state(doc: &Automerge) -> DocState {
     DocState {
         heads: Some(heads),
         epoch: None,
+        pending_backfill: false,
     }
 }
 
@@ -152,6 +153,7 @@ fn project(doc: &Automerge, previous: Option<&DocState>) -> Prepared {
         previous: previous.cloned(),
         slots,
         replace_all,
+        roster: BTreeMap::new(),
         ref_edges: BTreeMap::new(),
     }
 }
@@ -702,6 +704,50 @@ async fn start_worker(
 }
 
 #[tokio::test]
+async fn settlement_waits_for_the_document_and_accepts_a_descendant_after_restart() {
+    let (mut doc, _, first, _) = fixture();
+    let receipt = doc.get_heads();
+    let mut tx = doc.transaction();
+    tx.put(&first, "value", "later").unwrap();
+    tx.commit();
+    let latest = doc.get_heads();
+    let (hive, id) = hive_with(doc).await;
+    let db = ephemeral();
+    let store = DatumSetStore::new(db.clone(), schemas()).await.unwrap();
+    let (stop, _) = {
+        let waiter = store.settled_through(&hive.hive, &id, &receipt);
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending());
+        // Settle an unrelated document. Its notification cannot satisfy this receipt.
+        store.settle(project(&fixture().0, None)).await.unwrap();
+        assert!(futures::poll!(&mut waiter).is_pending());
+        let worker = start_worker(&store, &hive).await;
+        waiter.await.unwrap();
+        worker
+    };
+    assert_eq!(
+        store.doc_state(&id).await.unwrap().unwrap().heads,
+        Some(latest)
+    );
+    stop.stop().await;
+
+    // No worker, and therefore no future wake, on this store.
+    let reopened = DatumSetStore::new(db, schemas()).await.unwrap();
+    reopened
+        .settled_through(&hive.hive, &id, &receipt)
+        .await
+        .unwrap();
+    let unknown = fixture().0.get_heads();
+    assert!(
+        reopened
+            .settled_through(&hive.hive, &id, &unknown)
+            .await
+            .is_err()
+    );
+    hive.shutdown().await;
+}
+
+#[tokio::test]
 async fn projection_does_not_acquire_sync_demand() {
     let (document, _, _, _) = fixture();
     let next = state(&document);
@@ -952,13 +998,15 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
         .await
         .unwrap();
     store
-        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
+        .backfill_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     // The repo also always knows the core datums, several of which declare references (`BranchPath`
     // among them): they have no stored entries here, so they are trivially complete and seen too.
     let mut expected = ref_schemas().reference_tags();
+    expected.extend(roster::TAGS.map(str::to_owned));
     expected.sort();
+    expected.dedup();
     assert!(expected.contains(&NOTE.to_owned()));
     assert!(expected.contains(&BranchPath::ID.to_owned()));
     let mut seen = queries::ref_tags(&sql).await.unwrap();
@@ -966,7 +1014,7 @@ async fn backfill_records_a_tag_only_once_every_stored_document_was_readable() {
     assert_eq!(seen, expected);
     // A second pass finds the tags seen and does no work.
     store
-        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
+        .backfill_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
         .await
         .unwrap();
     let mut seen = queries::ref_tags(&sql).await.unwrap();
@@ -982,16 +1030,64 @@ async fn backfill_leaves_a_tag_unseen_while_a_stored_document_is_not_local() {
         .await
         .unwrap();
     let (document, _, _, _) = fixture();
-    // Settled under DocId([1; 32]), which no hive below ever holds.
-    store.settle(project(&document, None)).await.unwrap();
-    let (elsewhere, _, _, _) = fixture();
-    let (hive, _doc_id) = hive_with(elsewhere).await;
+    let mut prepared = project(&document, None);
+    let heads = document.get_heads();
+    let (local, id) = hive_with(document).await;
+    prepared.work.doc_id = id.clone();
+    let work = prepared.work.clone();
+    store.settle(prepared).await.unwrap();
+
+    // Boot without the document, then regain it without changing its heads.
+    let empty = TestHive::open(32).await;
     store
-        .backfill_reference_tags(&hive.hive, NonZeroUsize::new(2).unwrap())
+        .backfill_tags(&empty.hive, NonZeroUsize::MIN)
         .await
         .unwrap();
     assert!(queries::ref_tags(&sql).await.unwrap().is_empty());
-    hive.shutdown().await;
+    assert!(
+        store
+            .prepare(&empty.hive, work.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    empty.shutdown().await;
+
+    let reopened = DatumSetStore::new(sql, ref_schemas()).await.unwrap();
+    assert!(
+        reopened
+            .settled_through(&local.hive, &id, &heads)
+            .await
+            .is_err()
+    );
+    let retry = reopened
+        .prepare(&local.hive, work.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(retry.replace_all);
+    // Registration caught the pending projection up after the walk prepared
+    // it, but before its transaction. The unchanged baseline must still apply.
+    reopened
+        .backfill_tags(&local.hive, NonZeroUsize::MIN)
+        .await
+        .unwrap();
+    assert!(
+        !reopened
+            .doc_state(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pending_backfill
+    );
+    reopened.settle(retry).await.unwrap();
+    reopened
+        .settled_through(&local.hive, &id, &heads)
+        .await
+        .unwrap();
+    let replay = reopened.prepare(&local.hive, work).await.unwrap().unwrap();
+    assert!(replay.slots.is_empty());
+    local.shutdown().await;
 }
 
 fn doc(byte: u8) -> DocId {
