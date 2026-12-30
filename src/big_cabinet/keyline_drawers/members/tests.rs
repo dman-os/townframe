@@ -846,56 +846,193 @@ async fn a_missing_founding_roster_blocks_rotation_even_if_the_real_pointer_is_a
     hive.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn rotation_preserves_the_roster_without_granting_an_unnamed_sensitive_role() {
-    let (hive, who) = people(4).await;
-    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-    let roster = open.verified_roster_source().await.unwrap();
-    let sensitive = open.role_node(RoleKind::Sensitive).unwrap();
-    let mut without_sensitive = open.descriptor().clone();
-    without_sensitive.sensitive_meta = None;
-    without_sensitive
-        .roles
-        .retain(|entry| entry.role != RoleKind::Sensitive);
-    open.commit_rewriting(Plan::new(&hive), without_sensitive.clone())
+async fn assert_sensitive_rotation_refused(
+    open: &OpenDrawer,
+    manager: Identifier,
+    original: &big_cabinet_core::DocId,
+    case: &str,
+) {
+    let hive = open.hive();
+    let mut current = OpenDrawer::open(hive, *open.acting(), open.reference().clone())
         .await
         .unwrap();
-    drop(open);
+    assert_eq!(current.descriptor(), open.descriptor(), "{case}");
+    // The roster is still genuine. It is the independent grant on the original
+    // member-only document that rotation must not silently leave behind.
+    current.verified_roster_source().await.unwrap();
+    let sensitive = Identifier::from(crate::hive::document_id(original).unwrap());
+    let seats = [manager];
+    let before = hive.standing(sensitive, &seats).await;
+    assert_eq!(before, [Some(Power::Edit)], "{case}");
+    let version = hive.certificate_version().await;
+    let result = current.rotate(manager).await;
+    let after = hive.standing(sensitive, &seats).await;
+    assert!(
+        matches!(result, Err(DrawerError::NotADescriptor)),
+        "{case}: rotation returned {result:?}; manager now holds {after:?}"
+    );
+    assert_eq!(hive.certificate_version().await, version, "{case}");
+    assert_eq!(after, before, "{case}");
+    let reopened = OpenDrawer::open(hive, *open.acting(), open.reference().clone())
+        .await
+        .unwrap();
+    assert_eq!(reopened.descriptor_heads, open.descriptor_heads, "{case}");
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn rotation_refuses_a_deleted_or_substituted_sensitive_binding() {
+    let (hive, who) = people(2).await;
+    let (_, _, other) = drawer(&hive, who[0]).await;
+    let (reference, _, mut open) = drawer(&hive, who[0]).await;
+    let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
+    open.add_member_manager(manager).await.unwrap();
+    let original = open.sensitive_meta_doc().unwrap().clone();
+    let directory = open.descriptor().clone();
+    let mut no_doc = directory.clone();
+    no_doc.sensitive_meta = None;
+    let mut no_role = directory.clone();
+    no_role
+        .roles
+        .retain(|entry| entry.role != RoleKind::Sensitive);
+    let mut neither = no_role.clone();
+    neither.sensitive_meta = None;
+    let mut substituted = directory.clone();
+    substituted.sensitive_meta = other.sensitive_meta_doc().cloned();
+    let mut duplicate = directory.clone();
+    duplicate.roles.push(
+        directory
+            .roles
+            .iter()
+            .find(|entry| entry.role == RoleKind::Sensitive)
+            .unwrap()
+            .clone(),
+    );
+    let mut aliased = directory.clone();
+    aliased
+        .roles
+        .iter_mut()
+        .find(|entry| entry.role == RoleKind::Members)
+        .unwrap()
+        .node = open.role_node(RoleKind::Curators).unwrap();
+    let replace = |kind| {
+        let mut changed = directory.clone();
+        let entry = changed
+            .roles
+            .iter_mut()
+            .find(|entry| entry.role == kind)
+            .unwrap();
+        entry.node = other.role_node(kind).unwrap();
+        changed
+    };
+    for (case, changed) in [
+        ("deleted pointer", no_doc),
+        ("deleted pointer and role", neither),
+        ("deleted role", no_role),
+        ("another document", substituted),
+        ("duplicate role", duplicate),
+        ("another role", replace(RoleKind::Sensitive)),
+        (
+            "another managers generation",
+            replace(RoleKind::MemberManagers),
+        ),
+        ("another members generation", replace(RoleKind::Members)),
+        ("members role aliases curators", aliased),
+    ] {
+        open.commit_rewriting(Plan::new(&hive), changed)
+            .await
+            .unwrap();
+        assert_sensitive_rotation_refused(&open, manager, &original, case).await;
+    }
+    drop((other, open));
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
+    use automerge::ActorId;
+    let (hive, who) = people(1).await;
+    let reserved = Reserved::new(&hive);
+    let owner = who[0].founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &owner,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        |original| {
+            let mut doc = descriptor_doc::stage(original)?;
+            let mut changed = original.clone();
+            changed.sensitive_meta = None;
+            let mut tx = doc.transaction();
+            descriptor_doc::write(&mut tx, &changed)?;
+            tx.commit();
+            let mut other = doc.fork();
+            changed.sensitive_meta = Some(original.member_list.clone());
+            for (branch, actor, value) in [(&mut doc, 2u8, original), (&mut other, 1u8, &changed)] {
+                branch.set_actor(ActorId::from([actor; 32]));
+                let mut tx = branch.transaction();
+                descriptor_doc::write(&mut tx, value)?;
+                tx.commit();
+            }
+            doc.merge(&mut other).unwrap();
+            assert_eq!(descriptor_doc::read(&doc)?.as_ref(), Some(original));
+            Ok::<_, String>(doc)
+        },
+    )
+    .await
+    .unwrap();
+    let open = OpenDrawer::open(&hive, owner, founded.reference)
+        .await
+        .unwrap();
+    assert!(open.descriptor().sensitive_meta.is_some());
+    assert!(
+        open.sensitive_meta_doc().is_none(),
+        "trusted a conflicted winner"
+    );
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotation_refuses_a_real_sensitive_pointer_added_only_after_founding() {
+    let (hive, who) = people(2).await;
+    let reserved = Reserved::new(&hive);
+    let owner = who[0].founder(&reserved);
+    // Leave the role, physical document and grants intact; only the founding
+    // descriptor omits the pointer. The current directory will look complete.
+    let mut source = None;
+    let reference = found_drawer(
+        &hive,
+        reserved,
+        &owner,
+        NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        },
+        |descriptor| {
+            let mut unbound = descriptor.clone();
+            source = unbound.sensitive_meta.take();
+            descriptor_doc::stage(&unbound)
+        },
+    )
+    .await
+    .unwrap()
+    .reference;
     let mut open = OpenDrawer::open(&hive, owner, reference.clone())
         .await
         .unwrap();
-    assert_eq!(open.descriptor(), &without_sensitive);
-    assert_eq!(open.sensitive_meta_doc(), None);
-    let (alice, alice_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (frank, frank_group) = invitee(&hive, who[2], reference.drawer).await;
-    let (bob, bob_group) = invitee(&hive, who[3], reference.drawer).await;
-    open.add_member_manager(alice_group).await.unwrap();
-    open.add_member_manager(frank_group).await.unwrap();
-    open.add_member(bob_group, Level::Edit).await.unwrap();
-    open.rotate(frank_group).await.expect("it still rotates");
-
-    let rotated = OpenDrawer::open(&hive, owner, reference.clone())
+    let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
+    open.add_member_manager(manager).await.unwrap();
+    let original = source.unwrap();
+    let mut changed = open.descriptor().clone();
+    changed.sensitive_meta = Some(original.clone());
+    open.commit_rewriting(Plan::new(&hive), changed)
         .await
         .unwrap();
-    assert_eq!(rotated.verified_roster_source().await.unwrap(), roster);
-    assert_eq!(rotated.descriptor().role(&RoleKind::Sensitive), None);
-    assert_eq!(rotated.sensitive_meta_doc(), None);
-    let members = rotated.role_node(RoleKind::Members).unwrap();
-    assert_ne!(Some(members), without_sensitive.role(&RoleKind::Members));
-    assert_eq!(power(&hive, &alice, members).await, Some(Power::Admin));
-    assert_eq!(power(&hive, &frank, members).await, None);
-    assert_eq!(
-        power(&hive, &bob, reference.drawer.node()).await,
-        Some(Power::Edit)
-    );
-    assert_eq!(
-        hive.standing(identifier(sensitive), &[identifier(members)])
-            .await,
-        [None],
-        "rotation grants nothing on a node the descriptor does not name"
-    );
-    drop((open, rotated));
+    assert_sensitive_rotation_refused(&open, manager, &original, "late pointer").await;
+    drop(open);
     hive.shutdown().await;
 }
 

@@ -7,6 +7,7 @@
 //! curators read it there, and a relay, which cannot read that doc, sees no title.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use automerge::ReadDoc;
@@ -21,6 +22,8 @@ use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
 use big_cabinet_core::text::TextDatum;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyline::power::Power;
 
 use super::descriptor_doc;
 use super::host::HostError;
@@ -38,61 +41,37 @@ pub struct DrawerText {
     pub description: Option<String>,
 }
 
-/// The texts read so far, by descriptor, each with the revision of the document it was read at.
-///
-/// Reading one opens the descriptor, which takes a lease and wakes whoever follows the document. A
-/// view polls the list of drawers, so a descriptor is opened again only once it has changed. A
-/// member-only title lives in a second document, so its revision is part of the reading too: a
-/// change there must invalidate the cache even when the descriptor has not moved.
+/// Cache the two documents separately, never the result of applying a realm's standing.
+/// Opening a descriptor takes a lease and wakes its followers; neither a change of standing
+/// nor a member-only edit requires opening an unchanged descriptor again.
 #[derive(Default)]
-pub(super) struct Texts(Mutex<BTreeMap<DocId, Reading>>);
+pub(super) struct Texts(Mutex<BTreeMap<DocId, Arc<Reading>>>);
 
 struct Reading {
-    rev: Rev,
-    /// The drawer's member-only doc, if it has one, and its revision, if it was here.
-    sensitive: Option<(DocId, Option<Rev>)>,
-    text: DrawerText,
+    steward: IndividualId,
+    revision: Revision,
+    public: DrawerText,
+    sensitive: Option<DocId>,
+    // Scoped to this descriptor revision, so a new pointer never inherits the old text.
+    private: Mutex<Option<(Revision, DrawerText)>>,
 }
 
+// Membership can change the materialized history at the same tree counter.
+type Revision = (Rev, big_hive::document::Epoch);
+
 impl Texts {
-    /// The member-only doc a cached reading used, if the descriptor is still at `rev`. `None` when
-    /// the descriptor has moved, so the reading must be made again before its revision is known.
-    fn sensitive_at(&self, descriptor: &DocId, rev: Rev) -> Option<Option<DocId>> {
-        self.0
-            .lock()
-            .expect("never held across a panic")
-            .get(descriptor)
-            .filter(|reading| reading.rev == rev)
-            .map(|reading| reading.sensitive.as_ref().map(|(doc, _)| doc.clone()))
-    }
-
-    fn at(&self, descriptor: &DocId, rev: Rev, sensitive_rev: Option<Rev>) -> Option<DrawerText> {
-        self.0
-            .lock()
-            .expect("never held across a panic")
-            .get(descriptor)
-            .filter(|reading| {
-                reading.rev == rev
-                    && reading.sensitive.as_ref().and_then(|(_, at)| *at) == sensitive_rev
-            })
-            .map(|reading| reading.text.clone())
-    }
-
-    fn put(
+    fn at(
         &self,
-        descriptor: DocId,
-        rev: Rev,
-        sensitive: Option<(DocId, Option<Rev>)>,
-        text: DrawerText,
-    ) {
-        self.0.lock().expect("never held across a panic").insert(
-            descriptor,
-            Reading {
-                rev,
-                sensitive,
-                text,
-            },
-        );
+        descriptor: &DocId,
+        steward: IndividualId,
+        revision: Revision,
+    ) -> Option<Arc<Reading>> {
+        self.0
+            .lock()
+            .expect("never held across a panic")
+            .get(descriptor)
+            .filter(|reading| reading.steward == steward && reading.revision == revision)
+            .cloned()
     }
 
     pub(super) fn forget(&self, descriptor: &DocId) {
@@ -164,8 +143,7 @@ impl DrawerText {
 }
 
 impl KeylineDrawers {
-    /// What `drawer` calls itself, as far as this node can read, which is nothing without a realm
-    /// in it.
+    /// What `drawer` calls itself, as far as this node's realm in it can read.
     pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError> {
         let Some(entry) = self.realms().realm_entry(drawer).await? else {
             return Ok(DrawerText::default());
@@ -173,76 +151,96 @@ impl KeylineDrawers {
         let descriptor = &entry.descriptor;
         let document = crate::hive::document_id(descriptor)
             .map_err(|_| HostError::NotADoc(descriptor.clone()))?;
-        // Taken before the read, so a change that lands in between is read again next time.
-        let Some(state) = self.hive().doc_head_state(&document).await else {
+        // The hive can open a document on another individual's standing. Check this
+        // realm even on cache hits: grants can change without either document moving.
+        let hive = self.hive();
+        let steward = entry.realm.steward;
+        let reader = [steward.into()];
+        let version = hive.certificate_version().await;
+        if hive.standing(document.into(), &reader).await[0] < Some(Power::Read) {
             return Ok(DrawerText::default());
-        };
-        // The member-only doc the last reading preferred from, if the descriptor has not moved. Its
-        // revision is checked cheaply, so an unchanged reading costs no document open.
-        let sensitive_rev = match self
-            .texts
-            .sensitive_at(descriptor, state.tree_rev)
-            .flatten()
-        {
-            Some(doc) => {
-                let id =
-                    crate::hive::document_id(&doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
-                self.hive()
-                    .doc_head_state(&id)
-                    .await
-                    .map(|state| state.tree_rev)
-            }
-            None => None,
-        };
-        if let Some(text) = self.texts.at(descriptor, state.tree_rev, sensitive_rev) {
-            return Ok(text);
         }
-        let read = read_hydrated(self.hive(), descriptor, |doc| {
-            let sensitive =
-                descriptor_doc::read(doc)?.and_then(|descriptor| descriptor.sensitive_meta);
-            Ok((DrawerText::read(doc), sensitive))
-        })
-        .await?;
-        // An unreadable descriptor can become readable with no change to the document, when its key
-        // arrives, so only a text that was read is kept.
-        let Some((public, sensitive)) = read else {
+        // Taken before the read, so a change that lands in between is read again next time.
+        let Some(state) = hive.doc_head_state(&document).await else {
             return Ok(DrawerText::default());
         };
-        let mut text = public;
-        let mut sensitive_reading = None;
-        // Something that just arrived is in the tree before the open document shows it. What was
-        // read then can be older than the tree, and must not stand for it.
-        let mut settled = state.automerge_heads_rev == state.tree_rev;
-        if let Some(sensitive) = sensitive {
-            let id = crate::hive::document_id(&sensitive)
+        let revision = (state.tree_rev, state.automerge_heads_epoch);
+        let reading = if let Some(hit) = self.texts.at(descriptor, steward, revision) {
+            hit
+        } else {
+            let locator = descriptor.clone();
+            let read = read_hydrated(hive, descriptor, move |doc| {
+                let Some(directory) =
+                    descriptor_doc::read(doc)?.filter(|d| d.drawer_id() == drawer)
+                else {
+                    return Ok((DrawerText::default(), None));
+                };
+                let sensitive = descriptor_doc::founding(doc)?
+                    .member_metadata(&directory, &locator)
+                    .cloned();
+                Ok((DrawerText::read(doc), sensitive))
+            })
+            .await?;
+            let Some((public, sensitive)) = read else {
+                return Ok(DrawerText::default());
+            };
+            let reading = Arc::new(Reading {
+                steward,
+                revision,
+                public,
+                sensitive,
+                private: Mutex::default(),
+            });
+            // Arrival in the tree can precede materialization. Never cache an older
+            // reading as the new revision, or an unreadable document as empty text.
+            if state.automerge_heads_rev == state.tree_rev {
+                self.texts
+                    .0
+                    .lock()
+                    .expect("never held across a panic")
+                    .insert(descriptor.clone(), Arc::clone(&reading));
+            }
+            reading
+        };
+        let mut text = DrawerText::default();
+        if let Some(sensitive) = &reading.sensitive {
+            let id = crate::hive::document_id(sensitive)
                 .map_err(|_| HostError::NotADoc(sensitive.clone()))?;
-            let held = self.hive().doc_head_state(&id).await;
-            sensitive_reading = Some((sensitive.clone(), held.as_ref().map(|held| held.tree_rev)));
-            // While it has not arrived there is nothing to prefer, and its arrival is a new
-            // revision, which makes this reading stale.
-            if let Some(held) = held {
-                let read = |doc: &_| Ok(DrawerText::read(doc));
-                match read_hydrated(self.hive(), &sensitive, read).await? {
-                    // Prefer the member-only texts where this node can read them. A relay cannot
-                    // read this doc, so it keeps the public texts, which hold no member-only title.
-                    Some(private) => {
-                        text.title = private.title.or(text.title);
-                        text.description = private.description.or(text.description);
-                        settled &= held.automerge_heads_rev == held.tree_rev;
+            if hive.standing(id.into(), &reader).await[0] >= Some(Power::Read)
+                && let Some(held) = hive.doc_head_state(&id).await
+            {
+                let revision = (held.tree_rev, held.automerge_heads_epoch);
+                let mut private = reading
+                    .private
+                    .lock()
+                    .expect("never held across a panic")
+                    .as_ref()
+                    .filter(|(rev, _)| *rev == revision)
+                    .map(|(_, private)| private.clone());
+                if private.is_none() {
+                    private =
+                        read_hydrated(hive, sensitive, |doc| Ok(DrawerText::read(doc))).await?;
+                    if let Some(private) = &private
+                        && held.automerge_heads_rev == held.tree_rev
+                    {
+                        *reading.private.lock().expect("never held across a panic") =
+                            Some((revision, private.clone()));
                     }
-                    // Unreadable now; its key may arrive later, so do not cache this reading.
-                    None => settled = false,
+                }
+                if let Some(private) = private {
+                    text = private;
                 }
             }
         }
-        if settled {
-            self.texts.put(
-                descriptor.clone(),
-                state.tree_rev,
-                sensitive_reading,
-                text.clone(),
-            );
+        // Don't combine permissions from different snapshots or return a reading
+        // whose grant may have been revoked while either document was opening.
+        if hive.certificate_version().await != version {
+            return Ok(DrawerText::default());
         }
+        text.title = text.title.or_else(|| reading.public.title.clone());
+        text.description = text
+            .description
+            .or_else(|| reading.public.description.clone());
         Ok(text)
     }
 
@@ -260,8 +258,7 @@ impl KeylineDrawers {
         if change == DrawerText::default() {
             return Ok(());
         }
-        // The member-only root is a different document from the descriptor. A drawer founded before
-        // that root existed has none, and a private title must not fall back to the public one.
+        // Never substitute public storage for an unverified member-only root.
         let target = if sensitive {
             open.sensitive_meta_doc()
                 .cloned()

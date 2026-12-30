@@ -808,6 +808,142 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_writes() {
+    use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
+
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let other = drawers.default_drawer().await.unwrap();
+    let original = drawers.drawer_text(other.drawer).await.unwrap();
+    assert!(original.title.is_some());
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+    let open = drawers.open_drawer(drawer.drawer).await.unwrap();
+    let mut changed = open.descriptor().clone();
+    changed.sensitive_meta = Some(other.descriptor.clone());
+    edit_hydrated(
+        &test.hive,
+        &drawer.descriptor,
+        open.acting().steward,
+        move |tx| descriptor_doc::write(tx, &changed),
+    )
+    .await
+    .unwrap();
+    let text = drawers.drawer_text(drawer.drawer).await.unwrap();
+    assert_eq!(
+        text,
+        DrawerText::default(),
+        "borrowed another drawer's title"
+    );
+    let interests = drawers
+        .metadata_interests(&mut Default::default())
+        .await
+        .unwrap();
+    assert!(!interests.contains(&(open.acting().device, other.descriptor.clone())));
+    assert!(interests.contains(&(open.acting().device, open.descriptor().member_list.clone())));
+    let private = DrawerText {
+        title: Some("Members only".into()),
+        description: None,
+    };
+    assert!(
+        drawers
+            .change_text(drawer.drawer, private, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(drawers.drawer_text(other.drawer).await.unwrap(), original);
+    drop((open, drawers));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_hive() {
+    use big_cabinet_core::text::DESCRIPTION;
+    use big_cabinet_core::text::TITLE;
+
+    use super::plain_text;
+    use crate::keyline_drawers::signed;
+
+    let test = node(1).await;
+    let drawers = service(&test).await;
+    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let sensitive = owner.sensitive_meta_doc().unwrap();
+    for (doc, title, description) in [
+        (&reference.descriptor, "Public", "Public description"),
+        (sensitive, "Members", "Members description"),
+    ] {
+        signed::edit(
+            &test.hive,
+            owner.acting().device,
+            doc,
+            vec![
+                plain_text(TITLE, title),
+                plain_text(DESCRIPTION, description),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let admission = drawers.prepare_admission(reference.clone()).await.unwrap();
+    let proxy = group_id(admission.group);
+    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    assert_eq!(
+        drawers.held_drawers().await.unwrap(),
+        vec![reference.clone()]
+    );
+    let reader = drawers.open_drawer(reference.drawer).await.unwrap();
+    let private = crate::hive::document_id(sensitive).unwrap();
+    assert!(reader.readable_by_realm(private).await);
+
+    // Neither text changes. Try the previous standing's cached reading first,
+    // then force a cold read. The founder can still read both documents.
+    let check = async |expected: DrawerText| {
+        assert_eq!(
+            drawers.drawer_text(reference.drawer).await.unwrap(),
+            expected
+        );
+        drawers.texts.forget(&reference.descriptor);
+        assert_eq!(
+            drawers.drawer_text(reference.drawer).await.unwrap(),
+            expected
+        );
+    };
+    check(DrawerText {
+        title: Some("Members".into()),
+        description: Some("Members description".into()),
+    })
+    .await;
+
+    owner.add_relay(proxy).await.unwrap();
+    owner.remove_member(proxy).await.unwrap();
+    assert!(!reader.readable_by_realm(private).await);
+    assert!(owner.readable_by_realm(private).await);
+    check(DrawerText {
+        title: Some("Public".into()),
+        description: Some("Public description".into()),
+    })
+    .await;
+    assert_eq!(
+        drawers.list_drawers().await.unwrap()[0].standing,
+        Standing::Relay
+    );
+
+    owner.remove_relay(proxy).await.unwrap();
+    check(DrawerText::default()).await;
+    assert_eq!(
+        drawers.list_drawers().await.unwrap()[0].standing,
+        Standing::Lapsed
+    );
+    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    check(DrawerText {
+        title: Some("Members".into()),
+        description: Some("Members description".into()),
+    })
+    .await;
+    drop((reader, owner, drawers));
+    test.hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn activation_requires_exact_grant_and_service_identity() {
     use big_cabinet_core::anchoring::Limits;
     use big_cabinet_core::anchoring::RequestAnchoring;

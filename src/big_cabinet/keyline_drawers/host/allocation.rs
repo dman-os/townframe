@@ -22,9 +22,7 @@ pub(in crate::keyline_drawers) async fn create_local(
     accepts: Vec<DocKind>,
     used_as: DrawerUse,
 ) -> Result<DrawerRef, HostError> {
-    let permit = host
-        .local_drawer
-        .clone()
+    let permit = std::sync::Arc::clone(&host.local_drawer)
         .acquire_owned()
         .await
         .expect("never closed");
