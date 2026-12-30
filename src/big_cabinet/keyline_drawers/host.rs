@@ -19,6 +19,7 @@ use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::ListedDoc;
 use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
 use big_cabinet_core::text::TextDatum;
 use big_hive::Interest;
@@ -52,7 +53,6 @@ use super::realm::RealmEntry;
 use super::realm::RealmError;
 use super::realm::Realms;
 use super::signed;
-use super::titles::DrawerText;
 use crate::hive::Founding;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
@@ -60,6 +60,13 @@ use crate::index::datum_set::DatumSetStore;
 mod allocation;
 #[cfg(test)]
 mod tests;
+
+fn plain_text(slot: &str, value: &str) -> (DatumKey, serde_json::Value) {
+    (
+        DatumKey::from_text(TextDatum::ID, slot).expect("a text key is well formed"),
+        serde_json::to_value(TextDatum::plain(value)).expect("a text serializes"),
+    )
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -401,10 +408,34 @@ impl KeylineDrawers {
             .realms
             .mint(drawer, reserved.proxy(), &reserved.descriptor(), used_as)
             .await?;
-        self.register_steward(realm.steward);
         let founded = async {
-            Realms::register(&self.hive, &realm).await?;
-            self.minted(&realm).await;
+            realm.register(self).await?;
+            let initial = match used_as {
+                DrawerUse::Ordinary => None,
+                DrawerUse::Default => Some((
+                    "Main drawer",
+                    "Made by this node for documents that were given no other drawer.",
+                )),
+                DrawerUse::System => Some((
+                    "This node",
+                    "Cartridges, their settings and grants, and which are installed. Never shared.",
+                )),
+            };
+            // A follow-up edit could be lost after founding, and on restart an
+            // absent title is indistinguishable from one the owner removed.
+            let seed = if let Some((title, description)) = initial {
+                let values = vec![
+                    plain_text(TITLE, title),
+                    plain_text(DESCRIPTION, description),
+                ];
+                Some(
+                    signed::Seed::sign(&self.hive, realm.device, &reserved.descriptor(), values)
+                        .await
+                        .map_err(FoundError::Content)?,
+                )
+            } else {
+                None
+            };
             Ok::<_, HostError>(
                 found_drawer(
                     &self.hive,
@@ -414,7 +445,10 @@ impl KeylineDrawers {
                         realm_default: used_as == DrawerUse::Default,
                         accepts,
                     },
-                    descriptor_doc::stage,
+                    |descriptor| match seed {
+                        Some(seed) => seed.finish(|tx| descriptor_doc::write(tx, descriptor)),
+                        None => descriptor_doc::stage(descriptor),
+                    },
                 )
                 .await?,
             )
@@ -423,10 +457,7 @@ impl KeylineDrawers {
         let founded = match founded {
             Ok(founded) => founded,
             Err(error) => {
-                if let Some(observer) = self.observer.get() {
-                    observer.forgotten(&realm).await;
-                }
-                self.realms.forget(drawer).await?;
+                realm.retire(self).await?;
                 return Err(error);
             }
         };
@@ -448,20 +479,15 @@ impl KeylineDrawers {
                 DrawerUse::Ordinary,
             )
             .await?;
-        self.register_steward(realm.steward);
         let founded = async {
-            Realms::register(&self.hive, &realm).await?;
-            self.minted(&realm).await;
+            realm.register(self).await?;
             found_proxy(&self.hive, reservation, &realm)
                 .await
                 .map_err(HostError::Proxy)
         }
         .await;
         if let Err(error) = founded {
-            if let Some(observer) = self.observer.get() {
-                observer.forgotten(&realm).await;
-            }
-            self.realms.forget(reference.drawer).await?;
+            realm.retire(self).await?;
             return Err(error);
         }
         let entry = self.entry(reference.drawer).await?;
@@ -620,15 +646,7 @@ impl KeylineDrawers {
                 return Ok(entry.reference());
             }
         }
-        let made = self.create(DocKind::everything(), true).await?;
-        let text = DrawerText {
-            title: Some("Main drawer".into()),
-            description: Some(
-                "Made by this node for documents that were given no other drawer.".into(),
-            ),
-        };
-        self.change_text(made.drawer, text, false).await?;
-        Ok(made)
+        self.create(DocKind::everything(), true).await
     }
 
     /// The drawers this node's realms know, without their titles, and with all that the node itself
@@ -711,15 +729,7 @@ impl KeylineDrawers {
         if let Some(entry) = self.realms.realm_entry(drawer).await?
             && entry.lapsed_at.is_some()
         {
-            if let Some(observer) = self.observer.get() {
-                observer.forgotten(&entry.realm).await;
-            }
-            // The realm's key material is about to be erased, so its individuals must stop being
-            // this hive's: a hive reopened on this database would otherwise try to act as one of
-            // them (and a hydrate as an individual with no keys is a refusal, not a read).
-            self.hive.unregister_individual(entry.realm.steward).await;
-            self.hive.unregister_individual(entry.realm.device).await;
-            self.realms.forget(drawer).await?;
+            entry.realm.retire(self).await?;
             self.texts.forget(&entry.descriptor);
             self.pending
                 .lock()
@@ -753,11 +763,7 @@ impl KeylineDrawers {
         let device = open.acting().device;
         let reservation = self.hive.reserve_doc();
         let doc = crate::hive::doc_id(reservation.id());
-        let title = (
-            DatumKey::from_text(TextDatum::ID, TITLE).expect("the title key is well formed"),
-            serde_json::to_value(TextDatum::plain(title)).expect("a text serializes"),
-        );
-        let history = signed::stage(&self.hive, device, &doc, vec![title])
+        let history = signed::stage(&self.hive, device, &doc, vec![plain_text(TITLE, title)])
             .await
             .map_err(InviteHostError::Failed)?;
         let document = Founding::new()
@@ -853,6 +859,32 @@ impl KeylineDrawers {
             .judge(&drawer.node().0, Identifier::from(document))
             .await?;
         Ok((document, verdict))
+    }
+}
+
+impl Realm {
+    async fn register(&self, host: &KeylineDrawers) -> Result<(), RealmError> {
+        host.register_steward(self.steward);
+        Realms::register(&host.hive, self).await?;
+        host.minted(self).await;
+        Ok(())
+    }
+
+    async fn retire(&self, host: &KeylineDrawers) -> Result<(), RealmError> {
+        if let Some(observer) = host.observer.get() {
+            observer.forgotten(self).await;
+        }
+        // Even a failed founding can have registered one or both individuals.
+        // Stop using them before erasing the realm's key material: a hive reopened
+        // on this database would otherwise try to act as one of them (and a
+        // hydrate as an individual with no keys is a refusal, not a read).
+        host.hive.unregister_individual(self.steward).await;
+        host.hive.unregister_individual(self.device).await;
+        host.stewards
+            .write()
+            .expect("never held across a panic")
+            .remove(&self.steward);
+        host.realms.forget(self.drawer).await
     }
 }
 

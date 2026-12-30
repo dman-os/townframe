@@ -202,20 +202,59 @@ pub(super) async fn stage(
     if values.is_empty() {
         return Ok(crate::hive::seeded_history());
     }
-    let draft = Draft::new(by, by, values, BTreeSet::new())?;
-    let mut plan = draft.plan(hive, doc_id).await?;
-    let mut doc = Automerge::new();
-    doc.set_actor(doc_actor(&by.to_bytes(), doc_id));
-    let mut tx = doc.transaction();
-    let claims = CODEC.stage(&mut tx, &mut plan, None).map_err(error)?;
-    tx.rollback();
-    let signatures = signatures(hive, by, &claims).await?;
-    let mut tx = doc.transaction();
-    CODEC
-        .stage(&mut tx, &mut plan, Some((&claims, &signatures)))
-        .map_err(error)?;
-    tx.commit();
-    Ok(doc)
+    Seed::sign(hive, by, doc_id, values)
+        .await?
+        .finish(|_| Ok(()))
+}
+
+/// Sign before the founding batch is built. Its synchronous content builder can
+/// then add the graph-checked descriptor to the same dependency-free change.
+pub(super) struct Seed {
+    doc: Automerge,
+    plan: Plan,
+    claims: BTreeMap<DatumKey, DatumClaim>,
+    signatures: BTreeMap<DatumKey, SignatureBytes>,
+}
+
+impl Seed {
+    pub(super) async fn sign(
+        hive: &Hive,
+        by: IndividualId,
+        doc_id: &DocId,
+        values: Vec<(DatumKey, Value)>,
+    ) -> Result<Self, String> {
+        let draft = Draft::new(by, by, values, BTreeSet::new())?;
+        let mut plan = draft.plan(hive, doc_id).await?;
+        let mut doc = Automerge::new();
+        doc.set_actor(doc_actor(&by.to_bytes(), doc_id));
+        let mut tx = doc.transaction();
+        let claims = CODEC.stage(&mut tx, &mut plan, None).map_err(error)?;
+        tx.rollback();
+        let signatures = signatures(hive, by, &claims).await?;
+        Ok(Self {
+            doc,
+            plan,
+            claims,
+            signatures,
+        })
+    }
+
+    pub(super) fn finish(
+        mut self,
+        content: impl FnOnce(&mut automerge::transaction::Transaction<'_>) -> Result<(), String>,
+    ) -> Result<Automerge, String> {
+        let mut tx = self.doc.transaction();
+        CODEC
+            .stage(
+                &mut tx,
+                &mut self.plan,
+                Some((&self.claims, &self.signatures)),
+            )
+            .map_err(error)?;
+        content(&mut tx)?;
+        tx.commit();
+        Ok(self.doc)
+    }
 }
 
 pub(super) async fn edit(

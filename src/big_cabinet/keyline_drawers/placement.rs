@@ -21,7 +21,6 @@ use super::host::Judged;
 use super::host::KeylineDrawers;
 use super::listing::ListingError;
 use super::realm::DrawerUse;
-use super::titles::DrawerText;
 
 #[derive(Clone)]
 pub struct Placement {
@@ -55,14 +54,6 @@ impl Placement {
                 DrawerUse::System,
             )
             .await?;
-        let text = DrawerText {
-            title: Some("This node".into()),
-            description: Some(
-                "Cartridges, their settings and grants, and which are installed. Never shared."
-                    .into(),
-            ),
-        };
-        drawers.change_text(reference.drawer, text, false).await?;
         Ok(Self { drawers, reference })
     }
 
