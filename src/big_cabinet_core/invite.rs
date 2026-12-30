@@ -3,7 +3,7 @@
 //! Invites run on standard Keyline drawers without introducing any authority edge between the
 //! target drawer and an invite drawer, invite usher, or invitee bid realm. All datums and string
 //! vocabularies here are open (`Extra` + `open_string`): a peer carrying future fields, transports,
-//! notice tiers, or invite kinds stores and round-trips them untouched, while operating code
+//! or invite kinds stores and round-trips them untouched, while operating code
 //! switches on the closed `Known*` mirrors via `.known()`.
 
 use jiff::Timestamp;
@@ -309,20 +309,6 @@ impl From<KnownInviteAdmissionStatus> for InviteAdmissionStatus {
     }
 }
 
-/// Legacy field required by stored [`InviteNotice`] records, not an application disclosure choice.
-#[macros::datum(open_string)]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum InviteNoticeTier {
-    #[serde(rename = "minimal")]
-    Minimal,
-    #[serde(rename = "titled")]
-    Titled,
-    #[serde(rename = "detailed")]
-    Detailed,
-    #[datum(other)]
-    Unknown(String),
-}
-
 /// Standing in the target drawer that admitting a bid under an [`InviteRecord`] grants.
 #[macros::datum(open_string)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -411,13 +397,13 @@ impl From<KnownInviteGrantRole> for InviteGrantRole {
     }
 }
 
-/// Persisted invite preview. The tier is retained for existing readers of [`Invite`].
+/// Only what the issuer explicitly shares with anyone holding the link. An empty notice
+/// discloses nothing; neither field is inferred from the drawer or from the other field.
 #[macros::datum]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteNotice {
-    pub tier: InviteNoticeTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

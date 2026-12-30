@@ -67,6 +67,7 @@ Inventory at `08d62adbf`: [49 methods](../../../src/big_cabinet_core/public.md#m
 
 - [x] Omission never publishes a title, including summary-only notices (#746).
 - [x] Replace notice tiers with explicit fields at the application boundary. Return a preview rather than routing, commitment and custody data. Both CLI and Daytxt support summary without title (#753).
+- [x] Use `invite::InviteNotice` for storage, submission and previews. Remove the persisted tier and conversions. Verify all four title/summary combinations and preserve extension fields through signing, opening and submission.
 - [x] Remove `inviteDoc` from issue, open and list replies (#762). Compare the invitation ID and explicit notice instead. Preserve the stored record and encoded link for delivery; the logical ID is still called `inviteDrawer`.
 - [x] Remove `bidDoc` from submission, pending and decided replies. Delivery still looks up the document in the private attempt record. Bid identifiers and attribution remain in A.
 - [x] Limit pending interests to 32 unambiguous pairs per link, separate approved delivery and release rejected pairs on observed decisions (#754). This does not limit certificate enumeration.

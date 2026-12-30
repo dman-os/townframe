@@ -398,7 +398,7 @@ impl KeylineDrawers {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
             // Never fill in the drawer's title, which may be member-only.
-            notice: params.notice.into(),
+            notice: params.notice,
             usher: document::reference::<NodeTicket>("usher"),
             inbox_group: None,
             bid_at: host
@@ -489,7 +489,7 @@ impl KeylineDrawers {
             invite: InvitePreview {
                 kind: invite.kind,
                 status: invite.status,
-                notice: invite.notice.into(),
+                notice: invite.notice,
                 expires_at: invite.expires_at,
             },
         })
@@ -708,7 +708,7 @@ impl KeylineDrawers {
             views.push(SubmittedBidView {
                 offered_group: bid.group,
                 invite_drawer: bid.invite_drawer,
-                notice: bid.notice.into(),
+                notice: bid.notice,
                 submitted_at: bid.submitted_at,
                 expires_at: bid.expires_at,
                 state,

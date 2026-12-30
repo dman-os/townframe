@@ -32,7 +32,6 @@ pub use invites::DrawerInvites;
 pub use invites::InviteAction;
 pub use invites::InviteAdmissionView;
 pub use invites::InviteBidView;
-pub use invites::InviteNotice;
 pub use invites::InvitePreview;
 pub use invites::InviteView;
 pub use invites::IssueInvite;
