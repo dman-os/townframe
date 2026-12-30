@@ -30,8 +30,8 @@ pub struct IssueInvite {
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
     pub grant_role: KnownInviteGrantRole,
-    /// What an invitee sees before joining. If it states no title, a `titled` or `detailed` notice
-    /// takes the drawer's own.
+    /// What an invitee sees before joining. An omitted title stays absent at every tier;
+    /// include it explicitly to publish it to anyone with the link.
     pub notice: InviteNotice,
     /// If absent, a hosted invite is open for 30 days, and any other one until it is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

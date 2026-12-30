@@ -31,8 +31,6 @@ use big_cabinet_core::invite::InviteDocStatus;
 use big_cabinet_core::invite::InviteKind;
 use big_cabinet_core::invite::InviteLink;
 use big_cabinet_core::invite::InviteLinkV1;
-use big_cabinet_core::invite::InviteNotice;
-use big_cabinet_core::invite::InviteNoticeTier;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteAdmissionStatus;
@@ -280,24 +278,6 @@ impl KeylineDrawers {
         Ok(invite_open)
     }
 
-    /// `notice` with the drawer's own title, if its issuer stated none and chose to show one. An
-    /// invitee has no access to the drawer yet, so the invite carries a copy.
-    async fn titled(
-        &self,
-        mut notice: InviteNotice,
-        drawer: DrawerId,
-    ) -> Result<InviteNotice, HostError> {
-        // An unknown tier may be a more private one, so it shows only what its issuer stated.
-        let shows_title = matches!(
-            notice.tier,
-            InviteNoticeTier::Titled | InviteNoticeTier::Detailed
-        );
-        if shows_title && notice.title.is_none() {
-            notice.title = self.drawer_text(drawer).await?.title;
-        }
-        Ok(notice)
-    }
-
     async fn publish_temporary(
         self: &Arc<Self>,
         open: &OpenDrawer,
@@ -353,7 +333,6 @@ impl KeylineDrawers {
             Some(_) => Some(hosted_until(params.expires_at)?),
             None => params.expires_at,
         };
-        let notice = self.titled(params.notice, params.drawer).await?;
         let mut collection = self.collection.nodes(params.drawer);
         if collection.is_empty()
             && let Some(expires) = expires_at.filter(|_| host.is_some())
@@ -416,7 +395,8 @@ impl KeylineDrawers {
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
-            notice,
+            // A notice tier is not consent to publish the drawer's title, which may be member-only.
+            notice: params.notice,
             usher: document::reference::<NodeTicket>("usher"),
             inbox_group: None,
             bid_at: host

@@ -1794,7 +1794,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_it() {
+async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_change_the_title() {
     use crate::keyline_drawers::members::DrawerError;
     use crate::keyline_drawers::titles::DrawerText;
 
@@ -1816,7 +1816,13 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
         .await
         .unwrap();
 
-    let invite = async |tier: KnownInviteNoticeTier, stated: Option<&str>| {
+    let invite = async |tier: KnownInviteNoticeTier, title: Option<&str>, summary: Option<&str>| {
+        let notice = InviteNotice {
+            tier: tier.into(),
+            title: title.map(Into::into),
+            summary: summary.map(Into::into),
+            extra: Default::default(),
+        };
         let issued = alice
             .drawers
             .issue_invite(IssueInvite {
@@ -1824,26 +1830,31 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
                 capability: None,
                 drawer: target.drawer,
                 grant_role: KnownInviteGrantRole::MemberEdit,
-                notice: InviteNotice {
-                    tier: tier.into(),
-                    title: stated.map(Into::into),
-                    summary: None,
-                    extra: Default::default(),
-                },
+                notice: notice.clone(),
                 expires_at: None,
                 base_url: None,
             })
             .await
             .unwrap();
         let shown = bob.drawers.open_invite(&issued.invite_link).await.unwrap();
-        (issued, shown.invite.notice.title)
+        assert_eq!(shown.invite.notice, notice);
+        issued
     };
-    let (_, minimal) = invite(KnownInviteNoticeTier::Minimal, None).await;
-    assert_eq!(minimal, None);
-    let (_, stated) = invite(KnownInviteNoticeTier::Titled, Some("Join us")).await;
-    assert_eq!(stated.as_deref(), Some("Join us"));
-    let (issued, titled) = invite(KnownInviteNoticeTier::Titled, None).await;
-    assert_eq!(titled.as_deref(), Some("Project Oak"));
+    invite(KnownInviteNoticeTier::Minimal, None, None).await;
+    invite(KnownInviteNoticeTier::Titled, Some("Join us"), None).await;
+    invite(KnownInviteNoticeTier::Titled, None, None).await;
+
+    // A summary is not permission to publish the member-only title or the descriptor title.
+    alice
+        .drawers
+        .change_text(
+            target.drawer,
+            title("Secret plans"),
+            /*sensitive*/ true,
+        )
+        .await
+        .unwrap();
+    let issued = invite(KnownInviteNoticeTier::Detailed, None, Some("Join us")).await;
 
     let bid = bob
         .drawers
@@ -1885,6 +1896,12 @@ async fn an_invite_shows_the_drawers_title_and_a_member_reads_but_cannot_change_
         })
         .await;
     };
+    bob_reads("Secret plans").await;
+    alice
+        .drawers
+        .change_text(target.drawer, title(""), /*sensitive*/ true)
+        .await
+        .unwrap();
     bob_reads("Project Oak").await;
     alice
         .drawers
