@@ -284,11 +284,11 @@ impl FromStr for MetaRoot {
     }
 }
 
-/// `org.example.daybook.drawer.roster/main`: marks the canonical roster on the drawer doc.
-/// Today every entry is a datum on the drawer doc itself, so the marker has nothing to say:
-/// it carries the `empty: true` convention, and the fields a future roster layout needs
-/// (external docs, ranges, shard routing — ADR 019 sharding design) land beside it as optional
-/// fields without a new datum tag. A separate one-member layout vocabulary would state no fact.
+/// `org.example.daybook.drawer.roster/main`: seeds the shared map of a roster source before
+/// concurrent writers add slots. The marker is not authority: the drawer's directory selects
+/// the source, independently of the lifetime of any one marker. The initial layout keeps entries
+/// inline with this marker and uses the `empty: true` convention. Future layouts can carry
+/// additional routing information without changing the datum tag (ADR 019 sharding design).
 #[macros::datum(authority = Drawer::ID, name = "roster")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

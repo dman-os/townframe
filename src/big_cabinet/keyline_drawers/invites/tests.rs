@@ -757,7 +757,16 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
             .is_some()
     })
     .await;
+    let source = open.descriptor().roster.as_ref().unwrap();
+    until("the relay has fetched the verified roster", || async {
+        read_hydrated(&bob.test.hive, source, |_| Ok(()))
+            .await
+            .unwrap()
+            .is_some()
+    })
+    .await;
     let wanted = metadata_docs(&bob).await;
+    assert!(wanted.contains(source));
     assert!(wanted.contains(&list));
     assert!(!wanted.contains(&doc));
     let document = crate::hive::document_id(&doc).unwrap();

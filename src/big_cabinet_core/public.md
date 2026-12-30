@@ -2912,6 +2912,7 @@ pub struct DrawerDescriptor {
     pub manager_meta: DocId,
     pub inventories: Vec<InventoryEntry>,
     pub member_list: DocId,
+    pub roster: Option<DocId>,
     pub sensitive_meta: Option<DocId>,
     pub extra: crate::datum::Extra,
 }

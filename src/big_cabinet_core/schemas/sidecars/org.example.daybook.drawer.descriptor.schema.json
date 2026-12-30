@@ -48,6 +48,13 @@
           },
           "type": "array"
         },
+        "roster": {
+          "description": "Initial editorial roster source. Absent on legacy drawers. This pointer alone grants\nnothing: readers check the founding binding and the current curator generation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sensitiveMeta": {
           "description": "The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and\nCurators read it, and Relays hold nothing over it. `None` in a drawer founded before the\nrole was minted.",
           "type": [

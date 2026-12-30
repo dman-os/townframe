@@ -278,6 +278,11 @@ pub struct DrawerDescriptor {
     /// Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub member_list: DocId,
+    /// Initial editorial roster source. Absent on legacy drawers. This pointer alone grants
+    /// nothing: readers check the founding binding and the current curator generation.
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster: Option<DocId>,
     /// The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and
     /// Curators read it, and Relays hold nothing over it. `None` in a drawer founded before the
     /// role was minted.
@@ -341,6 +346,7 @@ mod tests {
             realm_default: true,
             manager_meta: DocId::new([6; 32]),
             member_list: DocId::new([8; 32]),
+            roster: Some(DocId::new([9; 32])),
             sensitive_meta: Some(DocId::new([7; 32])),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
@@ -371,6 +377,17 @@ mod tests {
             serde_json::from_value::<RoleKind>(json!("managerMeta")).unwrap(),
             RoleKind::ManagerMeta
         );
+    }
+
+    #[test]
+    fn a_legacy_descriptor_has_no_roster_and_preserves_unknown_directory_fields() {
+        let mut value = serde_json::to_value(descriptor()).unwrap();
+        assert_eq!(value["roster"], json!(DocId::new([9; 32]).to_string()));
+        value.as_object_mut().unwrap().remove("roster");
+        value["futureDirectory"] = json!({"epoch": 7});
+        let older: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(older.roster, None);
+        assert_eq!(serde_json::to_value(older).unwrap(), value);
     }
 
     #[test]

@@ -64,9 +64,13 @@ use super::realm::Realm;
 use crate::hive::Founding;
 use crate::hive::Hive;
 
+mod directory;
 mod record;
 pub(super) use record::Change;
 pub(super) use record::founder_entry;
+
+#[cfg(test)]
+mod retention;
 
 fn power_of(level: Level) -> Power {
     match level {
@@ -127,6 +131,8 @@ pub struct OpenDrawer {
     acting: Realm,
     reference: DrawerRef,
     descriptor: DrawerDescriptor,
+    // Keep malformed directory evidence local to roster operations, not ordinary drawer reads.
+    founding_roster: Result<Option<big_cabinet_core::DocId>, String>,
     // Rewrites must not overwrite roles that arrived after this descriptor was read.
     descriptor_heads: Vec<automerge::ChangeHash>,
 }
@@ -178,8 +184,14 @@ impl OpenDrawer {
             .get_doc(&document, OpenOptions::default())
             .await
             .map_err(|_| DrawerError::Draining)?;
-        let (descriptor, descriptor_heads) = handle
-            .read(|doc| Ok((descriptor_doc::read(doc)?, doc.get_heads())))
+        let (descriptor, descriptor_heads, founding_roster) = handle
+            .read(|doc| {
+                Ok((
+                    descriptor_doc::read(doc)?,
+                    doc.get_heads(),
+                    descriptor_doc::founding_roster(doc),
+                ))
+            })
             .await
             .map_err(|rejected| match rejected {
                 big_hive::document::Rejected::Unreadable => DrawerError::Unreadable,
@@ -201,6 +213,7 @@ impl OpenDrawer {
             reference,
             descriptor,
             descriptor_heads,
+            founding_roster,
         })
     }
 
@@ -721,7 +734,8 @@ impl OpenDrawer {
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
     /// still revoke is live afterwards. The member list keeps its Meta root and the
     /// sensitive doc its Sensitive root, but the new generation replaces the old manager Edit
-    /// grants and the removed manager's direct placeholder grant is revoked.
+    /// grants and the removed manager's direct placeholder grant is revoked. For a drawer with
+    /// a roster, only the new Curators generation keeps the revocable Edit grant.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
     /// generation is retired from the Drawer node, Meta and Sensitive in the same batch. The new
@@ -791,6 +805,15 @@ impl OpenDrawer {
             .revoke(identifier(old_managers), group(manager_meta), false)
             .add(new_managers, member_list, Power::Edit)
             .revoke(identifier(old_managers), member_list, false);
+        // The roster's Meta and Owners roots stay put. Never transfer authority to a document on
+        // the strength of a descriptor pointer alone, or keep the old class as a writer.
+        if let Some(roster) = self.verified_roster_source().await? {
+            batch.add(new_curators, roster, Power::Edit).revoke(
+                identifier(old_curators),
+                roster,
+                false,
+            );
+        }
         self.revoke_profiles(&mut batch, removed).await?;
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted

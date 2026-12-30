@@ -11,7 +11,8 @@
 //!                    └ edit ▶ Sensitive ◀── Members, Curators (read), never Relays
 //! Shared, Delisted: empty nodes rooted in the Drawer (edit, read)
 //! Members, Curators ──edit──▶ Drawer      Relays ──relay──▶ Drawer
-//! Descriptor, Member list ──edit──▶ Meta    Drawer ──relay──▶ Descriptor (discovery edge)
+//! Descriptor, Member list, Roster ──edit──▶ Meta    Drawer ──relay──▶ Descriptor (discovery edge)
+//! Curators ──edit──▶ Roster (revocable on rotation)
 //! Sensitive metadata ──edit──▶ Sensitive
 //! MemberManagers ──edit──▶ Member list, Sensitive metadata (revocable on rotation)
 //! ```
@@ -21,7 +22,8 @@
 //! founded with the founder as its Admin, the Drawer with Owners at Edit, and so on up the table
 //! above. The memberships that are not roots (Members and Curators into the Drawer, Members,
 //! Curators and Relays into Meta, Members and Curators into Sensitive) are signed by the founder,
-//! an Admin of Owners, in the same batch. Curators read Meta (unlike the ADR's first drawing, where
+//! an Admin of Owners, in the same batch, as is Curators' Edit grant on the roster.
+//! Curators read Meta (unlike the ADR's first drawing, where
 //! only Members did) so that a curator can open the descriptor without also being a member, and
 //! read Sensitive for the same reason.
 //!
@@ -56,7 +58,10 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use automerge::Automerge;
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::DrawerRoster;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
@@ -112,6 +117,8 @@ pub enum FoundError<E: std::fmt::Debug> {
     Content(E),
     #[error("the founder's member record could not be signed: {0}")]
     MemberList(String),
+    #[error("the roster marker could not be signed: {0}")]
+    Roster(String),
     #[error("the descriptor's content cannot be stored as commits")]
     Unstorable,
 }
@@ -130,6 +137,7 @@ pub struct Reserved {
     descriptor: DocReservation,
     manager_meta_doc: DocReservation,
     member_list: DocReservation,
+    roster: DocReservation,
     sensitive_meta_doc: DocReservation,
     main_inventory: DocReservation,
 }
@@ -143,6 +151,7 @@ impl Reserved {
             descriptor: hive.reserve_doc(),
             manager_meta_doc: hive.reserve_doc(),
             member_list: hive.reserve_doc(),
+            roster: hive.reserve_doc(),
             sensitive_meta_doc: hive.reserve_doc(),
             main_inventory: hive.reserve_doc(),
         }
@@ -212,6 +221,7 @@ impl Reserved {
             realm_default: new.realm_default,
             manager_meta: crate::hive::doc_id(self.manager_meta_doc.id()),
             member_list: crate::hive::doc_id(self.member_list.id()),
+            roster: Some(crate::hive::doc_id(self.roster.id())),
             sensitive_meta: Some(crate::hive::doc_id(self.sensitive_meta_doc.id())),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
@@ -268,6 +278,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         descriptor: descriptor_doc,
         manager_meta_doc,
         member_list,
+        roster,
         sensitive_meta_doc,
         main_inventory,
     } = reserved;
@@ -299,6 +310,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         ],
         descriptor_doc.id(),
         member_list.id(),
+        roster.id(),
         sensitive_meta_doc.id(),
     );
     let founder_history = super::signed::stage(
@@ -309,15 +321,31 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     )
     .await
     .map_err(FoundError::MemberList)?;
+    // Seed one shared datums map before curators can independently add entries.
+    let roster_history = super::signed::stage(
+        hive,
+        founder.device,
+        descriptor
+            .roster
+            .as_ref()
+            .expect("founding reserves a roster"),
+        vec![(
+            DatumKey::from_text(DrawerRoster::ID, "main").expect("a valid roster slot"),
+            serde_json::to_value(DrawerRoster::inline()).expect("a roster marker serializes"),
+        )],
+    )
+    .await
+    .map_err(FoundError::Roster)?;
     let mut plan = Plan::<_, Infallible>::new(hive);
     plan.memberships(by, batch);
-    // Every metadata reader sees the three docs rooted in Meta; relays do not see the one in
+    // Every metadata reader sees the docs rooted in Meta; relays do not see the one in
     // Sensitive. The steward administers Owners, not Meta or Sensitive, so Owners is also a
-    // root to let it start their histories. Manager Edit on the member list and the sensitive
-    // doc is revocable, not a root: rotation cuts off the old generation.
+    // root to let it start their histories. Manager Edit on the member list and sensitive
+    // doc and Curator Edit on the roster must be revocable: rotation cuts off the old generation.
     for (reservation, node, history) in [
         (&descriptor_doc, meta_ref, first_history),
         (&member_list, meta_ref, founder_history),
+        (&roster, meta_ref, roster_history),
         (&main_inventory, meta_ref, crate::hive::seeded_history()),
         (
             &sensitive_meta_doc,
@@ -392,6 +420,7 @@ fn build_founding_batch(
     ]: [&GroupReservation; 10],
     descriptor_doc: DocumentId,
     member_list: DocumentId,
+    roster: DocumentId,
     sensitive_meta: DocumentId,
 ) -> FoundingBatch {
     let mut batch = MembershipBatch::new();
@@ -441,6 +470,7 @@ fn build_founding_batch(
         .add(managers_ref, manager_meta_ref, Power::Edit)
         .add(managers_ref, member_list, Power::Edit)
         .add(managers_ref, sensitive_meta, Power::Edit)
+        .add(curators_ref, roster, Power::Edit)
         .add(curators_ref, drawer_ref, Power::Edit)
         .add(members_ref, drawer_ref, Power::Edit)
         .add(members_ref, meta_ref, Power::Read)
@@ -527,176 +557,8 @@ pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> 
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Mutex;
-
-    use super::*;
-    use crate::keyline_drawers::descriptor_doc;
-    use crate::keyline_drawers::test_hive::people;
-
-    fn identifier(node: GroupKey) -> Identifier {
-        Identifier::from_bytes(node.0).expect("a founded group's key is a valid key")
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
-        let (hive, who) = people(1).await;
-        let reserved = Reserved::new(&hive);
-        let founder = who[0].founder(&reserved);
-        let stated = Mutex::new(None);
-        let founded = found_drawer(
-            &hive,
-            reserved,
-            &founder,
-            NewDrawer {
-                realm_default: true,
-                accepts: DocKind::everything(),
-            },
-            |descriptor| {
-                *stated.lock().unwrap() = Some(descriptor.clone());
-                descriptor_doc::stage(descriptor)
-            },
-        )
-        .await
-        .expect("the drawer is founded");
-
-        // the descriptor states exactly the nodes that were founded, and this drawer
-        let descriptor = stated
-            .into_inner()
-            .unwrap()
-            .expect("the content was asked for");
-        assert_eq!(descriptor.drawer_id(), founded.reference.drawer);
-        assert!(descriptor.realm_default);
-        let roles: BTreeMap<_, _> = founded.roles.iter().cloned().collect();
-        assert_eq!(roles.len(), RoleKind::FOUNDING.len());
-        for role in RoleKind::FOUNDING {
-            assert_eq!(descriptor.role(&role), Some(roles[&role]), "{role:?}");
-        }
-
-        let power = async |agent: Identifier, resource: Identifier| {
-            hive.agent_access_on(agent, resource).await
-        };
-        // the owner seat is the founder's realm group, never a key of the realm
-        let me = identifier(founder.group);
-        let drawer = identifier(descriptor.drawer);
-        let doc = |id: &DocId| Identifier::from_bytes(id.to_bytes32().unwrap()).unwrap();
-        let descriptor_doc = doc(&founded.reference.descriptor);
-        assert_ne!(drawer, descriptor_doc, "content has its own group");
-
-        // each role holds its portfolio over the Drawer node
-        let direct = hive.members_of(&[drawer], Reach::Direct).await;
-        let direct = &direct[&drawer];
-        assert_eq!(direct[&identifier(roles[&RoleKind::Owners])], Power::Edit);
-        assert_eq!(direct[&identifier(roles[&RoleKind::Members])], Power::Edit);
-        assert_eq!(direct[&identifier(roles[&RoleKind::Curators])], Power::Edit);
-        assert_eq!(direct[&identifier(roles[&RoleKind::Relays])], Power::Relay);
-        assert_eq!(direct[&descriptor_doc], Power::Relay, "the discovery edge");
-        let meta = identifier(roles[&RoleKind::Meta]);
-        let meta_members = hive.members_of(&[meta], Reach::Direct).await;
-        let meta_members = &meta_members[&meta];
-        assert_eq!(
-            meta_members[&identifier(roles[&RoleKind::Owners])],
-            Power::Edit
-        );
-        assert_eq!(
-            meta_members[&identifier(roles[&RoleKind::Members])],
-            Power::Read
-        );
-        assert_eq!(
-            meta_members[&identifier(roles[&RoleKind::Relays])],
-            Power::Read
-        );
-
-        let manager_meta = identifier(roles[&RoleKind::ManagerMeta]);
-        let manager_meta_members = hive.members_of(&[manager_meta], Reach::Direct).await;
-        let manager_meta_members = &manager_meta_members[&manager_meta];
-        assert_eq!(
-            manager_meta_members[&identifier(roles[&RoleKind::Owners])],
-            Power::Edit
-        );
-        assert_eq!(
-            manager_meta_members[&identifier(roles[&RoleKind::MemberManagers])],
-            Power::Edit
-        );
-        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Members])));
-        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Curators])));
-        assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Relays])));
-
-        // exactly these: a grant to Relays or MemberManagers on the node would be a leak
-        let sensitive = identifier(roles[&RoleKind::Sensitive]);
-        let sensitive_members = hive.members_of(&[sensitive], Reach::Direct).await;
-        assert_eq!(
-            sensitive_members[&sensitive],
-            BTreeMap::from([
-                (identifier(roles[&RoleKind::Owners]), Power::Edit),
-                (identifier(roles[&RoleKind::Members]), Power::Read),
-                (identifier(roles[&RoleKind::Curators]), Power::Read),
-            ])
-        );
-        let sensitive_doc = descriptor
-            .sensitive_meta
-            .as_ref()
-            .expect("the sensitive doc is named");
-        let sensitive_doc = doc(sensitive_doc);
-        let doc_members = hive.members_of(&[sensitive_doc], Reach::Direct).await;
-        assert_eq!(
-            doc_members[&sensitive_doc],
-            BTreeMap::from([
-                (sensitive, Power::Edit),
-                (identifier(roles[&RoleKind::Owners]), Power::Edit),
-                (identifier(roles[&RoleKind::MemberManagers]), Power::Edit),
-            ])
-        );
-
-        // the founder's group is an owner: it administers every class below and writes the descriptor
-        for role in [
-            RoleKind::Owners,
-            RoleKind::MemberManagers,
-            RoleKind::Members,
-        ] {
-            assert_eq!(
-                power(me, identifier(roles[&role])).await,
-                Some(Power::Admin),
-                "{role:?}"
-            );
-        }
-
-        // the main blob inventory was founded with the drawer, named by the descriptor, and is rooted
-        // in Meta: the founder writes it and every role that reads metadata reads it
-        let main = descriptor
-            .inventory(MAIN_INVENTORY)
-            .expect("the main inventory is named");
-        let main = doc(main);
-        let members = identifier(roles[&RoleKind::Members]);
-        assert_eq!(power(members, main).await, Some(Power::Read));
-
-        // Admin over roles must stop at Edit on content and every document founded in the plan,
-        // even for the steward who signed it.
-        let founder_keys = [me, founder.steward.into(), founder.device.into()];
-        for (name, subject) in [
-            ("content group", drawer),
-            ("descriptor", descriptor_doc),
-            ("member list", doc(&descriptor.member_list)),
-            ("manager metadata", doc(&descriptor.manager_meta)),
-            ("sensitive metadata", sensitive_doc),
-            ("main inventory", main),
-        ] {
-            assert_eq!(
-                hive.standing(subject, &founder_keys).await,
-                [Some(Power::Edit); 3],
-                "{name}: founder group, steward, device"
-            );
-        }
-
-        // the descriptor is found from the drawer id alone
-        assert_eq!(
-            descriptor_by_edge(&hive, founded.reference.drawer).await,
-            Some(founded.reference.descriptor.clone())
-        );
-        hive.shutdown().await;
-    }
-}
+#[path = "found_tests.rs"]
+mod tests;
 
 /// Stage 1 probe of the realm proxy design (docs/scratch/realm-proxies-design.md): S is the steward
 /// (root Admin of G), D a device (Edit member of G), Owners' root Admin is G, the Drawer node is an Edit

@@ -103,6 +103,14 @@ Drawer ──relay──▶ Descriptor   (reverse edge: discovery, section 5)
 
 ### 3. The listing replaces the Automerge roster
 
+**Migration, 30 December:** The graph still decides the listing below. New drawers also reserve a separate
+Automerge roster, not yet a second listing source. The founding descriptor names it; a later deletion is not
+equivalent to a drawer founded without one. The descriptor and the roster have Meta and Owners Edit roots.
+Only the roster also has a revocable Curators Edit grant, replaced in the guarded rotation batch. Relays can
+read that roster through Meta, not the sensitive document. Neither a mutable marker nor a bare pointer is
+sufficient evidence to follow a source or transfer Edit. See the [migration gates](../superpowers/plans/2026-12-30-automerge-rosters.md)
+for why concurrent delistings and their reversals should stop depending on the signer's current standing.
+
 The roster is derived from the graph by **the current standing of the signer**:
 
 - **Entries** = docs supplied into Shared by a signer who currently stands in Curators, plus owned docs (rooted in the

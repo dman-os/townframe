@@ -953,6 +953,7 @@ pub enum FoundError<E: std::fmt::Debug> {
     Plan(PlanError<Infallible, Infallible>),
     Content(E),
     MemberList(String),
+    Roster(String),
     Unstorable,
 }
 

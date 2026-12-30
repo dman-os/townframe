@@ -3,7 +3,7 @@
     "DrawerRoster": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.roster/main`: marks the canonical roster on the drawer doc.\nToday every entry is a datum on the drawer doc itself, so the marker has nothing to say:\nit carries the `empty: true` convention, and the fields a future roster layout needs\n(external docs, ranges, shard routing — ADR 019 sharding design) land beside it as optional\nfields without a new datum tag. A separate one-member layout vocabulary would state no fact.",
+      "description": "`org.example.daybook.drawer.roster/main`: seeds the shared map of a roster source before\nconcurrent writers add slots. The marker is not authority: the drawer's directory selects\nthe source, independently of the lifetime of any one marker. The initial layout keeps entries\ninline with this marker and uses the `empty: true` convention. Future layouts can carry\nadditional routing information without changing the datum tag (ADR 019 sharding design).",
       "properties": {
         "empty": {
           "type": [
