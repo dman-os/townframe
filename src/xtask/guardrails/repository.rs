@@ -297,11 +297,6 @@ impl Repository {
 
     fn packages_at(&self, path: &Path) -> Res<Vec<String>> {
         let absolute = self.root.join(path);
-        // `schemas/<crate>` holds the contracts of `src/<crate>`.
-        let absolute = match absolute.strip_prefix(self.root.join("schemas")) {
-            Ok(contract) => self.root.join("src").join(contract),
-            Err(_) => absolute,
-        };
         let mut owners = Vec::new();
         for package in self.packages.values() {
             let directory = package
@@ -886,12 +881,12 @@ mod tests {
         let owners = |path: &str| repo.owners(&[path.into()]).unwrap();
         for path in [
             "src/store/lib.rs",
-            "schemas/store/lexicons/x.note.json",
-            "schemas/store/sidecars/x.note.schema.json",
+            "src/store/schemas/lexicons/x.note.json",
+            "src/store/schemas/sidecars/x.note.schema.json",
         ] {
             assert_eq!(owners(path), ["store".to_owned()].into(), "{path}");
         }
-        assert!(owners("schemas/gone/lexicons/x.note.json").is_empty());
+        assert!(owners("src/gone/schemas/lexicons/x.note.json").is_empty());
     }
 
     #[test]

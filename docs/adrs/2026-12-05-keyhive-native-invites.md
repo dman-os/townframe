@@ -181,7 +181,7 @@ These replace `usherCard`, `bidNodeCard`, `bidAddresses` and `collectCard`.
 
 ### 9. Node integration and MVP handoff
 
-- Claytxt can use the five methods in `org.example.daybook.drawers.invites` without calling the low-level handshake. The [wire snapshot](../../schemas/big_cabinet_core/lexicons) contains the request and response schemas:
+- Claytxt can use the five methods in `org.example.daybook.drawers.invites` without calling the low-level handshake. The [wire snapshot](../../src/big_cabinet_core/schemas/lexicons) contains the request and response schemas:
   - `issueInvite` returns a bearer `inviteLink` and, when given a `baseUrl`, an `inviteUrl` with the token in its fragment. Do not log either value.
   - `openInvite` accepts either form and returns the read-only preview. `submitInviteBid` accepts the same link, creates a bid and returns its reference; it does not grant access.
   - `listInvites` takes the drawer id. It returns pending bids and recorded decisions, never custody.

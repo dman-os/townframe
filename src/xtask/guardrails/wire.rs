@@ -1,6 +1,6 @@
 //! Judges how the checked-in wire contracts changed since the branch left the trunk.
 //!
-//! A crate's own test keeps its files in `schemas/<crate>` equal to its types. What that test
+//! A crate's own test keeps its files in its `schemas/` directory equal to its types. What that test
 //! cannot tell is whether the new shape may keep the old NSID, so the files are compared with the
 //! commit the branch left the trunk at, by NSID: a contract may move to another crate.
 
@@ -28,11 +28,11 @@ const CONTRACT_TEST: &str = "test(/^contract::the_checked_in_contract_is_current
 /// Contracts by NSID. An NSID has one owner, so it is an error for two crates to hold one.
 type Contracts = BTreeMap<String, Contract>;
 
-/// Where contracts are at the base commit. This branch has them only in `schemas/`, but a base from
-/// before they moved there has them in `src/<crate>/`, or in `src/wire_surfaces/snapshot/` before
-/// that. Without `src` such a base has no contracts, every one of today's counts as new, and a
-/// breaking change to a stable one passes. `src` can go once the move is on `main` and no open
-/// branch left `main` before it.
+/// Where contracts are at the base commit. This branch has them only in `src/<crate>/schemas/`,
+/// but a base from before they moved there has them under `<root>/schemas/<crate>/`, or in
+/// `src/<crate>/` before that, or in `src/wire_surfaces/snapshot/` before that. Without `src` such
+/// a base has no contracts, every one of today's counts as new, and a breaking change to a stable
+/// one passes. Only `schemas` can go once all open branches have the move in their base.
 const AT_BASE: [&str; 2] = ["schemas", "src"];
 
 pub fn check(root: &Path, trunk: &str) -> Res<bool> {
@@ -98,17 +98,20 @@ fn insert(contracts: &mut Contracts, found: Vec<Contract>) -> Res<()> {
 
 fn checked_in(root: &Path) -> Res<Contracts> {
     let mut contracts = Contracts::new();
-    for entry in std::fs::read_dir(root.join("schemas"))? {
+    for entry in std::fs::read_dir(root.join("src"))? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let crate_dir = root.join("src").join(entry.file_name());
+        let crate_dir = entry.path();
+        if !crate_dir.join("schemas").is_dir() {
+            continue;
+        }
         // Deleting a crate leaves its contracts behind, where they would pass for published ones.
         eyre::ensure!(
             crate_dir.join("Cargo.toml").is_file(),
             "{} holds contracts, but there is no crate at {}",
-            entry.path().display(),
+            crate_dir.join("schemas").display(),
             crate_dir.display()
         );
         let found = Contract::read(&crate_dir)
@@ -269,7 +272,12 @@ mod tests {
     /// moved pass, and what the branch did to the others is refused.
     #[test]
     fn a_contract_is_judged_against_a_base_from_before_it_moved() {
-        for old in ["src/store", "src/wire_surfaces/snapshot", "schemas/store"] {
+        for old in [
+            "src/store",
+            "src/store/schemas",
+            "src/wire_surfaces/snapshot",
+            "schemas/store",
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             let write = |path: &str, text: &str| {
@@ -309,16 +317,16 @@ mod tests {
             let mut broken = stable();
             broken["defs"]["main"]["properties"] = json!({});
             write(
-                "schemas/store/lexicons/x.moved.json",
+                "src/store/schemas/lexicons/x.moved.json",
                 &lexicon("x.moved", stable()),
             );
-            write("schemas/store/sidecars/x.moved.schema.json", &sidecar);
+            write("src/store/schemas/sidecars/x.moved.schema.json", &sidecar);
             write(
-                "schemas/store/lexicons/x.free.json",
+                "src/store/schemas/lexicons/x.free.json",
                 &lexicon("x.free", unstable()),
             );
             write(
-                "schemas/store/lexicons/x.broken.json",
+                "src/store/schemas/lexicons/x.broken.json",
                 &lexicon("x.broken", broken),
             );
             git(root, &["add", "--all"]).unwrap();
@@ -345,7 +353,7 @@ mod tests {
     #[test]
     fn contracts_without_their_crate_are_refused() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("schemas/gone/lexicons")).unwrap();
+        std::fs::create_dir_all(root.path().join("src/gone/schemas/lexicons")).unwrap();
         let error = checked_in(root.path()).unwrap_err().to_string();
         assert!(error.contains("no crate at"), "{error}");
     }

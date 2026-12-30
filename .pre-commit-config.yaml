@@ -107,13 +107,13 @@ repos:
         language: system
         entry: cargo x guardrails api --check
         require_serial: true
-        files: \.rs$|(^|/)(public\.md|guardrails\.toml|Cargo\.toml)$|^schemas/[^/]+/(lexicons|sidecars)/
+        files: \.rs$|(^|/)(public\.md|guardrails\.toml|Cargo\.toml)$|^src/[^/]+/schemas/(lexicons|sidecars)/
       - id: guardrails-wire
         name: check how the published Lexicons and sidecars evolved
         language: system
         entry: cargo x guardrails wire
         pass_filenames: false
-        files: ^schemas/[^/]+/(lexicons|sidecars)/
+        files: ^src/[^/]+/schemas/(lexicons|sidecars)/
       - id: cli-docs
         name: check the day CLI's Markdown reference against its clap definitions
         language: system

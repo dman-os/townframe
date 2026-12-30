@@ -10,8 +10,8 @@ use crate::evolution::Surface;
 
 /// One published Lexicon and, for a datum, the sidecar JSON Schema that says what a Lexicon cannot.
 ///
-/// The crate that declares the type, `src/<crate>`, checks them in under `schemas/<crate>` at the
-/// root of the repository, as `lexicons/<nsid>.json` and `sidecars/<nsid>.schema.json`. The
+/// The crate that declares the type, `src/<crate>`, keeps the two files under its own
+/// `schemas/lexicons/<nsid>.json` and `schemas/sidecars/<nsid>.schema.json`. The
 /// directories are apart because `com.atproto.lexicon.schema` is itself an NSID, so a suffix could
 /// not tell the two kinds.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,19 +61,18 @@ impl Contract {
     }
 }
 
-/// Where the crate at `<root>/src/<crate>` keeps its contracts: `<root>/schemas/<crate>`.
+/// Where the crate at `<root>/src/<crate>` keeps its contracts: its own `schemas/` directory.
 fn contracts_of(crate_dir: &Path) -> PathBuf {
-    let src = crate_dir
+    let in_src = crate_dir
         .parent()
-        .filter(|parent| parent.file_name().is_some_and(|name| name == "src"));
-    let (Some(src), Some(name)) = (src, crate_dir.file_name()) else {
+        .is_some_and(|parent| parent.file_name().is_some_and(|name| name == "src"));
+    if !in_src || crate_dir.file_name().is_none() {
         panic!(
-            "{} is not `<root>/src/<crate>`, so there is no `<root>/schemas/<crate>` for its \
-             contracts",
+            "{} is not `<root>/src/<crate>`, so there is no `schemas/` in it for its contracts",
             crate_dir.display()
         );
-    };
-    src.with_file_name("schemas").join(name)
+    }
+    crate_dir.join("schemas")
 }
 
 fn lexicon_path(nsid: &str) -> String {
@@ -216,7 +215,7 @@ mod tests {
     fn what_was_written_is_current_until_a_file_or_a_declaration_changes() {
         let root = tempfile::tempdir().unwrap();
         let crate_dir = &root.path().join("src/notes");
-        let directory = &root.path().join("schemas/notes");
+        let directory = &root.path().join("src/notes/schemas");
         // The second NSID ends as a sidecar's file name does.
         let declared = [
             contract("x.note", Some(json!({"title": "Note"}))),

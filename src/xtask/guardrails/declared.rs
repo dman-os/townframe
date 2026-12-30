@@ -309,7 +309,7 @@ mod tests {
         let entry = crate_dir.join("lib.rs");
         std::fs::write(&entry, source).unwrap();
         for nsid in published {
-            let directory = root.path().join("schemas/krate/lexicons");
+            let directory = root.path().join("src/krate/schemas/lexicons");
             std::fs::create_dir_all(&directory).unwrap();
             let lexicon = serde_json::json!({"id": nsid}).to_string();
             std::fs::write(directory.join(format!("{nsid}.json")), lexicon).unwrap();
