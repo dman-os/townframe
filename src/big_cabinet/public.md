@@ -1031,6 +1031,7 @@ pub enum HostError {
     Realm(RealmError),
     Found(FoundError<String>),
     Entry(big_cabinet_core::drawer::EntryError),
+    UnknownShare(big_cabinet_core::drawer::ShareId),
     Invite(InviteHostError),
     Proxy(
         big_hive::coordinator::PlanError<

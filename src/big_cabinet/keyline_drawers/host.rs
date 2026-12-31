@@ -78,6 +78,8 @@ pub enum HostError {
     Found(#[from] FoundError<String>),
     #[error(transparent)]
     Entry(#[from] big_cabinet_core::drawer::EntryError),
+    #[error("{0} is not a grant this node made")]
+    UnknownShare(big_cabinet_core::drawer::ShareId),
     #[error(transparent)]
     Invite(#[from] InviteHostError),
     #[error("the hive could not found the realm's group: {0:?}")]

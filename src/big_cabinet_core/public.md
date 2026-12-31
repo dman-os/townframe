@@ -7,7 +7,7 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, InvalidRequest, Failed
+// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, UnknownShare, InvalidRequest, Failed
 procedure org.example.daybook.drawers.addEntry(AddEntry) -> Added; // unstable
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
@@ -32,6 +32,8 @@ query org.example.daybook.drawers.profiles.describeProfile(capability?: String) 
 procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
 procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
+procedure org.example.daybook.drawers.shareDoc(ShareDoc) -> Shared; // unstable
+procedure org.example.daybook.drawers.unshare(Unshare) -> (); // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
 procedure org.example.daybook.anchoring.completeAnchoring(CompleteAnchoring) -> Outcome; // unstable
@@ -635,6 +637,18 @@ struct RetractCapability {
 
 type Rights = Vec<String>;
 
+struct ShareDoc {
+    command: String,
+    doc: String,
+    from: String,
+    level: "read" | "edit",
+    with: String,
+}
+
+struct Shared {
+    share: String,
+}
+
 struct SignDatumClaim {
     claim: DatumClaim,
     via: String,
@@ -691,6 +705,11 @@ struct UnsafeInspectDatum {
     datumKey: String,
     docId: String,
     heads: Vec<String>,
+}
+
+struct Unshare {
+    command: String,
+    share: String,
 }
 
 type VerificationStatus = "verified" | "profileOnly" | "claimed" | "invalid" | "unavailable" | "notPresented";
@@ -3350,7 +3369,10 @@ pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
 pub use super::entries::RemoveEntry;
 pub use super::entries::Removed;
+pub use super::entries::ShareDoc;
 pub use super::entries::ShareId;
+pub use super::entries::Shared;
+pub use super::entries::Unshare;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
@@ -3461,6 +3483,7 @@ pub enum DrawersError {
     AmbiguousInviteBid,
     HostingUnavailable,
     SharedButNotAdded { share: ShareId },
+    UnknownShare { share: ShareId },
     InvalidRequest,
     Failed,
 }

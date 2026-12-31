@@ -312,6 +312,8 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::ListEntries,
             drawers::AddEntry,
             drawers::RemoveEntry,
+            drawers::ShareDoc,
+            drawers::Unshare,
             drawers::PrepareAdmission,
             drawers::DismissDrawer,
             drawers::ChangeMembers,

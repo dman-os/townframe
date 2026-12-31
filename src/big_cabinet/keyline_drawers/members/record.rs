@@ -165,6 +165,31 @@ impl OpenDrawer {
         Ok(())
     }
 
+    /// How the member recorded under `proxy` stands now: `None` for a key the drawer's directory
+    /// does not name, whatever that key reaches.
+    pub(in crate::keyline_drawers) async fn member_standing(
+        &self,
+        proxy: GroupKey,
+    ) -> Result<big_cabinet_core::drawer::service::MemberStanding, DrawerError> {
+        use big_cabinet_core::drawer::service::MemberStanding;
+        let list = &self.descriptor.member_list;
+        let document = crate::hive::document_id(list).map_err(|_| DrawerError::NotADescriptor)?;
+        if !self.readable_by_realm(document).await {
+            return Err(DrawerError::Unreadable);
+        }
+        let slot = proxy.to_string();
+        let recorded = read_hydrated(&self.hive, list, move |doc| {
+            read_datum::<DrawerMember>(doc, &slot)
+        })
+        .await
+        .map_err(|err| DrawerError::MemberList(err.to_string()))?
+        .flatten();
+        let Some((_, who)) = recorded.zip(Identifier::from_bytes(proxy.0).ok()) else {
+            return Ok(MemberStanding::None);
+        };
+        Ok(self.resolve_standing(who).await)
+    }
+
     async fn resolve_standing(
         &self,
         who: Identifier,

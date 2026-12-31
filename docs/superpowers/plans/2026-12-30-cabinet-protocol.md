@@ -28,11 +28,11 @@ A drawer is a set of items: three operations on the set, one way to create into 
 AddEntry    { command, drawer, item, share }       -> Added
 RemoveEntry { command, drawer, item }              -> Removed
 ListEntries { drawer, after, limit, holdMs, removed } -> EntryPage // list and long-poll watch in one
+ShareDoc    { command, doc, with, level, from }    -> Shared    // access for one member of `from`, without listing
+Unshare     { command, share }                     -> ()        // needs Write on the drawer it was made from
 
 // org.example.daybook.docs.*
 CreateDoc   { command, drawer, datums }            -> WriteReceipt // drawer-owned and listed, atomically; curator required
-ShareDoc    { command, doc, with, level, from }    -> Shared    // access without listing
-Unshare     { command, share }                     -> ()
 
 enum Item  { Doc(DocId), Drawer(DrawerId) }
 enum Share { None, Grant { level: Level, from: DrawerId } }     // required, no default
@@ -67,7 +67,8 @@ Rules (settled with the operator, 2026-12-30/31):
 7. **Sharing more than you hold is refused, not lowered.**
 8. **A share is signed by the seat the caller names.** `from` is required: a node has a separate identity in each drawer, and signing from another one shows both sets of members that the two belong to one node. The caller's own grant has to cover `from` at the level given away. The grant ends if that seat loses its access.
 9. **`youCan` is what this drawer's own seat may do**, cut to the caller's grant. Stronger access through another drawer is not counted; `describeAccess` explains it later.
-10. An entry says whether it belongs here or is shared from elsewhere (`origin`); curators can list removed entries (`removed: true`) so a removal can be reviewed and undone; `addedBy` appears once the signing device maps to its member.
+10. **A share is one grant per seat, audience and item**, and its ID stays the same when the level rises. Withdrawing it takes back every level that seat gave there, and needs Write on `from`, because it can undo what another user of the seat gave. `shareDoc` and `unshare` belong to the drawers family: a seat in a drawer signs them, they name one of its members, and the docs service does not know what a drawer is. A member's own share outlives their membership.
+11. An entry says whether it belongs here or is shared from elsewhere (`origin`); curators can list removed entries (`removed: true`) so a removal can be reviewed and undone; `addedBy` appears once the signing device maps to its member.
 
 Storage: one `docEntry/<id>` or `childEntry/<id>` slot per item with an inline `removals: { id: time }` map (`time` for display/audit only, never the winner rule; fresh key gives removal-wins and keeps one `dmeta` history per entry; `empty` stays optional for cross-shard removal stubs and future author masking; `removals` serializes even when empty so re-adding deletes child keys instead of the parent map). Automerge 0.13 (masking / attestation) is deferred until after this rework lands (`autosurgeon 0.14.0` pins `automerge = "^0.12.0"`). **No `access` field on stored entries** — a second claim about permissions that can disagree with the real grants is the leak being removed; `youCan` is computed from live authority. Within one drawer, grant + entry + command row commit in one plan, so there is no unfinished command to recover: the row is written as done, and a replay answers from it. Across drawers, Hive's single-signer rule for membership batches forces two durable steps (share, then add); a retry finds the grant it already made and only adds, and `SharedButNotAdded` covers an entry that can't be written after the grant. `addEntry` with `{ drawer }` replaces `changeLinks`; where managed links aren't set up, only an owner shares the drawer the first time. The costliest part: `youCan` must update when access changes without a roster edit, so one background worker tracks both.
 

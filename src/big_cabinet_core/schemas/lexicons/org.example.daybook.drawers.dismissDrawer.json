@@ -88,6 +88,10 @@
           "name": "SharedButNotAdded"
         },
         {
+          "description": "No such grant was made here, or not from a drawer this node is in.",
+          "name": "UnknownShare"
+        },
+        {
           "description": "A request named a value that is not valid or unsupported by this build.",
           "name": "InvalidRequest"
         },

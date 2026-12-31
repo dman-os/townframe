@@ -3,7 +3,7 @@
 -- one: they are dropped, and their command ids are free again.
 CREATE TABLE big_cabinet_commands_next (
     command_id TEXT PRIMARY KEY
-  , kind TEXT NOT NULL CHECK (kind IN ('create', 'write', 'branch', 'merge', 'createDrawer', 'addEntry', 'removeEntry'))
+  , kind TEXT NOT NULL CHECK (kind IN ('create', 'write', 'branch', 'merge', 'createDrawer', 'addEntry', 'removeEntry', 'shareDoc', 'unshare'))
   , request_digest BLOB NOT NULL
   , actor_uuid TEXT NOT NULL
   , doc_id TEXT
