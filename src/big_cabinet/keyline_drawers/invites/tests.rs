@@ -863,6 +863,13 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
             .is_none_or(|head| head.tree_rev == 0),
         "no ciphertext of it reached the relay"
     );
+    let docs = crate::keyline_drawers::titles::tests::Docs::boot(&bob.drawers).await;
+    docs.read(&open.drawer().doc()).await.unwrap();
+    assert_eq!(
+        docs.read(&doc).await,
+        Err(big_cabinet_core::doc::DocsError::Denied)
+    );
+    docs.stop().await;
     drop(open);
     bob.shutdown().await;
     alice.shutdown().await;
@@ -1847,8 +1854,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_change_the_title() {
-    use crate::keyline_drawers::members::DrawerError;
+    use big_cabinet_core::doc::DocsError;
+    use big_cabinet_core::text::TITLE;
+
     use crate::keyline_drawers::titles::DrawerText;
+    use crate::keyline_drawers::titles::tests::Docs;
 
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
@@ -1858,15 +1868,26 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .create(DocKind::everything(), false)
         .await
         .unwrap();
-    let title = |title: &str| DrawerText {
-        title: Some(title.into()),
-        description: None,
-    };
-    alice
+    let cipher_meta = &alice
         .drawers
-        .change_text(target, title("Project Oak"), false)
+        .open_drawer(target)
         .await
-        .unwrap();
+        .unwrap()
+        .cipher_meta_doc()
+        .unwrap()
+        .clone();
+    let (alice_docs, bob_docs) = (
+        Docs::boot(&alice.drawers).await,
+        Docs::boot(&bob.drawers).await,
+    );
+    let clear_meta = &target.doc();
+    let entitle = async |doc, title| {
+        alice_docs
+            .write(target, doc, &[(TITLE, title)])
+            .await
+            .unwrap();
+    };
+    entitle(clear_meta, Some("Project Oak")).await;
 
     let invite = async |title: Option<&str>, summary: Option<&str>| {
         let notice = InviteNotice {
@@ -1896,11 +1917,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     invite(Some("Oak"), Some("Join us")).await;
 
     // A summary is not permission to publish the member-only title or the descriptor title.
-    alice
-        .drawers
-        .change_text(target, title("Secret plans"), /*sensitive*/ true)
-        .await
-        .unwrap();
+    entitle(cipher_meta, Some("Secret plans")).await;
     let issued = invite(None, Some("Join us")).await;
 
     let bid = bob
@@ -1945,33 +1962,31 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .unwrap();
     let bob_reads = async |expected: &str| {
         until(&format!("bob reads {expected}"), || async {
-            bob.drawers.drawer_text(target).await.unwrap() == title(expected)
+            bob.drawers.drawer_text(target).await.unwrap()
+                == DrawerText {
+                    title: Some(expected.into()),
+                    description: None,
+                }
         })
         .await;
     };
     bob_reads("Secret plans").await;
-    alice
-        .drawers
-        .change_text(target, title(""), /*sensitive*/ true)
-        .await
-        .unwrap();
+    entitle(cipher_meta, None).await;
     bob_reads("Project Oak").await;
-    alice
-        .drawers
-        .change_text(target, title("Project Elm"), false)
-        .await
-        .unwrap();
+    entitle(clear_meta, Some("Project Elm")).await;
     bob_reads("Project Elm").await;
 
-    let refused = bob
-        .drawers
-        .change_text(target, title("Project Bob"), false)
-        .await;
-    assert!(
-        matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),
-        "{refused:?}"
-    );
+    for doc in [clear_meta, cipher_meta] {
+        assert_eq!(
+            bob_docs
+                .write(target, doc, &[(TITLE, Some("Project Bob"))])
+                .await,
+            Err(DocsError::Denied)
+        );
+    }
 
+    alice_docs.stop().await;
+    bob_docs.stop().await;
     alice.shutdown().await;
     bob.shutdown().await;
 }

@@ -318,7 +318,6 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::PrepareAdmission,
             drawers::DismissDrawer,
             drawers::ChangeMembers,
-            drawers::ChangeText,
             drawers::AddInventory,
             drawers::IssueInvite,
             drawers::ListInvites,

@@ -4,6 +4,10 @@ use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::doc::DocScope;
+use big_cabinet_core::doc::DocsError;
+use big_cabinet_core::doc::DrawerReach;
+use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::Can;
 use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
@@ -12,7 +16,6 @@ use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
-use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DrawerHandle;
@@ -28,6 +31,8 @@ use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::KnownInviteGrantRole;
+use big_cabinet_core::text::DESCRIPTION;
+use big_cabinet_core::text::TITLE;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use secret_utils_rs::SecretStore;
@@ -42,6 +47,7 @@ use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::node;
 use crate::keyline_drawers::test_hive::start_datum_worker;
 use crate::keyline_drawers::test_hive::whole;
+use crate::keyline_drawers::titles::tests::Docs;
 
 /// Direct and IRPC clients receive the enum, not just its Display text. Do not put
 /// implementation diagnostics or even fragments of a malformed link in that enum.
@@ -1119,20 +1125,10 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
     let writer = handle([(titled.drawer, DrawerAccess::Write)].into()).await;
     let elsewhere = handle([(untitled.drawer, DrawerAccess::Admin)].into()).await;
 
-    let change = async |capability, title: Option<&str>, description: Option<&str>| {
-        client
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(capability).metadata(),
-                ChangeText {
-                    capability,
-                    drawer: titled.drawer,
-                    title: title.map(Into::into),
-                    description: description.map(Into::into),
-                    sensitive: false,
-                },
-            )
-            .await
+    let descriptor = titled.drawer.doc();
+    let docs = Docs::boot(&service.drawers).await;
+    let change = async |texts: &[(&str, Option<&str>)]| {
+        docs.write(titled.drawer, &descriptor, texts).await.unwrap();
     };
     let titles = async |capability: big_cabinet_core::authority::CapId| {
         client
@@ -1166,21 +1162,32 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
     };
 
     assert_eq!(titles(admin).await, [(titled.drawer, None)]);
-    change(admin, Some("Kitchen"), Some("Quotes"))
-        .await
-        .unwrap();
+    change(&[(TITLE, Some("Kitchen")), (DESCRIPTION, Some("Quotes"))]).await;
     assert_eq!(
         titles(writer).await,
         [(titled.drawer, Some("Kitchen".into()))]
     );
     assert_eq!(titles(elsewhere).await, [(untitled.drawer, None)]);
-    for refused in [writer, elsewhere] {
-        let refused = change(refused, Some("Mine"), None).await;
-        assert!(
-            matches!(refused, Err(ClientError::Method(DrawersError::Denied))),
-            "{refused:?}"
-        );
-    }
+    // A grant to write what the drawer lists is not one to write what the drawer is.
+    let lists = DocScope {
+        drawers: [(
+            titled.drawer.doc(),
+            DrawerReach::all_kinds(DrawerAccess::Write),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        docs.write_with(
+            lists,
+            titled.drawer,
+            &descriptor,
+            WriteMode::AtCurrent,
+            &[(TITLE, Some("Mine"))],
+        )
+        .await,
+        Err(DocsError::Denied)
+    );
 
     // Rotating the managers rewrites the descriptor, which is the same document.
     let manager = people[0].invitee(&hive, titled.drawer).await.group;
@@ -1206,83 +1213,16 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
         (Some("Kitchen".into()), Some("Quotes".into()))
     );
 
-    // An absent field is left alone, an empty one is removed, and the list shows the new title.
-    change(admin, Some("Old kitchen"), None).await.unwrap();
+    // A text that isn't named is left alone, and the list shows the new title.
+    change(&[(TITLE, Some("Old kitchen"))]).await;
     assert_eq!(
         titles(admin).await,
         [(titled.drawer, Some("Old kitchen".into()))]
     );
-    change(admin, None, Some("")).await.unwrap();
+    change(&[(DESCRIPTION, None)]).await;
     assert_eq!(described().await, (Some("Old kitchen".into()), None));
 
-    drop(service);
-    stop.stop().await;
-    authority_stop.stop().await;
-    hive.shutdown().await;
-}
-
-/// The descriptor is an ordinary document, so another editor may have written its texts.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
-    use automerge::ReadDoc;
-    use automerge::transaction::Transactable;
-    use big_cabinet_core::text::TextDatum;
-
-    use crate::keyline_drawers::invites::doc_ops;
-    use crate::keyline_drawers::titles::DrawerText;
-
-    let TestHost {
-        hive,
-        service,
-        stop,
-        authority_stop,
-        ..
-    } = boot_test_host().await;
-    let drawers = &service.drawers;
-    let drawer = drawers.default_drawer().await.unwrap();
-    let open = drawers.open_drawer(drawer).await.unwrap();
-    doc_ops::edit_hydrated(&hive, &drawer.doc(), open.acting().steward, |tx| {
-        let markdown = TextDatum {
-            mime: "text/markdown".into(),
-            value: "*Quotes*".into(),
-            extra: [("language".to_owned(), "en".into())].into_iter().collect(),
-        };
-        doc_ops::write_datum(tx, "description", &markdown)?;
-        let (_, datums) = tx.get(automerge::ROOT, "datums").unwrap().unwrap();
-        tx.put(&datums, "org.example.daybook.text/title", 7)
-            .unwrap();
-        Ok(())
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        drawers.drawer_text(drawer).await.unwrap(),
-        DrawerText {
-            title: None,
-            description: Some("*Quotes*".into()),
-        }
-    );
-
-    let change = DrawerText {
-        title: Some("Kitchen".into()),
-        description: Some("*Plans*".into()),
-    };
-    drawers
-        .change_text(drawer, change.clone(), false)
-        .await
-        .unwrap();
-    assert_eq!(drawers.drawer_text(drawer).await.unwrap(), change);
-    let stored = doc_ops::read_hydrated(&hive, &drawer.doc(), |doc| {
-        doc_ops::read_datum::<TextDatum>(doc, "description")
-    })
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
-    assert_eq!(stored.mime, "text/markdown");
-    assert_eq!(stored.extra["language"], "en");
-
-    drop(open);
+    docs.stop().await;
     drop(service);
     stop.stop().await;
     authority_stop.stop().await;
@@ -1386,138 +1326,6 @@ async fn a_caller_is_told_only_what_it_may_do_and_who_it_is() {
         .unwrap();
     assert_eq!(roster.members.len(), 1);
     assert_eq!(roster.members[0].proxy, roster.you);
-
-    drop(service);
-    stop.stop().await;
-    authority_stop.stop().await;
-    hive.shutdown().await;
-}
-
-/// A private title lives on the member-only root, never on the relay-readable descriptor, and is
-/// preferred over a public one while it can be read. A drawer without that root refuses it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
-    use big_cabinet_core::drawer::node::DocKind;
-    use big_cabinet_core::text::TextDatum;
-
-    use crate::keyline_drawers::descriptor_doc;
-    use crate::keyline_drawers::host::HostError;
-    use crate::keyline_drawers::invites::doc_ops;
-    use crate::keyline_drawers::titles::DrawerText;
-
-    let TestHost {
-        hive,
-        service,
-        stop,
-        authority_stop,
-        ..
-    } = boot_test_host().await;
-    let drawers = &service.drawers;
-    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let open = drawers.open_drawer(drawer).await.unwrap();
-    let sensitive = open
-        .cipher_meta_doc()
-        .expect("a new drawer has a member-only root")
-        .clone();
-    let descriptor = drawer.doc();
-    drop(open);
-
-    let private = DrawerText {
-        title: Some("Kitchen".into()),
-        description: Some("Secret plans".into()),
-    };
-    drawers
-        .change_text(drawer, private.clone(), true)
-        .await
-        .unwrap();
-
-    // The text is on the member-only doc, and not on the descriptor a relay syncs.
-    let on_sensitive = doc_ops::read_hydrated(&hive, &sensitive, |doc| {
-        doc_ops::read_datum::<TextDatum>(doc, "title")
-    })
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
-    assert_eq!(on_sensitive.value, "Kitchen");
-    let on_descriptor = doc_ops::read_hydrated(&hive, &descriptor, |doc| {
-        doc_ops::read_datum::<TextDatum>(doc, "title")
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(
-        on_descriptor.is_none(),
-        "a private title must not reach the descriptor"
-    );
-    assert_eq!(drawers.drawer_text(drawer).await.unwrap(), private);
-
-    // A public title is kept separately, and the private one wins while it can be read.
-    drawers
-        .change_text(
-            drawer,
-            DrawerText {
-                title: Some("Public name".into()),
-                description: None,
-            },
-            false,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        drawers.drawer_text(drawer).await.unwrap().title,
-        Some("Kitchen".into())
-    );
-
-    // Removing the private title falls back to the public one.
-    drawers
-        .change_text(
-            drawer,
-            DrawerText {
-                title: Some("".into()),
-                description: Some("".into()),
-            },
-            true,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        drawers.drawer_text(drawer).await.unwrap().title,
-        Some("Public name".into())
-    );
-
-    // Deleting the binding must not redirect a private write to public storage.
-    let open = drawers.open_drawer(drawer).await.unwrap();
-    let mut stripped = open.descriptor().clone();
-    stripped.cipher_meta = None;
-    doc_ops::edit_hydrated(&hive, &descriptor, open.acting().steward, move |tx| {
-        descriptor_doc::write(tx, &stripped)
-    })
-    .await
-    .unwrap();
-    drop(open);
-    let refused = drawers
-        .change_text(
-            drawer,
-            DrawerText {
-                title: Some("Mine".into()),
-                description: None,
-            },
-            true,
-        )
-        .await;
-    assert!(
-        matches!(refused, Err(HostError::NoSensitiveRoot(_))),
-        "{refused:?}"
-    );
-    let still_public = doc_ops::read_hydrated(&hive, &descriptor, |doc| {
-        doc_ops::read_datum::<TextDatum>(doc, "title")
-    })
-    .await
-    .unwrap()
-    .unwrap()
-    .unwrap();
-    assert_eq!(still_public.value, "Public name");
 
     drop(service);
     stop.stop().await;

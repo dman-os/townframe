@@ -774,7 +774,7 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_writes() {
+async fn a_rewritten_cipher_metadata_pointer_cannot_redirect_text_reads() {
     use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
 
     let test = node(1).await;
@@ -806,12 +806,6 @@ async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_write
         .unwrap();
     assert!(!interests.contains(&(open.acting().device, other.doc())));
     assert!(interests.contains(&(open.acting().device, open.descriptor().member_list.clone())));
-    let private = DrawerText {
-        title: Some("Members only".into()),
-        description: None,
-    };
-    assert!(drawers.change_text(drawer, private, true).await.is_err());
-    assert_eq!(drawers.drawer_text(other).await.unwrap(), original);
     drop((open, drawers));
     test.hive.shutdown().await;
 }

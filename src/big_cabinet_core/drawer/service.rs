@@ -461,26 +461,6 @@ pub struct ChangeMembers {
     pub change: MemberChange,
 }
 
-/// Change what a drawer is called and how it is described. Requires an owner.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeText {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    /// The new title. An absent field leaves the title as it is, an empty string removes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// The new description, absent or empty as for the title. The media type the description was
-    /// written in is kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Put the texts on the member-only root instead of the descriptor: members and curators read
-    /// them, relays and anchors never do. A drawer founded before that root existed refuses this.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sensitive: bool,
-}
-
 /// Add a named blob inventory to a drawer. Requires an owner.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,7 +496,6 @@ method_core::methods! {
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     ChangeMembers => (), procedure, "changeMembers";
-    ChangeText => (), procedure, "changeText";
     AddInventory => AddedInventory, procedure, "addInventory";
 }
 
@@ -538,7 +517,6 @@ declare_service_protocol! {
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             ChangeMembers(ChangeMembers),
-            ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),
@@ -563,25 +541,6 @@ mod tests {
 
     fn drawer() -> DrawerId {
         DrawerId::new([1; 32])
-    }
-
-    #[test]
-    fn a_change_of_text_tells_leaving_a_field_from_removing_it() {
-        for text in [
-            json!({}),
-            json!({"title": "Oak"}),
-            json!({"description": ""}),
-        ] {
-            let mut wire = json!({
-                "capability": CapId::from_bytes([3; 16]),
-                "drawer": drawer(),
-            });
-            wire.as_object_mut()
-                .unwrap()
-                .extend(text.as_object().unwrap().clone());
-            let change: ChangeText = serde_json::from_value(wire.clone()).unwrap();
-            assert_eq!(serde_json::to_value(change).unwrap(), wire);
-        }
     }
 
     #[test]

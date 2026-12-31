@@ -1,10 +1,12 @@
 //! A drawer's own title and description.
 //!
-//! Both are [`TextDatum`]s on the drawer's descriptor document, which everyone in the drawer
-//! already holds and only its owners may write. Its relays can read them too: a relay syncs the
-//! descriptor to learn who may fetch what. A title that must stay from relays goes to the
-//! member-only root instead ([`KeylineDrawers::change_text`] with `sensitive`); members and
-//! curators read it there, and a relay, which cannot read that doc, sees no title.
+//! Both are [`TextDatum`]s, and a drawer has two documents that can carry them. The descriptor is
+//! edited by its owners and read by everyone in the drawer. That includes its relays, which sync it
+//! to learn who may fetch what. The cipherMeta document it names is edited by the curators and read
+//! by the members, and a relay reads nothing of it. A title that relays must not see goes there.
+//!
+//! Nothing here writes a drawer's texts. They are written like any other datum, by `writeDatums` on
+//! the document itself, and that document's Edit root is what decides who may.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,7 +20,6 @@ use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
 use big_cabinet_core::text::TextDatum;
@@ -28,10 +29,13 @@ use keyline::power::Power;
 use super::descriptor_doc;
 use super::host::HostError;
 use super::host::KeylineDrawers;
-use super::invites::doc_ops::edit_hydrated;
 use super::invites::doc_ops::read_datum;
 use super::invites::doc_ops::read_hydrated;
 use super::invites::doc_ops::write_datum;
+
+#[cfg(test)]
+#[path = "titles_tests.rs"]
+pub(super) mod tests;
 
 /// How a drawer, or another document, names itself. A field is `None` when the owners set none, and when it can't be read
 /// here: a drawer is still listed when its title is missing or malformed.
@@ -43,17 +47,17 @@ pub struct DrawerText {
 
 /// Cache the two documents separately, never the result of applying a realm's standing.
 /// Opening a descriptor takes a lease and wakes its followers; neither a change of standing
-/// nor a member-only edit requires opening an unchanged descriptor again.
+/// nor an edit of the cipherMeta document requires opening an unchanged descriptor again.
 #[derive(Default)]
 pub(super) struct Texts(Mutex<BTreeMap<DocId, Arc<Reading>>>);
 
 struct Reading {
     steward: IndividualId,
     revision: Revision,
-    public: DrawerText,
-    sensitive: Option<DocId>,
+    clear: DrawerText,
+    cipher_meta: Option<DocId>,
     // Scoped to this descriptor revision, so a new pointer never inherits the old text.
-    private: Mutex<Option<(Revision, DrawerText)>>,
+    cipher: Mutex<Option<(Revision, DrawerText)>>,
 }
 
 // Membership can change the materialized history at the same tree counter.
@@ -172,21 +176,21 @@ impl KeylineDrawers {
                 let Some(directory) = descriptor_doc::read(doc)? else {
                     return Ok((DrawerText::default(), None));
                 };
-                let sensitive = descriptor_doc::founding(doc)?
+                let cipher_meta = descriptor_doc::founding(doc)?
                     .member_metadata(&directory, &locator)
                     .cloned();
-                Ok((DrawerText::read(doc), sensitive))
+                Ok((DrawerText::read(doc), cipher_meta))
             })
             .await?;
-            let Some((public, sensitive)) = read else {
+            let Some((clear, cipher_meta)) = read else {
                 return Ok(DrawerText::default());
             };
             let reading = Arc::new(Reading {
                 steward,
                 revision,
-                public,
-                sensitive,
-                private: Mutex::default(),
+                clear,
+                cipher_meta,
+                cipher: Mutex::default(),
             });
             // Arrival in the tree can precede materialization. Never cache an older
             // reading as the new revision, or an unreadable document as empty text.
@@ -200,31 +204,31 @@ impl KeylineDrawers {
             reading
         };
         let mut text = DrawerText::default();
-        if let Some(sensitive) = &reading.sensitive {
-            let id = crate::hive::document_id(sensitive)?;
+        if let Some(cipher_meta) = &reading.cipher_meta {
+            let id = crate::hive::document_id(cipher_meta)?;
             if hive.standing(id.into(), &reader).await[0] >= Some(Power::Read)
                 && let Some(held) = hive.doc_head_state(&id).await
             {
                 let revision = (held.tree_rev, held.automerge_heads_epoch);
-                let mut private = reading
-                    .private
+                let mut cipher = reading
+                    .cipher
                     .lock()
                     .expect("never held across a panic")
                     .as_ref()
                     .filter(|(rev, _)| *rev == revision)
-                    .map(|(_, private)| private.clone());
-                if private.is_none() {
-                    private =
-                        read_hydrated(hive, sensitive, |doc| Ok(DrawerText::read(doc))).await?;
-                    if let Some(private) = &private
+                    .map(|(_, cipher)| cipher.clone());
+                if cipher.is_none() {
+                    cipher =
+                        read_hydrated(hive, cipher_meta, |doc| Ok(DrawerText::read(doc))).await?;
+                    if let Some(cipher) = &cipher
                         && held.automerge_heads_rev == held.tree_rev
                     {
-                        *reading.private.lock().expect("never held across a panic") =
-                            Some((revision, private.clone()));
+                        *reading.cipher.lock().expect("never held across a panic") =
+                            Some((revision, cipher.clone()));
                     }
                 }
-                if let Some(private) = private {
-                    text = private;
+                if let Some(cipher) = cipher {
+                    text = cipher;
                 }
             }
         }
@@ -233,39 +237,10 @@ impl KeylineDrawers {
         if hive.certificate_version().await != version {
             return Ok(DrawerText::default());
         }
-        text.title = text.title.or_else(|| reading.public.title.clone());
+        text.title = text.title.or_else(|| reading.clear.title.clone());
         text.description = text
             .description
-            .or_else(|| reading.public.description.clone());
+            .or_else(|| reading.clear.description.clone());
         Ok(text)
-    }
-
-    /// Change what `drawer` calls itself: `None` leaves a text as it is, and an empty one removes
-    /// it. Needs Admin over Owners. With `sensitive`, the texts go to the member-only metadata doc
-    /// instead, which relays and anchors cannot read (and which Curators+ hold Edit over at the
-    /// Keyline layer).
-    pub async fn change_text(
-        &self,
-        drawer: DrawerId,
-        change: DrawerText,
-        sensitive: bool,
-    ) -> Result<(), HostError> {
-        let open = self.open_drawer(drawer).await?;
-        open.administered(RoleKind::Owners).await?;
-        if change == DrawerText::default() {
-            return Ok(());
-        }
-        // Never substitute public storage for an unverified member-only root.
-        let target = if sensitive {
-            open.cipher_meta_doc()
-                .cloned()
-                .ok_or(HostError::NoSensitiveRoot(drawer))?
-        } else {
-            drawer.doc()
-        };
-        edit_hydrated(self.hive(), &target, open.acting().steward, move |tx| {
-            change.write(tx)
-        })
-        .await
     }
 }

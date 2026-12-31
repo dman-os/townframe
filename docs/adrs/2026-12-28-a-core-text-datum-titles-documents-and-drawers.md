@@ -177,9 +177,12 @@ Extend the read views with optional, nullable fields hydrated from the readable 
 - `DrawerMetadata` (`describeDrawer`, `src/big_cabinet_core/drawer/service.rs`): add
   `title: Option<String>` and `description: Option<String>`.
 
-`changeText` writes them. It takes an optional `title` and `description`: an absent one is left as it
-is, an empty one is removed, and the stored media type is kept. It needs an owner, and a handle with
-`DrawerAccess::Admin`.
+`docs.writeDatums` writes them, as it writes any other text: there is no operation of the drawer
+service for it. A drawer has two documents that can carry them, and who may write each is that
+document's Edit root. The descriptor is written by the owners and read by everyone in the drawer, its
+relays included. The cipherMeta document that the descriptor names is written by the curators and read
+by the members, never by a relay. A reader who can read both is shown the cipherMeta one, field by
+field.
 
 The service fills in titles, not `KeylineDrawers::list_drawers`. Reading a title opens the drawer's
 descriptor, which takes a lease and wakes whoever follows the document. The node's own passes list

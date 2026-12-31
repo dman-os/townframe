@@ -1041,7 +1041,6 @@ pub enum HostError {
     ),
     NotListed(DocId),
     NoRealm(DrawerId),
-    NoSensitiveRoot(DrawerId),
 }
 
 pub struct KeylineDrawers { /* private fields */ }
@@ -1143,12 +1142,6 @@ impl KeylineDrawers {
         change: DrawerText,
     ) -> Result<service::OwnProfile, HostError>;
     pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError>;
-    pub async fn change_text(
-        &self,
-        drawer: DrawerId,
-        change: DrawerText,
-        sensitive: bool,
-    ) -> Result<(), HostError>;
 }
 impl crate::hive::DocRealms for KeylineDrawers;
 

@@ -22,7 +22,6 @@ use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeProfile;
-use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeAccess;
@@ -208,7 +207,6 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
         )
         | HostError::NoRealm(_) => drawer.map_or(DrawersError::Failed, DrawersError::UnknownDrawer),
-        HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::UnknownShare(share) => DrawersError::UnknownShare {
@@ -774,26 +772,6 @@ impl DrawersService {
         Ok(AddedInventory { doc })
     }
 
-    async fn change_text(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: ChangeText,
-    ) -> Result<(), DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        let change = DrawerText {
-            title: params.title,
-            description: params.description,
-        };
-        self.drawers
-            .change_text(params.drawer, change, params.sensitive)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))
-    }
-
     async fn issue_invite(
         &self,
         context: &RequestContext,
@@ -982,7 +960,6 @@ handle! {
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     ChangeMembers => (), change_members;
-    ChangeText => (), change_text;
     AddInventory => AddedInventory, add_inventory;
     IssueInvite => IssuedInvite, issue_invite;
     ListInvites => DrawerInvites, list_invites;
@@ -1014,7 +991,6 @@ service_utils_rs::bind_service_protocol! {
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             ChangeMembers(ChangeMembers),
-            ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),

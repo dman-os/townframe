@@ -11,7 +11,6 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 procedure org.example.daybook.drawers.addEntry(AddEntry) -> Added; // unstable
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
-procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerHandle; // unstable
 query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: String) -> DrawerMetadata; // unstable
@@ -141,14 +140,6 @@ struct ChangeProfile {
     capability?: Option<String>,
     description?: Option<String>,
     displayName?: Option<String>,
-}
-
-struct ChangeText {
-    capability: String,
-    description?: Option<String>,
-    drawer: String,
-    sensitive?: bool,
-    title?: Option<String>,
 }
 
 type Cid = Vec<u8>;
@@ -3391,15 +3382,6 @@ pub struct ChangeMembers {
     pub capability: CapId,
     pub drawer: DrawerId,
     pub change: MemberChange,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeText {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub sensitive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
