@@ -35,8 +35,11 @@ use super::sqlite;
 pub(super) const DONE_TTL_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     CreateDrawer,
+    AddEntry,
+    RemoveEntry,
+    CreateDrawerDoc,
     Create,
     Write,
     Branch,
@@ -47,6 +50,9 @@ impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Self::CreateDrawer => "createDrawer",
+            Self::AddEntry => "addEntry",
+            Self::RemoveEntry => "removeEntry",
+            Self::CreateDrawerDoc => "createDrawerDoc",
             Self::Create => "create",
             Self::Write => "write",
             Self::Branch => "branch",
@@ -58,8 +64,20 @@ impl Kind {
 /// What a branch or a merge needs to be settled after a crash, beyond the document the row names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum Detail {
+pub(crate) enum Detail {
     CreateDrawer {
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+    },
+    AddEntry {
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+        share: Option<big_cabinet_core::drawer::ShareId>,
+        entry_json: String,
+    },
+    RemoveEntry {
+        drawer: big_cabinet_core::drawer::node::DrawerId,
+        drawer_still_has: big_cabinet_core::drawer::Can,
+    },
+    CreateDrawerDoc {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     },
     Create {
@@ -79,7 +97,7 @@ pub(super) enum Detail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum State {
+pub(crate) enum State {
     Pending,
     Committed,
     Done,
@@ -96,7 +114,7 @@ impl State {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Row {
+pub(crate) struct Row {
     pub command: CommandId,
     pub kind: Kind,
     pub digest: [u8; 32],
@@ -148,7 +166,7 @@ impl Commands {
         Ok(Self { sql })
     }
 
-    pub(super) async fn get(&self, command: &CommandId) -> Result<Option<Row>, DocsError> {
+    pub(crate) async fn get(&self, command: &CommandId) -> Result<Option<Row>, DocsError> {
         let row = sqlite::get_command(&self.sql, command.as_str().to_owned())
             .await
             .map_err(storage)?;
@@ -161,7 +179,7 @@ impl Commands {
         clippy::too_many_arguments,
         reason = "one per column of the row it inserts"
     )]
-    pub(super) async fn begin(
+    pub(crate) async fn begin(
         &self,
         command: &CommandId,
         kind: Kind,
@@ -217,7 +235,7 @@ impl Commands {
         Ok(())
     }
 
-    pub(super) async fn advance(
+    pub(crate) async fn advance(
         &self,
         command: &CommandId,
         to: State,
@@ -334,6 +352,9 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
         command: CommandId::try_from(row.command_id).expect("stored command ids are valid"),
         kind: match row.kind.as_str() {
             "createDrawer" => Kind::CreateDrawer,
+            "addEntry" => Kind::AddEntry,
+            "removeEntry" => Kind::RemoveEntry,
+            "createDrawerDoc" => Kind::CreateDrawerDoc,
             "create" => Kind::Create,
             "write" => Kind::Write,
             "branch" => Kind::Branch,

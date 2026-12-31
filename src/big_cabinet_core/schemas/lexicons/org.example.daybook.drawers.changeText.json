@@ -101,6 +101,14 @@
           "name": "HostingUnavailable"
         },
         {
+          "description": "The grant was made but the entry was not added.",
+          "name": "SharedButNotAdded"
+        },
+        {
+          "description": "A request named a value that is not valid or unsupported by this build.",
+          "name": "InvalidRequest"
+        },
+        {
           "description": "The service could not complete the operation.",
           "name": "Failed"
         }

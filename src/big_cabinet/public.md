@@ -1033,6 +1033,7 @@ pub enum HostError {
     Drawer(DrawerError),
     Realm(RealmError),
     Found(FoundError<String>),
+    Entry(big_cabinet_core::drawer::EntryError),
     Invite(InviteHostError),
     Doc(big_hive::CreateError),
     Proxy(

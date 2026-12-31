@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_doc_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_commands.sql", sql: include_str!("migrations/001_commands.sql") },
     Migration { version: 2, name: "002_drawer_commands.sql", sql: include_str!("migrations/002_drawer_commands.sql") },
+    Migration { version: 3, name: "003_entry_commands.sql", sql: include_str!("migrations/003_entry_commands.sql") },
 ];
 
 pub const ADVANCE_COMMAND_SQL: &str = include_str!("queries/advance_command.sql");

@@ -74,6 +74,16 @@ impl Draft {
         values: Vec<(DatumKey, Value)>,
         remove: BTreeSet<DatumKey>,
     ) -> Result<Self, String> {
+        Self::new_with_codec(&CODEC, device, writer, values, remove)
+    }
+
+    fn new_with_codec(
+        codec: &Codec,
+        device: IndividualId,
+        writer: IndividualId,
+        values: Vec<(DatumKey, Value)>,
+        remove: BTreeSet<DatumKey>,
+    ) -> Result<Self, String> {
         let mut set = BTreeMap::new();
         for (key, value) in values {
             if set.insert(key, value).is_some() {
@@ -89,7 +99,7 @@ impl Draft {
             .to_string();
         Ok(Self {
             base: Vec::new(),
-            set: CODEC.schemas(set, &remove).map_err(error)?,
+            set: codec.schemas(set, &remove).map_err(error)?,
             remove,
             predecessors: BTreeMap::new(),
             writer,
@@ -191,6 +201,33 @@ async fn signatures(
     Ok(signatures)
 }
 
+/// Build the history before founding the reserved document with an explicit schema codec.
+pub(super) async fn stage_with_codec(
+    hive: &Arc<Hive>,
+    codec: &Codec,
+    by: IndividualId,
+    doc_id: &DocId,
+    values: Vec<(DatumKey, Value)>,
+) -> Result<Automerge, String> {
+    if values.is_empty() {
+        return Ok(crate::hive::seeded_history());
+    }
+    let draft = Draft::new_with_codec(codec, by, by, values, BTreeSet::new())?;
+    let mut plan = draft.plan(hive, doc_id).await?;
+    let mut doc = Automerge::new();
+    doc.set_actor(doc_actor(&by.to_bytes(), doc_id));
+    let mut tx = doc.transaction();
+    let claims = codec.stage(&mut tx, &mut plan, None).map_err(error)?;
+    tx.rollback();
+    let signatures = signatures(hive, by, &claims).await?;
+    let mut tx = doc.transaction();
+    codec
+        .stage(&mut tx, &mut plan, Some((&claims, &signatures)))
+        .map_err(error)?;
+    tx.commit();
+    Ok(doc)
+}
+
 /// Build the history before founding the reserved document. Its outer founding
 /// may be signed by a steward, but the datum claims are always the device's.
 pub(super) async fn stage(
@@ -199,12 +236,7 @@ pub(super) async fn stage(
     doc_id: &DocId,
     values: Vec<(DatumKey, Value)>,
 ) -> Result<Automerge, String> {
-    if values.is_empty() {
-        return Ok(crate::hive::seeded_history());
-    }
-    Seed::sign(hive, by, doc_id, values)
-        .await?
-        .finish(|_| Ok(()))
+    stage_with_codec(hive, &CODEC, by, doc_id, values).await
 }
 
 /// Sign before the founding batch is built. Its synchronous content builder can

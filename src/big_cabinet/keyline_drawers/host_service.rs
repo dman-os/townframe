@@ -15,14 +15,18 @@ use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::AddInventory;
+use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::AddedInventory;
 use big_cabinet_core::drawer::service::ChangeLinks;
 use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::ChangeText;
+use big_cabinet_core::drawer::service::CreateDoc;
 use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::Created;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DescribeProfile;
@@ -36,6 +40,7 @@ use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersMessage;
 use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::EntryError;
 use big_cabinet_core::drawer::service::EntryPage;
 use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::drawer::service::FetchedProfile;
@@ -62,6 +67,8 @@ use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_cabinet_core::drawer::service::PresentProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::PutDoc;
+use big_cabinet_core::drawer::service::RemoveEntry;
+use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBids;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
@@ -226,6 +233,25 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
                 command: command.clone(),
             }
         }
+        HostError::Entry(EntryError::Denied { .. }) => DrawersError::Denied,
+        HostError::Entry(EntryError::Unavailable) => DrawersError::AuthorityUnavailable,
+        HostError::Entry(EntryError::SharedButNotAdded { share }) => {
+            DrawersError::SharedButNotAdded {
+                share: share.clone(),
+            }
+        }
+        HostError::Entry(EntryError::CommandReused { command }) => DrawersError::CommandReused {
+            command: command.clone(),
+        },
+        HostError::Entry(EntryError::CommandInFlight { command }) => {
+            DrawersError::CommandInFlight {
+                command: command.clone(),
+            }
+        }
+        HostError::Entry(EntryError::NotFound) => {
+            drawer.map_or(DrawersError::Failed, DrawersError::UnknownDrawer)
+        }
+        HostError::Entry(EntryError::Invalid) => DrawersError::InvalidRequest,
         HostError::Commands(_)
         | HostError::Storage(_)
         | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
@@ -508,6 +534,64 @@ impl DrawersService {
             )
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))
+    }
+
+    async fn add_entry(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: AddEntry,
+    ) -> Result<Added, DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Write)?;
+        let drawer = params.drawer;
+        crate::keyline_drawers::host::entries::add_entry(
+            &self.drawers,
+            caller.actor,
+            caller.origin,
+            &caller.authority,
+            params,
+        )
+        .await
+        .map_err(|error| host_error(error, Some(drawer)))
+    }
+
+    async fn remove_entry(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: RemoveEntry,
+    ) -> Result<Removed, DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Write)?;
+        let drawer = params.drawer;
+        crate::keyline_drawers::host::entries::remove_entry(
+            &self.drawers,
+            caller.actor,
+            caller.origin,
+            params,
+        )
+        .await
+        .map_err(|error| host_error(error, Some(drawer)))
+    }
+
+    async fn create_doc(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: CreateDoc,
+    ) -> Result<Created, DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Write)?;
+        let drawer = params.drawer;
+        crate::keyline_drawers::host::entries::create_doc(
+            &self.drawers,
+            caller.actor,
+            caller.origin,
+            params,
+        )
+        .await
+        .map_err(|error| host_error(error, Some(drawer)))
     }
 
     async fn prepare_admission(
@@ -916,6 +1000,9 @@ handle! {
     DescribeDrawer => DrawerMetadata, describe;
     ListMembers => DrawerMembers, list_members;
     ListEntries => EntryPage, list_entries;
+    AddEntry => Added, add_entry;
+    RemoveEntry => Removed, remove_entry;
+    CreateDoc => Created, create_doc;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
@@ -946,6 +1033,9 @@ service_utils_rs::bind_service_protocol! {
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
             ListEntries(ListEntries),
+            AddEntry(AddEntry),
+            RemoveEntry(RemoveEntry),
+            CreateDoc(CreateDoc),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

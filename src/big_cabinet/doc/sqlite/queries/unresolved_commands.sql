@@ -13,5 +13,8 @@ SELECT command_id
      , heads_json
   FROM big_cabinet_commands
  WHERE state != 'done'
-   AND (kind = 'createDrawer') = :drawers
+   AND (
+       (:drawers = 0 AND kind IN ('create', 'write', 'branch', 'merge'))
+       OR (:drawers = 1 AND kind = 'createDrawer')
+   )
  ORDER BY created_at;

@@ -13,10 +13,18 @@ use service_core_rs::declare_service_protocol;
 
 use super::DrawerAccess;
 use super::GroupKey;
-// The collection API's list/watch read. Its types live in `entries`; the service re-exports the
-// request and page as it does the invite and profile requests.
+// The collection API's read and write operations. Their types live in `entries`; the service
+// re-exports them as it does the invite and profile requests.
+pub use super::entries::AddEntry;
+pub use super::entries::Added;
+pub use super::entries::CreateDoc;
+pub use super::entries::Created;
+pub use super::entries::EntryError;
 pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
+pub use super::entries::RemoveEntry;
+pub use super::entries::Removed;
+pub use super::entries::ShareId;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
@@ -152,6 +160,12 @@ pub enum DrawersError {
     /// Hosting could not be confirmed in time. The caller can try again.
     #[error("hosting is unavailable; try again later")]
     HostingUnavailable,
+    /// The grant was made but the entry was not added.
+    #[error("shared but not added: {share}")]
+    SharedButNotAdded { share: ShareId },
+    /// A request named a value that is not valid or unsupported by this build.
+    #[error("invalid drawer request")]
+    InvalidRequest,
     /// The service could not complete the operation.
     #[error("the drawer operation failed")]
     Failed,
@@ -574,6 +588,9 @@ method_core::methods! {
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
     ListEntries => EntryPage, query, "listEntries";
+    AddEntry => Added, procedure, "addEntry";
+    RemoveEntry => Removed, procedure, "removeEntry";
+    CreateDoc => Created, procedure, "createDoc";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -594,6 +611,9 @@ declare_service_protocol! {
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
             ListEntries(ListEntries),
+            AddEntry(AddEntry),
+            RemoveEntry(RemoveEntry),
+            CreateDoc(CreateDoc),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

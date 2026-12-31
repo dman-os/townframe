@@ -7,12 +7,14 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, Failed
+// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, InvalidRequest, Failed
+procedure org.example.daybook.drawers.addEntry(AddEntry) -> Added; // unstable
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
 procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
 procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
+procedure org.example.daybook.drawers.createDoc(CreateDoc) -> Created; // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerHandle; // unstable
 query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: String) -> DrawerMetadata; // unstable
@@ -33,6 +35,7 @@ query org.example.daybook.drawers.profiles.describeProfile(capability?: String) 
 procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
 procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
+procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
 procedure org.example.daybook.anchoring.completeAnchoring(CompleteAnchoring) -> Outcome; // unstable
@@ -73,10 +76,22 @@ struct Actor {
     url: String,
 }
 
+struct AddEntry {
+    command: String,
+    drawer: String,
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+    share: org.example.daybook.drawer.entries.noShare | org.example.daybook.drawer.entries.shareGrant | unknown,
+}
+
 struct AddInventory {
     capability: String,
     drawer: String,
     name: String,
+}
+
+struct Added {
+    entry: Entry,
+    share?: Option<String>,
 }
 
 struct AddedDoc {
@@ -176,10 +191,21 @@ struct CreateDoc {
     placement: String,
 }
 
+struct CreateDoc {
+    command: String,
+    datums: unknown,
+    drawer: String,
+}
+
 struct CreateDrawer {
     accepts?: Option<Vec<"owned" | "shared" | "reshared" | "included" | String>>,
     capability?: Option<String>,
     command: String,
+}
+
+struct Created {
+    doc: String,
+    heads: Vec<String>,
 }
 
 struct DatumClaim {
@@ -317,6 +343,13 @@ struct DrawerView {
 
 struct DrawerViews {
     drawers: Vec<DrawerView>,
+}
+
+struct Entry {
+    addedBy?: Option<String>,
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+    origin: "owned" | "shared",
+    youCan: "none" | "read" | "edit",
 }
 
 struct EntryPage {
@@ -619,6 +652,16 @@ struct ReadDatums {
     datums?: Option<Vec<String>>,
     docId: String,
     optimistic?: bool,
+}
+
+struct RemoveEntry {
+    command: String,
+    drawer: String,
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+}
+
+struct Removed {
+    drawerStillHas: "none" | "read" | "edit",
 }
 
 struct RequestAnchoring {
@@ -3373,8 +3416,16 @@ pub use profiles::OwnProfile;
 pub use profiles::PresentProfile;
 pub use profiles::PresentedAs;
 pub use profiles::ProfileFetch;
+pub use super::entries::AddEntry;
+pub use super::entries::Added;
+pub use super::entries::CreateDoc;
+pub use super::entries::Created;
+pub use super::entries::EntryError;
 pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
+pub use super::entries::RemoveEntry;
+pub use super::entries::Removed;
+pub use super::entries::ShareId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
@@ -3499,6 +3550,8 @@ pub enum DrawersError {
     DuplicateInviteBid,
     AmbiguousInviteBid,
     HostingUnavailable,
+    SharedButNotAdded { share: ShareId },
+    InvalidRequest,
     Failed,
 }
 

@@ -60,7 +60,7 @@ use crate::index::datum_set::DatumSetStore;
 
 mod allocation;
 pub(super) use allocation::create_local;
-mod entries;
+pub(super) mod entries;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +85,8 @@ pub enum HostError {
     Realm(#[from] RealmError),
     #[error(transparent)]
     Found(#[from] FoundError<String>),
+    #[error(transparent)]
+    Entry(#[from] big_cabinet_core::drawer::EntryError),
     #[error(transparent)]
     Invite(#[from] InviteHostError),
     #[error("the hive could not found the doc: {0}")]

@@ -324,6 +324,11 @@ impl DatumSetStore {
         })
     }
 
+    /// The compiled schema repository backing this projection, reused by drawer document creates.
+    pub(crate) fn schemas(&self) -> &Arc<SchemaRepo> {
+        &self.schemas
+    }
+
     /// Watch `drawer.rosterShard/<docId>` updates (writes or retractions).
     pub(crate) fn subscribe_roster_shards(&self) -> tokio::sync::watch::Receiver<u64> {
         self.roster_shards_moved.subscribe()
