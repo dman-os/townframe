@@ -28,9 +28,7 @@ docs.mintDocCapability request.scope.drawerSteward
 docs.observeDocAvailability request.capability
 docs.pollDatums request.capability
 docs.queryDatumRefs request.capability
-docs.readDatums request.capability
 docs.unsafeInspectDatum request.capability
-docs.writeDatums request.capability
 drawers.addInventory request.capability
 drawers.changeLinks request.capability
 drawers.changeListing request.capability
