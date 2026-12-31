@@ -1,0 +1,68 @@
+{
+  "defs": {
+    "Can": {
+      "enum": [
+        "none",
+        "read",
+        "edit"
+      ],
+      "type": "string"
+    },
+    "Entry": {
+      "nullable": [
+        "addedBy"
+      ],
+      "properties": {
+        "addedBy": {
+          "ref": "#MemberId",
+          "type": "ref"
+        },
+        "item": {
+          "refs": [
+            "org.example.daybook.drawer.entries.docItem",
+            "org.example.daybook.drawer.entries.drawerItem"
+          ],
+          "type": "union"
+        },
+        "origin": {
+          "ref": "#EntryKind",
+          "type": "ref"
+        },
+        "youCan": {
+          "ref": "#Can",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "item",
+        "youCan",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "EntryKind": {
+      "enum": [
+        "owned",
+        "shared"
+      ],
+      "type": "string"
+    },
+    "MemberId": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "entry": {
+          "ref": "#Entry",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.entries.putChange",
+  "lexicon": 1
+}

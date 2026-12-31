@@ -167,6 +167,28 @@ fn entry_page_round_trips_put_and_gone_changes() {
 }
 
 #[test]
+fn the_members_publish_under_the_entries_authority() {
+    assert_eq!(DocItem::ID, "org.example.daybook.drawer.entries.docItem");
+    assert_eq!(
+        DrawerItem::ID,
+        "org.example.daybook.drawer.entries.drawerItem"
+    );
+    assert_eq!(NoShare::ID, "org.example.daybook.drawer.entries.noShare");
+    assert_eq!(
+        ShareGrant::ID,
+        "org.example.daybook.drawer.entries.shareGrant"
+    );
+    assert_eq!(
+        PutChange::ID,
+        "org.example.daybook.drawer.entries.putChange"
+    );
+    assert_eq!(
+        GoneChange::ID,
+        "org.example.daybook.drawer.entries.goneChange"
+    );
+}
+
+#[test]
 fn item_carries_unknown_members_and_extra_fields_on_known_ones() {
     let unknown = json!({"$type": "org.example.daybook.futureItem", "future": 1});
     let item: Item = round_trip(unknown);
@@ -176,9 +198,11 @@ fn item_carries_unknown_members_and_extra_fields_on_known_ones() {
     let item: Item = round_trip(known);
     assert!(matches!(item, Item::Doc(_)));
 
-    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
-    let bare: Item = round_trip(json!({"$type": "folder", "name": "photos"}));
-    assert!(matches!(bare, Item::Unknown(_)));
+    // The known vocabulary is NSID members; an unknown member-shaped tag is carried too.
+    let future: Item = round_trip(json!({
+        "$type": "org.example.daybook.drawer.entries.folder", "name": "photos",
+    }));
+    assert!(matches!(future, Item::Unknown(_)));
 }
 
 #[test]
@@ -193,9 +217,11 @@ fn share_carries_unknown_members_and_extra_fields_on_known_ones() {
     let share: Share = round_trip(known);
     assert!(matches!(share, Share::Grant(_)));
 
-    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
-    let bare: Share = round_trip(json!({"$type": "futureGrant", "level": "edit"}));
-    assert!(matches!(bare, Share::Unknown(_)));
+    // The known vocabulary is NSID members; an unknown member-shaped tag is carried too.
+    let future: Share = round_trip(json!({
+        "$type": "org.example.daybook.drawer.entries.futureGrant", "level": "edit",
+    }));
+    assert!(matches!(future, Share::Unknown(_)));
 }
 
 #[test]
@@ -208,9 +234,11 @@ fn change_carries_unknown_members_and_extra_fields_on_known_ones() {
     let change: Change = round_trip(known);
     assert!(matches!(change, Change::Put(_)));
 
-    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
-    let bare: Change = round_trip(json!({"$type": "moved", "to": drawer(2)}));
-    assert!(matches!(bare, Change::Unknown(_)));
+    // The known vocabulary is NSID members; an unknown member-shaped tag is carried too.
+    let future: Change = round_trip(json!({
+        "$type": "org.example.daybook.drawer.entries.moved", "to": drawer(2),
+    }));
+    assert!(matches!(future, Change::Unknown(_)));
 }
 
 #[test]

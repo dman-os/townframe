@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "NoShare": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The marker for [`Share::None`], tagged by its member NSID: an explicit \"grant nothing\".\n`empty: true` is the crate's convention for a member with nothing to say; later fields land beside\nit without a new tag. A service-union member published as a member declaration, not a stored datum.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "NoShare",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.noShare"
+    }
+  },
+  "$ref": "#/$defs/NoShare",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

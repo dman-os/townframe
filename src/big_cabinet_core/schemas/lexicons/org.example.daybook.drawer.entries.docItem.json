@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "ObjKey": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "doc": {
+          "ref": "#ObjKey",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "doc"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.entries.docItem",
+  "lexicon": 1
+}

@@ -52,14 +52,13 @@ pub struct Permitted {
     pub remove: Vec<KnownInviteGrantRole>,
 }
 
-/// How a listed doc belongs to the drawer.
+/// How a listed item belongs to the drawer: `Owned` belongs to the drawer even when its creator
+/// leaves; `Shared` belongs elsewhere and is shared with the drawer.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
-    /// This document belongs to the drawer, even when its creator leaves.
     Owned,
-    /// This document belongs elsewhere and is shared with the drawer.
     Shared,
 }
 

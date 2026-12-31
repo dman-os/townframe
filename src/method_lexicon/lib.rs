@@ -309,6 +309,7 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::ListDrawers,
             drawers::DescribeDrawer,
             drawers::ListMembers,
+            drawers::ListEntries,
             drawers::PrepareAdmission,
             drawers::DismissDrawer,
             drawers::PutDoc,

@@ -202,6 +202,19 @@ async fn assert_unknown_drawer(
             },
         )
         .await;
+    let entries = service
+        .client
+        .call_with(
+            RequestContext::root(),
+            auth.metadata(),
+            super::ListEntries {
+                drawer,
+                after: 0,
+                limit: 0,
+                hold_ms: 0,
+            },
+        )
+        .await;
     assert!(
         matches!(describe, Err(ClientError::Method(DrawersError::UnknownDrawer(d))) if d == drawer),
         "{describe:?}"
@@ -209,6 +222,10 @@ async fn assert_unknown_drawer(
     assert!(
         matches!(add, Err(ClientError::Method(DrawersError::UnknownDrawer(d))) if d == drawer),
         "{add:?}"
+    );
+    assert!(
+        matches!(entries, Err(ClientError::Method(DrawersError::UnknownDrawer(d))) if d == drawer),
+        "{entries:?}"
     );
     assert_eq!(hive.certificate_version().await, before);
 }
@@ -836,6 +853,104 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
         matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
         "{denied:?}"
     );
+
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+/// `listEntries` needs Read on the drawer: a handle whose scope does not name it is refused, while a
+/// Read handle reads the (empty) snapshot through the wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
+    let TestHost {
+        hive,
+        people: _,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let operator = Authorization::identity(authority.root);
+    let client = &service.client;
+    let call = RequestContext::root;
+
+    let drawer = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            DefaultDrawer { capability: None },
+        )
+        .await
+        .unwrap();
+
+    // A handle whose scope names no drawer cannot read the listing.
+    let empty = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope::default(),
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let denied = client
+        .call_with(
+            call(),
+            Authorization::identity(empty).metadata(),
+            super::ListEntries {
+                drawer: drawer.drawer,
+                after: 0,
+                limit: 0,
+                hold_ms: 0,
+            },
+        )
+        .await;
+    assert!(
+        matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
+        "{denied:?}"
+    );
+
+    // A Read handle reads the snapshot. The default drawer's roster is empty here, so the page is a
+    // complete, caught-up snapshot with no changes.
+    let reader = client
+        .call_with(
+            call(),
+            operator.metadata(),
+            MintHostCapability {
+                capability: None,
+                scope: HostScope {
+                    drawers: [(drawer.drawer, DrawerAccess::Read)].into(),
+                    ..Default::default()
+                },
+                rights: Rights::USE,
+                subject: None,
+            },
+        )
+        .await
+        .unwrap()
+        .capability_id;
+    let page = client
+        .call_with(
+            call(),
+            Authorization::identity(reader).metadata(),
+            super::ListEntries {
+                drawer: drawer.drawer,
+                after: 0,
+                limit: 0,
+                hold_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(page.caught_up && page.complete);
+    assert!(page.changes.is_empty());
 
     drop(service);
     stop.stop().await;

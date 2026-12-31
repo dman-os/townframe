@@ -6,8 +6,11 @@
           "type": "string"
         },
         "kind": {
-          "ref": "#EntryKind",
-          "type": "ref"
+          "enum": [
+            "owned",
+            "shared"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -15,13 +18,6 @@
         "kind"
       ],
       "type": "object"
-    },
-    "EntryKind": {
-      "enum": [
-        "owned",
-        "shared"
-      ],
-      "type": "string"
     },
     "PutDoc": {
       "properties": {

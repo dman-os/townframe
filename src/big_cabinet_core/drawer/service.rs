@@ -13,6 +13,10 @@ use service_core_rs::declare_service_protocol;
 
 use super::DrawerAccess;
 use super::GroupKey;
+// The collection API's list/watch read. Its types live in `entries`; the service re-exports the
+// request and page as it does the invite and profile requests.
+pub use super::entries::EntryPage;
+pub use super::entries::ListEntries;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
@@ -569,6 +573,7 @@ method_core::methods! {
     ListDrawers => DrawerViews, query, "listDrawers";
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
+    ListEntries => EntryPage, query, "listEntries";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -588,6 +593,7 @@ declare_service_protocol! {
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
+            ListEntries(ListEntries),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

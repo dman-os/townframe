@@ -26,6 +26,12 @@ use crate::dmeta::DocId;
 use crate::doc::ChangeHash;
 use crate::doc::CommandId;
 
+/// The collection API's union-member namespace. `Item`/`Share`/`Change` are service unions, not
+/// stored datums, but their members are published as member declarations under this authority so the
+/// open unions publish a Lexicon (a union ref must be an NSID) while still carrying unknown members.
+/// The authority is a naming namespace, not a storable datum.
+const MEMBER_AUTHORITY: &str = "org.example.daybook.drawer.entries";
+
 /// One thing a drawer lists: a document, or a child drawer. Open, so an item kind a newer build
 /// adds is carried rather than making the listing unreadable; only an operation that must act on
 /// the item refuses an unknown member.
@@ -56,9 +62,10 @@ impl Item {
     }
 }
 
-/// The document an [`Item::Doc`] lists, tagged `doc`. The id is the document's own, the same across
-/// every drawer that lists it. A service-union member, not a stored datum, so it carries no NSID.
-#[macros::datum]
+/// The document an [`Item::Doc`] lists, tagged by its member NSID. The id is the document's own, the
+/// same across every drawer that lists it. A service-union member published as a member declaration,
+/// not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "docItem")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,13 +75,9 @@ pub struct DocItem {
     pub extra: crate::datum::Extra,
 }
 
-impl crate::datum::DatumMember for DocItem {
-    const ID: &'static str = "doc";
-}
-
-/// The child drawer an [`Item::Drawer`] lists, tagged `drawer`, by its drawer id. A service-union
-/// member, not a stored datum, so it carries no NSID.
-#[macros::datum]
+/// The child drawer an [`Item::Drawer`] lists, tagged by its member NSID, by its drawer id. A
+/// service-union member published as a member declaration, not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "drawerItem")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,10 +85,6 @@ pub struct DrawerItem {
     pub drawer: DrawerId,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
-}
-
-impl crate::datum::DatumMember for DrawerItem {
-    const ID: &'static str = "drawer";
 }
 
 /// What an add asks the drawer to grant on the item, beside listing it. Required on [`AddEntry`]
@@ -116,10 +115,10 @@ impl Share {
     }
 }
 
-/// The marker for [`Share::None`], tagged `none`: an explicit "grant nothing". `empty: true` is the
-/// crate's convention for a member with nothing to say; later fields land beside it without a new
-/// tag. A service-union member, not a stored datum, so it carries no NSID.
-#[macros::datum]
+/// The marker for [`Share::None`], tagged by its member NSID: an explicit "grant nothing".
+/// `empty: true` is the crate's convention for a member with nothing to say; later fields land beside
+/// it without a new tag. A service-union member published as a member declaration, not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "noShare")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,10 +127,6 @@ pub struct NoShare {
     pub empty: Option<bool>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
-}
-
-impl crate::datum::DatumMember for NoShare {
-    const ID: &'static str = "none";
 }
 
 impl NoShare {
@@ -150,9 +145,10 @@ impl Default for NoShare {
     }
 }
 
-/// Grant `level` on the item, reached through `drawer`, tagged `grant`. Sharing more than the caller
-/// holds is refused, not lowered. A service-union member, not a stored datum, so it carries no NSID.
-#[macros::datum]
+/// Grant `level` on the item, reached through `drawer`, tagged by its member NSID. Sharing more than
+/// the caller holds is refused, not lowered. A service-union member published as a member declaration,
+/// not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "shareGrant")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,10 +157,6 @@ pub struct ShareGrant {
     pub through: DrawerId,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
-}
-
-impl crate::datum::DatumMember for ShareGrant {
-    const ID: &'static str = "grant";
 }
 
 /// The access a grant gives or a listing reports. Closed: an operation must order and check it, so
@@ -290,7 +282,6 @@ pub struct Unshare {
 pub struct Entry {
     pub item: Item,
     pub you_can: Can,
-    /// Whether the item belongs to this drawer or is shared from elsewhere.
     pub origin: EntryKind,
     /// The member who added it, once the signing device maps to its member; absent until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,9 +372,9 @@ impl Change {
     }
 }
 
-/// The entry a [`Change::Put`] delivers, tagged `put`. A service-union member, not a stored datum,
-/// so it carries no NSID.
-#[macros::datum]
+/// The entry a [`Change::Put`] delivers, tagged by its member NSID. A service-union member published
+/// as a member declaration, not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "putChange")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,13 +384,9 @@ pub struct PutChange {
     pub extra: crate::datum::Extra,
 }
 
-impl crate::datum::DatumMember for PutChange {
-    const ID: &'static str = "put";
-}
-
-/// The item a [`Change::Gone`] reports as no longer listed, tagged `gone`. A service-union member,
-/// not a stored datum, so it carries no NSID.
-#[macros::datum]
+/// The item a [`Change::Gone`] reports as no longer listed, tagged by its member NSID. A service-union
+/// member published as a member declaration, not a stored datum.
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "goneChange")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -407,10 +394,6 @@ pub struct GoneChange {
     pub item: Item,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
-}
-
-impl crate::datum::DatumMember for GoneChange {
-    const ID: &'static str = "gone";
 }
 
 /// The action a [`EntryError::Denied`] refusal names. Closed: it is a service vocabulary the
@@ -442,10 +425,26 @@ impl fmt::Display for DenyAction {
 /// A drawer's realm proxy as an opaque per-drawer member id. It names the proxy a membership is
 /// recorded under; it is **never** authority — an id selects a resource, it does not grant anything.
 /// Serialized as the [`GroupKey`]'s text form.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MemberId(pub GroupKey);
+
+/// The text form `Display` writes, as for [`GroupKey`]. An opaque leaf: a derived newtype schema
+/// would be a `$ref` with siblings, which Lexicon cannot state.
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for MemberId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MemberId".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        concat!(module_path!(), "::MemberId").into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string" })
+    }
+}
 
 impl fmt::Display for MemberId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

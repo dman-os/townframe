@@ -70,13 +70,6 @@
       ],
       "type": "object"
     },
-    "EntryKind": {
-      "enum": [
-        "owned",
-        "shared"
-      ],
-      "type": "string"
-    },
     "EntryState": {
       "properties": {
         "state": {
@@ -99,8 +92,11 @@
           "type": "string"
         },
         "kind": {
-          "ref": "#EntryKind",
-          "type": "ref"
+          "enum": [
+            "owned",
+            "shared"
+          ],
+          "type": "string"
         },
         "state": {
           "ref": "#EntryState",

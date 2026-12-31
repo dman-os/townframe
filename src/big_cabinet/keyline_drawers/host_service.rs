@@ -36,6 +36,7 @@ use big_cabinet_core::drawer::service::DrawerViews;
 use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::DrawersMessage;
 use big_cabinet_core::drawer::service::DrawersProtocol;
+use big_cabinet_core::drawer::service::EntryPage;
 use big_cabinet_core::drawer::service::FetchProfile;
 use big_cabinet_core::drawer::service::FetchedProfile;
 use big_cabinet_core::drawer::service::HostScope;
@@ -45,6 +46,7 @@ use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::LinkChange;
 use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
+use big_cabinet_core::drawer::service::ListEntries;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ListSubmittedBids;
@@ -487,6 +489,27 @@ impl DrawersService {
         })
     }
 
+    async fn list_entries(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ListEntries,
+    ) -> Result<EntryPage, DrawersError> {
+        // No body capability: the request's own envelope credential is the grant, as CreateDrawer.
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Read)?;
+        self.drawers
+            .list_entries(
+                params.drawer,
+                &caller.authority,
+                params.after,
+                params.limit,
+                params.hold_ms,
+            )
+            .await
+            .map_err(|error| host_error(error, Some(params.drawer)))
+    }
+
     async fn prepare_admission(
         &self,
         context: &RequestContext,
@@ -892,6 +915,7 @@ handle! {
     ListDrawers => DrawerViews, list;
     DescribeDrawer => DrawerMetadata, describe;
     ListMembers => DrawerMembers, list_members;
+    ListEntries => EntryPage, list_entries;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
@@ -921,6 +945,7 @@ service_utils_rs::bind_service_protocol! {
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
+            ListEntries(ListEntries),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "main": {
+      "properties": {
+        "item": {
+          "refs": [
+            "org.example.daybook.drawer.entries.docItem",
+            "org.example.daybook.drawer.entries.drawerItem"
+          ],
+          "type": "union"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.entries.goneChange",
+  "lexicon": 1
+}

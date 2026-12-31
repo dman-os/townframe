@@ -1,0 +1,33 @@
+{
+  "defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "Level": {
+      "enum": [
+        "read",
+        "edit"
+      ],
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "level": {
+          "ref": "#Level",
+          "type": "ref"
+        },
+        "through": {
+          "ref": "#DrawerId",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "level",
+        "through"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.entries.shareGrant",
+  "lexicon": 1
+}

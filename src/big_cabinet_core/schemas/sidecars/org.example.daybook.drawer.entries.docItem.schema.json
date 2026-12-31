@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "DocItem": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The document an [`Item::Doc`] lists, tagged by its member NSID. The id is the document's own, the\nsame across every drawer that lists it. A service-union member published as a member declaration,\nnot a stored datum.",
+      "properties": {
+        "doc": {
+          "$ref": "#/$defs/ObjKey"
+        }
+      },
+      "required": [
+        "doc"
+      ],
+      "title": "DocItem",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.docItem"
+    },
+    "ObjKey": {
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/DocItem",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

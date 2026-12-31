@@ -24,6 +24,7 @@ procedure org.example.daybook.drawers.invites.manageInvite(ManageInvite) -> (); 
 procedure org.example.daybook.drawers.invites.openInvite(OpenInvite) -> OpenedInvite; // unstable
 procedure org.example.daybook.drawers.invites.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerViews; // unstable
+query org.example.daybook.drawers.listEntries(after?: u64, drawer: String, holdMs?: u32, limit?: u32) -> EntryPage; // unstable
 query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
@@ -80,7 +81,7 @@ struct AddInventory {
 
 struct AddedDoc {
     doc: String,
-    kind: EntryKind,
+    kind: "owned" | "shared",
 }
 
 struct AddedInventory {
@@ -318,7 +319,12 @@ struct DrawerViews {
     drawers: Vec<DrawerView>,
 }
 
-type EntryKind = "owned" | "shared";
+struct EntryPage {
+    caughtUp: bool,
+    changes: Vec<org.example.daybook.drawer.entries.putChange | org.example.daybook.drawer.entries.goneChange | unknown>,
+    complete: bool,
+    through: u64,
+}
 
 struct EntryState {
     state: "listed" | "delisted" | "lapsed",
@@ -432,7 +438,7 @@ struct ListDatums {
 
 struct ListedDoc {
     doc: String,
-    kind: EntryKind,
+    kind: "owned" | "shared",
     state: EntryState,
 }
 
@@ -841,6 +847,37 @@ struct DrawerDocEntry {
     access: "Relay" | "Read" | "Write" | "Admin" | String,
 }
 
+// org.example.daybook.drawer.entries.docItem, unstable
+struct DocItem {
+    doc: ObjKey,
+}
+
+// org.example.daybook.drawer.entries.drawerItem, unstable
+struct DrawerItem {
+    drawer: DrawerId,
+}
+
+// org.example.daybook.drawer.entries.goneChange, unstable
+struct GoneChange {
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+}
+
+// org.example.daybook.drawer.entries.noShare, unstable
+struct NoShare {
+    empty?: Option<bool>,
+}
+
+// org.example.daybook.drawer.entries.putChange, unstable
+struct PutChange {
+    entry: Entry,
+}
+
+// org.example.daybook.drawer.entries.shareGrant, unstable
+struct ShareGrant {
+    level: Level,
+    through: DrawerId,
+}
+
 // org.example.daybook.drawer, unstable
 struct Drawer {
     layout: org.example.daybook.drawer.selfDoc | org.example.daybook.drawer.singleGroup | unknown,
@@ -998,6 +1035,8 @@ struct ActorMetadata {
     pubkey: MultibaseKey,
 }
 
+type Can = "none" | "read" | "edit";
+
 struct DatumMetadata {
     deletedAt: Vec<String>, // each format date-time
     signatures?: Vec<{ $bytes: String }>, // each $bytes contentEncoding base64; each x-automerge bytes
@@ -1011,6 +1050,15 @@ struct DrawerRef {
     descriptor: ObjKey,
     drawer: DrawerId,
 }
+
+struct Entry {
+    addedBy?: Option<MemberId>,
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+    origin: EntryKind,
+    youCan: Can,
+}
+
+type EntryKind = "owned" | "shared";
 
 type GroupKey = String;
 
@@ -1028,6 +1076,10 @@ struct InviteNotice {
     summary?: Option<String>,
     title?: Option<String>,
 }
+
+type Level = "read" | "edit";
+
+type MemberId = String;
 
 type MultibaseKey = String;
 
@@ -2993,21 +3045,19 @@ impl DenyAction {
 }
 impl fmt::Display for DenyAction;
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "docItem")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocItem {
     pub doc: DocId,
     pub extra: crate::datum::Extra,
 }
-impl crate::datum::DatumMember for DocItem;
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "drawerItem")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerItem {
     pub drawer: DrawerId,
     pub extra: crate::datum::Extra,
 }
-impl crate::datum::DatumMember for DrawerItem;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -3037,13 +3087,12 @@ pub struct EntryPage {
     pub complete: bool,
 }
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "goneChange")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoneChange {
     pub item: Item,
     pub extra: crate::datum::Extra,
 }
-impl crate::datum::DatumMember for GoneChange;
 
 #[macros::datum]
 #[derive(Debug, Clone, PartialEq)]
@@ -3097,10 +3146,12 @@ pub struct ListEntries {
     Deserialize
 )]
 pub struct MemberId(pub GroupKey);
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for MemberId;
 impl FromStr for MemberId;
 impl fmt::Display for MemberId;
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "noShare")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoShare {
     pub empty: Option<bool>,
@@ -3110,15 +3161,13 @@ impl NoShare {
     pub fn new() -> Self;
 }
 impl Default for NoShare;
-impl crate::datum::DatumMember for NoShare;
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "putChange")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PutChange {
     pub entry: Entry,
     pub extra: crate::datum::Extra,
 }
-impl crate::datum::DatumMember for PutChange;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoveEntry {
@@ -3154,14 +3203,13 @@ pub struct ShareDoc {
     pub through: DrawerId,
 }
 
-#[macros::datum]
+#[macros::datum(authority = MEMBER_AUTHORITY, name = "shareGrant")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareGrant {
     pub level: Level,
     pub through: DrawerId,
     pub extra: crate::datum::Extra,
 }
-impl crate::datum::DatumMember for ShareGrant;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct ShareId(_);
@@ -3315,6 +3363,8 @@ pub use profiles::OwnProfile;
 pub use profiles::PresentProfile;
 pub use profiles::PresentedAs;
 pub use profiles::ProfileFetch;
+pub use super::entries::EntryPage;
+pub use super::entries::ListEntries;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {

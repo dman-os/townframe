@@ -1,0 +1,37 @@
+{
+  "$defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "Level": {
+      "description": "The access a grant gives or a listing reports. Closed: an operation must order and check it, so\na value outside this vocabulary is refused rather than carried.",
+      "enum": [
+        "read",
+        "edit"
+      ],
+      "type": "string"
+    },
+    "ShareGrant": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "Grant `level` on the item, reached through `drawer`, tagged by its member NSID. Sharing more than\nthe caller holds is refused, not lowered. A service-union member published as a member declaration,\nnot a stored datum.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "through": {
+          "$ref": "#/$defs/DrawerId"
+        }
+      },
+      "required": [
+        "level",
+        "through"
+      ],
+      "title": "ShareGrant",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.shareGrant"
+    }
+  },
+  "$ref": "#/$defs/ShareGrant",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
