@@ -120,11 +120,7 @@
           "name": "UnknownDrawer"
         },
         {
-          "description": "A request named a key that is not a valid public key.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "The named key has no membership of the drawer that this change could move.",
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
           "name": "NotAMember"
         },
         {

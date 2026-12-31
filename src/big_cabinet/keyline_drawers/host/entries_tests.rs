@@ -41,7 +41,7 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
 use keyhive_core::principal::group::id::GroupId;
@@ -305,7 +305,7 @@ impl Fixture {
         let member = self.host.people[0].invitee(hive, self.drawer).await.group;
         let open = self.host.service.drawers.open_drawer(self.drawer).await;
         open.unwrap()
-            .add_member(node(member), MemberLevel::Read)
+            .admit(node(member), KnownInviteGrantRole::MemberRead)
             .await
             .unwrap();
         member
@@ -756,7 +756,10 @@ async fn only_a_share_can_be_withdrawn_by_its_id() {
     let role = |role| open.role_node(role).unwrap();
     let doc = fx.host.hive.create_doc(device, big_hive::NewDoc::default());
     let doc = crate::hive::doc_id(doc.await.unwrap());
-    let group = fx.host.people[0].invitee(&fx.host.hive, fx.drawer).await.group;
+    let group = fx.host.people[0]
+        .invitee(&fx.host.hive, fx.drawer)
+        .await
+        .group;
     let mut batch = big_hive::MembershipBatch::new();
     let curators = GroupId::from(node(role(RoleKind::Curators)));
     batch.add(node(group), curators, Power::Read);
@@ -764,7 +767,11 @@ async fn only_a_share_can_be_withdrawn_by_its_id() {
     for (audience, kind, subject) in [
         (group, "drawer", role(RoleKind::Curators)),
         (role(RoleKind::Curators), "drawer", role(RoleKind::Members)),
-        (role(RoleKind::Shared), "doc", GroupKey(doc.to_bytes32().unwrap())),
+        (
+            role(RoleKind::Shared),
+            "doc",
+            GroupKey(doc.to_bytes32().unwrap()),
+        ),
     ] {
         let id = format!("{}:{audience}:{kind}:{subject}", fx.drawer);
         let share = ShareId::try_from(id).unwrap();
@@ -1000,6 +1007,7 @@ async fn a_held_poll_answers_what_changes() {
         hold_ms: 15_000,
         ..whole(fx.drawer)
     };
+    fx.doc_of(fx.drawer).await;
     let mut through = fx.poll(operator, whole(fx.drawer)).await.unwrap().through;
 
     let doc = fx.doc_of(fx.other).await;
@@ -1034,9 +1042,7 @@ async fn a_held_poll_answers_what_changes() {
                     plan.memberships(owner, batch);
                     hive.write_docs(plan).await.unwrap();
                 }
-                _ => drop(
-                    fx.remove(operator, step, fx.drawer, &item).await.unwrap(),
-                ),
+                _ => drop(fx.remove(operator, step, fx.drawer, &item).await.unwrap()),
             }
         };
         let expected = match step {
@@ -1188,7 +1194,10 @@ async fn access_is_explained_by_its_grants() {
     );
     let reader = fx.scoped([(fx.other, DrawerAccess::Read)]).await;
     let refused = refusal(access(&reader, fx.other, &item).await);
-    assert!(matches!(refused, DrawersError::NotListed { .. }), "{refused:?}");
+    assert!(
+        matches!(refused, DrawersError::NotListed { .. }),
+        "{refused:?}"
+    );
 
     // Withdrawn, the drawer has nothing to do with it any more, and only what it once listed is left.
     fx.unshare(operator, "take back", &given).await.unwrap();
@@ -1196,7 +1205,10 @@ async fn access_is_explained_by_its_grants() {
     assert_eq!((gone.drawer_has, gone.grants), (Can::None, Vec::new()));
     let unknown = Item::doc(fx.doc_of(fx.drawer).await);
     let refused = refusal(access(operator, fx.other, &unknown).await);
-    assert!(matches!(refused, DrawersError::NotListed { .. }), "{refused:?}");
+    assert!(
+        matches!(refused, DrawersError::NotListed { .. }),
+        "{refused:?}"
+    );
 
     // A child drawer, given from itself.
     let child = Item::drawer(fx.other);
@@ -1280,7 +1292,7 @@ async fn a_share_or_its_withdrawal_is_refused_past_what_the_caller_holds() {
             &doc,
             stranger.group,
             Level::Read,
-            DrawersError::NotAMember(stranger.group),
+            DrawersError::NotAMember(MemberId(stranger.group)),
         ),
     ] {
         let reply = fx.share_doc(auth, id, doc, with, level).await;

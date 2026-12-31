@@ -1,0 +1,129 @@
+{
+  "defs": {
+    "AssignableRole": {
+      "enum": [
+        "memberRead",
+        "memberEdit",
+        "curator",
+        "memberManager"
+      ],
+      "type": "string"
+    },
+    "SetRole": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "drawer": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "role": {
+          "ref": "#AssignableRole",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "command",
+        "drawer",
+        "member",
+        "role"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Move somebody who is in the drawer to another role, in one step: nobody ever sees them with two\nroles or with none. It lets nobody in, which only an invite does. Requires a member manager or an\nowner, and an owner to move a member manager.\n\nWhat a curator listed stays listed. A document that only their own access conveyed is no longer\nreadable to the others.",
+      "errors": [
+        {
+          "description": "The caller or their capability does not permit this operation.",
+          "name": "Denied"
+        },
+        {
+          "description": "Permission could not be checked. This is not a refusal.",
+          "name": "AuthorityUnavailable"
+        },
+        {
+          "name": "CommandReused"
+        },
+        {
+          "name": "CommandInFlight"
+        },
+        {
+          "name": "NotListed"
+        },
+        {
+          "description": "The drawer does not support this operation.",
+          "name": "OperationUnavailable"
+        },
+        {
+          "description": "The drawer holds this node's own documents, so nobody else is let into it\n([`DrawerView::system`]).",
+          "name": "SystemDrawer"
+        },
+        {
+          "description": "The drawer is unknown or unreadable here.",
+          "name": "UnknownDrawer"
+        },
+        {
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
+          "name": "NotAMember"
+        },
+        {
+          "description": "The link is malformed or unsupported.",
+          "name": "InvalidInviteLink"
+        },
+        {
+          "description": "No matching invitation or bid exists for this drawer.",
+          "name": "InviteNotFound"
+        },
+        {
+          "description": "The invite was closed and no longer accepts bids or admissions.",
+          "name": "InviteClosed"
+        },
+        {
+          "description": "The invite's expiry timestamp has passed.",
+          "name": "InviteExpired"
+        },
+        {
+          "description": "The bid was already decided or the applicant already admitted.",
+          "name": "DuplicateInviteBid"
+        },
+        {
+          "description": "The submitted material does not identify a unique bid.",
+          "name": "AmbiguousInviteBid"
+        },
+        {
+          "description": "Hosting could not be confirmed in time. The caller can try again.",
+          "name": "HostingUnavailable"
+        },
+        {
+          "description": "The grant was made but the entry was not added.",
+          "name": "SharedButNotAdded"
+        },
+        {
+          "description": "No such grant was made here, or not from a drawer this node is in.",
+          "name": "UnknownShare"
+        },
+        {
+          "description": "A request named a value that is not valid or unsupported by this build.",
+          "name": "InvalidRequest"
+        },
+        {
+          "description": "The service could not complete the operation.",
+          "name": "Failed"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#SetRole",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.drawers.setRole",
+  "lexicon": 1
+}

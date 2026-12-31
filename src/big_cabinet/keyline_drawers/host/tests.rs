@@ -20,11 +20,13 @@ use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::service::AssignableRole;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::NewDoc;
 use futures::future::BoxFuture;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -734,13 +736,13 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
 async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dismissed() {
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, mut owner) = founded_by_a_person(&test, 0).await;
     let group = drawers.prepare_admission(drawer).await.unwrap().group;
     assert!(drawers.list_drawers().await.unwrap().is_empty());
     assert!(drawers.held_drawers().await.unwrap().is_empty());
 
     owner
-        .add_member(group_id(group), MemberLevel::Read)
+        .admit(group_id(group), KnownInviteGrantRole::MemberRead)
         .await
         .unwrap();
     let view = |views: Vec<DrawerView>| views.into_iter().next().unwrap().standing;
@@ -754,7 +756,7 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
     drawers.dismiss(drawer).await.unwrap();
     assert_eq!(drawers.list_drawers().await.unwrap().len(), 1);
 
-    owner.remove_member(group_id(group)).await.unwrap();
+    owner.remove(group_id(group), None).await.unwrap();
     let lapsed = view(drawers.list_drawers().await.unwrap());
     assert_eq!(lapsed, Standing::Lapsed);
     assert_eq!(
@@ -820,7 +822,7 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
 
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, mut owner) = founded_by_a_person(&test, 0).await;
     let cipher_meta = owner.cipher_meta_doc().unwrap();
     for (doc, title, description) in [
         (&drawer.doc(), "Public", "Public description"),
@@ -840,7 +842,10 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
     }
     let admission = drawers.prepare_admission(drawer).await.unwrap();
     let proxy = group_id(admission.group);
-    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
     assert_eq!(drawers.held_drawers().await.unwrap(), vec![drawer]);
     let reader = drawers.open_drawer(drawer).await.unwrap();
     let private = crate::hive::document_id(cipher_meta).unwrap();
@@ -859,8 +864,8 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
     })
     .await;
 
+    owner.remove(proxy, None).await.unwrap();
     owner.add_relay(proxy).await.unwrap();
-    owner.remove_member(proxy).await.unwrap();
     assert!(!reader.readable_by_realm(private).await);
     assert!(owner.readable_by_realm(private).await);
     check(DrawerText {
@@ -873,13 +878,16 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
         Standing::Relay
     );
 
-    owner.remove_relay(proxy).await.unwrap();
+    owner.remove(proxy, None).await.unwrap();
     check(DrawerText::default()).await;
     assert_eq!(
         drawers.list_drawers().await.unwrap()[0].standing,
         Standing::Lapsed
     );
-    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
     check(DrawerText {
         title: Some("Members".into()),
         description: Some("Members description".into()),
@@ -900,7 +908,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     use crate::keyline_drawers::anchoring::Store;
     let test = node(2).await;
     let drawers = test.drawers().await;
-    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, mut owner) = founded_by_a_person(&test, 0).await;
     let store = Store::for_drawers(&drawers);
     let limits = Limits {
         bytes: 1024,
@@ -933,18 +941,21 @@ async fn activation_requires_exact_grant_and_service_identity() {
             .is_none()
     );
     assert!(drawers.realms().get(drawer).await.unwrap().is_none());
-    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
     assert!(
         hosting
             .reconcile(&row, &routes, now(), expiry)
             .await
             .is_err()
     );
-    owner.remove_member(proxy).await.unwrap();
+    owner.remove(proxy, None).await.unwrap();
     // A member cannot turn the exact same group proof into a relay grant.
     let stranger = test.people[1].invitee(&test.hive, drawer).await;
     owner
-        .add_member(group_id(stranger.group), MemberLevel::Read)
+        .admit(group_id(stranger.group), KnownInviteGrantRole::MemberRead)
         .await
         .unwrap();
     let member = OpenDrawer::open(&test.hive, stranger).await.unwrap();
@@ -953,12 +964,15 @@ async fn activation_requires_exact_grant_and_service_identity() {
     owner.add_relay(proxy).await.unwrap();
     // Even with a correct relay edge a separate membership that lets the
     // device read plaintext invalidates the offer.
-    owner.add_member(device, MemberLevel::Read).await.unwrap();
+    owner
+        .admit(device, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
     assert!(matches!(
         hosting.reconcile(&row, &routes, now(), expiry).await,
         Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
-    owner.remove_member(device).await.unwrap();
+    owner.remove(device, None).await.unwrap();
     // So does one that reads only the metadata withheld from relays.
     let cipher_meta = crate::hive::document_id(owner.cipher_meta_doc().unwrap()).unwrap();
     let signer = owner.acting().device;
@@ -1120,7 +1134,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     };
     hosting.retire(second.realm, now()).await.unwrap();
     assert_eq!(published_expiry().await, expiry);
-    owner.remove_relay(proxy).await.unwrap();
+    owner.remove(proxy, None).await.unwrap();
     assert!(matches!(
         hosting.reconcile(&active, &routes, now(), expiry).await,
         Ok(None) | Err(crate::keyline_drawers::anchoring::Error::Standing)
@@ -1154,7 +1168,7 @@ async fn a_prepared_admission_is_followed_by_the_driver_once_the_group_is_admitt
         },
     ));
     owner
-        .add_member(group_id(group), MemberLevel::Read)
+        .admit(group_id(group), KnownInviteGrantRole::MemberRead)
         .await
         .unwrap();
     while !drawers.followed.is_tracked(drawer).await.unwrap() {
@@ -1179,9 +1193,12 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
 
     let (curated, owner) = founded_by_a_person(&test, 0).await;
     let group = drawers.prepare_admission(curated).await.unwrap().group;
-    owner.add_curator(group_id(group)).await.unwrap();
     owner
-        .add_member(group_id(group), MemberLevel::Edit)
+        .admit(group_id(group), KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
+    owner
+        .admit(group_id(group), KnownInviteGrantRole::MemberEdit)
         .await
         .unwrap();
     let by_curator = drawers
@@ -1221,7 +1238,7 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
     let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
     let group = drawers.prepare_admission(plain).await.unwrap().group;
     owner_of_plain
-        .add_member(group_id(group), MemberLevel::Edit)
+        .admit(group_id(group), KnownInviteGrantRole::MemberEdit)
         .await
         .unwrap();
     // Even an editor must not supply a document before the curator check.
@@ -1252,10 +1269,16 @@ async fn what_a_curator_stated_stands_after_they_lose_the_seat_and_they_state_no
     let drawers = test.drawers().await;
     let hive = &test.hive;
     let (worker, _tasks) = start_datum_worker(drawers.datum_set(), hive).await;
-    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, mut owner) = founded_by_a_person(&test, 0).await;
     let group = group_id(drawers.prepare_admission(drawer).await.unwrap().group);
-    owner.add_member(group, MemberLevel::Edit).await.unwrap();
-    owner.add_curator(group).await.unwrap();
+    owner
+        .admit(group, KnownInviteGrantRole::MemberEdit)
+        .await
+        .unwrap();
+    owner
+        .admit(group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     roster_source(&drawers, drawer).await;
 
     let [kept, taken_out] = [
@@ -1271,7 +1294,10 @@ async fn what_a_curator_stated_stands_after_they_lose_the_seat_and_they_state_no
     let stated = std::collections::BTreeSet::from([kept.clone(), from_elsewhere]);
     assert_eq!(listed().await, stated);
 
-    owner.remove_curator(group).await.unwrap();
+    owner
+        .set_role(group, AssignableRole::MemberEdit, None)
+        .await
+        .unwrap();
     // The roster is projected again under the new standing before anything is read from it.
     let source = roster_source(&drawers, drawer).await;
     let entry = doc_entry(&DocId::new([42; 32]));
@@ -1334,10 +1360,10 @@ async fn each_role_is_permitted_what_it_can_do() {
         let realm = test.people[person].invitee(&test.hive, drawer).await;
         let who = group_id(realm.group);
         match role {
-            Role::MemberManager => open.add_member_manager(who).await,
-            Role::Curator => open.add_curator(who).await,
-            Role::MemberEdit => open.add_member(who, MemberLevel::Edit).await,
-            Role::MemberRead => open.add_member(who, MemberLevel::Read).await,
+            Role::MemberManager => open.admit(who, KnownInviteGrantRole::MemberManager).await,
+            Role::Curator => open.admit(who, KnownInviteGrantRole::Curator).await,
+            Role::MemberEdit => open.admit(who, KnownInviteGrantRole::MemberEdit).await,
+            Role::MemberRead => open.admit(who, KnownInviteGrantRole::MemberRead).await,
             Role::Relay => open.add_relay(who).await,
         }
         .unwrap();
@@ -1434,18 +1460,16 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
     assert_eq!(child_entry.origin, EntryKind::Shared);
     assert_eq!(child_entry.you_can, Can::Edit);
     assert!(entries.iter().all(|entry| entry.added_by.is_none()));
-    // Targets are ordered ascending (a child item sorts by its drawer id as a doc id).
-    let sort_key = |entry: &Entry| match &entry.item {
-        Item::Doc(doc) => doc.doc.clone(),
-        Item::Drawer(child) => child.drawer.doc(),
-        other => panic!("unexpected item {other:?}"),
-    };
-    let keys: Vec<DocId> = entries.iter().map(|entry| sort_key(entry)).collect();
-    let mut sorted = keys.clone();
-    sorted.sort();
+    // A snapshot follows the order the items were listed in, not their ids.
+    let order: Vec<Item> = entries.iter().map(|entry| entry.item.clone()).collect();
     assert_eq!(
-        keys, sorted,
-        "entries are paged over targets sorted ascending"
+        order,
+        [
+            Item::doc(owned.clone()),
+            Item::doc(shared.clone()),
+            child_entry.item.clone()
+        ],
+        "a snapshot pages in listing order"
     );
 
     // A scoped Read guest is attenuated to Read on every entry, whatever the node's standing.
@@ -1493,7 +1517,10 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
         .unwrap();
     let admission = drawers.prepare_admission(drawer).await.unwrap();
     let proxy = group_id(admission.group);
-    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
 
     let source = roster_source(&drawers, drawer).await;
     write_and_project(&hive, &index, &source, owner_device, vec![doc_entry(&doc)]).await;

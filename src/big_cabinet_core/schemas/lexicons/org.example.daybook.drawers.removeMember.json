@@ -1,62 +1,26 @@
 {
   "defs": {
-    "DrawerRef": {
+    "RemoveMember": {
       "properties": {
-        "descriptor": {
+        "command": {
           "type": "string"
         },
         "drawer": {
           "type": "string"
+        },
+        "member": {
+          "type": "string"
         }
       },
       "required": [
+        "command",
         "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
-    "PrepareAdmission": {
-      "nullable": [
-        "capability"
-      ],
-      "properties": {
-        "capability": {
-          "type": "string"
-        },
-        "drawer": {
-          "ref": "#DrawerRef",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "drawer"
-      ],
-      "type": "object"
-    },
-    "PreparedAdmission": {
-      "properties": {
-        "card": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "proof": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "group",
-        "card",
-        "proof"
+        "member"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section\n7) and answers the realm's group, the principal the inviter admits. The drawer is followed once\nthe admission arrives.",
+      "description": "Take somebody out of the drawer, whatever their role. Requires what [`SetRole`] does, and an owner\nto remove a relay.\n\nIt takes back what they had as a member, not what was shared with them alone ([`ShareDoc`]):\n[`DescribeAccess`] shows that, and [`Unshare`] withdraws it.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -88,11 +52,7 @@
           "name": "UnknownDrawer"
         },
         {
-          "description": "A request named a key that is not a valid public key.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "The named key has no membership of the drawer that this change could move.",
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
           "name": "NotAMember"
         },
         {
@@ -143,20 +103,13 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#PrepareAdmission",
-          "type": "ref"
-        }
-      },
-      "output": {
-        "encoding": "application/json",
-        "schema": {
-          "ref": "#PreparedAdmission",
+          "ref": "#RemoveMember",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.prepareAdmission",
+  "id": "org.example.daybook.drawers.removeMember",
   "lexicon": 1
 }

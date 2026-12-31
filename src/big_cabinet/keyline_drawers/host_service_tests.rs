@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use big_cabinet_core::anchoring::MemberRole;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Rights;
@@ -11,11 +12,13 @@ use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::drawer::Can;
 use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::service::ChangeMembers;
+use big_cabinet_core::drawer::service::AssignableRole;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DrawerHandle;
@@ -23,13 +26,14 @@ use big_cabinet_core::drawer::service::DrawersError;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListMembers;
-use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::RemoveMember;
+use big_cabinet_core::drawer::service::SetRole;
 use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
+use big_cabinet_core::invite::KnownInviteGrantRole as Grant;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
@@ -42,6 +46,7 @@ use sqlite_rs::SqliteRuntime;
 
 use super::DrawersConfig;
 use super::boot_host;
+use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::invites::NoopInviteNetwork;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::node;
@@ -396,18 +401,23 @@ async fn a_drawer_steward_lists_creates_and_administers_every_drawer() {
         .await
         .unwrap();
     let bob = people[0].invitee(&hive, second.drawer).await;
+    admit(
+        &service.drawers,
+        second.drawer,
+        bob.group,
+        Grant::MemberRead,
+    )
+    .await;
     client
         .call_with(
             call(),
             as_steward.metadata(),
-            ChangeMembers {
-                capability: steward,
-                drawer: second.drawer,
-                change: MemberChange::AddMember {
-                    who: bob.group,
-                    level: MemberLevel::Edit,
-                },
-            },
+            set_role(
+                "steward",
+                second.drawer,
+                bob.group,
+                AssignableRole::MemberEdit,
+            ),
         )
         .await
         .unwrap();
@@ -522,18 +532,12 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
 
     let bob_realm = people[0].invitee(&hive, default.drawer).await;
     let bob = bob_realm.group;
+    admit(&service.drawers, default.drawer, bob, Grant::MemberRead).await;
     client
         .call_with(
             call(),
             as_handle.metadata(),
-            ChangeMembers {
-                capability: handle,
-                drawer: default.drawer,
-                change: MemberChange::AddMember {
-                    who: bob,
-                    level: MemberLevel::Edit,
-                },
-            },
+            set_role("handle", default.drawer, bob, AssignableRole::MemberEdit),
         )
         .await
         .unwrap();
@@ -559,17 +563,14 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     let reaches_stranger = mint(vec![stranger], false).await;
     assert_unknown_drawer(&service, &hive, reaches_stranger, stranger, doc.clone()).await;
     let (worker, _tasks) = start_datum_worker(service.drawers.datum_set(), &hive).await;
-    assert_scoped_add_remove_and_add_back(&service, &operator, handle, default.drawer, doc.clone()).await;
+    assert_scoped_add_remove_and_add_back(&service, &operator, handle, default.drawer, doc.clone())
+        .await;
 
     let denied = client
         .call_with(
             call(),
             as_handle.metadata(),
-            ChangeMembers {
-                capability: handle,
-                drawer: other.drawer,
-                change: MemberChange::RemoveMember { who: bob },
-            },
+            remove_member("elsewhere", other.drawer, bob),
         )
         .await;
     assert!(
@@ -654,11 +655,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         .call_with(
             call(),
             as_reader.metadata(),
-            ChangeMembers {
-                capability: reader,
-                drawer: default.drawer,
-                change: MemberChange::RemoveMember { who: bob },
-            },
+            remove_member("as-reader", default.drawer, bob),
         )
         .await;
     assert!(
@@ -667,6 +664,144 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     );
 
     worker.stop().await;
+    drop(service);
+    stop.stop().await;
+    authority_stop.stop().await;
+    hive.shutdown().await;
+}
+
+async fn admit(drawers: &KeylineDrawers, drawer: DrawerId, who: GroupKey, role: Grant) {
+    let open = drawers.open_drawer(drawer).await.unwrap();
+    let who = Identifier::from_bytes(who.0).unwrap();
+    open.admit(who, role).await.unwrap();
+}
+
+fn set_role(command: &str, drawer: DrawerId, who: GroupKey, role: AssignableRole) -> SetRole {
+    SetRole {
+        command: command.to_owned().try_into().unwrap(),
+        drawer,
+        member: MemberId(who),
+        role,
+    }
+}
+
+fn remove_member(command: &str, drawer: DrawerId, who: GroupKey) -> RemoveMember {
+    RemoveMember {
+        command: command.to_owned().try_into().unwrap(),
+        drawer,
+        member: MemberId(who),
+    }
+}
+
+/// Somebody passes through every role and out, by the operator and by a handle on the drawer. A
+/// repeated request does nothing more, even when somebody else has changed the same thing since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_members_role_is_set_and_taken_away_once() {
+    let TestHost {
+        hive,
+        people,
+        service,
+        stop,
+        authority,
+        authority_stop,
+    } = boot_test_host().await;
+    let drawer = service.drawers.default_drawer().await.unwrap();
+    let operator = Authorization::identity(authority.root).metadata();
+    let member = people[0].invitee(&hive, drawer).await.group;
+    let set = async |command: &str, role| {
+        let request = set_role(command, drawer, member, role);
+        let call = RequestContext::root();
+        let client = &service.client;
+        client.call_with(call, operator.clone(), request).await
+    };
+    let remove = async |command: &str, who| {
+        let request = remove_member(command, drawer, who);
+        let call = RequestContext::root();
+        let client = &service.client;
+        client.call_with(call, operator.clone(), request).await
+    };
+    // What the list says and what the graph does, which have to agree.
+    let stands = async || {
+        let row = service.drawers.list_members(drawer).await.unwrap();
+        let row = row
+            .into_iter()
+            .find(|row| row.member == MemberId(member))
+            .unwrap();
+        (row.role, row.standing, row.removed_at.is_some())
+    };
+    let refused = |result: Result<(), ClientError<DrawersError>>| match result {
+        Err(ClientError::Method(error)) => error,
+        other => panic!("{other:?}"),
+    };
+
+    // Nobody gets in by being given a role.
+    let outsider = refused(set("outsider", AssignableRole::Curator).await);
+    assert_eq!(outsider, DrawersError::NotAMember(MemberId(member)));
+    admit(&service.drawers, drawer, member, Grant::MemberRead).await;
+
+    let as_role = [
+        (
+            AssignableRole::MemberManager,
+            MemberRole::MemberManager,
+            MemberStanding::MemberManager,
+        ),
+        (
+            AssignableRole::MemberRead,
+            MemberRole::MemberRead,
+            MemberStanding::MemberRead,
+        ),
+        (
+            AssignableRole::Curator,
+            MemberRole::Curator,
+            MemberStanding::Curator,
+        ),
+        (
+            AssignableRole::MemberManager,
+            MemberRole::MemberManager,
+            MemberStanding::MemberManager,
+        ),
+        (
+            AssignableRole::Curator,
+            MemberRole::Curator,
+            MemberStanding::Curator,
+        ),
+        (
+            AssignableRole::MemberEdit,
+            MemberRole::MemberEdit,
+            MemberStanding::MemberEdit,
+        ),
+    ];
+    for (step, (role, recorded, standing)) in as_role.into_iter().enumerate() {
+        set(&format!("step-{step}"), role).await.unwrap();
+        assert_eq!(stands().await, (recorded, standing, false), "step {step}");
+    }
+
+    // The first of those again, whose answer may have been lost.
+    let version = hive.certificate_version().await;
+    set("step-0", AssignableRole::MemberManager).await.unwrap();
+    assert_eq!(hive.certificate_version().await, version);
+    let other = refused(set("step-0", AssignableRole::MemberRead).await);
+    assert!(
+        matches!(other, DrawersError::CommandReused { .. }),
+        "{other:?}"
+    );
+    // One with nothing to change is remembered too.
+    set("same", AssignableRole::MemberEdit).await.unwrap();
+    set("later", AssignableRole::MemberRead).await.unwrap();
+    set("same", AssignableRole::MemberEdit).await.unwrap();
+    let as_reader = (MemberRole::MemberRead, MemberStanding::MemberRead, false);
+    assert_eq!(stands().await, as_reader);
+
+    remove("remove", member).await.unwrap();
+    let gone = (MemberRole::MemberRead, MemberStanding::None, true);
+    assert_eq!(stands().await, gone);
+    remove("remove", member).await.unwrap();
+    let again = refused(remove("remove-again", member).await);
+    assert_eq!(again, DrawersError::NotAMember(MemberId(member)));
+    let owner = service.drawers.realm(drawer).await.unwrap().group;
+    let owner = refused(remove("remove-owner", owner).await);
+    assert!(matches!(owner, DrawersError::NotAMember(_)), "{owner:?}");
+
     drop(service);
     stop.stop().await;
     authority_stop.stop().await;
@@ -721,28 +856,18 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
     let manager = people[0].invitee(&hive, drawer.drawer).await.group;
     let curator = people[0].invitee(&hive, drawer.drawer).await.group;
 
-    for change in [
-        MemberChange::AddMember {
-            who: editor,
-            level: MemberLevel::Edit,
-        },
-        MemberChange::AddRelay { who: relay },
-        MemberChange::AddMemberManager { who: manager },
-        MemberChange::AddCurator { who: curator },
+    for (who, role) in [
+        (editor, Grant::MemberEdit),
+        (manager, Grant::MemberManager),
+        (curator, Grant::Curator),
     ] {
-        client
-            .call_with(
-                call(),
-                as_admin.metadata(),
-                ChangeMembers {
-                    capability: admin,
-                    drawer: drawer.drawer,
-                    change,
-                },
-            )
-            .await
-            .unwrap();
+        admit(&service.drawers, drawer.drawer, who, role).await;
     }
+    let open = service.drawers.open_drawer(drawer.drawer).await.unwrap();
+    open.add_relay(Identifier::from_bytes(relay.0).unwrap())
+        .await
+        .unwrap();
+    drop(open);
 
     let roster = client
         .call_with(
@@ -760,7 +885,7 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
         roster
             .members
             .iter()
-            .find(|entry| entry.proxy == proxy)
+            .find(|entry| entry.member == MemberId(proxy))
             .expect("proxy present in roster")
     };
     assert_eq!(by_proxy(owner).standing, MemberStanding::Owner);
@@ -773,11 +898,7 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
         .call_with(
             call(),
             as_admin.metadata(),
-            ChangeMembers {
-                capability: admin,
-                drawer: drawer.drawer,
-                change: MemberChange::RemoveMember { who: editor },
-            },
+            remove_member("editor", drawer.drawer, editor),
         )
         .await
         .unwrap();
@@ -795,7 +916,7 @@ async fn list_members_joins_member_list_with_live_standing_and_retains_removed_e
     let removed = after
         .members
         .iter()
-        .find(|entry| entry.proxy == editor)
+        .find(|entry| entry.member == MemberId(editor))
         .expect("removed member retained in roster");
     assert_eq!(removed.standing, MemberStanding::None);
     assert!(removed.removed_at.is_some());
@@ -1061,7 +1182,7 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
         let entry = roster
             .members
             .iter()
-            .find(|entry| entry.proxy == proxy)
+            .find(|entry| entry.member == MemberId(proxy))
             .expect("a valid row is listed");
         assert_eq!(entry.profile_ref.is_some(), has_profile, "{entry:?}");
         assert_eq!(entry.display_name.as_deref(), display_name, "{entry:?}");
@@ -1191,23 +1312,22 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
 
     // Rotating the managers rewrites the descriptor, which is the same document.
     let manager = people[0].invitee(&hive, titled.drawer).await.group;
-    for change in [
-        MemberChange::AddMemberManager { who: manager },
-        MemberChange::RemoveMemberManager { who: manager },
-    ] {
-        client
-            .call_with(
-                RequestContext::root(),
-                Authorization::identity(admin).metadata(),
-                ChangeMembers {
-                    capability: admin,
-                    drawer: titled.drawer,
-                    change,
-                },
-            )
-            .await
-            .unwrap();
-    }
+    admit(
+        &service.drawers,
+        titled.drawer,
+        manager,
+        Grant::MemberManager,
+    )
+    .await;
+    service
+        .client
+        .call_with(
+            RequestContext::root(),
+            Authorization::identity(admin).metadata(),
+            remove_member("manager", titled.drawer, manager),
+        )
+        .await
+        .unwrap();
     assert_eq!(
         described().await,
         (Some("Kitchen".into()), Some("Quotes".into()))
@@ -1325,7 +1445,7 @@ async fn a_caller_is_told_only_what_it_may_do_and_who_it_is() {
         .await
         .unwrap();
     assert_eq!(roster.members.len(), 1);
-    assert_eq!(roster.members[0].proxy, roster.you);
+    assert_eq!(roster.members[0].member, roster.you);
 
     drop(service);
     stop.stop().await;

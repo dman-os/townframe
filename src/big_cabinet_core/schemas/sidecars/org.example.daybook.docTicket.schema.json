@@ -45,13 +45,6 @@
             }
           ]
         },
-        "descriptor": {
-          "description": "The drawer's descriptor document, for a node that has never seen the drawer. It is a hint: a\nreader checks that the descriptor names `drawer`, and finds it from the drawer when it is\nleft out.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "doc": {
           "$ref": "#/$defs/ObjKey"
         },

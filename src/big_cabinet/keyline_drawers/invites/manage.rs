@@ -12,6 +12,7 @@ use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::DrawerInvites;
@@ -381,7 +382,7 @@ impl KeylineDrawers {
     pub async fn fetch_profile(
         &self,
         drawer: DrawerId,
-        proxy: GroupKey,
+        MemberId(proxy): MemberId,
     ) -> Result<ProfileFetch, HostError> {
         let open = self.open_drawer(drawer).await?;
         open.require_manager().await?;
@@ -495,11 +496,12 @@ impl KeylineDrawers {
         }
         let presented = self.presented_members(&open).await?;
         for member in &mut members {
-            let Some(claim) = presented.get(&member.proxy) else {
+            let MemberId(proxy) = member.member;
+            let Some(claim) = presented.get(&proxy) else {
                 continue;
             };
             let profile = self
-                .member_profile(&open, member.proxy, claim, Reach::Held)
+                .member_profile(&open, proxy, claim, Reach::Held)
                 .await?
                 .unwrap_or_else(ProfileReading::from);
             member.verification = profile.status;
@@ -713,7 +715,7 @@ impl KeylineDrawers {
             device: owner_device,
         };
         if record.status.known() != Some(KnownInviteRecordStatus::Closed) {
-            let invite_open = OpenDrawer::open(self.hive(), owner_realm).await?;
+            let mut invite_open = OpenDrawer::open(self.hive(), owner_realm).await?;
             let reader_id = Identifier::from_bytes(record.reader_id.0)
                 .map_err(|_| InviteHostError::Failed("invalid invite reader key".into()))?;
             let Some(Some(mut bulletin)) = read_hydrated(self.hive(), &record.invite_doc, |doc| {
@@ -741,7 +743,7 @@ impl KeylineDrawers {
                 .await
                 .is_some()
             {
-                invite_open.remove_member(reader_id).await?;
+                invite_open.remove(reader_id, None).await?;
             }
             record.status = InviteRecordStatus::Closed;
             let slot = invite_drawer.to_string();

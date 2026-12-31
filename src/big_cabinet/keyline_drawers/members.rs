@@ -5,20 +5,18 @@
 //! (`by`), so it lands whole or not at all. The graph is the only store of who holds what; this
 //! layer reads the descriptor to learn which node plays which role, asks Keyline whether `by` has
 //! the standing the operation needs, and writes the certificates. The separate member list
-//! records manager decisions in that same plan; it grants nothing. Provisional invitations
-//! by plain members give standing without a list entry (ADR 086 §2).
+//! records manager decisions in that same plan; it grants nothing.
 //!
 //! # Who may do what
 //!
-//! - **Add or remove a member or curator**: a member manager (an Admin of the role, which owners
-//!   reach through nesting). Keyline would also accept a plain member inviting at or below their
-//!   own level, riding their own standing; that grant dies with its issuer, so it is **provisional**
-//!   and only [`OpenDrawer::invite_provisionally`] makes one. The decided default is that only
-//!   member managers add people.
-//! - **Add a member manager**: an Admin of MemberManagers (a manager or an owner).
-//! - **Remove a member manager or a curator-admin**: costs a rotation ([`OpenDrawer::rotate`]), because
-//!   whoever ever held Admin over a role keeps deny-only revocation power over it forever. An
-//!   owner does it, as one batch.
+//! - **Let in, move or remove a member or curator**: a member manager (an Admin of the role, which
+//!   owners reach through nesting). Keyline would also accept a plain member letting somebody in at or
+//!   below their own level, riding their own standing; that grant would die with its issuer, and
+//!   nothing here makes one.
+//! - **Make somebody a member manager**: an Admin of MemberManagers (a manager or an owner).
+//! - **Take that from them**, to remove them or to give them another role: costs a rotation
+//!   ([`OpenDrawer::rotate`]), because whoever ever held Admin over a role keeps deny-only revocation
+//!   power over it forever. An owner does it, as one batch.
 //!
 //! # One plan per operation, including the descriptor
 //!
@@ -28,18 +26,17 @@
 //! entry of the same plan as the nodes and memberships, all or nothing.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use big_cabinet_core::anchoring::MemberRole;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
-use big_cabinet_core::drawer::service::ContentRole;
-use big_cabinet_core::drawer::views::MemberLevel as Level;
+use big_cabinet_core::drawer::service::AssignableRole;
 use big_cabinet_core::invite::KnownInviteGrantRole as Grant;
 use big_hive::MembershipBatch;
 use big_hive::OpenOptions;
@@ -50,14 +47,18 @@ use big_hive::Roots;
 use big_hive::coordinator::PlanError;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::group::id::GroupId;
+#[cfg(test)]
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use sqlite_rs::SqlError;
 
 use super::descriptor_doc;
 use super::found::descriptor_edges;
 use super::found::key;
 use super::realm::Realm;
+use crate::doc::commands;
+use crate::doc::commands::Record;
 use crate::hive::Founding;
 use crate::hive::Hive;
 
@@ -68,13 +69,6 @@ pub(super) use record::founder_entry;
 
 #[cfg(test)]
 mod retention;
-
-fn power_of(level: Level) -> Power {
-    match level {
-        Level::Read => Power::Read,
-        Level::Edit => Power::Edit,
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DrawerError {
@@ -99,13 +93,13 @@ pub enum DrawerError {
         "cannot rotate drawer authority with unknown role {0:?}; upgrade and reopen the drawer"
     )]
     UnknownRotationRole(String),
-    #[error("{0} is neither a member nor a curator of the drawer")]
-    NotAMember(GroupKey),
+    #[error("{0} has no role in the drawer that can be changed")]
+    NotAMember(MemberId),
     /// The acting individual lacks the standing the operation needs: an Admin of `needs`.
     #[error("the acting individual does not administer {needs:?}")]
     Denied { needs: RoleKind },
     #[error("the plan was not committed: {0:?}")]
-    Plan(PlanError<Infallible, Infallible>),
+    Plan(PlanError<SqlError, SqlError>),
     #[error("the drawer already has an inventory named `{0}`")]
     InventoryExists(String),
     #[error(transparent)]
@@ -114,8 +108,8 @@ pub enum DrawerError {
     Draining,
 }
 
-impl From<PlanError<Infallible, Infallible>> for DrawerError {
-    fn from(error: PlanError<Infallible, Infallible>) -> Self {
+impl From<PlanError<SqlError, SqlError>> for DrawerError {
+    fn from(error: PlanError<SqlError, SqlError>) -> Self {
         Self::Plan(error)
     }
 }
@@ -134,8 +128,53 @@ pub struct OpenDrawer {
     descriptor_heads: Vec<automerge::ChangeHash>,
 }
 
+/// The role whose node `grant` gives a membership of, at what power, and what the member list says.
+fn seat_of(grant: Grant) -> (RoleKind, Power, MemberRole) {
+    match grant {
+        Grant::MemberRead => (RoleKind::Members, Power::Read, MemberRole::MemberRead),
+        Grant::MemberEdit => (RoleKind::Members, Power::Edit, MemberRole::MemberEdit),
+        Grant::Curator => (RoleKind::Curators, Power::Edit, MemberRole::Curator),
+        Grant::MemberManager => (
+            RoleKind::MemberManagers,
+            Power::Admin,
+            MemberRole::MemberManager,
+        ),
+        Grant::Relay => (RoleKind::Relays, Power::Read, MemberRole::Relay),
+    }
+}
+
+/// The roles somebody holds a membership of. Admissions and grants can leave them more than one.
+struct Seats {
+    manager: bool,
+    curator: bool,
+    member: Option<Power>,
+    relay: bool,
+}
+
+impl Seats {
+    /// The one that gives the most, as the member list states it.
+    fn role(&self) -> Option<MemberRole> {
+        if self.manager {
+            Some(MemberRole::MemberManager)
+        } else if self.curator {
+            Some(MemberRole::Curator)
+        } else if let Some(power) = self.member {
+            Some(match power.is_editor() {
+                true => MemberRole::MemberEdit,
+                false => MemberRole::MemberRead,
+            })
+        } else {
+            self.relay.then_some(MemberRole::Relay)
+        }
+    }
+}
+
 fn identifier(node: GroupKey) -> Identifier {
     Identifier::from_bytes(node.0).expect("a descriptor names keys of nodes it found")
+}
+
+fn member_id(who: Identifier) -> MemberId {
+    MemberId(GroupKey(who.to_bytes()))
 }
 
 fn group(node: GroupKey) -> GroupId {
@@ -278,12 +317,13 @@ impl OpenDrawer {
     }
 
     /// Commit `batch` signed by `signer`: the steward for an admin act, the device otherwise.
+    #[cfg(test)]
     pub(super) async fn commit(
         &self,
         signer: IndividualId,
         batch: MembershipBatch,
     ) -> Result<big_hive::PlanOutputs, DrawerError> {
-        let mut plan = Plan::<_, Infallible>::new(&self.hive);
+        let mut plan = Plan::<_, SqlError>::new(&self.hive);
         plan.memberships(signer, batch);
         Ok(self.hive.write_docs(plan).await?)
     }
@@ -292,7 +332,7 @@ impl OpenDrawer {
     /// that changes the roles and (on rotation) retires the manager's record.
     async fn commit_rewriting(
         &mut self,
-        mut plan: Plan<sqlite_rs::Database>,
+        mut plan: Plan<sqlite_rs::Database, SqlError>,
         next: DrawerDescriptor,
     ) -> Result<(), DrawerError> {
         let document: DocumentId = crate::hive::document_id(&self.drawer().doc())
@@ -314,7 +354,11 @@ impl OpenDrawer {
             // A stale descriptor can miss roles that arrived after it was read.
             .if_heads(self.descriptor_heads.clone()),
         );
-        let outputs = self.hive.write_docs(plan).await?;
+        let outputs = match self.hive.write_docs(plan).await {
+            // The command's id is taken, and whoever took it is who the caller answers from.
+            Err(PlanError::Rows(SqlError::NoRows)) => return Ok(()),
+            written => written?,
+        };
         self.descriptor_heads = outputs.heads(&slot).to_vec();
         self.descriptor = next;
         Ok(())
@@ -327,45 +371,18 @@ impl OpenDrawer {
         who: Identifier,
         grant: Grant,
     ) -> Result<(MembershipBatch, MemberRole), DrawerError> {
-        let (node, power, role) = match grant {
-            Grant::MemberRead => (RoleKind::Members, Power::Read, MemberRole::MemberRead),
-            Grant::MemberEdit => (RoleKind::Members, Power::Edit, MemberRole::MemberEdit),
-            Grant::Curator => (RoleKind::Curators, Power::Edit, MemberRole::Curator),
-            Grant::MemberManager => (
-                RoleKind::MemberManagers,
-                Power::Admin,
-                MemberRole::MemberManager,
-            ),
-            Grant::Relay => (RoleKind::Relays, Power::Read, MemberRole::Relay),
-        };
+        let (node, power, role) = seat_of(grant);
         let node = self.administered(node).await?;
         let mut batch = MembershipBatch::new();
         batch.add(who, group(node), power);
         Ok((batch, role))
     }
 
-    async fn grant(&self, who: Identifier, grant: Grant) -> Result<(), DrawerError> {
+    /// Let `who` in as what `grant` names, beside any role they have already.
+    pub async fn admit(&self, who: Identifier, grant: Grant) -> Result<(), DrawerError> {
         let (batch, role) = self.prepare_grant(who, grant).await?;
-        self.commit_change(batch, who, Change::Grant(role)).await
-    }
-
-    /// Add `who` to Members at `level`. Needs Admin over Members: a member manager or an owner.
-    pub async fn add_member(&self, who: Identifier, level: Level) -> Result<(), DrawerError> {
-        let grant = match level {
-            Level::Read => Grant::MemberRead,
-            Level::Edit => Grant::MemberEdit,
-        };
-        self.grant(who, grant).await
-    }
-
-    /// Add `who` to Curators (an Edit membership of a transit role).
-    pub async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError> {
-        self.grant(who, Grant::Curator).await
-    }
-
-    /// Add `who` to MemberManagers as an Admin member. Needs Admin over MemberManagers.
-    pub async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError> {
-        self.grant(who, Grant::MemberManager).await
+        self.commit_change(batch, who, Change::Grant(role), None)
+            .await
     }
 
     /// Retire the direct placeholder grants from ManagerMeta, never any document
@@ -400,31 +417,62 @@ impl OpenDrawer {
         Ok(())
     }
 
-    /// Remove `who` from Members and retire direct placeholder grants. `retain_others` keeps
-    /// what `who` themselves admitted alive under the remover's signature.
-    pub async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError> {
-        let members = self.administered(RoleKind::Members).await?;
-        let mut batch = MembershipBatch::new();
-        batch.revoke(who, group(members), true);
-        self.revoke_profiles(&mut batch, who).await?;
-        let previous = self.hive.agent_access_on(who, identifier(members)).await;
-        let role = if previous == Some(Power::Edit) {
-            MemberRole::MemberEdit
-        } else {
-            MemberRole::MemberRead
+    /// Which roles `who` has a membership of, and not merely reaches through another: an Admin entry of
+    /// Members or Curators is the class that administers it, and the owners' node is one in
+    /// MemberManagers.
+    async fn seats(&self, who: Identifier) -> Result<Seats, DrawerError> {
+        let held = async |role| {
+            let node = self.role(role)?;
+            Ok::<_, DrawerError>(self.roster(node).await.get(&who).copied())
         };
-        self.commit_change(batch, who, Change::Remove(role)).await
+        let below_admin = |power: &Power| *power < Power::Admin;
+        let owners = identifier(self.role(RoleKind::Owners)?);
+        Ok(Seats {
+            manager: who != owners && held(RoleKind::MemberManagers).await?.is_some(),
+            curator: held(RoleKind::Curators)
+                .await?
+                .filter(below_admin)
+                .is_some(),
+            member: held(RoleKind::Members).await?.filter(below_admin),
+            relay: held(RoleKind::Relays).await?.is_some(),
+        })
     }
 
-    /// Remove a curator seat. What the curator listed and removed stands: it is written in the
-    /// drawer's rosters, and not judged by who may write there now.
-    pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
-        let curators = self.administered(RoleKind::Curators).await?;
-        self.active_curators().await?;
+    /// Take `who` out of the drawer: every role they hold, in one batch with the record of it, and
+    /// their placeholder profile. What they admitted stays, under the remover's signature, and so does
+    /// what a curator listed: it is written in the drawer's rosters, and not judged by who may write
+    /// there now. A command's row in `done` commits with it.
+    pub(crate) async fn remove(
+        &mut self,
+        who: Identifier,
+        done: Option<&Record>,
+    ) -> Result<(), DrawerError> {
+        let seats = self.seats(who).await?;
+        let Some(role) = seats.role() else {
+            return Err(DrawerError::NotAMember(member_id(who)));
+        };
+        if seats.manager {
+            return self.rotate(who, None, done).await;
+        }
         let mut batch = MembershipBatch::new();
-        batch.revoke(who, group(curators), true);
-        self.revoke_profiles(&mut batch, who).await?;
-        self.commit_change(batch, who, Change::Remove(MemberRole::Curator))
+        for (role, held) in [
+            (RoleKind::Members, seats.member.is_some()),
+            (RoleKind::Curators, seats.curator),
+            (RoleKind::Relays, seats.relay),
+        ] {
+            if held {
+                let node = self.administered(role).await?;
+                batch.revoke(who, group(node), true);
+            }
+        }
+        if seats.relay {
+            self.administered(RoleKind::Owners).await?;
+        }
+        if seats.member.is_some() || seats.curator {
+            self.active_curators().await?;
+            self.revoke_profiles(&mut batch, who).await?;
+        }
+        self.commit_change(batch, who, Change::Remove(role), done)
             .await
     }
 
@@ -437,7 +485,7 @@ impl OpenDrawer {
         let Some(batch) = self.relay_grant(who).await? else {
             return Ok(());
         };
-        self.commit_change(batch, who, Change::Grant(MemberRole::Relay))
+        self.commit_change(batch, who, Change::Grant(MemberRole::Relay), None)
             .await
     }
 
@@ -470,82 +518,55 @@ impl OpenDrawer {
         Ok(Some(batch))
     }
 
-    /// Remove `who` from Relays.
-    pub async fn remove_relay(&self, who: Identifier) -> Result<(), DrawerError> {
-        let relays = self.administered(RoleKind::Relays).await?;
-        self.administered(RoleKind::Owners).await?;
-        let mut batch = MembershipBatch::new();
-        batch.revoke(who, group(relays), true);
-        self.commit_change(batch, who, Change::Remove(MemberRole::Relay))
-            .await
-    }
-
-    /// Move `who` to `role` from whichever of the Members and Curators seats they hold, in one
-    /// batch. A person can hold both seats, so both are looked at. The old membership is revoked
-    /// (keeping what they admitted), and what a curator who stops being one listed stands, as in
-    /// [`Self::remove_curator`]. Their profile is still a member's, so its grant
-    /// stays. Someone with no seat is refused: this is not a way in.
-    pub async fn set_role(&self, who: Identifier, role: ContentRole) -> Result<(), DrawerError> {
-        let members = self.administered(RoleKind::Members).await?;
-        let curators = self.administered(RoleKind::Curators).await?;
-        let (seat, power, recorded) = match role {
-            ContentRole::MemberRead => (members, Power::Read, MemberRole::MemberRead),
-            ContentRole::MemberEdit => (members, Power::Edit, MemberRole::MemberEdit),
-            ContentRole::Curator => (curators, Power::Edit, MemberRole::Curator),
-        };
-        // An Admin entry is the class that administers the seat, not somebody in it.
-        let held = async |node| {
-            let power = self.roster(node).await.get(&who).copied();
-            power.filter(|power| *power < Power::Admin)
-        };
-        let (member, curator) = futures::join!(held(members), held(curators));
-        if member.is_none() && curator.is_none() {
-            return Err(DrawerError::NotAMember(GroupKey(who.to_bytes())));
+    /// Move `who` to `role` from whichever roles they hold, in one batch. The old memberships are
+    /// revoked (keeping what they admitted), and what a curator who stops being one listed stands, as
+    /// in [`Self::remove`]. Their profile is still a member's, so its grant stays. Someone with no role
+    /// is refused: this is not a way in. A command's row in `done` commits with the change, and is not
+    /// written if there is none to make.
+    pub(crate) async fn set_role(
+        &mut self,
+        who: Identifier,
+        role: AssignableRole,
+        done: Option<&Record>,
+    ) -> Result<(), DrawerError> {
+        self.require_manager().await?;
+        let seats = self.seats(who).await?;
+        if !seats.manager && !seats.curator && seats.member.is_none() {
+            return Err(DrawerError::NotAMember(member_id(who)));
         }
+        if seats.manager && role != AssignableRole::MemberManager {
+            return self.rotate(who, Some(role), done).await;
+        }
+        let (seat, power, recorded) = seat_of(role.into());
         let mut batch = MembershipBatch::new();
         let mut changed = false;
-        for (node, held) in [(members, member), (curators, curator)] {
-            let wanted = (node == seat).then_some(power);
+        for (kind, held) in [
+            (
+                RoleKind::MemberManagers,
+                seats.manager.then_some(Power::Admin),
+            ),
+            (RoleKind::Curators, seats.curator.then_some(Power::Edit)),
+            (RoleKind::Members, seats.member),
+        ] {
+            let wanted = (kind == seat).then_some(power);
             if held == wanted {
                 continue;
             }
             changed = true;
+            let node = group(self.administered(kind).await?);
             if held.is_some() {
-                batch.revoke(who, group(node), true);
+                batch.revoke(who, node, true);
             }
             if let Some(power) = wanted {
-                batch.add(who, group(node), power);
+                batch.add(who, node, power);
             }
         }
         if !changed {
             return Ok(());
         }
-        if curator.is_some() && role != ContentRole::Curator {
-            self.active_curators().await?;
-        }
-        self.commit_change(batch, who, Change::Role(recorded)).await
-    }
-
-    /// A plain member invites `who` at or below their own level, riding their own standing: Keyline
-    /// accepts it, and it dies with the inviter. A level above the inviter's own is refused.
-    pub async fn invite_provisionally(
-        &self,
-        who: Identifier,
-        level: Level,
-    ) -> Result<(), DrawerError> {
-        let members = self.role(RoleKind::Members)?;
-        let own = self
-            .hive
-            .agent_access_on(Identifier::from(self.acting.device), identifier(members))
-            .await;
-        if own < Some(power_of(level)) {
-            return Err(DrawerError::Denied {
-                needs: RoleKind::Members,
-            });
-        }
-        let mut batch = MembershipBatch::new();
-        batch.add(who, group(members), power_of(level));
-        self.commit(self.acting.device, batch).await.map(drop)
+        self.active_curators().await?;
+        self.commit_change(batch, who, Change::Role(recorded), done)
+            .await
     }
 
     /// Mint the Links role: an Edit member of the Drawer node (transit, so rotating a parent's
@@ -652,14 +673,14 @@ impl OpenDrawer {
             .unwrap_or_default()
     }
 
-    /// Remove `removed`, an Admin member of MemberManagers, and rotate: a fresh generation of
+    /// Take MemberManagers from `who`, an Admin member of it, and rotate: a fresh generation of
     /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one plan signed by
-    /// `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
-    /// administered forever, so the roles are replaced rather than edited, and nothing they can
-    /// still revoke is live afterwards. The member list keeps its MemberDocs root and the
-    /// cipher metadata doc its CipherMeta root, but the new generation replaces the old manager Edit
-    /// grants and the removed manager's direct placeholder grant is revoked. Only the new
-    /// Curators generation keeps the revocable Edit grant on the verified roster.
+    /// an owner. `who` joins it as `reseat`, or is out of the drawer without one. An ex-Admin keeps
+    /// deny-only revocation power over what they administered forever, so the roles are replaced
+    /// rather than edited, and nothing they can still revoke is live afterwards. The member list keeps
+    /// its MemberDocs root and the cipher metadata doc its CipherMeta root, but the new generation
+    /// replaces the old manager Edit grants, and the direct placeholder grant of somebody removed is
+    /// revoked. Only the new Curators generation keeps the revocable Edit grant on the verified roster.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
     /// generation is retired from the Drawer node, ClearMeta, CipherMeta and MemberDocs in the same
@@ -668,45 +689,27 @@ impl OpenDrawer {
     /// same plan.
     /// Rotation is refused if this build does not understand every role: an unhandled role may
     /// need its grants rewired to cut off the old generation or preserve the survivors' access.
-    pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
-        loop {
-            let version = self.hive.certificate_version().await;
-            match self.rotate_at(removed, version).await {
-                // Read again what the plan would have copied: somebody may just have been removed.
-                Err(DrawerError::Plan(PlanError::Membership { .. }))
-                    if self.hive.certificate_version().await != version => {}
-                rotated => return rotated,
-            }
-        }
+    pub(crate) async fn rotate(
+        &mut self,
+        who: Identifier,
+        reseat: Option<AssignableRole>,
+        done: Option<&Record>,
+    ) -> Result<(), DrawerError> {
+        let version = self.hive.certificate_version().await;
+        self.rotate_at(version, who, reseat, done).await
     }
 
     /// [`Self::rotate`], provided no certificate arrives after `version`. The new generation is a copy
     /// of who is in the old one, and a copy of somebody whose removal it missed would let them back in.
     async fn rotate_at(
         &mut self,
-        removed: Identifier,
         version: keyline::contract::Version,
+        removed: Identifier,
+        reseat: Option<AssignableRole>,
+        done: Option<&Record>,
     ) -> Result<(), DrawerError> {
         let owners = self.administered(RoleKind::Owners).await?;
-        // Keep this exhaustive so adding a role requires deciding how rotation handles it.
-        for entry in &self.descriptor.roles {
-            match &entry.role {
-                RoleKind::Unknown(role) => {
-                    return Err(DrawerError::UnknownRotationRole(role.clone()));
-                }
-                RoleKind::Owners
-                | RoleKind::MemberManagers
-                | RoleKind::Members
-                | RoleKind::Curators
-                | RoleKind::Relays
-                | RoleKind::Shared
-                | RoleKind::ClearMeta
-                | RoleKind::ManagerMeta
-                | RoleKind::CipherMeta
-                | RoleKind::MemberDocs
-                | RoleKind::Links => {}
-            }
-        }
+        rotation_knows_every_role(&self.descriptor.roles)?;
         // Never transfer authority to a document on the strength of a descriptor pointer alone.
         let roster_chain = self.verified_roster_chain().await?;
         let cipher_meta_doc = self.rotation_metadata().await?;
@@ -769,7 +772,23 @@ impl OpenDrawer {
                 false,
             );
         }
-        self.revoke_profiles(&mut batch, removed).await?;
+        let change = if let Some(role) = reseat {
+            let (seat, power, recorded) = seat_of(role.into());
+            let node = match seat {
+                RoleKind::Members => new_members,
+                RoleKind::Curators => new_curators,
+                other => unreachable!("{other:?} is not a seat to leave MemberManagers for"),
+            };
+            batch.add(removed, node, power);
+            Change::Role(recorded)
+        } else {
+            self.revoke_profiles(&mut batch, removed).await?;
+            let relays = self.role(RoleKind::Relays)?;
+            if self.roster(relays).await.contains_key(&removed) {
+                batch.revoke(removed, group(relays), true);
+            }
+            Change::Remove(MemberRole::MemberManager)
+        };
         // the owners reach MemberManagers through the root audience above; every other Admin who
         // stays is re-admitted
         for (who, power) in &managers {
@@ -835,15 +854,38 @@ impl OpenDrawer {
             }
         }
         let mut plan = Plan::new(&self.hive);
-        self.record_change(
-            &mut plan,
-            removed,
-            Change::Remove(MemberRole::MemberManager),
-        )
-        .await?;
+        self.record_change(&mut plan, removed, change).await?;
+        if let Some(done) = done {
+            commands::record_in(&mut plan, done.clone());
+        }
         plan.memberships(self.acting.steward, batch);
         self.commit_rewriting(plan, next).await
     }
+}
+
+/// Rotation must understand every role in the descriptor: an unhandled role may need its grants
+/// rewired to cut off the old generation or preserve the survivors' access. Keep this exhaustive so
+/// adding a role requires deciding how rotation handles it.
+fn rotation_knows_every_role(roles: &[RoleEntry]) -> Result<(), DrawerError> {
+    for entry in roles {
+        match &entry.role {
+            RoleKind::Unknown(role) => {
+                return Err(DrawerError::UnknownRotationRole(role.clone()));
+            }
+            RoleKind::Owners
+            | RoleKind::MemberManagers
+            | RoleKind::Members
+            | RoleKind::Curators
+            | RoleKind::Relays
+            | RoleKind::Shared
+            | RoleKind::ClearMeta
+            | RoleKind::ManagerMeta
+            | RoleKind::CipherMeta
+            | RoleKind::MemberDocs
+            | RoleKind::Links => {}
+        }
+    }
+    Ok(())
 }
 
 fn copy_non_admin(

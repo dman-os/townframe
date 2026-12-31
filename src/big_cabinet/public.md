@@ -723,6 +723,11 @@ impl DatumSetStore {
         drawer: DrawerId,
         among: &BTreeSet<DocId>,
     ) -> Res<BTreeSet<DocId>>;
+    pub async fn listing_state(
+        &self,
+        drawer: DrawerId,
+        key: &DatumKey,
+    ) -> Res<Option<super::RosterEntry>>;
     pub async fn drawers_listing(&self, doc: &DocId) -> Res<Vec<DrawerId>>;
     pub fn subscribe_changes(&self) -> watch::Receiver<u64>;
     pub fn subscribe_moves(&self) -> broadcast::Receiver<Arc<[DocId]>>;
@@ -972,7 +977,8 @@ pub enum FoundError<E: std::fmt::Debug> {
 
 #[derive(Debug, Clone)]
 pub struct FoundedDrawer {
-    pub reference: DrawerRef,
+    pub drawer: DrawerId,
+    pub node: GroupKey,
     pub roles: Vec<(RoleKind, GroupKey)>,
 }
 
@@ -986,12 +992,12 @@ pub struct Reserved { /* private fields */ }
 impl Reserved {
     pub fn new(hive: &Hive) -> Self;
     pub fn drawer(&self) -> DrawerId;
-    pub fn descriptor(&self) -> DocId;
+    pub fn node(&self) -> GroupKey;
     pub fn manager_meta(&self) -> DocId;
     pub fn proxy(&self) -> GroupKey;
 }
 
-pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId>;
+pub async fn descriptor_by_edge(hive: &Hive, node: Identifier) -> Option<DrawerId>;
 pub async fn found_drawer<E: std::fmt::Debug>(
     hive: &Arc<Hive>,
     reserved: Reserved,
@@ -1074,10 +1080,10 @@ impl KeylineDrawers {
         &self,
         accepts: Vec<DocKind>,
         realm_default: bool,
-    ) -> Result<DrawerRef, HostError>;
+    ) -> Result<DrawerId, HostError>;
     pub async fn prepare_admission(
         &self,
-        reference: DrawerRef,
+        drawer: DrawerId,
     ) -> Result<Admission, HostError>;
     pub fn datum_set(&self) -> &Arc<DatumSetStore>;
     pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, HostError>;
@@ -1090,18 +1096,21 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
     ) -> Result<Option<Standing>, HostError>;
-    pub async fn reference_of(&self, drawer: DrawerId) -> Result<DrawerRef, HostError>;
     pub async fn open_drawer(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError>;
-    pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError>;
-    pub async fn default_drawer(&self) -> Result<DrawerRef, HostError>;
+    pub async fn default_drawer(&self) -> Result<DrawerId, HostError>;
     pub async fn list_drawers(&self) -> Result<Vec<DrawerView>, HostError>;
-    pub async fn held_drawers(&self) -> Result<Vec<DrawerRef>, HostError>;
+    pub async fn held_drawers(&self) -> Result<Vec<DrawerId>, HostError>;
     pub async fn dismiss(&self, drawer: DrawerId) -> Result<(), HostError>;
     pub async fn list_entries(
         &self,
         caller: &DomainAuthority<HostScope>,
         params: ListEntries,
     ) -> Result<EntryPage, HostError>;
+    pub async fn describe_access(
+        &self,
+        caller: &DomainAuthority<HostScope>,
+        params: DescribeAccess,
+    ) -> Result<ItemAccess, HostError>;
     pub async fn issue_invite(
         self: &Arc<Self>,
         params: IssueInvite,
@@ -1120,7 +1129,7 @@ impl KeylineDrawers {
     pub async fn fetch_profile(
         &self,
         drawer: DrawerId,
-        proxy: GroupKey,
+        MemberId(proxy): MemberId,
     ) -> Result<ProfileFetch, HostError>;
     pub async fn list_members(
         &self,
@@ -1168,8 +1177,8 @@ pub struct Drawers {
     pub drawers: Arc<KeylineDrawers>,
 }
 impl Drawers {
-    pub async fn node_default_drawer(&self) -> Result<DrawerRef, DrawersError>;
-    pub async fn node_system_drawer(&self) -> Result<DrawerRef, DrawersError>;
+    pub async fn node_default_drawer(&self) -> Result<DrawerId, DrawersError>;
+    pub async fn node_system_drawer(&self) -> Result<DrawerId, DrawersError>;
     pub async fn mint_capability(
         &self,
         context: &RequestContext,
@@ -1256,24 +1265,20 @@ pub enum DrawerError {
     MemberList(String),
     NoRole(RoleKind),
     UnknownRotationRole(String),
-    NotAMember(GroupKey),
+    NotAMember(MemberId),
     Denied { needs: RoleKind },
-    Plan(PlanError<Infallible, Infallible>),
+    Plan(PlanError<SqlError, SqlError>),
     InventoryExists(String),
     Invite(super::invites::InviteHostError),
     Draining,
 }
-impl From<PlanError<Infallible, Infallible>> for DrawerError;
+impl From<PlanError<SqlError, SqlError>> for DrawerError;
 
 pub struct OpenDrawer { /* private fields */ }
 impl OpenDrawer {
-    pub async fn open(
-        hive: &Arc<Hive>,
-        acting: Realm,
-        reference: DrawerRef,
-    ) -> Result<Self, DrawerError>;
+    pub async fn open(hive: &Arc<Hive>, acting: Realm) -> Result<Self, DrawerError>;
     pub fn descriptor(&self) -> &DrawerDescriptor;
-    pub fn reference(&self) -> &DrawerRef;
+    pub fn drawer(&self) -> DrawerId;
     pub fn acting(&self) -> &Realm;
     pub fn hive(&self) -> &Arc<Hive>;
     pub fn manager_meta_doc(&self) -> &big_cabinet_core::DocId;
@@ -1281,34 +1286,14 @@ impl OpenDrawer {
     pub fn cipher_meta_doc(&self) -> Option<&big_cabinet_core::DocId>;
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError>;
     pub async fn require_manager(&self) -> Result<GroupKey, DrawerError>;
-    pub async fn add_member(
-        &self,
-        who: Identifier,
-        level: Level,
-    ) -> Result<(), DrawerError>;
-    pub async fn add_curator(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn add_member_manager(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn remove_member(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError>;
+    pub async fn admit(&self, who: Identifier, grant: Grant) -> Result<(), DrawerError>;
     pub async fn add_relay(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn remove_relay(&self, who: Identifier) -> Result<(), DrawerError>;
-    pub async fn set_role(
-        &self,
-        who: Identifier,
-        role: ContentRole,
-    ) -> Result<(), DrawerError>;
-    pub async fn invite_provisionally(
-        &self,
-        who: Identifier,
-        level: Level,
-    ) -> Result<(), DrawerError>;
     pub async fn add_links_role(&mut self) -> Result<(), DrawerError>;
     pub async fn add_inventory(
         &mut self,
         name: &str,
     ) -> Result<big_cabinet_core::DocId, DrawerError>;
     pub async fn is_curator(&self) -> Result<bool, DrawerError>;
-    pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError>;
     pub async fn list_members(
         &self,
     ) -> Result<Vec<big_cabinet_core::drawer::service::MemberEntry>, DrawerError>;
@@ -1321,10 +1306,9 @@ impl OpenDrawer {
 #[derive(Clone)]
 pub struct Placement { /* private fields */ }
 impl Placement {
-    pub fn new(drawers: Arc<KeylineDrawers>, reference: DrawerRef) -> Self;
+    pub fn new(drawers: Arc<KeylineDrawers>, drawer: DrawerId) -> Self;
     pub async fn system(drawers: Arc<KeylineDrawers>) -> Result<Self, HostError>;
-    pub fn reference(&self) -> &DrawerRef;
-    pub fn drawer_doc(&self) -> DocId;
+    pub fn drawer(&self) -> DrawerId;
     pub fn drawers(&self) -> &Arc<KeylineDrawers>;
     pub async fn create_doc(&self, title: &str) -> Result<DocId, HostError>;
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError>;
@@ -1369,13 +1353,9 @@ pub struct Realm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealmEntry {
     pub realm: Realm,
-    pub descriptor: DocId,
     pub realm_default: bool,
     pub system: bool,
     pub lapsed_at: Option<u64>,
-}
-impl RealmEntry {
-    pub fn reference(&self) -> DrawerRef;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1405,7 +1385,6 @@ impl Realms {
         &self,
         drawer: DrawerId,
         group: GroupKey,
-        descriptor: &DocId,
         used_as: DrawerUse,
     ) -> Result<Realm, RealmError>;
     pub async fn get(&self, drawer: DrawerId) -> Result<Option<Realm>, RealmError>;
@@ -1459,7 +1438,6 @@ impl Realms {
         &self,
         group: GroupKey,
         drawer: DrawerId,
-        descriptor: &DocId,
     ) -> Result<Realm, RealmError>;
     pub async fn discard_unbound(
         &self,

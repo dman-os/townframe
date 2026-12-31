@@ -8,8 +8,9 @@ use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::service::AssignableRole;
 use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::SyncDocReceipt;
 use keyhive_crypto::identifier::Identifier;
 use service_utils_rs::StopToken;
@@ -71,8 +72,14 @@ impl Pair {
             .await
             .unwrap();
         // Bob keeps his ordinary editing membership even if he loses his curator seat.
-        owner.add_member(group, MemberLevel::Edit).await.unwrap();
-        owner.add_curator(group).await.unwrap();
+        owner
+            .admit(group, KnownInviteGrantRole::MemberEdit)
+            .await
+            .unwrap();
+        owner
+            .admit(group, KnownInviteGrantRole::Curator)
+            .await
+            .unwrap();
         let doc = alice.drawers.create_owned(drawer, "Owned").await.unwrap();
 
         Self::connect(&alice, &bob, a, b).await;
@@ -238,11 +245,15 @@ async fn partitioned_add_does_not_reverse_an_unseen_removal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn late_removal_arrives_but_does_not_count_after_its_curator_lost_the_seat() {
-    let pair = Pair::partitioned().await;
+    let mut pair = Pair::partitioned().await;
     pair.remove(&pair.bob).await;
     pair.check(&pair.bob, false).await;
     pair.owner
-        .remove_curator(id_of(pair.curator.acting().group))
+        .set_role(
+            id_of(pair.curator.acting().group),
+            AssignableRole::MemberEdit,
+            None,
+        )
         .await
         .unwrap();
     pair.check(&pair.alice, true).await;

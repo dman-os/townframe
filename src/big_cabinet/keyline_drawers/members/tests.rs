@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::datum::DatumMember;
@@ -155,7 +157,7 @@ async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twic
         drawer.add_inventory("spare").await,
         Err(DrawerError::InventoryExists(_))
     ));
-    drawer.add_member(bob_group, Level::Read).await.unwrap();
+    drawer.admit(bob_group, Grant::MemberRead).await.unwrap();
     let inventory = Identifier::from_bytes(added.to_bytes32().unwrap()).unwrap();
     assert_eq!(
         hive.agent_access_on(bob_group, inventory).await,
@@ -274,8 +276,8 @@ async fn the_member_list_is_read_by_members_and_only_carried_by_relays_and_paren
     let (_, manager) = invitee(&hive, who[2], drawer).await;
     let (_, editor) = invitee(&hive, who[3], drawer).await;
     open.add_relay(relay).await.unwrap();
-    open.add_member_manager(manager).await.unwrap();
-    open.add_member(editor, Level::Edit).await.unwrap();
+    open.admit(manager, Grant::MemberManager).await.unwrap();
+    open.admit(editor, Grant::MemberEdit).await.unwrap();
     // the parent drawer reads the child's content, and not who is in it
     open.add_links_role().await.unwrap();
     let links = group(open.role_node(RoleKind::Links).unwrap());
@@ -309,10 +311,12 @@ async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_re
     let (curator, curator_group) = invitee(&hive, who[4], drawer).await;
     let (reader, reader_group) = invitee(&hive, who[5], drawer).await;
     open.add_relay(relay_group).await.unwrap();
-    open.add_member_manager(manager_group).await.unwrap();
-    open.add_member(editor_group, Level::Edit).await.unwrap();
-    open.add_member(reader_group, Level::Read).await.unwrap();
-    open.add_curator(curator_group).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
+    open.admit(editor_group, Grant::MemberEdit).await.unwrap();
+    open.admit(reader_group, Grant::MemberRead).await.unwrap();
+    open.admit(curator_group, Grant::Curator).await.unwrap();
 
     // An Edit member of the drawer still only reads its metadata; Curators+ write it
     // (MemberManagers reaches Edit transitively through Curators, with no direct grant).
@@ -391,7 +395,7 @@ async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_re
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it() {
     let (hive, who) = people(3).await;
-    let (drawer, _, open) = founded_by(&hive, who[0]).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
     let (relay, relay_group) = invitee(&hive, who[1], drawer).await;
     let (bob, bob_group) = invitee(&hive, who[2], drawer).await;
     let drawer_node = open.descriptor().drawer;
@@ -409,7 +413,7 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
     assert_eq!(seat["role"], "relay");
     assert!(seat["removedAt"].is_null());
     // only an owner administers Relays
-    open.add_member_manager(bob_group).await.unwrap();
+    open.admit(bob_group, Grant::MemberManager).await.unwrap();
     let as_bob = OpenDrawer::open(&hive, bob).await.unwrap();
     assert!(matches!(
         as_bob.add_relay(bob_group).await,
@@ -417,13 +421,13 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
             needs: RoleKind::Relays
         })
     ));
-    open.remove_relay(relay_group).await.unwrap();
+    open.remove(relay_group, None).await.unwrap();
     assert_eq!(power(&hive, &relay, drawer_node).await, None);
     let removed = entry(&open, relay.group).await;
     assert_eq!(removed["role"], "relay");
     assert!(!removed["removedAt"].is_null());
     assert!(matches!(
-        open.commit_change(pending, relay_group, Change::Grant(MemberRole::Relay))
+        open.commit_change(pending, relay_group, Change::Grant(MemberRole::Relay), None)
             .await,
         Err(DrawerError::Plan(PlanError::Membership { .. }))
     ));
@@ -435,48 +439,42 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite_provisionally() {
+async fn managers_add_move_and_remove_members_and_plain_members_do_not() {
     let (hive, who) = people(5).await;
     let (drawer, _, open) = founded_by(&hive, who[0]).await;
     let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
     let (bob, bob_group) = invitee(&hive, who[2], drawer).await;
     let (carol, carol_group) = invitee(&hive, who[3], drawer).await;
-    let (dana, dana_group) = invitee(&hive, who[4], drawer).await;
+    let (_, dana_group) = invitee(&hive, who[4], drawer).await;
     let drawer_node = open.descriptor().drawer;
 
     // an owner makes a member manager; only managers add people
-    open.add_member_manager(manager_group).await.unwrap();
-    let as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
-    as_manager.add_member(bob_group, Level::Edit).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
+    let mut as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
     as_manager
-        .add_member(carol_group, Level::Read)
+        .admit(bob_group, Grant::MemberEdit)
+        .await
+        .unwrap();
+    as_manager
+        .admit(carol_group, Grant::MemberRead)
         .await
         .unwrap();
     assert!(power(&hive, &bob, drawer_node).await >= Some(Power::Edit));
     assert_eq!(power(&hive, &carol, drawer_node).await, Some(Power::Read));
 
-    // a plain member may not add people by default, and invites only at or below their level
-    let as_bob = OpenDrawer::open(&hive, bob).await.unwrap();
+    // a plain member may not
+    let mut as_bob = OpenDrawer::open(&hive, bob).await.unwrap();
     assert!(matches!(
-        as_bob.add_member(dana_group, Level::Read).await,
+        as_bob.admit(dana_group, Grant::MemberRead).await,
         Err(DrawerError::Denied {
             needs: RoleKind::Members
         })
     ));
-    let as_carol = OpenDrawer::open(&hive, carol).await.unwrap();
-    assert!(matches!(
-        as_carol.invite_provisionally(dana_group, Level::Edit).await,
-        Err(DrawerError::Denied { .. })
-    ));
-    as_bob
-        .invite_provisionally(dana_group, Level::Read)
-        .await
-        .unwrap();
-    assert_eq!(power(&hive, &dana, drawer_node).await, Some(Power::Read));
-
     // a level change is one batch; removal is one certificate and keeps survivors
     as_manager
-        .set_role(carol_group, ContentRole::MemberEdit)
+        .set_role(carol_group, AssignableRole::MemberEdit, None)
         .await
         .unwrap();
     assert!(power(&hive, &carol, drawer_node).await >= Some(Power::Edit));
@@ -484,30 +482,32 @@ async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite
     assert_eq!(updated["role"], "memberEdit");
     assert!(updated.get("membership").is_none());
     assert!(matches!(
-        as_bob.set_role(carol_group, ContentRole::MemberRead).await,
+        as_bob
+            .set_role(carol_group, AssignableRole::MemberRead, None)
+            .await,
         Err(DrawerError::Denied { .. })
     ));
-    as_manager.remove_member(carol_group).await.unwrap();
+    as_manager.remove(carol_group, None).await.unwrap();
     assert_eq!(power(&hive, &carol, drawer_node).await, None);
     // changing a role is not a way back in
     assert!(matches!(
         as_manager
-            .set_role(carol_group, ContentRole::MemberEdit)
+            .set_role(carol_group, AssignableRole::MemberEdit, None)
             .await,
-        Err(DrawerError::NotAMember(who)) if who == carol.group
+        Err(DrawerError::NotAMember(who)) if who == MemberId(carol.group)
     ));
     let removed = entry(&as_manager, carol.group).await;
     assert_eq!(removed["role"], "memberEdit");
     assert!(!removed["removedAt"].is_null());
     as_manager
-        .add_member(carol_group, Level::Read)
+        .admit(carol_group, Grant::MemberRead)
         .await
         .unwrap();
     let readmitted = entry(&as_manager, carol.group).await;
     assert_eq!(readmitted["role"], "memberRead");
     assert!(readmitted["removedAt"].is_null());
     assert!(power(&hive, &bob, drawer_node).await >= Some(Power::Edit));
-    drop((open, as_manager, as_bob, as_carol));
+    drop((open, as_manager, as_bob));
     hive.shutdown().await;
 }
 
@@ -519,9 +519,11 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
     let (curator, curator_group) = invitee(&hive, who[2], drawer).await;
     let (editor, editor_group) = invitee(&hive, who[3], drawer).await;
     let (relay, relay_group) = invitee(&hive, who[4], drawer).await;
-    open.add_member_manager(manager_group).await.unwrap();
-    open.add_curator(curator_group).await.unwrap();
-    open.add_member(editor_group, Level::Edit).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
+    open.admit(curator_group, Grant::Curator).await.unwrap();
+    open.admit(editor_group, Grant::MemberEdit).await.unwrap();
     open.add_relay(relay_group).await.unwrap();
 
     let source = open.descriptor().roster.clone().unwrap();
@@ -546,7 +548,7 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
         Identifier::from(stale.verified_roster_source().await.unwrap()),
         roster
     );
-    open.rotate(manager_group).await.unwrap();
+    open.remove(manager_group, None).await.unwrap();
     // A peer may see the new grants before the directory update. It cannot keep following
     // the old generation on the strength of the unchanged document ID.
     assert!(matches!(
@@ -579,8 +581,10 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
         .unwrap();
 
     // Losing the curator seat must cut Edit even when the same proxy still edits content.
-    open.add_member(curator_group, Level::Edit).await.unwrap();
-    open.remove_curator(curator_group).await.unwrap();
+    open.admit(curator_group, Grant::MemberEdit).await.unwrap();
+    open.set_role(curator_group, AssignableRole::MemberEdit, None)
+        .await
+        .unwrap();
     assert_eq!(power(&hive, &curator, open.descriptor().drawer).await, edit);
     assert_eq!(
         hive.standing(roster, &[curator.device.into()]).await,
@@ -600,7 +604,7 @@ async fn assert_roster_rejected(open: &OpenDrawer, manager: Identifier) {
         Err(DrawerError::NotADescriptor)
     ));
     assert!(matches!(
-        reopened.rotate(manager).await,
+        reopened.remove(manager, None).await,
         Err(DrawerError::NotADescriptor)
     ));
     assert_eq!(hive.certificate_version().await, version);
@@ -611,7 +615,9 @@ async fn rotation_refuses_a_substituted_or_deleted_roster_before_changing_grants
     let (hive, who) = people(2).await;
     let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
     let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
-    open.add_member_manager(manager_group).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
     let roster = Identifier::from(open.verified_roster_source().await.unwrap());
     // An inventory shares the roots; a different drawer has a real roster. Neither is this
     // directory's source. Deleting the pointer must not bypass verification either.
@@ -645,10 +651,10 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     let (alice, alice_group) = invitee(&hive, who[1], drawer).await;
     let (frank, frank_group) = invitee(&hive, who[2], drawer).await;
     let (bob, bob_group) = invitee(&hive, who[3], drawer).await;
-    open.add_member_manager(alice_group).await.unwrap();
-    open.add_member_manager(frank_group).await.unwrap();
-    let as_alice = OpenDrawer::open(&hive, alice).await.unwrap();
-    as_alice.add_member(bob_group, Level::Edit).await.unwrap();
+    open.admit(alice_group, Grant::MemberManager).await.unwrap();
+    open.admit(frank_group, Grant::MemberManager).await.unwrap();
+    let mut as_alice = OpenDrawer::open(&hive, alice).await.unwrap();
+    as_alice.admit(bob_group, Grant::MemberEdit).await.unwrap();
     let old_members = open.descriptor().role(&RoleKind::Members).unwrap();
     let manager_meta = open.descriptor().role(&RoleKind::ManagerMeta).unwrap();
     assert_eq!(power(&hive, &alice, manager_meta).await, Some(Power::Edit));
@@ -693,7 +699,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     assert!(as_frank.is_curator().await.unwrap());
     // Rotation must use the descriptor heads left by the previous rewrite on this handle.
     open.add_inventory("backup").await.unwrap();
-    open.rotate(frank_group).await.unwrap();
+    open.remove(frank_group, None).await.unwrap();
 
     let rotated = OpenDrawer::open(&hive, open.acting).await.unwrap();
     assert_eq!(
@@ -716,7 +722,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     );
     assert!(
         matches!(
-            as_alice.remove_curator(bob_group).await,
+            as_alice.remove(bob_group, None).await,
             Err(DrawerError::Denied { .. })
         ),
         "a surviving manager must reopen the new generation too"
@@ -842,14 +848,14 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     let former = entry(&rotated, frank.group).await;
     assert_eq!(former["role"], "memberManager");
     assert!(!former["removedAt"].is_null());
-    let survivor = OpenDrawer::open(&hive, alice).await.unwrap();
+    let mut survivor = OpenDrawer::open(&hive, alice).await.unwrap();
     survivor
-        .set_role(bob_group, ContentRole::MemberRead)
+        .set_role(bob_group, AssignableRole::MemberRead, None)
         .await
         .unwrap();
     assert_eq!(entry(&survivor, bob.group).await["role"], "memberRead");
     survivor
-        .set_role(bob_group, ContentRole::MemberEdit)
+        .set_role(bob_group, AssignableRole::MemberEdit, None)
         .await
         .unwrap();
     drop(survivor);
@@ -893,7 +899,7 @@ async fn a_missing_founding_roster_blocks_rotation_even_if_the_real_pointer_is_a
     .drawer;
     let mut open = OpenDrawer::open(&hive, owner).await.unwrap();
     let (_, manager) = invitee(&hive, who[1], drawer).await;
-    open.add_member_manager(manager).await.unwrap();
+    open.admit(manager, Grant::MemberManager).await.unwrap();
     assert_roster_rejected(&open, manager).await;
 
     let mut with_pointer = open.descriptor().clone();
@@ -923,7 +929,9 @@ async fn assert_cipher_rotation_refused(
     let before = hive.standing(cipher_meta, &seats).await;
     assert_eq!(before, [Some(Power::Edit)], "{case}");
     let version = hive.certificate_version().await;
-    let result = current.rotate(manager).await;
+    // Rotation itself is what must refuse a substituted binding: `remove` checks seats first and
+    // would report the substituted role node as a missing member before reaching this check.
+    let result = current.rotate(manager, None, None).await;
     let after = hive.standing(cipher_meta, &seats).await;
     assert!(
         matches!(result, Err(DrawerError::NotADescriptor)),
@@ -941,7 +949,7 @@ async fn rotation_refuses_a_deleted_or_substituted_cipher_binding() {
     let (_, _, other) = founded_by(&hive, who[0]).await;
     let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
     let (_, manager) = invitee(&hive, who[1], drawer).await;
-    open.add_member_manager(manager).await.unwrap();
+    open.admit(manager, Grant::MemberManager).await.unwrap();
     let original = open.cipher_meta_doc().unwrap().clone();
     let directory = open.descriptor().clone();
     let mut no_doc = directory.clone();
@@ -1076,7 +1084,7 @@ async fn rotation_refuses_a_real_cipher_pointer_added_only_after_founding() {
     .drawer;
     let mut open = OpenDrawer::open(&hive, owner).await.unwrap();
     let (_, manager) = invitee(&hive, who[1], drawer).await;
-    open.add_member_manager(manager).await.unwrap();
+    open.admit(manager, Grant::MemberManager).await.unwrap();
     let original = source.unwrap();
     let mut changed = open.descriptor().clone();
     changed.cipher_meta = Some(original.clone());
@@ -1093,7 +1101,10 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
     let (hive, who) = people(2).await;
     let (drawer, owner, mut stale) = founded_by(&hive, who[0]).await;
     let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
-    stale.add_member_manager(manager_group).await.unwrap();
+    stale
+        .admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
     let managers = stale.role_node(RoleKind::MemberManagers).unwrap();
     let manager_meta = stale.role_node(RoleKind::ManagerMeta).unwrap();
 
@@ -1123,13 +1134,13 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
     );
 
     assert!(matches!(
-        current.rotate(manager_group).await,
+        current.remove(manager_group, None).await,
         Err(DrawerError::UnknownRotationRole(role)) if role == "futureManagers"
     ));
     assert_eq!(current.descriptor(), &before);
     // A handle opened before the new role arrived must not erase it with its older descriptor.
     assert!(matches!(
-        stale.rotate(manager_group).await,
+        stale.remove(manager_group, None).await,
         Err(DrawerError::Plan(PlanError::Refused {
             why: big_hive::document::Rejected::HeadsMoved { .. },
             ..
@@ -1153,14 +1164,14 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
     use big_cabinet_core::anchoring::MemberRole;
 
     let (hive, who) = people(2).await;
-    let (drawer, _, open) = founded_by(&hive, who[0]).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
     let (alice, group) = invitee(&hive, who[1], drawer).await;
     // both seats at once, as the two separate grants leave somebody
-    open.add_member(group, Level::Edit).await.unwrap();
-    open.add_curator(group).await.unwrap();
+    open.admit(group, Grant::MemberEdit).await.unwrap();
+    open.admit(group, Grant::Curator).await.unwrap();
     let as_alice = OpenDrawer::open(&hive, alice).await.unwrap();
     assert!(as_alice.is_curator().await.unwrap());
-    let seats = async || {
+    let seats = async |open: &OpenDrawer| {
         let mut seats = Vec::new();
         for role in [RoleKind::Members, RoleKind::Curators] {
             seats.push(power(&hive, &alice, open.role_node(role).unwrap()).await);
@@ -1170,24 +1181,30 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
             .await
             .unwrap()
             .into_iter()
-            .find(|row| row.proxy == alice.group)
+            .find(|row| row.member == MemberId(alice.group))
             .unwrap();
         assert_eq!(row.removed_at, None);
         (seats, row.role)
     };
-    open.set_role(group, ContentRole::MemberRead).await.unwrap();
+    open.set_role(group, AssignableRole::MemberRead, None)
+        .await
+        .unwrap();
     let as_member = (vec![Some(Power::Read), None], MemberRole::MemberRead);
-    assert_eq!(seats().await, as_member);
+    assert_eq!(seats(&open).await, as_member);
     assert!(!as_alice.is_curator().await.unwrap());
 
     // the same role again writes nothing
     let version = hive.certificate_version().await;
-    open.set_role(group, ContentRole::MemberRead).await.unwrap();
+    open.set_role(group, AssignableRole::MemberRead, None)
+        .await
+        .unwrap();
     assert_eq!(hive.certificate_version().await, version);
 
-    open.set_role(group, ContentRole::Curator).await.unwrap();
+    open.set_role(group, AssignableRole::Curator, None)
+        .await
+        .unwrap();
     let as_curator = (vec![None, Some(Power::Edit)], MemberRole::Curator);
-    assert_eq!(seats().await, as_curator);
+    assert_eq!(seats(&open).await, as_curator);
     assert!(as_alice.is_curator().await.unwrap());
     drop((open, as_alice));
     hive.shutdown().await;
@@ -1255,9 +1272,11 @@ async fn chained_roster_shards_verify_deduplicate_diamonds_and_rotate_all_shards
     let (_manager, manager_group) = invitee(&hive, who[1], drawer).await;
     let (old_curator, old_curator_group) = invitee(&hive, who[2], drawer).await;
     let (new_curator, new_curator_group) = invitee(&hive, who[3], drawer).await;
-    open.add_member_manager(manager_group).await.unwrap();
-    open.add_curator(old_curator_group).await.unwrap();
-    open.add_curator(new_curator_group).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
+    open.admit(old_curator_group, Grant::Curator).await.unwrap();
+    open.admit(new_curator_group, Grant::Curator).await.unwrap();
     let old_curators_node = open.role_node(RoleKind::Curators).unwrap();
     let root = open.verified_roster_source().await.unwrap();
 
@@ -1277,7 +1296,7 @@ async fn chained_roster_shards_verify_deduplicate_diamonds_and_rotate_all_shards
         assert!(chain.contains(&doc));
     }
 
-    open.rotate(manager_group).await.unwrap();
+    open.remove(manager_group, None).await.unwrap();
     let new_curators_node = open.role_node(RoleKind::Curators).unwrap();
     assert_ne!(new_curators_node, old_curators_node);
 
@@ -1311,7 +1330,9 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
         let (hive, who) = people(2).await;
         let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
         let (_, manager_group) = invitee(&hive, who[1], drawer).await;
-        open.add_member_manager(manager_group).await.unwrap();
+        open.admit(manager_group, Grant::MemberManager)
+            .await
+            .unwrap();
         let root = open.verified_roster_source().await.unwrap();
         let root_id = crate::hive::doc_id(root);
         let (id_a, doc_a) = found_test_shard(&hive, owner, &open, None).await;
@@ -1322,7 +1343,7 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
             Err(DrawerError::NotADescriptor)
         ));
         assert!(matches!(
-            open.rotate(manager_group).await,
+            open.remove(manager_group, None).await,
             Err(DrawerError::NotADescriptor)
         ));
         drop(open);
@@ -1447,7 +1468,9 @@ async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
     let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
     let (_, manager_group) = invitee(&hive, who[1], drawer).await;
     let (_, stranger_group) = invitee(&hive, who[2], drawer).await;
-    open.add_member_manager(manager_group).await.unwrap();
+    open.admit(manager_group, Grant::MemberManager)
+        .await
+        .unwrap();
     let main_inv = crate::hive::document_id(
         open.descriptor()
             .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
@@ -1464,7 +1487,7 @@ async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
 
     let version = hive.certificate_version().await;
     assert!(matches!(
-        open.rotate(manager_group).await,
+        open.remove(manager_group, None).await,
         Err(DrawerError::NotADescriptor)
     ));
     assert_eq!(hive.certificate_version().await, version);
@@ -1480,7 +1503,9 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
         let (_, _, parent_open) = founded_by(&hive, who[2]).await;
         let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
-        open.add_member_manager(manager_group).await.unwrap();
+        open.admit(manager_group, Grant::MemberManager)
+            .await
+            .unwrap();
         open.add_links_role().await.unwrap();
         let old_links = open.role_node(RoleKind::Links).unwrap();
         // The parent takes this drawer through its Links, as adding a child drawer grants it.
@@ -1495,7 +1520,7 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
             "manager administers Links before rotation"
         );
 
-        open.rotate(manager_group).await.unwrap();
+        open.remove(manager_group, None).await.unwrap();
         let new_links = open.role_node(RoleKind::Links).unwrap();
         assert_ne!(new_links, old_links);
         assert_eq!(
@@ -1525,7 +1550,9 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
         let (_, manager_group) = invitee(&hive, who[1], drawer).await;
         let (_, stranger_group) = invitee(&hive, who[2], drawer).await;
-        open.add_member_manager(manager_group).await.unwrap();
+        open.admit(manager_group, Grant::MemberManager)
+            .await
+            .unwrap();
         let role_id = group(open.role_node(target_role.clone()).unwrap());
         let mut batch = MembershipBatch::new();
         batch.add(stranger_group, role_id, Power::Edit);
@@ -1536,7 +1563,7 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         let version = hive.certificate_version().await;
         assert!(
             matches!(
-                open.rotate(manager_group).await,
+                open.remove(manager_group, None).await,
                 Err(DrawerError::NotADescriptor)
             ),
             "extra non-root Edit on {target_role:?} must refuse rotation"
@@ -1556,20 +1583,20 @@ async fn a_removal_during_a_rotation_is_not_undone() {
     let (_, manager) = invitee(&hive, who[1], drawer).await;
     let (leaves, leaver) = invitee(&hive, who[2], drawer).await;
     let (stays, stayer) = invitee(&hive, who[3], drawer).await;
-    open.add_member_manager(manager).await.unwrap();
-    open.add_member(leaver, Level::Edit).await.unwrap();
-    open.add_member(stayer, Level::Edit).await.unwrap();
+    open.admit(manager, Grant::MemberManager).await.unwrap();
+    open.admit(leaver, Grant::MemberEdit).await.unwrap();
+    open.admit(stayer, Grant::MemberEdit).await.unwrap();
 
     let read = hive.certificate_version().await;
-    open.remove_member(leaver).await.unwrap();
+    open.remove(leaver, None).await.unwrap();
     let members = open.role_node(RoleKind::Members).unwrap();
     assert!(matches!(
-        open.rotate_at(manager, read).await,
+        open.rotate_at(read, manager, None, None).await,
         Err(DrawerError::Plan(PlanError::Membership { .. }))
     ));
     assert_eq!(open.role_node(RoleKind::Members).unwrap(), members);
 
-    open.rotate(manager).await.unwrap();
+    open.remove(manager, None).await.unwrap();
     assert_ne!(open.role_node(RoleKind::Members).unwrap(), members);
     let node = open.descriptor().drawer;
     assert_eq!(power(&hive, &leaves, node).await, None);

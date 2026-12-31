@@ -1,6 +1,7 @@
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::InviteAction;
@@ -109,7 +110,7 @@ async fn shown(
     let members: Vec<MemberEntry> = site.drawers.list_members(drawer).await.ok()?;
     members
         .into_iter()
-        .find(|member| member.proxy == proxy)
+        .find(|member| member.member == MemberId(proxy))
         .map(|member| (member.display_name, member.verification))
 }
 
@@ -123,7 +124,10 @@ fn as_named(
 /// The row of `proxy` as `site` is shown it.
 async fn row(site: &Site, drawer: DrawerId, proxy: GroupKey) -> MemberEntry {
     let members = site.drawers.list_members(drawer).await.unwrap();
-    members.into_iter().find(|row| row.proxy == proxy).unwrap()
+    members
+        .into_iter()
+        .find(|row| row.member == MemberId(proxy))
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -143,7 +147,13 @@ async fn a_node_joins_with_its_own_profile_and_only_managers_can_verify_it() {
     let before = pending(&alice, drawer, bobs.offered_group).await;
     assert_eq!(before.display_name, None);
     assert_eq!(before.verification, VerificationStatus::Unavailable);
-    let fetch = async |proxy| alice.drawers.fetch_profile(drawer, proxy).await.unwrap();
+    let fetch = async |proxy| {
+        alice
+            .drawers
+            .fetch_profile(drawer, MemberId(proxy))
+            .await
+            .unwrap()
+    };
     assert_eq!(fetch(bobs.offered_group).await, ProfileFetch::Held);
     assert_eq!(fetch(GroupKey([0; 32])).await, ProfileFetch::NotPresented);
     let fetched = pending(&alice, drawer, bobs.offered_group).await;
@@ -172,7 +182,7 @@ async fn a_node_joins_with_its_own_profile_and_only_managers_can_verify_it() {
     .await;
     let refused = carol
         .drawers
-        .fetch_profile(drawer, bobs.offered_group)
+        .fetch_profile(drawer, MemberId(bobs.offered_group))
         .await;
     assert!(
         matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),
@@ -312,7 +322,7 @@ async fn a_node_has_one_profile_that_survives_reopening_and_a_change_of_name() {
     pending(&alice, drawer, presented.offered_group).await;
     alice
         .drawers
-        .fetch_profile(drawer, presented.offered_group)
+        .fetch_profile(drawer, MemberId(presented.offered_group))
         .await
         .unwrap();
     let seen = pending(&alice, drawer, presented.offered_group).await;

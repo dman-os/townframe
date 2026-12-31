@@ -11,7 +11,8 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::drawer::service::AssignableRole;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::OpenOptions;
 use big_hive::SyncDocReceipt;
 use big_hive::coordinator::PlanError;
@@ -41,10 +42,13 @@ fn entry(target: u8) -> (DatumKey, serde_json::Value) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_removal() {
-    let (hive, _, drawers, owner) = editor_fixture().await;
+    let (hive, _, drawers, mut owner) = editor_fixture().await;
     let editor = drawers.realm(owner.drawer()).await.unwrap();
     let proxy = identifier(editor.group);
-    owner.add_curator(proxy).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let roster = owner.verified_roster_source().await.unwrap();
     let source = doc_id(roster);
     let device = editor.device;
@@ -92,7 +96,10 @@ async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_remova
         (heads, verdict)
     };
     let (cut, accepted) = handle.read(inspect.clone()).await.unwrap();
-    owner.remove_curator(proxy).await.unwrap();
+    owner
+        .set_role(proxy, AssignableRole::MemberEdit, None)
+        .await
+        .unwrap();
     assert_eq!(
         hive.standing(roster.into(), &[device.into()]).await,
         [Some(Power::Read)]
@@ -136,7 +143,7 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
         .create(DocKind::everything(), /*realm_default*/ false)
         .await
         .unwrap();
-    let owner = alice.drawers.open_drawer(drawer).await.unwrap();
+    let mut owner = alice.drawers.open_drawer(drawer).await.unwrap();
     let offer = bob.drawers.prepare_admission(drawer).await.unwrap();
     let proxy = identifier(offer.group);
     let steward = owner.acting().steward;
@@ -153,8 +160,14 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
         .await
         .unwrap();
     // Keep a separate read path so removal cannot explain a missing edit by a refused pull.
-    owner.add_member(proxy, MemberLevel::Read).await.unwrap();
-    owner.add_curator(proxy).await.unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
+    owner
+        .admit(proxy, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let roster = owner.verified_roster_source().await.unwrap();
     let source = doc_id(roster);
     let card = local.local_keyhive_contact_card(a).await.to_bytes();
@@ -265,7 +278,10 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
         ));
         assert_eq!(here.read(inspect.clone()).await.unwrap(), cut);
         projected(43).await;
-        owner.remove_curator(proxy).await.unwrap();
+        owner
+            .set_role(proxy, AssignableRole::MemberEdit, None)
+            .await
+            .unwrap();
         assert_eq!(
             local.standing(roster.into(), &[b.into()]).await,
             [Some(Power::Read)]
@@ -293,7 +309,10 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
 
         // Restoring Edit to the same device reapplies its original deletion and addition.
         // No one writes a new roster change: Gate must see the same signed heads.
-        owner.add_curator(proxy).await.unwrap();
+        owner
+            .admit(proxy, KnownInviteGrantRole::Curator)
+            .await
+            .unwrap();
         pull(&bob, b, a).await;
         pull(&alice, a, b).await;
         assert_eq!(

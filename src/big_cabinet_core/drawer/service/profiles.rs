@@ -6,9 +6,9 @@ use serde::Serialize;
 
 use crate::authority::CapId;
 use crate::dmeta::DocId;
+use crate::drawer::MemberId;
 use crate::drawer::node::DrawerId;
 use crate::drawer::service::DrawersError;
-use crate::drawer::service::PrincipalKey;
 
 /// Read the profile this node presents as its own person's.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -57,7 +57,7 @@ pub struct ChangeProfile {
     pub description: Option<String>,
 }
 
-/// Bring the profile that `proxy` presented to `drawer` onto this node, so that `listInvites` and
+/// Bring the profile that `member` presented to `drawer` onto this node, so that `listInvites` and
 /// `listMembers` can show it and say how far it is proven. They answer only from what is held,
 /// because the profile's node may be offline and this can take a minute. Requires a manager.
 ///
@@ -69,9 +69,8 @@ pub struct FetchProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
-    /// A member's proxy, or the `offeredGroup` of a bid.
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub proxy: PrincipalKey,
+    /// Somebody in the drawer, or who asked to be let in.
+    pub member: MemberId,
 }
 
 /// Choose who this node's person is in `drawer`, where it already is a manager or an owner. Nothing

@@ -1,12 +1,15 @@
 {
   "defs": {
+    "DrawerId": {
+      "type": "string"
+    },
     "GroupKey": {
       "type": "string"
     },
     "main": {
       "properties": {
         "drawer": {
-          "ref": "#GroupKey",
+          "ref": "#DrawerId",
           "type": "ref"
         },
         "expiresAt": {

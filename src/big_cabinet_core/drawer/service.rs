@@ -12,7 +12,6 @@ use serde::Serialize;
 use service_core_rs::declare_service_protocol;
 
 use super::DrawerAccess;
-use super::GroupKey;
 // The collection API's read and write operations. Their types live in `entries`; the service
 // re-exports them as it does the invite and profile requests.
 pub use super::entries::AddEntry;
@@ -20,6 +19,7 @@ pub use super::entries::Added;
 pub use super::entries::EntryError;
 pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
+use super::entries::MemberId;
 pub use super::entries::RemoveEntry;
 pub use super::entries::Removed;
 pub use super::entries::ShareDoc;
@@ -31,12 +31,12 @@ pub use super::item_access::ItemAccess;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::views::DrawerView;
-use super::views::MemberLevel;
 use crate::authority::CapId;
 use crate::authority::Capability;
 use crate::authority::Rights;
 use crate::dmeta::DocId;
 use crate::dmeta::Uuid7;
+use crate::invite::KnownInviteGrantRole;
 use crate::profile::VerificationStatus;
 
 pub mod invites;
@@ -69,9 +69,6 @@ pub use profiles::OwnProfile;
 pub use profiles::PresentProfile;
 pub use profiles::PresentedAs;
 pub use profiles::ProfileFetch;
-
-/// A key of an individual or group a request names: 32 bytes, in the text form of a [`GroupKey`].
-pub type PrincipalKey = GroupKey;
 
 /// What a handle minted by this service may touch. The operator and an actor presenting its own
 /// identity are not scoped.
@@ -130,12 +127,10 @@ pub enum DrawersError {
     /// The drawer is unknown or unreadable here.
     #[error("{0} is not a drawer this node can read")]
     UnknownDrawer(DrawerId),
-    /// A request named a key that is not a valid public key.
-    #[error("{0} is not a valid key")]
-    InvalidKey(PrincipalKey),
-    /// The named key has no membership of the drawer that this change could move.
-    #[error("{0} is neither a member nor a curator of this drawer")]
-    NotAMember(PrincipalKey),
+    /// Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's
+    /// can't.
+    #[error("{0} has no role in this drawer that can be changed")]
+    NotAMember(MemberId),
     /// The link is malformed or unsupported.
     #[error("invalid invite link")]
     InvalidInviteLink,
@@ -249,17 +244,31 @@ pub struct ListMembers {
     pub drawer: DrawerId,
 }
 
-/// The roles a member manager moves people between.
+/// The roles somebody in a drawer can be moved between. An owner is one from the founding on, and a
+/// relay stores what it can't read, which is no role of a person.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ContentRole {
+pub enum AssignableRole {
     /// Reads the drawer's documents.
     MemberRead,
     /// Also edits the documents that exist.
     MemberEdit,
     /// Also creates documents the drawer owns, and decides what it lists.
     Curator,
+    /// Also lets people in, changes their roles and removes them.
+    MemberManager,
+}
+
+impl From<AssignableRole> for KnownInviteGrantRole {
+    fn from(role: AssignableRole) -> Self {
+        match role {
+            AssignableRole::MemberRead => Self::MemberRead,
+            AssignableRole::MemberEdit => Self::MemberEdit,
+            AssignableRole::Curator => Self::Curator,
+            AssignableRole::MemberManager => Self::MemberManager,
+        }
+    }
 }
 
 /// Live Keyline standing held by a realm proxy in this drawer.
@@ -282,8 +291,7 @@ pub enum MemberStanding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemberEntry {
-    /// The member's realm proxy key in this drawer.
-    pub proxy: PrincipalKey,
+    pub member: MemberId,
     /// The recorded `drawer.member` role (historical once removed or superseded).
     pub role: crate::anchoring::MemberRole,
     /// Current effective standing derived from the Keyline graph.
@@ -316,8 +324,8 @@ pub struct MemberEntry {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerMembers {
     pub drawer: DrawerId,
-    /// This node's own `proxy` in the drawer. A list that has not caught up yet can lack its row.
-    pub you: PrincipalKey,
+    /// Who the caller is in the drawer. A list that has not caught up yet can lack that row.
+    pub you: MemberId,
     pub members: Vec<MemberEntry>,
 }
 
@@ -361,33 +369,6 @@ pub struct InventoryMetadata {
     pub doc: DocId,
 }
 
-/// Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section
-/// 7) and answers the realm's group, the principal the inviter admits. The drawer is followed once
-/// the admission arrives.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PrepareAdmission {
-    /// As for [`CreateDrawer`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capability: Option<CapId>,
-    /// This node may never have seen the drawer. It follows the drawer's descriptor to learn when the
-    /// admission arrives.
-    pub drawer: DrawerId,
-}
-
-/// The realm group a node prepared for an admission.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreparedAdmission {
-    pub group: GroupKey,
-    /// Contact card for the realm's device, in lowercase base32. It identifies only this realm.
-    pub card: String,
-    /// Opaque signed proof of the group, in lowercase base32, for the inviter to verify.
-    pub proof: Vec<String>,
-}
-
 /// Stop showing a drawer the acting individual lost standing in.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,68 +378,34 @@ pub struct DismissDrawer {
     pub drawer: DrawerId,
 }
 
-/// A change of membership, subject to the caller's current rights in the drawer.
+/// Move somebody who is in the drawer to another role, in one step: nobody ever sees them with two
+/// roles or with none. It lets nobody in, which only an invite does. Requires a member manager or an
+/// owner, and an owner to move a member manager.
+///
+/// What a curator listed stays listed. A document that only their own access conveyed is no longer
+/// readable to the others.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "change",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum MemberChange {
-    /// Admit a member at the requested level. Requires a member manager or owner.
-    AddMember {
-        who: PrincipalKey,
-        level: MemberLevel,
-    },
-    /// A plain member invites at or below their own level, riding their own standing. Provisional:
-    /// it dies with the inviter.
-    InviteProvisionally {
-        who: PrincipalKey,
-        level: MemberLevel,
-    },
-    RemoveMember {
-        who: PrincipalKey,
-    },
-    /// Move someone who is already in the drawer to another of these roles, in one step: nobody
-    /// ever sees them with both roles or with neither. Requires a member manager or owner.
-    ///
-    /// What a curator who becomes a member had listed stays listed. A document only their own access
-    /// conveyed is no longer readable to the others.
-    SetRole {
-        who: PrincipalKey,
-        role: ContentRole,
-    },
-    AddCurator {
-        who: PrincipalKey,
-    },
-    RemoveCurator {
-        who: PrincipalKey,
-    },
-    AddMemberManager {
-        who: PrincipalKey,
-    },
-    /// Remove a member manager. Requires an owner.
-    RemoveMemberManager {
-        who: PrincipalKey,
-    },
-    /// Allow a relay to serve the drawer without reading its content. Requires an owner.
-    AddRelay {
-        who: PrincipalKey,
-    },
-    RemoveRelay {
-        who: PrincipalKey,
-    },
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetRole {
+    pub command: crate::doc::CommandId,
+    pub drawer: DrawerId,
+    pub member: MemberId,
+    pub role: AssignableRole,
 }
 
+/// Take somebody out of the drawer, whatever their role. Requires what [`SetRole`] does, and an owner
+/// to remove a relay.
+///
+/// It takes back what they had as a member, not what was shared with them alone ([`ShareDoc`]):
+/// [`DescribeAccess`] shows that, and [`Unshare`] withdraws it.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeMembers {
-    pub capability: CapId,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveMember {
+    pub command: crate::doc::CommandId,
     pub drawer: DrawerId,
-    #[serde(flatten)]
-    pub change: MemberChange,
+    pub member: MemberId,
 }
 
 /// Add a named blob inventory to a drawer. Requires an owner.
@@ -493,9 +440,9 @@ method_core::methods! {
     RemoveEntry => Removed, procedure, "removeEntry";
     ShareDoc => Shared, procedure, "shareDoc";
     Unshare => (), procedure, "unshare";
-    PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
-    ChangeMembers => (), procedure, "changeMembers";
+    SetRole => (), procedure, "setRole";
+    RemoveMember => (), procedure, "removeMember";
     AddInventory => AddedInventory, procedure, "addInventory";
 }
 
@@ -514,9 +461,9 @@ declare_service_protocol! {
             RemoveEntry(RemoveEntry),
             ShareDoc(ShareDoc),
             Unshare(Unshare),
-            PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
-            ChangeMembers(ChangeMembers),
+            SetRole(SetRole),
+            RemoveMember(RemoveMember),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),

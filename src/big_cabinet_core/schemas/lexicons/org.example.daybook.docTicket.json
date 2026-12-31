@@ -4,18 +4,12 @@
       "type": "string"
     },
     "main": {
-      "nullable": [
-        "descriptor"
-      ],
       "properties": {
         "access": {
           "refs": [
             "org.example.daybook.docTicket.prekeyBundle"
           ],
           "type": "union"
-        },
-        "descriptor": {
-          "type": "string"
         },
         "doc": {
           "ref": "#ObjKey",

@@ -1114,7 +1114,10 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .await
         .unwrap();
     decoy_open
-        .add_member(id_of(spoofed_bid.offered_group), MemberLevel::Edit)
+        .admit(
+            id_of(spoofed_bid.offered_group),
+            KnownInviteGrantRole::MemberEdit,
+        )
         .await
         .unwrap();
     alice
@@ -1190,7 +1193,9 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
             .welcome_keyhive_events(open.acting().steward, group, device, &offer.proof)
             .await
             .unwrap();
-        open.add_member_manager(group).await.unwrap();
+        open.admit(group, KnownInviteGrantRole::MemberManager)
+            .await
+            .unwrap();
         owner
             .endpoint
             .connect_individual(
@@ -1247,7 +1252,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         .tree_rev;
     // Keep the departed manager on stale credentials while the owner rotates and writes.
     removed.endpoint.unserve(departed.device).await;
-    open.rotate(id_of(departed.group)).await.unwrap();
+    open.remove(id_of(departed.group), None).await.unwrap();
     assert_eq!(
         owner
             .test
@@ -1530,8 +1535,8 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
 
     // Removing the participant revokes the role grant and the direct profile grant together
     // (ADR 086 section 3, ADR 085 section 7).
-    let open = alice.drawers.open_drawer(target).await.unwrap();
-    open.remove_member(id_of(bob_realm.group)).await.unwrap();
+    let mut open = alice.drawers.open_drawer(target).await.unwrap();
+    open.remove(id_of(bob_realm.group), None).await.unwrap();
     let profile_node =
         Identifier::from_bytes(profile_doc.to_bytes32().expect("a doc id is 32 bytes")).unwrap();
     assert_eq!(

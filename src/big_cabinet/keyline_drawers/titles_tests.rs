@@ -19,6 +19,8 @@ use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::service::AssignableRole;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use keyhive_crypto::identifier::Identifier;
 use service_utils_rs::ClientError;
 use service_utils_rs::HttpMetadata;
@@ -258,7 +260,7 @@ fn text(title: Option<&str>, description: Option<&str>) -> DrawerText {
 /// not about what the node can do.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_curator_titles_the_cipher_meta_doc_and_only_an_owner_the_descriptor() {
-    let (hive, acting, drawers, owner) = editor_fixture().await;
+    let (hive, acting, drawers, mut owner) = editor_fixture().await;
     acting.unbind();
     let docs = Docs::boot(&drawers).await;
     let drawer = owner.drawer();
@@ -276,9 +278,15 @@ async fn a_curator_titles_the_cipher_meta_doc_and_only_an_owner_the_descriptor()
 
     // It edits the drawer's content all along, which is not enough.
     assert_eq!(write().await, [refused.clone(), refused.clone()]);
-    owner.add_curator(group).await.unwrap();
+    owner
+        .admit(group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     assert_eq!(write().await, [Ok(()), refused.clone()]);
-    owner.remove_curator(group).await.unwrap();
+    owner
+        .set_role(group, AssignableRole::MemberEdit, None)
+        .await
+        .unwrap();
     assert_eq!(write().await, [refused.clone(), refused]);
     let kitchen = text(Some("Kitchen"), None);
     assert_eq!(docs.read(&cipher_meta).await.unwrap().0, kitchen);

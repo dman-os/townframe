@@ -9,6 +9,8 @@ use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::Share;
+use big_cabinet_core::drawer::service::AssignableRole;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::query::DatumSelection;
 use big_cabinet_core::query::Predicate;
 use keyhive_crypto::identifier::Identifier;
@@ -133,7 +135,7 @@ impl Editor {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_editor_who_is_not_a_curator_creates_nothing() {
-    let editor = Editor::boot().await;
+    let mut editor = Editor::boot().await;
     let alice = editor.node.writer("alice").await;
     let before = editor.docs();
     let creates = DocScope {
@@ -153,7 +155,7 @@ async fn an_editor_who_is_not_a_curator_creates_nothing() {
         .capability(&alice, editor.scope(DatumKinds::All))
         .await
         .unwrap();
-    let refused = async |capability, name: &str| {
+    let refused = async |editor: &Editor, capability, name: &str| {
         let request = editor.request(name);
         let command = request.command.clone();
         assert_eq!(
@@ -163,20 +165,28 @@ async fn an_editor_who_is_not_a_curator_creates_nothing() {
         let ledger = Commands::open(editor.node.sql.clone()).await.unwrap();
         assert!(ledger.get(&command).await.unwrap().is_none());
     };
-    refused(reach, "never").await;
+    refused(&editor, reach, "never").await;
     assert_eq!(editor.docs(), before);
 
     // A handle from when the realm was a curator is worth nothing after it, and what it listed then
     // stays listed.
-    editor.owner.add_curator(editor.group).await.unwrap();
+    editor
+        .owner
+        .admit(editor.group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let creating = editor.node.capability(&alice, creates).await.unwrap();
     let created = editor
         .create(creating, editor.request("curating"))
         .await
         .unwrap();
-    editor.owner.remove_curator(editor.group).await.unwrap();
-    refused(creating, "revoked").await;
-    refused(reach, "revoked").await;
+    editor
+        .owner
+        .set_role(editor.group, AssignableRole::MemberEdit, None)
+        .await
+        .unwrap();
+    refused(&editor, creating, "revoked").await;
+    refused(&editor, reach, "revoked").await;
     assert_eq!(editor.docs(), before + 1);
     assert_eq!(editor.listed().await, BTreeSet::from([created.doc_id]));
     editor.stop().await;
@@ -185,7 +195,11 @@ async fn an_editor_who_is_not_a_curator_creates_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_created_document_is_owned_and_listed_when_its_receipt_returns() {
     let mut editor = Editor::boot().await;
-    editor.owner.add_curator(editor.group).await.unwrap();
+    editor
+        .owner
+        .admit(editor.group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let alice = editor.node.writer("alice").await;
     let before = editor.docs();
     let capability = editor
@@ -273,7 +287,11 @@ async fn a_created_document_is_owned_and_listed_when_its_receipt_returns() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reach_over_some_kinds_does_not_create_others() {
     let editor = Editor::boot().await;
-    editor.owner.add_curator(editor.group).await.unwrap();
+    editor
+        .owner
+        .admit(editor.group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let alice = editor.node.writer("alice").await;
     let before = editor.docs();
     let mint = async |authorization: Authorization, scope, rights| {
@@ -326,7 +344,11 @@ async fn a_reach_over_some_kinds_does_not_create_others() {
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_creates_of_one_command_found_one_document() {
     let editor = Editor::boot().await;
-    editor.owner.add_curator(editor.group).await.unwrap();
+    editor
+        .owner
+        .admit(editor.group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let alice = editor.node.writer("alice").await;
     let before = editor.docs();
     let capability = editor
@@ -397,7 +419,11 @@ fn moved_in(events: &[DatumEvent], doc: &DocId, since: u64) -> BTreeSet<DatumKey
 #[tokio::test(flavor = "multi_thread")]
 async fn a_poll_of_a_drawer_follows_its_roster() {
     let mut editor = Editor::boot().await;
-    editor.owner.add_curator(editor.group).await.unwrap();
+    editor
+        .owner
+        .admit(editor.group, KnownInviteGrantRole::Curator)
+        .await
+        .unwrap();
     let alice = editor.node.writer("alice").await;
     let elsewhere = editor.drawers.create(Vec::new(), false).await.unwrap();
     let creating = editor

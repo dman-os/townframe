@@ -35,9 +35,7 @@
           "type": "string"
         },
         "inviteRealm": {
-          "type": "string"
-        },
-        "inviteRealmDescriptor": {
+          "description": "The invitee's bid drawer.",
           "type": "string"
         },
         "offeredGroup": {
@@ -68,7 +66,6 @@
       "required": [
         "inviteDrawer",
         "inviteRealm",
-        "inviteRealmDescriptor",
         "bidDoc",
         "offeredGroup",
         "deviceCard",

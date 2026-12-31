@@ -2,7 +2,8 @@ use big_cabinet_core::doc::DrawerReach;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::service::ContentRole;
+use big_cabinet_core::drawer::service::AssignableRole;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_hive::NewDoc;
 use keyhive_core::principal::individual::id::IndividualId;
 
@@ -247,19 +248,22 @@ async fn a_document_is_reached_at_the_least_of_what_is_asked_held_and_granted() 
     use DrawerAccess::Read;
     use DrawerAccess::Write;
 
-    let editor = Editor::boot().await;
+    let mut editor = Editor::boot().await;
     let read = editor.doc(Some(Power::Read)).await;
     let edit = editor.doc(Some(Power::Edit)).await;
     editor.list(&read).await;
     editor.list(&edit).await;
-    let levels = async |asked| {
+    let levels = async |editor: &Editor, asked| {
         let reached = editor.reached(asked).await;
         [&read, &edit].map(|doc| reached.get(doc).copied())
     };
-    assert_eq!(levels(DrawerAccess::Admin).await, [Some(Read), Some(Write)]);
-    assert_eq!(levels(Write).await, [Some(Read), Some(Write)]);
-    assert_eq!(levels(Read).await, [Some(Read), Some(Read)]);
-    assert_eq!(levels(DrawerAccess::Relay).await, [None, None]);
+    assert_eq!(
+        levels(&editor, DrawerAccess::Admin).await,
+        [Some(Read), Some(Write)]
+    );
+    assert_eq!(levels(&editor, Write).await, [Some(Read), Some(Write)]);
+    assert_eq!(levels(&editor, Read).await, [Some(Read), Some(Read)]);
+    assert_eq!(levels(&editor, DrawerAccess::Relay).await, [None, None]);
     assert!(!editor.writes(&read).await, "listed, and only readable");
 
     // As a reader of the drawer, the node keeps its own grant of Edit over the document.
@@ -268,18 +272,22 @@ async fn a_document_is_reached_at_the_least_of_what_is_asked_held_and_granted() 
         .owner
         .set_role(
             Identifier::from_bytes(group.0).unwrap(),
-            ContentRole::MemberRead,
+            AssignableRole::MemberRead,
+            None,
         )
         .await
         .unwrap();
-    assert_eq!(levels(DrawerAccess::Admin).await, [Some(Read), Some(Read)]);
+    assert_eq!(
+        levels(&editor, DrawerAccess::Admin).await,
+        [Some(Read), Some(Read)]
+    );
     assert!(editor.writes(&edit).await);
     editor.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_curator_creates_in_a_drawer() {
-    let editor = Editor::boot().await;
+    let mut editor = Editor::boot().await;
     let group = editor.drawers.realm(editor.drawer).await.unwrap().group;
     let group = Identifier::from_bytes(group.0).unwrap();
     let writes = DocScope {
@@ -301,9 +309,17 @@ async fn only_a_curator_creates_in_a_drawer() {
             .unwrap();
         assert_eq!(may_create(&editor.access, editor.drawer).await, seat);
         if seat {
-            editor.owner.remove_curator(group).await.unwrap();
+            editor
+                .owner
+                .set_role(group, AssignableRole::MemberEdit, None)
+                .await
+                .unwrap();
         } else {
-            editor.owner.add_curator(group).await.unwrap();
+            editor
+                .owner
+                .admit(group, KnownInviteGrantRole::Curator)
+                .await
+                .unwrap();
         }
         seat = !seat;
     }

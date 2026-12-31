@@ -30,9 +30,6 @@
         "inviteRealm": {
           "type": "string"
         },
-        "inviteRealmDescriptor": {
-          "type": "string"
-        },
         "offeredGroup": {
           "type": "string"
         },
@@ -57,7 +54,6 @@
       "required": [
         "inviteDrawer",
         "inviteRealm",
-        "inviteRealmDescriptor",
         "bidDoc",
         "offeredGroup",
         "deviceCard",

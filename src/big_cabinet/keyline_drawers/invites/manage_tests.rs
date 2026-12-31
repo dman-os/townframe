@@ -44,10 +44,13 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
     .unwrap();
     let open = OpenDrawer::open(&hive, owner).await.unwrap();
     let manager = persons[1].invitee(&hive, owner.drawer).await;
-    open.add_member_manager(Identifier::from_bytes(manager.group.0).unwrap())
-        .await
-        .unwrap();
-    let as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
+    open.admit(
+        Identifier::from_bytes(manager.group.0).unwrap(),
+        KnownInviteGrantRole::MemberManager,
+    )
+    .await
+    .unwrap();
+    let mut as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
     let make_admission = |bid| admission(founded.drawer, manager, bid);
     let first = make_admission(persons[2].invitee(&hive, owner.drawer).await);
     let second = make_admission(persons[3].invitee(&hive, owner.drawer).await);
@@ -163,7 +166,7 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
         hive.agent_access_on(first_group, profile_id).await,
         Some(Power::Edit)
     );
-    as_manager.remove_member(first_group).await.unwrap();
+    as_manager.remove(first_group, None).await.unwrap();
     assert_eq!(hive.agent_access_on(first_group, profile_id).await, None);
     let removed = read_hydrated(&hive, &open.descriptor().member_list, move |doc| {
         read_datum::<big_cabinet_core::anchoring::DrawerMember>(
@@ -181,13 +184,10 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
         seat["profile"]
     );
     as_manager
-        .add_member(
-            first_group,
-            big_cabinet_core::drawer::views::MemberLevel::Read,
-        )
+        .admit(first_group, KnownInviteGrantRole::MemberRead)
         .await
         .unwrap();
-    as_manager.remove_member(first_group).await.unwrap();
+    as_manager.remove(first_group, None).await.unwrap();
     assert_eq!(hive.agent_access_on(first_group, profile_id).await, None);
     drop((open, as_manager));
     hive.shutdown().await;

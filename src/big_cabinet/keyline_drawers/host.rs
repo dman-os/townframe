@@ -48,6 +48,7 @@ use crate::index::datum_set::DatumSetStore;
 mod allocation;
 pub(super) use allocation::create_local;
 pub(super) mod entries;
+pub(super) mod members;
 #[cfg(test)]
 mod tests;
 

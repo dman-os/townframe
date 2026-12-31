@@ -1,59 +1,145 @@
 {
   "defs": {
-    "ChangeMembers": {
+    "DescribeAccess": {
       "properties": {
-        "capability": {
-          "type": "string"
-        },
-        "change": {
-          "enum": [
-            "addMember",
-            "inviteProvisionally",
-            "removeMember",
-            "setRole",
-            "addCurator",
-            "removeCurator",
-            "addMemberManager",
-            "removeMemberManager",
-            "addRelay",
-            "removeRelay"
-          ],
-          "type": "string"
-        },
         "drawer": {
           "type": "string"
         },
-        "level": {
+        "item": {
+          "refs": [
+            "org.example.daybook.drawer.entries.docItem",
+            "org.example.daybook.drawer.entries.drawerItem"
+          ],
+          "type": "union"
+        }
+      },
+      "required": [
+        "drawer",
+        "item"
+      ],
+      "type": "object"
+    },
+    "Entry": {
+      "nullable": [
+        "addedBy"
+      ],
+      "properties": {
+        "addedBy": {
+          "type": "string"
+        },
+        "item": {
+          "refs": [
+            "org.example.daybook.drawer.entries.docItem",
+            "org.example.daybook.drawer.entries.drawerItem"
+          ],
+          "type": "union"
+        },
+        "origin": {
           "enum": [
+            "owned",
+            "shared"
+          ],
+          "type": "string"
+        },
+        "youCan": {
+          "enum": [
+            "none",
+            "read",
+            "edit"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "youCan",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "GrantedTo": {
+      "enum": [
+        "drawer",
+        "member",
+        "elsewhere"
+      ],
+      "type": "string"
+    },
+    "ItemAccess": {
+      "properties": {
+        "drawerHas": {
+          "enum": [
+            "none",
             "read",
             "edit"
           ],
           "type": "string"
         },
-        "role": {
-          "ref": "#ContentRole",
+        "entry": {
+          "ref": "#Entry",
           "type": "ref"
         },
-        "who": {
-          "type": "string"
+        "grants": {
+          "items": {
+            "ref": "#ItemGrant",
+            "type": "ref"
+          },
+          "type": "array"
+        },
+        "listing": {
+          "ref": "#Listing",
+          "type": "ref"
         }
       },
       "required": [
-        "change",
-        "capability",
-        "drawer"
+        "entry",
+        "listing",
+        "drawerHas",
+        "grants"
       ],
       "type": "object"
     },
-    "ContentRole": {
+    "ItemGrant": {
+      "nullable": [
+        "member",
+        "share"
+      ],
+      "properties": {
+        "can": {
+          "enum": [
+            "none",
+            "read",
+            "edit"
+          ],
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "share": {
+          "type": "string"
+        },
+        "to": {
+          "ref": "#GrantedTo",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "to",
+        "can"
+      ],
+      "type": "object"
+    },
+    "Listing": {
       "enum": [
-        "memberRead",
-        "memberEdit",
-        "curator"
+        "listed",
+        "unlisted",
+        "removed"
       ],
       "type": "string"
     },
     "main": {
+      "description": "Explain who reaches one item through a drawer. [`ListEntries`](super::ListEntries) answers what\nthe caller may do with everything a drawer lists; this answers why, for one item.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -85,11 +171,7 @@
           "name": "UnknownDrawer"
         },
         {
-          "description": "A request named a key that is not a valid public key.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "The named key has no membership of the drawer that this change could move.",
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
           "name": "NotAMember"
         },
         {
@@ -140,13 +222,20 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#ChangeMembers",
+          "ref": "#DescribeAccess",
+          "type": "ref"
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#ItemAccess",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.changeMembers",
+  "id": "org.example.daybook.drawers.describeAccess",
   "lexicon": 1
 }
