@@ -452,6 +452,7 @@ mod declaration {
     use crate::drawer::Drawer;
     use crate::drawer::DrawerChildEntry;
     use crate::drawer::DrawerDocEntry;
+    use crate::drawer::DrawerEntryRemoval;
     use crate::drawer::DrawerMetaDoc;
     use crate::drawer::DrawerRoster;
     use crate::drawer::DrawerSuccessor;
@@ -475,6 +476,7 @@ mod declaration {
             Declaration::of::<DrawerRoster>().expect("drawer roster declaration"),
             Declaration::of::<DrawerDocEntry>().expect("drawer doc entry declaration"),
             Declaration::of::<DrawerChildEntry>().expect("drawer child entry declaration"),
+            Declaration::of::<DrawerEntryRemoval>().expect("drawer entry removal declaration"),
             Declaration::of::<DrawerMetaDoc>().expect("drawer meta doc declaration"),
             Declaration::of::<KnownDrawerEntry>().expect("known drawer entry declaration"),
             Declaration::of::<DrawerDescriptor>().expect("drawer descriptor declaration"),

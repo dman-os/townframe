@@ -1,0 +1,22 @@
+{
+  "$defs": {
+    "DrawerEntryRemoval": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "`org.example.daybook.drawer.entryRemoval/<target>/<unique>`: one editorial removal of one item.\nThe occurrence's force is its signed slot, not its body: adding an item back reverses only the\nremoval occurrences the add observed (it deletes those slots), so a removal written concurrently\nthat the add never saw survives the merge and still removes the item. A target stated by several\nroster sources is removed while any source carries an occurrence for it.",
+      "properties": {
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "DrawerEntryRemoval",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entryRemoval"
+    }
+  },
+  "$ref": "#/$defs/DrawerEntryRemoval",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

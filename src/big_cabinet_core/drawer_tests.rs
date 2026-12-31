@@ -111,25 +111,28 @@ fn an_unknown_layout_is_carried_not_refused() {
 }
 
 #[test]
-fn entries_spell_access_as_keyhive_does_and_carry_unknown_values() {
-    for access in DrawerAccess::ALL {
-        let entry = DrawerDocEntry::new(access);
-        let value = serde_json::to_value(&entry).unwrap();
-        assert_eq!(value, json!({ "access": access.as_str() }));
-        let decoded: DrawerDocEntry = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded, entry);
-        assert_eq!(decoded.access.known(), Some(access));
-        assert_eq!(access.as_str().parse::<DrawerAccess>().unwrap(), access);
-    }
+fn an_entry_states_inclusion_only_and_carries_what_it_does_not_know() {
+    let value = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
+    assert_eq!(value, json!({ "empty": true }));
+    let decoded: DrawerDocEntry = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, DrawerDocEntry::listed());
+
+    // The access vocabulary stays what grants spell, ordered and closed as Keyhive's is; an
+    // unknown spelling is carried and never grants or orders.
     assert!(DrawerAccess::Relay < DrawerAccess::Read);
     assert!(DrawerAccess::Write < DrawerAccess::Admin);
     assert!("read".parse::<DrawerAccess>().is_err());
-    let foreign = json!({ "access": "Pull", "future": 1 });
+    assert_eq!(EntryAccess::from(DrawerAccess::Read), EntryAccess::Read);
+    assert_eq!(EntryAccess::Unknown("Pull".into()).known(), None);
+
+    // Fields this build does not know survive a round trip beside the marker.
+    let foreign = json!({ "empty": true, "future": 1 });
     let entry: DrawerChildEntry = serde_json::from_value(foreign.clone()).unwrap();
-    assert_eq!(entry.access, EntryAccess::Unknown("Pull".into()));
-    assert_eq!(entry.access.known(), None);
-    assert_eq!(entry.access.as_str(), "Pull");
     assert_eq!(serde_json::to_value(&entry).unwrap(), foreign);
+
+    let occurrence = json!({ "empty": true, "who": "a curator this build does not know" });
+    let removal: DrawerEntryRemoval = serde_json::from_value(occurrence.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&removal).unwrap(), occurrence);
 }
 
 #[test]
@@ -164,6 +167,7 @@ mod declaration {
             Declaration::of::<DrawerRosterShard>().unwrap(),
             Declaration::of::<DrawerDocEntry>().unwrap(),
             Declaration::of::<DrawerChildEntry>().unwrap(),
+            Declaration::of::<DrawerEntryRemoval>().unwrap(),
             Declaration::of::<DrawerMetaDoc>().unwrap(),
             Declaration::of::<KnownDrawerEntry>().unwrap(),
             Declaration::of::<DrawerSuccessor>().unwrap(),
@@ -188,6 +192,7 @@ mod declaration {
                 DrawerRosterShard::ID,
                 DrawerDocEntry::ID,
                 DrawerChildEntry::ID,
+                DrawerEntryRemoval::ID,
                 DrawerMetaDoc::ID,
                 KnownDrawerEntry::ID,
                 DrawerSuccessor::ID,
@@ -195,7 +200,7 @@ mod declaration {
         );
         let bundle = Bundle::new(&universe, Vec::new());
         let lexicons = bundle.lexicons().unwrap();
-        assert_eq!(lexicons.len(), 10);
+        assert_eq!(lexicons.len(), 11);
         let drawer = &lexicons[0].file;
         assert_eq!(drawer["id"], Drawer::ID);
         let layout = &drawer["defs"]["main"]["properties"]["layout"];
@@ -206,17 +211,25 @@ mod declaration {
             json!([SelfDocLayout::ID, SingleGroupLayout::ID]),
             "{drawer}"
         );
-        for entry_id in [DrawerDocEntry::ID, DrawerChildEntry::ID] {
+        // An entry publishes the marker and nothing else: inclusion is the whole datum.
+        for entry_id in [
+            DrawerDocEntry::ID,
+            DrawerChildEntry::ID,
+            DrawerEntryRemoval::ID,
+        ] {
             let entry_lex = lexicons.iter().find(|lex| lex.id == entry_id).unwrap();
-            let access = &entry_lex.file["defs"]["main"]["properties"]["access"];
-            assert_eq!(access["type"], "string", "{}", entry_lex.file);
+            let main = &entry_lex.file["defs"]["main"];
+            assert_eq!(main["type"], "object", "{}", entry_lex.file);
             assert_eq!(
-                access["knownValues"],
-                json!(["Relay", "Read", "Write", "Admin"]),
+                main["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                vec!["empty"],
                 "{}",
                 entry_lex.file
             );
-            assert_eq!(access.get("enum"), None, "{}", entry_lex.file);
         }
         let meta = lexicons
             .iter()

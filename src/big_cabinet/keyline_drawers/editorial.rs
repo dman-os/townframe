@@ -7,7 +7,6 @@
 
 use big_cabinet_core::dmeta::ClaimOperation;
 use big_cabinet_core::dmeta::signature_id;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
@@ -213,7 +212,7 @@ impl Replica {
             SignatureBytes::try_from(device.sign(bytes).to_bytes().as_slice()).unwrap()
         };
         self.doc.set_actor(doc_actor(&id.to_bytes(), &self.source));
-        let value = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+        let value = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
         let draft = Draft::new(id, id, vec![(key, value)], remove)
             .unwrap()
             .against(&self.doc)

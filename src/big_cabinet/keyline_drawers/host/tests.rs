@@ -10,6 +10,7 @@ use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::DrawerEntryRemoval;
 use big_cabinet_core::drawer::Entry;
 use big_cabinet_core::drawer::EntryPage;
 use big_cabinet_core::drawer::GroupKey;
@@ -1341,21 +1342,29 @@ fn puts(page: &EntryPage) -> Vec<&Entry> {
         .collect()
 }
 
-fn doc_entry(target: &DocId, access: DrawerAccess) -> (DatumKey, serde_json::Value) {
+fn doc_entry(target: &DocId) -> (DatumKey, serde_json::Value) {
     (
         DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap(),
-        serde_json::to_value(DrawerDocEntry::new(access)).unwrap(),
+        serde_json::to_value(DrawerDocEntry::listed()).unwrap(),
     )
 }
 
-fn child_entry(target: DrawerId, access: DrawerAccess) -> (DatumKey, serde_json::Value) {
+fn child_entry(target: DrawerId) -> (DatumKey, serde_json::Value) {
     (
         DatumKey::from_text(
             DrawerChildEntry::ID,
             DocId::new(target.node().0).to_string(),
         )
         .unwrap(),
-        serde_json::to_value(DrawerChildEntry::new(access)).unwrap(),
+        serde_json::to_value(DrawerChildEntry::listed()).unwrap(),
+    )
+}
+
+/// One editorial removal occurrence of `target`, as a writer states it.
+fn entry_removal(target: &DocId, occurrence: &str) -> (DatumKey, serde_json::Value) {
+    (
+        DatumKey::from_text(DrawerEntryRemoval::ID, format!("{target}/{occurrence}")).unwrap(),
+        serde_json::to_value(DrawerEntryRemoval::removed()).unwrap(),
     )
 }
 
@@ -1368,6 +1377,28 @@ async fn write_and_project(
     entries: Vec<(DatumKey, serde_json::Value)>,
 ) {
     signed::edit(hive, by, source, entries).await.unwrap();
+    let heads = read_hydrated(hive, source, |doc| Ok(doc.get_heads()))
+        .await
+        .unwrap()
+        .expect("the roster source is readable");
+    index.settled_through(hive, source, &heads).await.unwrap();
+}
+
+/// Remove roster slots from `source` as `by` and wait for the worker to project the removal.
+/// Deleting a slot is how an add reverses a removal occurrence it observed.
+async fn remove_and_project(
+    hive: &Arc<Hive>,
+    index: &Arc<DatumSetStore>,
+    source: &DocId,
+    by: IndividualId,
+    slots: std::collections::BTreeSet<DatumKey>,
+) {
+    let (handle, edit) =
+        signed::prepare_as::<std::convert::Infallible>(hive, by, by, source, vec![], slots)
+            .await
+            .unwrap()
+            .expect("the curator signed a removal of the slots it observed");
+    handle.edit(by, edit).await.unwrap();
     let heads = read_hydrated(hive, source, |doc| Ok(doc.get_heads()))
         .await
         .unwrap()
@@ -1442,9 +1473,9 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
         &source,
         device,
         vec![
-            doc_entry(&owned, DrawerAccess::Write),
-            doc_entry(&shared, DrawerAccess::Read),
-            child_entry(child.drawer, DrawerAccess::Read),
+            doc_entry(&owned),
+            doc_entry(&shared),
+            child_entry(child.drawer),
         ],
     )
     .await;
@@ -1539,14 +1570,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
 
     let source = roster_source(&drawers, reference.drawer).await;
-    write_and_project(
-        &hive,
-        &index,
-        &source,
-        owner_device,
-        vec![doc_entry(&doc, DrawerAccess::Read)],
-    )
-    .await;
+    write_and_project(&hive, &index, &source, owner_device, vec![doc_entry(&doc)]).await;
 
     // The operator acts as this node's admitted realm device, which only reaches the doc at Read.
     let page = drawers
@@ -1611,9 +1635,7 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
         &index,
         &source,
         device,
-        docs.iter()
-            .map(|doc| doc_entry(doc, DrawerAccess::Write))
-            .collect(),
+        docs.iter().map(doc_entry).collect(),
     )
     .await;
 
@@ -1669,14 +1691,7 @@ async fn list_entries_snapshot_survives_reopen() {
         let device = drawers.realm(drawer.drawer).await.unwrap().device;
         let owned = drawers.create_owned(drawer.drawer, "kept").await.unwrap();
         let source = roster_source(&drawers, drawer.drawer).await;
-        write_and_project(
-            &hive,
-            &index,
-            &source,
-            device,
-            vec![doc_entry(&owned, DrawerAccess::Write)],
-        )
-        .await;
+        write_and_project(&hive, &index, &source, device, vec![doc_entry(&owned)]).await;
         let page = drawers
             .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
             .await
@@ -1697,5 +1712,103 @@ async fn list_entries_snapshot_survives_reopen() {
     assert_eq!(page.changes, expected);
     drop(reopened);
     drop(hive);
+    test.hive.shutdown().await;
+}
+
+/// An editorial removal takes an item out of the listing while any occurrence for it stands, and
+/// putting it back means reversing the occurrences the add observed: one reversed of two is still
+/// removed. Access is untouched either way — the removal states nothing about grants.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed() {
+    let test = node(1).await;
+    let drawers = Arc::new(service(&test).await);
+    let index = Arc::clone(drawers.listing().datum_set());
+    let hive = Arc::clone(&test.hive);
+    let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
+
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+    let device = drawers.realm(drawer.drawer).await.unwrap().device;
+    let kept = drawers.create_owned(drawer.drawer, "kept").await.unwrap();
+    let removed = drawers
+        .create_owned(drawer.drawer, "removed")
+        .await
+        .unwrap();
+
+    let source = roster_source(&drawers, drawer.drawer).await;
+    write_and_project(
+        &hive,
+        &index,
+        &source,
+        device,
+        vec![doc_entry(&kept), doc_entry(&removed)],
+    )
+    .await;
+    let listed = async || {
+        let page = drawers
+            .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+            .await
+            .unwrap();
+        assert!(page.complete);
+        puts(&page)
+            .into_iter()
+            .filter_map(|entry| match &entry.item {
+                Item::Doc(doc) => Some(doc.doc.clone()),
+                other => panic!("unexpected item {other:?}"),
+            })
+            .collect::<std::collections::BTreeSet<DocId>>()
+    };
+    assert_eq!(
+        listed().await,
+        std::collections::BTreeSet::from([kept.clone(), removed.clone()])
+    );
+
+    // Two curators remove the same target independently: each occurrence stands on its own.
+    let (first, first_value) = entry_removal(&removed, "first");
+    let (second, second_value) = entry_removal(&removed, "second");
+    write_and_project(&hive, &index, &source, device, vec![(first, first_value)]).await;
+    write_and_project(&hive, &index, &source, device, vec![(second, second_value)]).await;
+    assert_eq!(
+        listed().await,
+        std::collections::BTreeSet::from([kept.clone()])
+    );
+
+    // An add that observed only one occurrence reverses that one; the other still removes.
+    let first = entry_removal(&removed, "first").0;
+    let second = entry_removal(&removed, "second").0;
+    remove_and_project(
+        &hive,
+        &index,
+        &source,
+        device,
+        std::collections::BTreeSet::from([first]),
+    )
+    .await;
+    assert_eq!(
+        listed().await,
+        std::collections::BTreeSet::from([kept.clone()])
+    );
+
+    // With every occurrence reversed the statement stands again, and the grant never moved.
+    remove_and_project(
+        &hive,
+        &index,
+        &source,
+        device,
+        std::collections::BTreeSet::from([second]),
+    )
+    .await;
+    let page = drawers
+        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .await
+        .unwrap();
+    let entries = puts(&page);
+    let back = entries
+        .iter()
+        .find(|entry| entry.item == Item::doc(removed.clone()))
+        .expect("the reversed target is listed again");
+    assert_eq!(back.you_can, Can::Edit);
+
+    worker_stop.stop().await;
+    drop((hive, index, drawers));
     test.hive.shutdown().await;
 }

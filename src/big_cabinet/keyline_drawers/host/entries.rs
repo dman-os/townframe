@@ -76,11 +76,14 @@ impl KeylineDrawers {
         let index = self.listing.datum_set();
 
         // Union the verified sources, deduping by target. The BTreeMap keeps targets sorted ascending.
+        // An editorial removal occurrence in any selected source removes its target from the drawer,
+        // so the union of the removals subtracts from the union of the statements.
         let mut targets: std::collections::BTreeMap<DocId, Item> =
             std::collections::BTreeMap::new();
+        let mut removed: std::collections::BTreeSet<DocId> = std::collections::BTreeSet::new();
         for source in sources {
             let source = crate::hive::doc_id(source);
-            for (key, _access) in index.roster_entries(&source).await.map_err(repository)? {
+            for key in index.roster_entries(&source).await.map_err(repository)? {
                 let Ok(slot) = std::str::from_utf8(key.slot_bytes()) else {
                     continue;
                 };
@@ -99,7 +102,9 @@ impl KeylineDrawers {
                 };
                 targets.entry(target).or_insert(item);
             }
+            removed.extend(index.roster_removals(&source).await.map_err(repository)?);
         }
+        targets.retain(|target, _| !removed.contains(target));
 
         // One batched delegations read answers `origin` for every target: a live self-issued Edit
         // root into this drawer makes the item Owned (the listing's verdict model), else Shared.

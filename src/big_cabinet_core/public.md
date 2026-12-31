@@ -826,7 +826,7 @@ struct DrawerAnchor {
 
 // org.example.daybook.drawer.childEntry, unstable
 struct DrawerChildEntry {
-    access: "Relay" | "Read" | "Write" | "Admin" | String,
+    empty?: Option<bool>,
 }
 
 // org.example.daybook.drawer.descriptor, unstable
@@ -844,7 +844,7 @@ struct DrawerDescriptor {
 
 // org.example.daybook.drawer.docEntry, unstable
 struct DrawerDocEntry {
-    access: "Relay" | "Read" | "Write" | "Admin" | String,
+    empty?: Option<bool>,
 }
 
 // org.example.daybook.drawer.entries.docItem, unstable
@@ -876,6 +876,11 @@ struct PutChange {
 struct ShareGrant {
     level: Level,
     through: DrawerId,
+}
+
+// org.example.daybook.drawer.entryRemoval, unstable
+struct DrawerEntryRemoval {
+    empty?: Option<bool>,
 }
 
 // org.example.daybook.drawer, unstable
@@ -2797,21 +2802,31 @@ impl fmt::Display for DrawerAccess;
 #[macros::datum(authority = Drawer::ID, name = "childEntry")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerChildEntry {
-    pub access: EntryAccess,
+    pub empty: Option<bool>,
     pub extra: crate::datum::Extra,
 }
 impl DrawerChildEntry {
-    pub fn new(access: DrawerAccess) -> Self;
+    pub fn listed() -> Self;
 }
 
 #[macros::datum(authority = Drawer::ID, name = "docEntry")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerDocEntry {
-    pub access: EntryAccess,
+    pub empty: Option<bool>,
     pub extra: crate::datum::Extra,
 }
 impl DrawerDocEntry {
-    pub fn new(access: DrawerAccess) -> Self;
+    pub fn listed() -> Self;
+}
+
+#[macros::datum(authority = Drawer::ID, name = "entryRemoval")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawerEntryRemoval {
+    pub empty: Option<bool>,
+    pub extra: crate::datum::Extra,
+}
+impl DrawerEntryRemoval {
+    pub fn removed() -> Self;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

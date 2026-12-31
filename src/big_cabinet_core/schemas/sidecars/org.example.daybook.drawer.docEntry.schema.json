@@ -3,21 +3,15 @@
     "DrawerDocEntry": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer, and the\nKeyhive grant the drawer's docs group was asked for on it. The roster is what makes inclusion\nofficial; the grant is what makes it available, and the two can disagree while an operation\nis in flight.",
+      "description": "`org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer. Inclusion is\nthe whole datum: what anyone may do with the doc is Keyline authority over it, evaluated live, so\nan entry states no access level and a listing reports one only from standing. `empty: true` is the\ncrate's convention for a datum with nothing to say; later fields land beside it without a new tag.",
       "properties": {
-        "access": {
-          "knownValues": [
-            "Relay",
-            "Read",
-            "Write",
-            "Admin"
-          ],
-          "type": "string"
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
-      "required": [
-        "access"
-      ],
       "title": "DrawerDocEntry",
       "type": "object",
       "x-lexicon-id": "org.example.daybook.drawer.docEntry"

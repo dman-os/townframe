@@ -363,46 +363,76 @@ impl DrawerRosterShard {
     }
 }
 
-/// `org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer, and the
-/// Keyhive grant the drawer's docs group was asked for on it. The roster is what makes inclusion
-/// official; the grant is what makes it available, and the two can disagree while an operation
-/// is in flight.
+/// `org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer. Inclusion is
+/// the whole datum: what anyone may do with the doc is Keyline authority over it, evaluated live, so
+/// an entry states no access level and a listing reports one only from standing. `empty: true` is the
+/// crate's convention for a datum with nothing to say; later fields land beside it without a new tag.
 #[macros::datum(authority = Drawer::ID, name = "docEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerDocEntry {
-    pub access: EntryAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
 
 impl DrawerDocEntry {
-    pub fn new(access: DrawerAccess) -> Self {
+    /// The doc stated as listed.
+    pub fn listed() -> Self {
         Self {
-            access: access.into(),
+            empty: Some(true),
             extra: Default::default(),
         }
     }
 }
 
-/// `org.example.daybook.drawer.childEntry/<drawerId>`: the child drawer is officially part of
-/// this one, and the access the parent's groups were delegated on the child's groups. Recorded
-/// in the parent only; a child does not list its parents.
+/// `org.example.daybook.drawer.childEntry/<drawerId>`: the child drawer is officially part of this
+/// one. Recorded in the parent only; a child does not list its parents. As with
+/// [`DrawerDocEntry`], the datum states inclusion and never an access level.
 #[macros::datum(authority = Drawer::ID, name = "childEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerChildEntry {
-    pub access: EntryAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
 
 impl DrawerChildEntry {
-    pub fn new(access: DrawerAccess) -> Self {
+    /// The child drawer stated as listed.
+    pub fn listed() -> Self {
         Self {
-            access: access.into(),
+            empty: Some(true),
+            extra: Default::default(),
+        }
+    }
+}
+
+/// `org.example.daybook.drawer.entryRemoval/<target>/<unique>`: one editorial removal of one item.
+/// The occurrence's force is its signed slot, not its body: adding an item back reverses only the
+/// removal occurrences the add observed (it deletes those slots), so a removal written concurrently
+/// that the add never saw survives the merge and still removes the item. A target stated by several
+/// roster sources is removed while any source carries an occurrence for it.
+#[macros::datum(authority = Drawer::ID, name = "entryRemoval")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerEntryRemoval {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
+impl DrawerEntryRemoval {
+    /// The item removed by this occurrence.
+    pub fn removed() -> Self {
+        Self {
+            empty: Some(true),
             extra: Default::default(),
         }
     }
@@ -467,10 +497,12 @@ pub struct DrawerSuccessor {
     pub extra: crate::datum::Extra,
 }
 
-/// An access level as a roster entry datum spells it: open (`knownValues`), so an entry written by
+/// An access level as a grant datum spells it: open (`knownValues`), so a grant written by
 /// a peer that knows a future access level is carried untouched on the document rather than
-/// rejected by the schema or making the roster unreadable. Only [`Self::known`] turns it into a
+/// rejected by the schema or making it unreadable. Only [`Self::known`] turns it into a
 /// [`DrawerAccess`] that this build orders and grants; an unknown value never grants or orders.
+/// Roster entries no longer carry one: inclusion and access are separate facts, and a listing
+/// reports access from live standing.
 #[macros::datum(open_string)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntryAccess {

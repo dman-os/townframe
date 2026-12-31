@@ -151,9 +151,9 @@ async fn a_steward_authored_edit_carries_the_devices_signature() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service() {
-    use big_cabinet_core::drawer::DrawerAccess;
     use big_cabinet_core::drawer::DrawerChildEntry;
     use big_cabinet_core::drawer::DrawerDocEntry;
+    use big_cabinet_core::drawer::DrawerEntryRemoval;
 
     let (hive, db, people) = test_hive::hive_with_db(&[11]).await;
     let device = people[0];
@@ -162,7 +162,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
     let target = DocId::new([42; 32]);
     let key = DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap();
     let child = DatumKey::from_text(DrawerChildEntry::ID, target.to_string()).unwrap();
-    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
     let history = stage(
         &hive,
         device,
@@ -175,7 +175,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
             ),
             (
                 child.clone(),
-                serde_json::to_value(DrawerChildEntry::new(DrawerAccess::Write)).unwrap(),
+                serde_json::to_value(DrawerChildEntry::listed()).unwrap(),
             ),
         ],
     )
@@ -197,20 +197,20 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
         let rows = || index.roster_entries(&source);
         assert_eq!(
             rows().await.unwrap(),
-            BTreeMap::from([
-                (key.clone(), DrawerAccess::Read),
-                (child.clone(), DrawerAccess::Write),
-            ])
+            BTreeSet::from([key.clone(), child.clone()])
         );
-        // Unknown access remains a signed, portable value, not an actionable
-        // entry. Replacing the same slot with known access reinstates the row.
-        for (value, expected) in [("Future", None), ("Admin", Some(DrawerAccess::Admin))] {
+        // A statement is the marker, so a slot that says it is not one retracts its row: what
+        // an entry states is inclusion, and only that. Restoring the marker reinstates it.
+        for (value, expected) in [
+            (serde_json::json!({"empty": false}), false),
+            (serde_json::json!({"empty": true}), true),
+        ] {
             let (handle, edit) = prepare_as::<Infallible>(
                 &hive,
                 device,
                 device,
                 &source,
-                vec![(key.clone(), serde_json::json!({"access": value}))],
+                vec![(key.clone(), value)],
                 BTreeSet::new(),
             )
             .await
@@ -219,8 +219,35 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
             handle.edit(device, edit).await.unwrap();
             let heads = handle.read(Automerge::get_heads).await.unwrap();
             index.settled_through(&hive, &source, &heads).await.unwrap();
-            assert_eq!(rows().await.unwrap().get(&key).copied(), expected);
+            assert_eq!(rows().await.unwrap().contains(&key), expected);
         }
+        // An editorial removal is its own row per occurrence, beside the statement it removes:
+        // the projection holds both facts and leaves the difference to the reader.
+        let occurrence =
+            DatumKey::from_text(DrawerEntryRemoval::ID, format!("{target}/first-occurrence"))
+                .unwrap();
+        let (handle, edit) = prepare_as::<Infallible>(
+            &hive,
+            device,
+            device,
+            &source,
+            vec![(
+                occurrence.clone(),
+                serde_json::to_value(DrawerEntryRemoval::removed()).unwrap(),
+            )],
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handle.edit(device, edit).await.unwrap();
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert_eq!(
+            index.roster_removals(&source).await.unwrap(),
+            BTreeSet::from([target.clone()])
+        );
+        assert!(rows().await.unwrap().contains(&key));
         // Removing one slot must not touch a child entry for the same target.
         let (handle, removal) = prepare_as::<Infallible>(
             &hive,
@@ -236,10 +263,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
         handle.edit(device, removal).await.unwrap();
         let heads = handle.read(Automerge::get_heads).await.unwrap();
         index.settled_through(&hive, &source, &heads).await.unwrap();
-        assert_eq!(
-            rows().await.unwrap(),
-            BTreeMap::from([(child, DrawerAccess::Write)])
-        );
+        assert_eq!(rows().await.unwrap(), BTreeSet::from([child]));
         // A raw change can remove every signature without touching a single
         // content slot. The child must no longer be counted as verified.
         handle
@@ -307,7 +331,6 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
     use std::num::NonZeroUsize;
 
     use big_automata::rev::RevSource;
-    use big_cabinet_core::drawer::DrawerAccess;
     use big_cabinet_core::drawer::DrawerDocEntry;
 
     let (hive, db, people) = test_hive::hive_with_db(&[19]).await;
@@ -315,7 +338,7 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
     let reservation = hive.reserve_doc();
     let source = doc_id(reservation.id());
     let key = DatumKey::from_text(DrawerDocEntry::ID, DocId::new([7; 32]).to_string()).unwrap();
-    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
     let history = stage(&hive, device, &source, vec![(key.clone(), entry)])
         .await
         .unwrap();
@@ -372,7 +395,7 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
             .unwrap();
         assert_eq!(
             index.roster_entries(&source).await.unwrap(),
-            BTreeMap::from([(key, DrawerAccess::Read)])
+            BTreeSet::from([key])
         );
         assert_eq!(RevSource::latest_rev(&parts).await.unwrap(), position);
     };
