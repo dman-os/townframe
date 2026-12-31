@@ -1062,6 +1062,33 @@ async fn activation_requires_exact_grant_and_service_identity() {
         )
     );
     assert!(!hosted.contains(&cipher_meta.to_bytes()));
+    // An editor can share a document with a relay as if it were a reader, and a curator can list one
+    // it was never meant to carry. Neither is carried, and the drawer's other documents still are.
+    let (worker, _tasks) = start_datum_worker(drawers.datum_set(), &test.hive).await;
+    let mut listed = Vec::new();
+    for (index, level) in [Power::Relay, Power::Read].into_iter().enumerate() {
+        let created = test.hive.create_doc(signer, big_hive::NewDoc::default());
+        let created = created.await.unwrap();
+        let mut batch = big_hive::MembershipBatch::new();
+        batch.add(proxy, created, level);
+        owner.commit(signer, batch).await.unwrap();
+        let id = crate::hive::doc_id(created);
+        let roster = crate::hive::doc_id(owner.verified_roster_source().await.unwrap());
+        let entry = vec![crate::keyline_drawers::test_hive::doc_entry(&id)];
+        crate::keyline_drawers::signed::edit(&test.hive, signer, &roster, entry)
+            .await
+            .unwrap();
+        let settled = async || drawers.datum_set().listed(drawer).await.unwrap().len();
+        while settled().await <= index {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        listed.push(created.to_bytes());
+    }
+    let (carried, _) = hosting.history(&active, device, &doc).await.unwrap();
+    let carries = |doc: &[u8; 32]| carried.contains(doc);
+    assert_eq!((carries(&listed[0]), carries(&listed[1])), (true, false));
+    assert!(carried.is_superset(&hosted));
+    worker.stop().await;
     // A second requester can use the same request ID. It reuses the restricted
     // proxy, not the first caller's reservation or expiry.
     let another = RequestAnchoring {
