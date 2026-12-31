@@ -861,4 +861,4 @@ fn copy_non_admin(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

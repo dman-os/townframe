@@ -1193,7 +1193,7 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
     hive.shutdown().await;
 }
 
-async fn found_test_shard(
+pub(in crate::keyline_drawers) async fn found_test_shard(
     hive: &Arc<Hive>,
     owner: Realm,
     open: &OpenDrawer,
@@ -1229,7 +1229,7 @@ async fn found_test_shard(
     (id, doc)
 }
 
-async fn link_test_shard(
+pub(in crate::keyline_drawers) async fn link_test_shard(
     hive: &Arc<Hive>,
     writer: IndividualId,
     from: DocumentId,
@@ -1389,6 +1389,10 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
             open.verified_roster_chain().await,
             Err(DrawerError::Absent)
         ));
+        // The ones there are to fetch are still asked for.
+        let (there, shard) = found_test_shard(&hive, owner, &open, None).await;
+        link_test_shard(&hive, owner.device, root, &there).await;
+        assert_eq!(open.linked_rosters().await.unwrap(), [root, shard]);
         drop(open);
         hive.shutdown().await;
     }

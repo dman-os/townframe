@@ -231,10 +231,12 @@ impl KeylineDrawers {
             // Source bytes are not a prerequisite for fetching them. Bind the directory to
             // the current grants first. Partial replication or an invalid directory drops
             // this lease, not unrelated metadata watches; the next move re-evaluates it.
-            match open.verified_roster_source().await {
-                Ok(source) => {
-                    if open.readable_by_realm(source).await {
-                        wanted.push((open.acting().device, crate::hive::doc_id(source)));
+            match open.linked_rosters().await {
+                Ok(rosters) => {
+                    for roster in rosters {
+                        if open.readable_by_realm(roster).await {
+                            wanted.push((open.acting().device, crate::hive::doc_id(roster)));
+                        }
                     }
                 }
                 Err(DrawerError::Absent | DrawerError::NotADescriptor) => {}
