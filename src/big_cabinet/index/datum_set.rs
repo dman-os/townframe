@@ -51,6 +51,7 @@ mod queries {
 }
 
 mod roster;
+pub use roster::RosterEntry;
 mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";

@@ -12,7 +12,6 @@ use crate::drawer::DocItem;
 use crate::drawer::Drawer;
 use crate::drawer::DrawerChildEntry;
 use crate::drawer::DrawerDocEntry;
-use crate::drawer::DrawerEntryRemoval;
 use crate::drawer::DrawerItem;
 use crate::drawer::DrawerMetaDoc;
 use crate::drawer::DrawerRoster;
@@ -56,8 +55,6 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("drawer doc entry is a well-formed datum declaration"),
         Declaration::of::<DrawerChildEntry>()
             .expect("drawer child entry is a well-formed datum declaration"),
-        Declaration::of::<DrawerEntryRemoval>()
-            .expect("drawer entry removal is a well-formed datum declaration"),
         Declaration::of::<DrawerMetaDoc>()
             .expect("drawer meta doc is a well-formed datum declaration"),
         Declaration::of::<KnownDrawerEntry>()

@@ -728,11 +728,19 @@ impl DatumSetStore {
         docs: &BTreeSet<DocId>,
     ) -> Res<BTreeSet<DocId>>;
     pub async fn run(&self, hive: Arc<Hive>, concurrency: NonZeroUsize) -> Res<()>;
-    pub async fn roster_entries(&self, source: &DocId) -> Res<BTreeSet<DatumKey>>;
-    pub async fn roster_removals(&self, source: &DocId) -> Res<BTreeSet<DocId>>;
+    pub async fn roster_entries(
+        &self,
+        source: &DocId,
+    ) -> Res<BTreeMap<DatumKey, RosterEntry>>;
     pub async fn roster_shards(&self, source: &DocId) -> Res<BTreeSet<DocId>>;
 }
 impl RevisionedStore for DatumSetStore;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub listed: bool,
+    pub removed: bool,
+}
 ```
 
 ## big_cabinet::keyline_drawers::access

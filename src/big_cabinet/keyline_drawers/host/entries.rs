@@ -83,13 +83,19 @@ impl KeylineDrawers {
         let mut removed: std::collections::BTreeSet<DocId> = std::collections::BTreeSet::new();
         for source in sources {
             let source = crate::hive::doc_id(source);
-            for key in index.roster_entries(&source).await.map_err(repository)? {
+            for (key, state) in index.roster_entries(&source).await.map_err(repository)? {
                 let Ok(slot) = std::str::from_utf8(key.slot_bytes()) else {
                     continue;
                 };
                 let Ok(target) = slot.parse::<DocId>() else {
                     continue;
                 };
+                if state.removed {
+                    removed.insert(target.clone());
+                }
+                if !state.listed {
+                    continue;
+                }
                 let item = match key.tag().as_str() {
                     DrawerDocEntry::ID => Item::doc(target.clone()),
                     DrawerChildEntry::ID => {
@@ -102,7 +108,6 @@ impl KeylineDrawers {
                 };
                 targets.entry(target).or_insert(item);
             }
-            removed.extend(index.roster_removals(&source).await.map_err(repository)?);
         }
         targets.retain(|target, _| !removed.contains(target));
 

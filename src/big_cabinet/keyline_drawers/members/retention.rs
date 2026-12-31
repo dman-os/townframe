@@ -217,7 +217,13 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     // retract it and later reapply it without a fresh roster write in either direction.
     let index = bob.drawers.listing().datum_set();
     let projected = async |target: u8| {
-        let expected = std::collections::BTreeSet::from([entry(target).0]);
+        let expected = std::collections::BTreeMap::from([(
+            entry(target).0,
+            crate::index::datum_set::RosterEntry {
+                listed: true,
+                removed: false,
+            },
+        )]);
         let mut settled = index.subscribe_settled();
         let observe = async {
             while index.roster_entries(&source).await.unwrap() != expected {

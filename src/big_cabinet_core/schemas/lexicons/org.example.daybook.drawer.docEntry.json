@@ -7,6 +7,9 @@
       "properties": {
         "empty": {
           "type": "boolean"
+        },
+        "removals": {
+          "type": "unknown"
         }
       },
       "type": "object"

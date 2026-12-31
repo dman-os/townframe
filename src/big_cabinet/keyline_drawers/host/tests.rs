@@ -10,7 +10,6 @@ use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::DrawerEntryRemoval;
 use big_cabinet_core::drawer::Entry;
 use big_cabinet_core::drawer::EntryPage;
 use big_cabinet_core::drawer::GroupKey;
@@ -1360,14 +1359,6 @@ fn child_entry(target: DrawerId) -> (DatumKey, serde_json::Value) {
     )
 }
 
-/// One editorial removal occurrence of `target`, as a writer states it.
-fn entry_removal(target: &DocId, occurrence: &str) -> (DatumKey, serde_json::Value) {
-    (
-        DatumKey::from_text(DrawerEntryRemoval::ID, format!("{target}/{occurrence}")).unwrap(),
-        serde_json::to_value(DrawerEntryRemoval::removed()).unwrap(),
-    )
-}
-
 /// Write roster datums into `source` as `by` and wait for the worker to project them.
 async fn write_and_project(
     hive: &Arc<Hive>,
@@ -1377,28 +1368,6 @@ async fn write_and_project(
     entries: Vec<(DatumKey, serde_json::Value)>,
 ) {
     signed::edit(hive, by, source, entries).await.unwrap();
-    let heads = read_hydrated(hive, source, |doc| Ok(doc.get_heads()))
-        .await
-        .unwrap()
-        .expect("the roster source is readable");
-    index.settled_through(hive, source, &heads).await.unwrap();
-}
-
-/// Remove roster slots from `source` as `by` and wait for the worker to project the removal.
-/// Deleting a slot is how an add reverses a removal occurrence it observed.
-async fn remove_and_project(
-    hive: &Arc<Hive>,
-    index: &Arc<DatumSetStore>,
-    source: &DocId,
-    by: IndividualId,
-    slots: std::collections::BTreeSet<DatumKey>,
-) {
-    let (handle, edit) =
-        signed::prepare_as::<std::convert::Infallible>(hive, by, by, source, vec![], slots)
-            .await
-            .unwrap()
-            .expect("the curator signed a removal of the slots it observed");
-    handle.edit(by, edit).await.unwrap();
     let heads = read_hydrated(hive, source, |doc| Ok(doc.get_heads()))
         .await
         .unwrap()
@@ -1762,25 +1731,31 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
         std::collections::BTreeSet::from([kept.clone(), removed.clone()])
     );
 
-    // Two curators remove the same target independently: each occurrence stands on its own.
-    let (first, first_value) = entry_removal(&removed, "first");
-    let (second, second_value) = entry_removal(&removed, "second");
-    write_and_project(&hive, &index, &source, device, vec![(first, first_value)]).await;
-    write_and_project(&hive, &index, &source, device, vec![(second, second_value)]).await;
-    assert_eq!(
-        listed().await,
-        std::collections::BTreeSet::from([kept.clone()])
-    );
-
-    // An add that observed only one occurrence reverses that one; the other still removes.
-    let first = entry_removal(&removed, "first").0;
-    let second = entry_removal(&removed, "second").0;
-    remove_and_project(
+    // Two curators remove the same target independently: each fresh key stands in `removals`.
+    let at: jiff::Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+    let mut with_both = DrawerDocEntry::listed();
+    with_both.removals.insert("first".into(), at);
+    write_and_project(
         &hive,
         &index,
         &source,
         device,
-        std::collections::BTreeSet::from([first]),
+        vec![(
+            doc_entry(&removed).0,
+            serde_json::to_value(&with_both).unwrap(),
+        )],
+    )
+    .await;
+    with_both.removals.insert("second".into(), at);
+    write_and_project(
+        &hive,
+        &index,
+        &source,
+        device,
+        vec![(
+            doc_entry(&removed).0,
+            serde_json::to_value(&with_both).unwrap(),
+        )],
     )
     .await;
     assert_eq!(
@@ -1788,15 +1763,27 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
         std::collections::BTreeSet::from([kept.clone()])
     );
 
-    // With every occurrence reversed the statement stands again, and the grant never moved.
-    remove_and_project(
+    // An add that observed only one key deletes that key; the other still removes the item.
+    let mut only_second = DrawerDocEntry::listed();
+    only_second.removals.insert("second".into(), at);
+    write_and_project(
         &hive,
         &index,
         &source,
         device,
-        std::collections::BTreeSet::from([second]),
+        vec![(
+            doc_entry(&removed).0,
+            serde_json::to_value(&only_second).unwrap(),
+        )],
     )
     .await;
+    assert_eq!(
+        listed().await,
+        std::collections::BTreeSet::from([kept.clone()])
+    );
+
+    // With every key deleted the entry stands again, and the grant never moved.
+    write_and_project(&hive, &index, &source, device, vec![doc_entry(&removed)]).await;
     let page = drawers
         .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
         .await

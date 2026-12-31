@@ -6,6 +6,7 @@
 //! id of the thing they list (`docEntry/<docId>`, `childEntry/<drawerId>`), the same pattern the
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -363,10 +364,18 @@ impl DrawerRosterShard {
     }
 }
 
-/// `org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer. Inclusion is
-/// the whole datum: what anyone may do with the doc is Keyline authority over it, evaluated live, so
-/// an entry states no access level and a listing reports one only from standing. `empty: true` is the
-/// crate's convention for a datum with nothing to say; later fields land beside it without a new tag.
+/// `org.example.daybook.drawer.docEntry/<docId>`: a doc's roster record in a drawer. Inclusion and
+/// editorial removals share one slot so one datum's `dmeta` history tells the whole story (added,
+/// removed, re-added, removed again). What anyone may do with the doc is Keyline authority over it,
+/// evaluated live, so an entry states no access level.
+///
+/// Each removal writes a fresh key into `removals` with the writer's timestamp for display and audit
+/// only — never as a conflict winner. Adding the doc back deletes only the removal keys the add
+/// observed; a concurrent removal with an unseen key survives the Automerge map merge and still
+/// removes the entry. Keeping `empty` optional lets a curator write a removal-only stub on another
+/// shard and keeps decoding intact if an author's writes are later masked. `removals` serializes
+/// even when empty so re-adding clears keys inside the existing map object rather than deleting
+/// the parent key out from under a concurrent removal.
 #[macros::datum(authority = Drawer::ID, name = "docEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +383,8 @@ impl DrawerRosterShard {
 pub struct DrawerDocEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty: Option<bool>,
+    #[serde(default)]
+    pub removals: BTreeMap<String, jiff::Timestamp>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -383,14 +394,35 @@ impl DrawerDocEntry {
     pub fn listed() -> Self {
         Self {
             empty: Some(true),
+            removals: BTreeMap::new(),
             extra: Default::default(),
         }
     }
+
+    /// A removal-only stub (for example, removing an item listed on another roster shard).
+    pub fn removed(id: impl Into<String>, at: jiff::Timestamp) -> Self {
+        Self {
+            empty: None,
+            removals: BTreeMap::from([(id.into(), at)]),
+            extra: Default::default(),
+        }
+    }
+
+    /// Whether this record states inclusion.
+    pub fn is_listed(&self) -> bool {
+        self.empty == Some(true)
+    }
+
+    /// Whether this record carries at least one unreversed removal.
+    pub fn is_removed(&self) -> bool {
+        !self.removals.is_empty()
+    }
 }
 
-/// `org.example.daybook.drawer.childEntry/<drawerId>`: the child drawer is officially part of this
-/// one. Recorded in the parent only; a child does not list its parents. As with
-/// [`DrawerDocEntry`], the datum states inclusion and never an access level.
+/// `org.example.daybook.drawer.childEntry/<drawerId>`: a child drawer's roster record in this
+/// parent drawer. Recorded in the parent only; a child does not list its parents. As with
+/// [`DrawerDocEntry`], the datum states inclusion and editorial removals in one slot and never an
+/// access level.
 #[macros::datum(authority = Drawer::ID, name = "childEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,6 +430,8 @@ impl DrawerDocEntry {
 pub struct DrawerChildEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty: Option<bool>,
+    #[serde(default)]
+    pub removals: BTreeMap<String, jiff::Timestamp>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -407,34 +441,28 @@ impl DrawerChildEntry {
     pub fn listed() -> Self {
         Self {
             empty: Some(true),
+            removals: BTreeMap::new(),
             extra: Default::default(),
         }
     }
-}
 
-/// `org.example.daybook.drawer.entryRemoval/<target>/<unique>`: one editorial removal of one item.
-/// The occurrence's force is its signed slot, not its body: adding an item back reverses only the
-/// removal occurrences the add observed (it deletes those slots), so a removal written concurrently
-/// that the add never saw survives the merge and still removes the item. A target stated by several
-/// roster sources is removed while any source carries an occurrence for it.
-#[macros::datum(authority = Drawer::ID, name = "entryRemoval")]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DrawerEntryRemoval {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub empty: Option<bool>,
-    #[serde(flatten)]
-    pub extra: crate::datum::Extra,
-}
-
-impl DrawerEntryRemoval {
-    /// The item removed by this occurrence.
-    pub fn removed() -> Self {
+    /// A removal-only stub (for example, removing a child listed on another roster shard).
+    pub fn removed(id: impl Into<String>, at: jiff::Timestamp) -> Self {
         Self {
-            empty: Some(true),
+            empty: None,
+            removals: BTreeMap::from([(id.into(), at)]),
             extra: Default::default(),
         }
+    }
+
+    /// Whether this record states inclusion.
+    pub fn is_listed(&self) -> bool {
+        self.empty == Some(true)
+    }
+
+    /// Whether this record carries at least one unreversed removal.
+    pub fn is_removed(&self) -> bool {
+        !self.removals.is_empty()
     }
 }
 
