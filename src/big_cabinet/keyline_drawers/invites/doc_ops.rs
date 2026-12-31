@@ -157,8 +157,7 @@ pub(in crate::keyline_drawers) async fn read_hydrated<R: Send + 'static>(
     doc_id: &DocId,
     reader: impl FnOnce(&Automerge) -> Result<R, String> + Send + 'static,
 ) -> Result<Option<R>, HostError> {
-    let document =
-        crate::hive::document_id(doc_id).map_err(|_| HostError::NotADoc(doc_id.clone()))?;
+    let document = crate::hive::document_id(doc_id)?;
     let Some(head_state) = hive.doc_head_state(&document).await else {
         return Ok(None);
     };
@@ -184,8 +183,7 @@ pub(in crate::keyline_drawers) async fn edit_hydrated(
     by: IndividualId,
     edit: impl FnOnce(&mut Transaction<'_>) -> Result<(), String> + Send + 'static,
 ) -> Result<(), HostError> {
-    let document =
-        crate::hive::document_id(doc_id).map_err(|_| HostError::NotADoc(doc_id.clone()))?;
+    let document = crate::hive::document_id(doc_id)?;
     let handle = hive
         .get_doc(&document, OpenOptions::default())
         .await

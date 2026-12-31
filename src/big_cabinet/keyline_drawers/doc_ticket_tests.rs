@@ -13,7 +13,6 @@ use big_cabinet_core::profile::ProfileAttestation;
 use big_cabinet_core::profile::attestation_message;
 use big_cabinet_core::profile::attestation_subject;
 use big_hive::MembershipBatch;
-use big_hive::Principal;
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use rand08::rngs::OsRng;
@@ -100,19 +99,20 @@ impl Shared {
             .await
             .unwrap();
         let reservation = hive.reserve_doc();
-        let doc = crate::hive::doc_id(reservation.id());
         let mut history = Automerge::new();
         let mut tx = history.transaction();
-        write_datum(&mut tx, "main", &content(&doc)).unwrap();
+        write_datum(
+            &mut tx,
+            "main",
+            &content(&crate::hive::doc_id(reservation.id())),
+        )
+        .unwrap();
         tx.commit();
-        let document = Founding::new()
-            .rooted(vec![(Principal::Id(drawer_node(&open)), Power::Edit)])
-            .with_history(history)
-            .reserved(&reservation)
-            .found(hive, device)
+        let doc = site
+            .drawers
+            .found_in(&open, &reservation, history)
             .await
             .unwrap();
-        open.attest(document).await.unwrap();
         let card = hive.local_keyhive_contact_card(device).await.to_bytes();
         let node = node(&card, &[MeshEndpoint::addr(site.endpoint.site)]);
         Self { open, doc, node }

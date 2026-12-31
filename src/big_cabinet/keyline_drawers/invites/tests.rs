@@ -3,8 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use big_cabinet_core::DocId;
+use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
@@ -12,7 +16,6 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBidState;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteDocStatus;
@@ -28,6 +31,7 @@ use super::InviteHostError;
 use super::InviteNetwork;
 use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
+use crate::authority::DomainAuthority;
 use crate::keyline_drawers::follow::follow;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
@@ -37,6 +41,8 @@ use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::index;
 use crate::keyline_drawers::test_hive::node;
 use crate::keyline_drawers::test_hive::read_note;
+use crate::keyline_drawers::test_hive::start_datum_worker;
+use crate::keyline_drawers::test_hive::whole;
 use crate::keyline_drawers::test_hive::write_note;
 
 mod mesh;
@@ -117,6 +123,37 @@ impl Site {
         if let Some(stop) = stop {
             stop.stop().await;
         }
+    }
+
+    /// Project the rosters this site holds until `drawer` lists `doc`, and check that it is listed
+    /// as the drawer's own.
+    async fn lists_as_owned(&self, drawer: DrawerId, doc: &DocId) {
+        let index = self.drawers.datum_set();
+        let (worker, _tasks) = start_datum_worker(index, &self.test.hive).await;
+        let mut changes = index.subscribe_changes();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !index.listed(drawer).await.unwrap().contains(doc) {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{drawer} never listed {doc}"));
+        let page = self
+            .drawers
+            .list_entries(&DomainAuthority::Operator, whole(drawer))
+            .await
+            .unwrap();
+        let item = Item::doc(doc.clone());
+        assert!(
+            page.changes.iter().any(|change| matches!(
+                change,
+                Change::Put(put)
+                    if put.entry.item == item && put.entry.origin == EntryKind::Owned
+            )),
+            "{:?}",
+            page.changes
+        );
+        worker.stop().await;
     }
 
     pub(in crate::keyline_drawers) async fn shutdown(self) {
@@ -1375,31 +1412,17 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     .await;
     let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
     // The drawer-rooted profile arrives with the admission and is listed as an owned document.
-    until("bob receives and lists the placeholder profile", || async {
-        let readable = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
+    until("bob receives the placeholder profile", || async {
+        read_hydrated(&bob.test.hive, &profile_doc, |doc| {
             read_datum::<Profile>(doc, "main")
         })
         .await
         .unwrap()
         .flatten()
-        .is_some();
-        let listed = bob
-            .drawers
-            .list_drawers()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|view| view.drawer == target.drawer)
-            .is_some_and(|view| {
-                view.docs.iter().any(|entry| {
-                    entry.doc == profile_doc
-                        && entry.kind == EntryKind::Owned
-                        && entry.state == EntryState::Listed
-                })
-            });
-        readable && listed
+        .is_some()
     })
     .await;
+    bob.lists_as_owned(target.drawer, &profile_doc).await;
     let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
         read_datum::<Profile>(doc, "main")
     })
@@ -1697,31 +1720,17 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     );
 
     let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
-    until("bob receives and lists the placeholder profile", || async {
-        let readable = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
+    until("bob receives the placeholder profile", || async {
+        read_hydrated(&bob.test.hive, &profile_doc, |doc| {
             read_datum::<Profile>(doc, "main")
         })
         .await
         .unwrap()
         .flatten()
-        .is_some();
-        let listed = bob
-            .drawers
-            .list_drawers()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|view| view.drawer == target.drawer)
-            .is_some_and(|view| {
-                view.docs.iter().any(|entry| {
-                    entry.doc == profile_doc
-                        && entry.kind == EntryKind::Owned
-                        && entry.state == EntryState::Listed
-                })
-            });
-        readable && listed
+        .is_some()
     })
     .await;
+    bob.lists_as_owned(target.drawer, &profile_doc).await;
     let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
         read_datum::<Profile>(doc, "main")
     })

@@ -86,7 +86,7 @@ This remains **one product action**, but it is not one Keyline signature. Prove 
 
 ### Listing signals are not authority supplies
 
-`Shared` is an access role, not a general listing role. Today [`OpenDrawer::attest`](../../src/big_cabinet/keyline_drawers/members.rs) issues a **Read** delegation about the document to the Drawer node, and [`Listing::judge`](../../src/big_cabinet/keyline_drawers/listing.rs) interprets certain live delegations by current curators as positive listings. That Read edge can preserve a plaintext reading route after another supply is withdrawn; it is not a pure annotation.
+`Shared` is an access role, not a general listing role. Today [`OpenDrawer::attest`](../../src/big_cabinet/keyline_drawers/members.rs) issues a **Read** delegation about the document to the Drawer node, and `Listing::judge` (deleted when listing moved to the roster documents) interprets certain live delegations by current curators as positive listings. That Read edge can preserve a plaintext reading route after another supply is withdrawn; it is not a pure annotation.
 
 If attestation remains delegation-based, use `Relay` power so it conveys no plaintext, and require independent evidence of an accepted live supply or drawer-owned root. `Relay` still conveys ciphertext access, so even that is not a no-authority annotation. Signing a certificate that names a document does not prove standing over it: Keyline can store a delegation that conveys nothing. A curator may be allowed to make a listing-only decision without opening the document, but the listing still needs independent evidence that the drawer has a qualifying access route.
 

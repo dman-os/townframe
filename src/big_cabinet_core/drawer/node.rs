@@ -36,7 +36,7 @@ use crate::dmeta::DocId;
 pub struct DrawerId(GroupKey);
 
 impl DrawerId {
-    pub fn new(node: GroupKey) -> Self {
+    pub const fn new(node: GroupKey) -> Self {
         Self(node)
     }
 

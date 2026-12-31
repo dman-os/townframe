@@ -23,7 +23,7 @@ use super::drawer_of;
 use super::hex;
 use super::individual_of;
 use crate::hive::Hive;
-use crate::keyline_drawers::listing::sqlite;
+use crate::keyline_drawers::followed::sqlite;
 
 /// An unbound target realm proxy (`G''/S''/D''`) minted for an invite bid before the target drawer
 /// id is learned and verified against `invite_commitment`.

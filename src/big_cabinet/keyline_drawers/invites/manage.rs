@@ -121,8 +121,8 @@ async fn commit_admission(
     let who = Identifier::from_bytes(admission.offered_group.0).expect("validated bid proxy");
     let (mut batch, role) = open.prepare_grant(who, role).await?;
     // Found the placeholder ourselves, never grant Edit over a bidder-supplied ID.
-    // The drawer root, curator attestation and direct grant make it reachable
-    // immediately and editable even while the admitting manager is offline.
+    // The drawer owns and lists it, and the direct grant keeps it editable even
+    // while the admitting manager is offline.
     // A member who can't read the ticket still sees the name it led to when they were admitted. It
     // is the admitting manager's word and carries no attestation.
     let details = match &bid.profile {
@@ -134,8 +134,7 @@ async fn commit_admission(
         },
     };
     let mut plan = Plan::<_, InviteHostError>::new(open.hive());
-    let (profile, document) =
-        member_profile::found(open, &mut plan, &mut batch, details, identity).await?;
+    let (profile, document) = member_profile::found(open, &mut plan, details, identity).await?;
     batch.add(who, document, Power::Edit);
     admission.profile_doc = Some(profile.clone());
     open.record_change(

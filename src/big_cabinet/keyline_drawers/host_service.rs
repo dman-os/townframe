@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use big_cabinet_core::DocId;
 use big_cabinet_core::authority::AuthorityProtocol;
 use big_cabinet_core::authority::AuthorityServiceError;
 use big_cabinet_core::authority::CapId;
@@ -22,8 +21,6 @@ use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::AddedInventory;
-use big_cabinet_core::drawer::service::ChangeLinks;
-use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::ChangeText;
@@ -49,14 +46,11 @@ use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InventoryMetadata;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
-use big_cabinet_core::drawer::service::LinkChange;
-use big_cabinet_core::drawer::service::LinkMode;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListEntries;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ListSubmittedBids;
-use big_cabinet_core::drawer::service::ListingChange;
 use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
@@ -67,13 +61,11 @@ use big_cabinet_core::drawer::service::PrepareAdmission;
 use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_cabinet_core::drawer::service::PresentProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
-use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBids;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::drawer::views::AddedDoc;
 use big_cabinet_core::drawer::views::Permitted;
 use keyhive_crypto::identifier::Identifier;
 use secret_utils_rs::SecretStore;
@@ -93,7 +85,6 @@ use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
-use super::listing::ListingError;
 use super::members::DrawerError;
 use super::placement::Placement;
 use super::realm::RealmError;
@@ -215,7 +206,6 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
-        HostError::NotADoc(doc) => DrawersError::InvalidDoc(doc.clone()),
         HostError::Invite(InviteHostError::InvalidLink(_)) => DrawersError::InvalidInviteLink,
         HostError::Invite(InviteHostError::NotFound(_)) => DrawersError::InviteNotFound,
         HostError::Invite(InviteHostError::Closed) => DrawersError::InviteClosed,
@@ -252,26 +242,21 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         HostError::Entry(EntryError::NotFound) => {
             drawer.map_or(DrawersError::Failed, DrawersError::UnknownDrawer)
         }
-        HostError::Entry(EntryError::Invalid) => DrawersError::InvalidRequest,
+        HostError::Entry(EntryError::Invalid)
+        | HostError::Commands(big_cabinet_core::doc::DocsError::InvalidDocId { .. }) => {
+            DrawersError::InvalidRequest
+        }
         HostError::Commands(_)
         | HostError::Storage(_)
-        | HostError::Listing(ListingError::Storage(_) | ListingError::Index(_))
         | HostError::Drawer(_)
         | HostError::Found(_)
         | HostError::Realm(_)
-        | HostError::Proxy(_)
-        | HostError::Doc(_) => DrawersError::Failed,
+        | HostError::Proxy(_) => DrawersError::Failed,
     }
 }
 
 fn individual_key(key: PrincipalKey) -> Result<Identifier, DrawersError> {
     Identifier::from_bytes(key.0).map_err(|_| DrawersError::InvalidKey(key))
-}
-
-fn document(
-    doc: &DocId,
-) -> Result<keyhive_core::principal::document::id::DocumentId, DrawersError> {
-    crate::hive::document_id(doc).map_err(|_| DrawersError::InvalidDoc(doc.clone()))
 }
 
 struct Caller {
@@ -630,23 +615,6 @@ impl DrawersService {
             .map_err(|error| host_error(error, None))
     }
 
-    async fn put_doc(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: PutDoc,
-    ) -> Result<AddedDoc, DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
-        caller.names(params.request.drawer, DrawerAccess::Write)?;
-        let drawer = params.request.drawer;
-        self.drawers
-            .add_doc(params.request)
-            .await
-            .map_err(|error| host_error(error, Some(drawer)))
-    }
-
     async fn require_shareable(&self, drawer: DrawerId) -> Result<(), DrawersError> {
         self.drawers
             .realms()
@@ -702,44 +670,12 @@ impl DrawersService {
                     .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
                 return self
                     .drawers
-                    .listing()
                     .track(&open)
                     .await
-                    .map_err(|error| host_error(error.into(), Some(params.drawer)));
+                    .map_err(|error| host_error(error, Some(params.drawer)));
             }
             MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
             MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
-        };
-        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
-    }
-
-    async fn change_links(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: ChangeLinks,
-    ) -> Result<(), DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        let mut open = self
-            .drawers
-            .open_drawer(params.drawer)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))?;
-        let outcome = match params.change {
-            LinkChange::EnableManagedLinks => open.add_links_role().await,
-            LinkChange::Include {
-                parent,
-                level,
-                mode,
-            } => {
-                caller.names(parent, DrawerAccess::Read)?;
-                self.require_shareable(params.drawer).await?;
-                open.include(parent, level, mode == LinkMode::Managed).await
-            }
-            LinkChange::Cut { parent, mode } => open.cut(parent, mode == LinkMode::Managed).await,
         };
         outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
     }
@@ -764,39 +700,10 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
         self.drawers
-            .listing()
             .track(&open)
             .await
-            .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
-        Ok(AddedInventory { doc })
-    }
-
-    async fn change_listing(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: ChangeListing,
-    ) -> Result<(), DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        let open = self
-            .drawers
-            .open_drawer(params.drawer)
-            .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
-        let outcome = match &params.change {
-            ListingChange::Delist { doc } => open.delist(document(doc)?).await,
-            ListingChange::DismissLapsed { doc } => {
-                return self
-                    .drawers
-                    .dismiss_entry(params.drawer, doc)
-                    .await
-                    .map_err(|error| host_error(error, Some(params.drawer)));
-            }
-        };
-        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
+        Ok(AddedInventory { doc })
     }
 
     async fn change_text(
@@ -1003,10 +910,7 @@ handle! {
     RemoveEntry => Removed, remove_entry;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
-    PutDoc => AddedDoc, put_doc;
     ChangeMembers => (), change_members;
-    ChangeLinks => (), change_links;
-    ChangeListing => (), change_listing;
     ChangeText => (), change_text;
     AddInventory => AddedInventory, add_inventory;
     IssueInvite => IssuedInvite, issue_invite;
@@ -1035,10 +939,7 @@ service_utils_rs::bind_service_protocol! {
             RemoveEntry(RemoveEntry),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
-            PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
-            ChangeLinks(ChangeLinks),
-            ChangeListing(ChangeListing),
             ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),

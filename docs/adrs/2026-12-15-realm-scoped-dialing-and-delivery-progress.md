@@ -162,7 +162,7 @@ still expire; a durable obligation can request a fresh lease after restart. [The
   freshness. A parent edge alone proves none of that. Keep both reasons. If the link is cut, recompute
   coverage: stop work authorized only through it and resume any uncovered, independently authorized work
   in its proper realm. Keyline [implements inclusion and cutting](../../src/big_cabinet/keyline_drawers/members.rs#L394)
-  and [tests standing](../../src/big_cabinet/keyline_drawers/members/tests.rs#L451); [listing excludes Links](../../src/big_cabinet/keyline_drawers/listing.rs#L48).
+  and [tests standing](../../src/big_cabinet/keyline_drawers/members/tests.rs#L451); listing excludes Links.
   Don't infer recursive mirroring, replay deduplication or a child notification from that authority machinery.
 - **Selective mirrors and sponsorship.** In [ADR 019's catch-up case](2026-10-27-cabinet-drawers-and-selective-mirroring.md#L625),
   the origin event can precede local selection. Adding an old document to an accepted selection creates

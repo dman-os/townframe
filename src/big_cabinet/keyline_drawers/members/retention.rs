@@ -215,7 +215,7 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
 
     // Bob already applied the offline edit when he learns of removal. His worker must
     // retract it and later reapply it without a fresh roster write in either direction.
-    let index = bob.drawers.listing().datum_set();
+    let index = bob.drawers.datum_set();
     let projected = async |target: u8| {
         let expected = std::collections::BTreeMap::from([(
             entry(target).0,

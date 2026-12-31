@@ -34,7 +34,6 @@ pub use doc::DocsService;
 pub use doc::LedgerAccess;
 pub use doc::boot as boot_docs;
 
-mod drawer;
 pub mod grants;
 pub mod hive;
 

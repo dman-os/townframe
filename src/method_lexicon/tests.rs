@@ -276,7 +276,7 @@ fn an_error_envelope_names_a_variant_its_methods_lexicon_declares() {
     envelope_error_is_declared::<docs::ReadDatums>(docs::DocsError::Denied);
     envelope_error_is_declared::<docs::WriteDatums>(docs::DocsError::Access("no".to_owned()));
     envelope_error_is_declared::<drawers::ListDrawers>(drawers::DrawersError::Denied);
-    envelope_error_is_declared::<drawers::PutDoc>(drawers::DrawersError::Failed);
+    envelope_error_is_declared::<drawers::AddEntry>(drawers::DrawersError::Failed);
     envelope_error_is_declared::<drawers::IssueInvite>(drawers::DrawersError::HostingUnavailable);
     envelope_error_is_declared::<blobs::ReadBlob>(blobs::BlobsError::NotFound);
     envelope_error_is_declared::<nodules::ListNodules>(nodules::NodulesError::Denied);
@@ -425,11 +425,11 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
         ),
         (
             "org.example.daybook.docs.branchDoc",
-            json!({"capability": cap, "command": cmd, "docId": doc, "at": at, "path": "p", "placement": "x"}),
+            json!({"drawer": doc, "command": cmd, "docId": doc, "at": at, "path": "p"}),
         ),
         (
             "org.example.daybook.docs.createDoc",
-            json!({"capability": cap, "command": cmd, "placement": "x", "datums": {}}),
+            json!({"drawer": doc, "command": cmd, "datums": {}}),
         ),
         (
             "org.example.daybook.drawers.mintHostCapability",
@@ -456,8 +456,13 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"drawer": doc}),
         ),
         (
-            "org.example.daybook.drawers.putDoc",
-            json!({"capability": cap, "drawer": doc, "doc": doc}),
+            "org.example.daybook.drawers.addEntry",
+            json!({
+                "drawer": doc,
+                "command": cmd,
+                "item": {"$type": "org.example.daybook.drawer.entries.docItem", "doc": doc},
+                "share": {"$type": "org.example.daybook.drawer.entries.noShare", "empty": true},
+            }),
         ),
         (
             "org.example.daybook.drawers.changeText",

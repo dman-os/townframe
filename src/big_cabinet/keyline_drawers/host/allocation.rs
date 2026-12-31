@@ -11,7 +11,7 @@ use super::HostError;
 use super::Judged;
 use super::KeylineDrawers;
 use super::Reserved;
-use crate::keyline_drawers::listing::sqlite;
+use crate::keyline_drawers::followed::sqlite;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::realm::DrawerUse;
 use crate::keyline_drawers::realm::drawer_of;
@@ -26,7 +26,6 @@ pub(in crate::keyline_drawers) async fn create_local(
         .acquire_owned()
         .await
         .expect("never closed");
-    host.listing.catch_up().await?;
     let entries = match used_as {
         DrawerUse::Default => host.realms.default_entries().await?,
         DrawerUse::System => host.realms.system_entries().await?,
@@ -73,7 +72,7 @@ impl KeylineDrawers {
                 Ok(founded)
             }
             Err(error) => {
-                // Tracking the listing may have failed *after* the founding committed.
+                // Tracking the drawer may have failed *after* the founding committed.
                 // Never release the id in that case. Boot will finish tracking it.
                 if self.realms.get(reference.drawer).await?.is_none() {
                     self.commands.discard(&command).await?;
@@ -109,7 +108,7 @@ impl KeylineDrawers {
         }
         // The command reserved a fresh identity before minting. After retiring
         // every unfinished mint, only a committed founding can have kept its
-        // realm. Its receipt must not depend on the listing catching up.
+        // realm. Its receipt must not depend on the drawer being tracked.
         for (command, reference) in self.commands.pending_drawers().await? {
             if self.realms.get(reference.drawer).await?.is_some() {
                 self.commands.finish_drawer(&command).await?;

@@ -2,9 +2,9 @@
 //! write or create a document is a question of its standing in the authority graph, asked of
 //! Keyline directly.
 //!
-//! Both `drawer <id>` and `owned <id>` name the Drawer node's key written as a document id.
-//! A shared creation is rooted in the realm device and supplied into Shared. An owned creation
-//! is rooted in the Drawer node from its first change; placement only adds a curator attestation.
+//! What a drawer lists says which documents a request that names the drawer is about, and never what
+//! may be done with one: that is the standing of this node's realm in the drawer over the document,
+//! so a document listed without being shared is not reached.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -17,22 +17,21 @@ use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::views::AddDoc;
-use big_cabinet_core::drawer::views::EntryKind;
-use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
-use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_utils_rs::RequestContext;
 
+use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::members::DrawerError;
 use super::members::OpenDrawer;
 use crate::authority::Holder;
 use crate::doc::access::AccessError;
 use crate::doc::access::AccessFuture;
 use crate::doc::access::AccessRequest;
+use crate::doc::access::Creation;
 use crate::doc::access::DocAccess;
 use crate::hive::Acting;
 use crate::hive::Hive;
@@ -45,15 +44,6 @@ pub struct KeylineAccess {
 
 fn unavailable(error: impl std::fmt::Display) -> AccessError {
     AccessError::Unavailable(error.to_string())
-}
-
-fn target(placement: &str) -> Option<(EntryKind, DrawerId)> {
-    let (kind, id) = crate::drawer::parse_placement(placement)?;
-    Some((kind, drawer_of(&id).ok()?))
-}
-
-pub(super) fn placement_drawer(placement: &str) -> Option<DrawerId> {
-    target(placement).map(|(_, drawer)| drawer)
 }
 
 fn drawer_of(id: &DocId) -> Result<DrawerId, AccessError> {
@@ -71,7 +61,7 @@ fn doc_node(doc: &DocId) -> Result<Identifier, AccessError> {
     .map_err(|_| AccessError::Refused("not a document id".into()))
 }
 
-/// What an individual's standing in a drawer lets it do, in the old access vocabulary.
+/// What an individual's standing in a drawer lets it do, in the vocabulary of a document scope.
 pub(super) fn access_of(standing: Standing) -> Option<DrawerAccess> {
     match standing {
         Standing::Owner => Some(DrawerAccess::Admin),
@@ -108,30 +98,65 @@ impl KeylineAccess {
             .await[0])
     }
 
+    /// The drawer, if this node's seat there may add documents to it.
     async fn curator(&self, drawer: DrawerId) -> Result<Option<OpenDrawer>, AccessError> {
         if self.in_drawer(drawer).await? < Some(DrawerAccess::Write) {
             return Ok(None);
         }
-        let open = self
-            .drawers
-            .open_drawer(drawer)
-            .await
-            .map_err(unavailable)?;
-        Ok(open
-            .is_curator()
-            .await
-            .map_err(unavailable)?
-            .then_some(open))
+        let open = match self.drawers.open_drawer(drawer).await {
+            Ok(open) => open,
+            Err(HostError::Drawer(DrawerError::Denied { .. })) => return Ok(None),
+            Err(error) => return Err(unavailable(error)),
+        };
+        match open.is_curator().await {
+            Ok(true) => Ok(Some(open)),
+            Ok(false) | Err(DrawerError::Denied { .. }) => Ok(None),
+            Err(error) => Err(unavailable(error)),
+        }
     }
 
-    async fn may_create(&self, placement: &str) -> Result<bool, AccessError> {
-        match target(placement) {
-            Some((EntryKind::Owned, drawer)) => Ok(self.curator(drawer).await?.is_some()),
-            Some((EntryKind::Shared, drawer)) => {
-                Ok(self.in_drawer(drawer).await? >= Some(DrawerAccess::Write))
-            }
-            None => Ok(false),
+    /// What this node may do with each document `drawer` lists: at most `ceiling`, and no more than
+    /// the realm device there holds over the document itself. One it can't read is left out.
+    async fn reached(
+        &self,
+        drawer: DrawerId,
+        ceiling: DrawerAccess,
+        documents: Option<&BTreeSet<DocId>>,
+    ) -> Result<Vec<(DocId, DrawerAccess)>, AccessError> {
+        let index = self.drawers.datum_set();
+        let listed = match documents {
+            Some(only) => index.listed_among(drawer, only).await,
+            None => index.listed(drawer).await,
         }
+        .map_err(unavailable)?;
+        let device = Identifier::from(
+            self.drawers
+                .realm(drawer)
+                .await
+                .map_err(unavailable)?
+                .device,
+        );
+        // A name in a roster need not be a document's.
+        let (docs, asks): (Vec<_>, Vec<_>) = listed
+            .into_iter()
+            .filter_map(|doc| {
+                let node = doc_node(&doc).ok()?;
+                Some((doc, (device, node)))
+            })
+            .unzip();
+        let held = self.hive.standing_over(&asks).await;
+        Ok(docs
+            .into_iter()
+            .zip(held)
+            .filter_map(|(doc, power)| {
+                let level = match power? {
+                    Power::Relay => return None,
+                    Power::Read => DrawerAccess::Read,
+                    Power::Edit | Power::Admin => DrawerAccess::Write,
+                };
+                Some((doc, level.min(ceiling)))
+            })
+            .collect())
     }
 
     /// What this node's realm in the drawer lets it do: the standing of the realm's group.
@@ -164,12 +189,9 @@ impl DocAccess for KeylineAccess {
                     return Err(AccessError::Refused("insufficient document access".into()));
                 }
             }
-            if scope.drawer_steward || !scope.create.is_empty() || !scope.drawers.is_empty() {
-                self.catch_up().await?;
-            }
-            for placement in &scope.create {
-                if !self.may_create(placement).await? {
-                    return Err(AccessError::Refused("insufficient placement access".into()));
+            for drawer in &scope.create {
+                if self.curator(*drawer).await?.is_none() {
+                    return Err(AccessError::Refused("not a curator of the drawer".into()));
                 }
             }
             for (drawer, reach) in &scope.drawers {
@@ -188,69 +210,31 @@ impl DocAccess for KeylineAccess {
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool> {
         Box::pin(async move {
-            if matches!(request, AccessRequest::Create { .. }) {
-                self.catch_up().await?;
-            }
             Ok(match request {
                 AccessRequest::Read(doc) => self.over_doc(doc).await? >= Some(Power::Read),
                 AccessRequest::Write(doc) => self.over_doc(doc).await? >= Some(Power::Edit),
-                AccessRequest::Create { placement } => self.may_create(placement).await?,
+                AccessRequest::Create(drawer) => self.curator(drawer).await?.is_some(),
             })
         })
     }
 
-    fn owned_founder<'a>(&'a self, drawer: &'a DocId) -> AccessFuture<'a, Option<IndividualId>> {
-        Box::pin(async move {
-            self.catch_up().await?;
-            Ok(self
-                .curator(drawer_of(drawer)?)
-                .await?
-                .map(|open| open.acting().device))
-        })
-    }
-
-    /// Boot may replay after the graph commit but before the command was marked done. Catch the
-    /// listing up first; a recorded placement (even one since delisted) is not performed twice.
-    fn place<'a>(
+    fn creation<'a>(
         &'a self,
         _context: &'a RequestContext,
         _actor: Option<Uuid7>,
+        drawer: DrawerId,
         document: &'a DocId,
-        placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
+    ) -> AccessFuture<'a, Option<Creation>> {
         Box::pin(async move {
-            let Some((kind, drawer)) = target(placement) else {
-                return Err(AccessError::Refused("invalid drawer placement".into()));
-            };
-            self.catch_up().await?;
-            let held = self
-                .drawers
-                .listing()
-                .entry(drawer, document)
+            let open = self
+                .curator(drawer)
+                .await?
+                .ok_or_else(|| AccessError::Refused("not a curator of the drawer".into()))?;
+            self.drawers
+                .creation(&open, document)
                 .await
-                .map_err(unavailable)?;
-            if held.is_some() {
-                return Ok(());
-            }
-            match kind {
-                EntryKind::Shared => self
-                    .drawers
-                    .place_shared(AddDoc {
-                        drawer,
-                        doc: document.clone(),
-                    })
-                    .await
-                    .map_err(unavailable),
-                EntryKind::Owned => {
-                    let open = self.curator(drawer).await?.ok_or_else(|| {
-                        AccessError::Refused("owned placement requires a curator".into())
-                    })?;
-                    let doc = crate::hive::document_id(document)
-                        .map_err(|_| AccessError::Refused("not a document id".into()))?;
-                    open.attest(doc).await.map_err(unavailable)?;
-                    self.catch_up().await
-                }
-            }
+                .map(Some)
+                .map_err(unavailable)
         })
     }
 
@@ -259,7 +243,7 @@ impl DocAccess for KeylineAccess {
             // A write through the drawer is signed by this node's realm device there
             // ([`crate::hive::Acting::for_drawer`]), so the authority question is that device's
             // standing over the doc, asked of keyline directly. The listing is drawer
-            // membership, not authority: supplying or delisting a doc grants or revokes no
+            // membership, not authority: listing or removing a doc grants or revokes no
             // one's access, and a device may hold Edit through delegations the drawer knows
             // nothing about (it founded the doc, or was granted it elsewhere).
             let Some(realm) = self
@@ -290,31 +274,18 @@ impl DocAccess for KeylineAccess {
             if self.in_drawer(drawer).await? < Some(DrawerAccess::Read) {
                 return Ok(None);
             }
-            self.drawers
-                .listing()
-                .catch_up()
-                .await
-                .map_err(unavailable)?;
             Ok(Some(
-                self.drawers
-                    .listing()
-                    .entries(drawer)
-                    .await
-                    .map_err(unavailable)?
+                self.reached(drawer, DrawerAccess::Read, None)
+                    .await?
                     .into_iter()
-                    .filter(|entry| entry.state != EntryState::Delisted)
-                    .map(|entry| entry.doc)
+                    .map(|(doc, _)| doc)
                     .collect(),
             ))
         })
     }
 
-    fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
-        Box::pin(async move { self.drawers.listing().catch_up().await.map_err(unavailable) })
-    }
-
     fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(self.drawers.listing().subscribe())
+        Some(self.drawers.datum_set().subscribe_changes())
     }
 
     fn scoped_docs<'a>(
@@ -326,22 +297,15 @@ impl DocAccess for KeylineAccess {
         needed: DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
         Box::pin(async move {
-            // A poll page that filters its events by this answer drops what the listing has not caught
-            // up to, and the cursor moves on: the listing is read up to date, as `readable_in_drawer` does.
-            self.drawers
-                .listing()
-                .catch_up()
-                .await
-                .map_err(unavailable)?;
             let every_drawer;
             let drawers = if drawer_steward {
                 every_drawer = self
                     .drawers
-                    .list_drawers()
+                    .held_drawers()
                     .await
                     .map_err(unavailable)?
                     .into_iter()
-                    .map(|view| (DocId::new(view.drawer.node().0), DrawerAccess::Admin))
+                    .map(|held| (DocId::new(held.drawer.node().0), DrawerAccess::Admin))
                     .collect::<BTreeMap<_, _>>();
                 &every_drawer
             } else {
@@ -354,28 +318,18 @@ impl DocAccess for KeylineAccess {
                     continue;
                 };
                 let level = held.min(*asked);
+                if level < DrawerAccess::Read {
+                    continue;
+                }
                 let root = DocId::new(drawer.node().0);
-                if needed == DrawerAccess::Read
-                    && level >= DrawerAccess::Read
-                    && documents.is_none_or(|only| only.contains(&root))
+                if needed == DrawerAccess::Read && documents.is_none_or(|only| only.contains(&root))
                 {
                     // A root is not a listing member. Include it only when the drawer is real and
                     // readable, and never on a write reach.
                     docs.insert(root, level);
                 }
-                for entry in self
-                    .drawers
-                    .listing()
-                    .entries(drawer)
-                    .await
-                    .map_err(unavailable)?
-                {
-                    if entry.state == EntryState::Delisted
-                        || documents.is_some_and(|only| !only.contains(&entry.doc))
-                    {
-                        continue;
-                    }
-                    let best = docs.entry(entry.doc).or_insert(level);
+                for (doc, level) in self.reached(drawer, level, documents).await? {
+                    let best = docs.entry(doc).or_insert(level);
                     *best = (*best).max(level);
                 }
             }

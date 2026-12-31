@@ -1,5 +1,5 @@
 //! Ephemeral projection. Subscribe before taking the graph snapshot, then walk
-//! from its lower bound. Neither the listing cursor nor opening a document is a
+//! from its lower bound. Neither a listing move nor opening a document is a
 //! cause to rejudge a supply. The datum frontier replays and then stays open.
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -18,6 +18,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::*;
 use crate::index::datum_ref::DatumRefQuery;
+use crate::keyline_drawers::host::repository;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::realm::RealmEntry;
 
@@ -59,10 +60,6 @@ fn remove<K: Ord, V: Ord>(map: &mut BTreeMap<K, BTreeSet<V>>, key: &K, value: &V
             map.remove(key);
         }
     }
-}
-
-fn repository(err: impl std::fmt::Display) -> HostError {
-    big_cabinet_core::doc::DocsError::Repository(err.to_string()).into()
 }
 
 impl Discovery {
@@ -291,7 +288,6 @@ impl Discovery {
         }
         let tag = DatumTag::new(DrawerAnchor::ID).unwrap();
         for record in drawers
-            .listing()
             .datum_set()
             .query_docs(&docs, Some(&tag), None)
             .await
@@ -316,7 +312,6 @@ impl Discovery {
         dirty: &mut Dirty,
     ) -> Result<(), HostError> {
         for edge in drawers
-            .listing()
             .datum_set()
             .references
             .query(query)
@@ -444,14 +439,13 @@ pub async fn discover(
     drawers: Arc<KeylineDrawers>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<(), HostError> {
-    let mut moves = drawers.listing().subscribe_moves();
+    let mut moves = drawers.datum_set().subscribe_moves();
     let mut graph = drawers.hive().moves();
     let mut walk = certificates::snapshot(drawers.hive()).await;
     // The initial per-Shared candidate query covers the existing rows. Start
     // the live reader just before it rather than replaying unrelated histories.
     use big_sync_core::revisioned_store::RevisionedStore;
     let after = drawers
-        .listing()
         .datum_set()
         .latest_revision()
         .await
@@ -459,7 +453,6 @@ pub async fn discover(
     let tags = [DrawerDescriptor::ID, DrawerAnchor::ID, NodeTicket::ID]
         .map(|tag| (DatumTag::new(tag).unwrap(), after));
     let mut reader = drawers
-        .listing()
         .datum_set()
         .open_tags(tags)
         .await
@@ -491,7 +484,7 @@ pub async fn discover(
                 batch = moves.recv() => match batch {
                     Ok(docs) if !docs.is_empty() => (),
                     Ok(_) | Err(RecvError::Lagged(_)) => state.membership(&drawers, &mut dirty).await?,
-                    Err(RecvError::Closed) => unreachable!("the listing outlives discovery"),
+                    Err(RecvError::Closed) => unreachable!("the datum set outlives discovery"),
                 },
                 wake = graph.changed() => {
                     wake.expect("the hive outlives discovery");

@@ -2,23 +2,19 @@
   "defs": {
     "CreateDoc": {
       "properties": {
-        "capability": {
-          "type": "string"
-        },
         "command": {
           "type": "string"
         },
         "datums": {
           "type": "unknown"
         },
-        "placement": {
+        "drawer": {
           "type": "string"
         }
       },
       "required": [
-        "capability",
         "command",
-        "placement",
+        "drawer",
         "datums"
       ],
       "type": "object"

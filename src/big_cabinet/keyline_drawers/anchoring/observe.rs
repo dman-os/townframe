@@ -61,7 +61,6 @@ async fn affected(
             keys.insert(route.datum_key);
         } else if seen.insert(route.datum_key.clone()) {
             for edge in drawers
-                .listing()
                 .datum_set()
                 .references
                 .query(DatumRefQuery::Target(route))
@@ -96,7 +95,6 @@ async fn observe(
     let mut private = None;
     let tags = [Anchorship::ID, Contact::ID, NodeTicket::ID];
     let mut reader = drawers
-        .listing()
         .datum_set()
         .open_tags(tags.map(|tag| (DatumTag::new(tag).unwrap(), 0)))
         .await

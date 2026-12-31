@@ -6,6 +6,7 @@ use secret_utils_rs::SecretStore;
 use super::*;
 use crate::authority::Authority;
 use crate::authority::Holder;
+use crate::doc::access::Creation;
 use crate::hive::test_support::TestHive;
 
 struct ScopeAccess {
@@ -42,14 +43,14 @@ impl DocAccess for ScopeAccess {
         panic!("availability must not fall back to identity authorization")
     }
 
-    fn place<'a>(
+    fn creation<'a>(
         &'a self,
         _context: &'a RequestContext,
         _actor: Option<Uuid7>,
+        _drawer: DrawerId,
         _document: &'a DocId,
-        _placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
-        panic!("availability must not place documents")
+    ) -> AccessFuture<'a, Option<Creation>> {
+        panic!("availability must not create documents")
     }
 
     fn scoped_docs<'a>(
@@ -122,7 +123,7 @@ impl Node {
             issuer: authority.root,
             namespace,
             access: Arc::<ScopeAccess>::clone(&access),
-            sql: sqlite_rs::test_support::db(&[]).unwrap().clone(),
+            sql: hive.db.clone(),
             datum_set: None,
             datum_ref: None,
         })

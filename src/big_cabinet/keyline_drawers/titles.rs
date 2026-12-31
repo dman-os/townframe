@@ -149,8 +149,7 @@ impl KeylineDrawers {
             return Ok(DrawerText::default());
         };
         let descriptor = &entry.descriptor;
-        let document = crate::hive::document_id(descriptor)
-            .map_err(|_| HostError::NotADoc(descriptor.clone()))?;
+        let document = crate::hive::document_id(descriptor)?;
         // The hive can open a document on another individual's standing. Check this
         // realm even on cache hits: grants can change without either document moving.
         let hive = self.hive();
@@ -204,8 +203,7 @@ impl KeylineDrawers {
         };
         let mut text = DrawerText::default();
         if let Some(sensitive) = &reading.sensitive {
-            let id = crate::hive::document_id(sensitive)
-                .map_err(|_| HostError::NotADoc(sensitive.clone()))?;
+            let id = crate::hive::document_id(sensitive)?;
             if hive.standing(id.into(), &reader).await[0] >= Some(Power::Read)
                 && let Some(held) = hive.doc_head_state(&id).await
             {

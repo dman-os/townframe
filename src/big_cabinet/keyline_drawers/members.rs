@@ -19,9 +19,6 @@
 //! - **Remove a member manager or a curator-admin**: costs a rotation ([`OpenDrawer::rotate`]), because
 //!   whoever ever held Admin over a role keeps deny-only revocation power over it forever. An
 //!   owner does it, as one batch.
-//! - **Include another drawer**: anyone with standing of at least the level in the child; the
-//!   inclusion rides their standing. A drawer that wants its managers to cut inclusions, or
-//!   inclusions that outlive the includer, routes them through a Links role.
 //!
 //! # One plan per operation, including the descriptor
 //!
@@ -37,7 +34,6 @@ use std::sync::Arc;
 use big_cabinet_core::anchoring::MemberRole;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
-use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleEntry;
@@ -414,16 +410,14 @@ impl OpenDrawer {
         self.commit_change(batch, who, Change::Remove(role)).await
     }
 
-    /// Remove a curator seat, preserving observed decisions that would otherwise lapse
-    /// on documents the drawer can still list independently of that seat.
+    /// Remove a curator seat. What the curator listed and removed stands: it is written in the
+    /// drawer's rosters, and not judged by who may write there now.
     pub async fn remove_curator(&self, who: Identifier) -> Result<(), DrawerError> {
-        let version = self.hive.certificate_version().await;
         let curators = self.administered(RoleKind::Curators).await?;
         self.active_curators().await?;
         let mut batch = MembershipBatch::new();
         batch.revoke(who, group(curators), true);
         self.revoke_profiles(&mut batch, who).await?;
-        self.carry_forward(&mut batch, version, curators).await?;
         self.commit_change(batch, who, Change::Remove(MemberRole::Curator))
             .await
     }
@@ -482,11 +476,10 @@ impl OpenDrawer {
 
     /// Move `who` to `role` from whichever of the Members and Curators seats they hold, in one
     /// batch. A person can hold both seats, so both are looked at. The old membership is revoked
-    /// (keeping what they admitted), and the listings of a curator who stops being one are carried
-    /// forward as in [`Self::remove_curator`]. Their profile is still a member's, so its grant
+    /// (keeping what they admitted), and what a curator who stops being one listed stands, as in
+    /// [`Self::remove_curator`]. Their profile is still a member's, so its grant
     /// stays. Someone with no seat is refused: this is not a way in.
     pub async fn set_role(&self, who: Identifier, role: ContentRole) -> Result<(), DrawerError> {
-        let version = self.hive.certificate_version().await;
         let members = self.administered(RoleKind::Members).await?;
         let curators = self.administered(RoleKind::Curators).await?;
         let (seat, power, recorded) = match role {
@@ -523,7 +516,6 @@ impl OpenDrawer {
         }
         if curator.is_some() && role != ContentRole::Curator {
             self.active_curators().await?;
-            self.carry_forward(&mut batch, version, curators).await?;
         }
         self.commit_change(batch, who, Change::Role(recorded)).await
     }
@@ -547,38 +539,6 @@ impl OpenDrawer {
         }
         let mut batch = MembershipBatch::new();
         batch.add(who, group(members), power_of(level));
-        self.commit(self.acting.device, batch).await.map(drop)
-    }
-
-    /// Include the drawer `parent` in this one at `level`, riding `by`'s own standing in this
-    /// drawer (no admission step: Keyline refuses a level `by` does not hold). Parent members
-    /// reach this drawer's docs at the lower of their level and `level`. With `through_links` the
-    /// inclusion is a member of the Links role instead, which the drawer's managers can cut.
-    pub async fn include(
-        &self,
-        parent: DrawerId,
-        level: Level,
-        through_links: bool,
-    ) -> Result<(), DrawerError> {
-        let target = if through_links {
-            self.role(RoleKind::Links)?
-        } else {
-            self.reference.drawer.node()
-        };
-        let mut batch = MembershipBatch::new();
-        batch.add(identifier(parent.node()), group(target), power_of(level));
-        self.commit(self.acting.device, batch).await.map(drop)
-    }
-
-    /// Cut an inclusion `by` made, or, for one made through Links, any manager's.
-    pub async fn cut(&self, parent: DrawerId, through_links: bool) -> Result<(), DrawerError> {
-        let target = if through_links {
-            self.role(RoleKind::Links)?
-        } else {
-            self.reference.drawer.node()
-        };
-        let mut batch = MembershipBatch::new();
-        batch.revoke(identifier(parent.node()), group(target), false);
         self.commit(self.acting.device, batch).await.map(drop)
     }
 
@@ -653,38 +613,6 @@ impl OpenDrawer {
         Ok(inventory)
     }
 
-    /// A curator's attestation lists an owned root only, never a shared doc.
-    /// Relay can convey ciphertext but cannot keep a plaintext route alive.
-    pub(crate) async fn attest(&self, doc: DocumentId) -> Result<(), DrawerError> {
-        let mut batch = MembershipBatch::new();
-        batch.add(identifier(self.reference.drawer.node()), doc, Power::Relay);
-        self.commit(self.acting.device, batch).await.map(drop)
-    }
-
-    /// A native Edit supply rides `by`'s own standing. Even a non-curator can
-    /// grant access this way, but only a current curator's supply can list a doc.
-    #[cfg(test)]
-    pub(super) async fn supply(
-        &self,
-        doc: DocumentId,
-        by: IndividualId,
-    ) -> Result<(), DrawerError> {
-        self.supply_at(doc, by, Level::Edit).await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn supply_at(
-        &self,
-        doc: DocumentId,
-        by: IndividualId,
-        level: Level,
-    ) -> Result<(), DrawerError> {
-        let shared = self.role(RoleKind::Shared)?;
-        let mut batch = MembershipBatch::new();
-        batch.add(identifier(shared), doc, power_of(level));
-        self.commit(by, batch).await.map(drop)
-    }
-
     // A retired Curators node still has members. Rotation cuts its Edit supply
     // to the drawer; a handle opened before that cut must not use the old seats.
     async fn active_curators(&self) -> Result<Identifier, DrawerError> {
@@ -706,26 +634,6 @@ impl OpenDrawer {
             .standing(curators, &[self.acting.device.into()])
             .await[0]
             .is_some_and(Power::is_editor))
-    }
-
-    /// A curator hides a doc without granting plaintext access via Delisted (a role
-    /// the Drawer node itself reaches at Read) or cutting any existing access.
-    pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError> {
-        let version = self.hive.certificate_version().await;
-        let curators = self.active_curators().await?;
-        let signer = self.acting.steward;
-        if !self.hive.standing(curators, &[signer.into()]).await[0].is_some_and(Power::is_editor) {
-            return Err(DrawerError::Denied {
-                needs: RoleKind::Curators,
-            });
-        }
-        let hide = big_hive::certificates::Annotation::Relay {
-            subject: doc.into(),
-            audience: identifier(self.role(RoleKind::Delisted)?),
-        };
-        let mut batch = MembershipBatch::new();
-        batch.annotate_at(version, move |_| Box::pin(async move { Some(vec![hide]) }));
-        self.commit(signer, batch).await.map(drop)
     }
 
     /// The direct memberships of `role`'s node, by member and level.
@@ -754,7 +662,6 @@ impl OpenDrawer {
     /// Rotation is refused if this build does not understand every role: an unhandled role may
     /// need its grants rewired to cut off the old generation or preserve the survivors' access.
     pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
-        let version = self.hive.certificate_version().await;
         let owners = self.administered(RoleKind::Owners).await?;
         // Keep this exhaustive so adding a role requires deciding how rotation handles it.
         for entry in &self.descriptor.roles {
@@ -888,8 +795,6 @@ impl OpenDrawer {
                 _ => {}
             }
         }
-        self.carry_forward(&mut batch, version, key(reserved_curators.id()))
-            .await?;
         let mut plan = Plan::new(&self.hive);
         self.record_change(
             &mut plan,

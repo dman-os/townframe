@@ -148,6 +148,21 @@ impl DocsService {
             }),
         }
     }
+
+    /// The receipt of the command that took `command` while this request was preparing it. If that one
+    /// failed since, the id is free again and the caller can retry.
+    pub(super) async fn replayed(
+        &self,
+        command: &CommandId,
+        digest: [u8; 32],
+        signer: Uuid7,
+    ) -> Result<WriteReceipt, DocsError> {
+        self.replay(command, digest, signer)
+            .await?
+            .ok_or_else(|| DocsError::CommandInFlight {
+                command: command.clone(),
+            })
+    }
 }
 
 impl Codec {
@@ -505,49 +520,6 @@ impl DocsService {
         let context = RequestContext::root();
         for row in self.commands.unresolved().await? {
             match (row.kind, row.state, row.document.clone()) {
-                // The id was never reserved, so nothing was founded.
-                (Kind::Create, State::Pending, None) => {
-                    self.commands.discard(&row.command).await?;
-                }
-                (Kind::Create, State::Pending | State::Committed, Some(document)) => {
-                    let heads = if row.state == State::Pending {
-                        let Some(handle) = self.target_handle(&row.command, &document).await?
-                        else {
-                            continue;
-                        };
-                        let heads = Self::heads_of(&handle).await?;
-                        self.commands
-                            .advance(&row.command, State::Committed, &heads)
-                            .await?;
-                        heads
-                    } else {
-                        row.heads
-                    };
-                    let Some(Detail::Create { owner_id }) = row.detail else {
-                        unreachable!("a create row records its placement authority");
-                    };
-                    let placement = row.placement.expect("a create row names its placement");
-                    match self
-                        .settle_create(
-                            &context,
-                            &row.command,
-                            owner_id,
-                            &document,
-                            &placement,
-                            &heads,
-                        )
-                        .await
-                    {
-                        // Curation may lapse after founding. Keep the durable root in flight
-                        // for a later boot without blocking recovery of other commands.
-                        Err(DocsError::Denied)
-                            if crate::drawer::owned_drawer(&placement).is_some() =>
-                        {
-                            continue;
-                        }
-                        result => result?,
-                    }
-                }
                 (Kind::Write, State::Pending, Some(document)) => {
                     let Some(handle) = self.target_handle(&row.command, &document).await? else {
                         continue;
@@ -557,33 +529,10 @@ impl DocsService {
                         Self::on_doc(&handle, move |doc| committed_change(doc, &command)).await?;
                     match committed {
                         Some(hash) => {
-                            self.commands
-                                .advance(&row.command, State::Done, &[hash])
-                                .await?;
+                            self.commands.finish(&row.command, &[hash]).await?;
                         }
                         None => self.commands.discard(&row.command).await?,
                     }
-                }
-                (Kind::Branch, State::Pending, None) => {
-                    self.commands.discard(&row.command).await?;
-                }
-                (Kind::Branch, State::Pending, Some(branch)) => {
-                    let Some(handle) = self.target_handle(&row.command, &branch).await? else {
-                        continue;
-                    };
-                    let heads = Self::heads_of(&handle).await?;
-                    self.commands
-                        .advance(&row.command, State::Committed, &heads)
-                        .await?;
-                    self.recover_branch(
-                        &context,
-                        &Row {
-                            state: State::Committed,
-                            heads,
-                            ..row
-                        },
-                    )
-                    .await?;
                 }
                 (Kind::Branch, State::Committed, Some(_)) => {
                     self.recover_branch(&context, &row).await?;
@@ -607,9 +556,7 @@ impl DocsService {
                     .await?;
                     match merged {
                         Some(heads) => {
-                            self.commands
-                                .advance(&row.command, State::Done, &heads)
-                                .await?;
+                            self.commands.finish(&row.command, &heads).await?;
                         }
                         None => self.commands.discard(&row.command).await?,
                     }
@@ -622,7 +569,7 @@ impl DocsService {
         self.commands.purge_done().await
     }
 
-    /// The existing document a pending write, merge, create or branch names. `None` once the command is
+    /// The existing document a pending write or merge names. `None` once the command is
     /// discarded because the document is gone, or while the document is still materializing:
     /// whether the change landed is not yet knowable then, so the row stays in flight for the
     /// next boot pass.

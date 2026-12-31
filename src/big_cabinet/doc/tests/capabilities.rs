@@ -10,6 +10,7 @@ use big_cabinet_core::query::Predicate;
 
 use super::*;
 use crate::authority::Holder;
+use crate::doc::access::Creation;
 use crate::test_poll::Poller;
 
 async fn actor(node: &Node, path: &str, rights: Rights) -> OpenedActor {
@@ -84,9 +85,7 @@ async fn datum_requests_require_a_live_docs_grant_bound_to_the_presenter() {
         optimistic: false,
     };
     let write = WriteDatums {
-        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
-            [0; 32],
-        )),
+        drawer: DRAWER,
         command: None,
         doc_id: created.doc_id,
         mode: WriteMode::AtCurrent,
@@ -222,9 +221,7 @@ async fn conditional_edit(node: &Node) -> (WriteReceipt, Authorization, WriteDat
         signer: owner.capability,
     };
     let write = WriteDatums {
-        drawer: big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey(
-            [0; 32],
-        )),
+        drawer: DRAWER,
         command: Some(CommandId::try_from("edit".to_owned()).unwrap()),
         doc_id: created.doc_id.clone(),
         mode: WriteMode::IfDocUnchanged {
@@ -289,9 +286,6 @@ async fn cancelling_a_local_write_before_submission_leaves_its_command_retryable
         fn for_listed<'a>(&'a self, _: &'a DocId) -> BoxFuture<'a, Option<IndividualId>> {
             unreachable!()
         }
-        fn for_placement<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<IndividualId>> {
-            unreachable!()
-        }
         fn sign<'a>(
             &'a self,
             _: IndividualId,
@@ -305,7 +299,7 @@ async fn cancelling_a_local_write_before_submission_leaves_its_command_retryable
     authorization.signer = actor(&node, "plugin", Rights::USE).await.capability;
     let docs = node.docs.as_ref().unwrap();
     let blocked = Arc::new(Resolving(Notify::new()));
-    node.hive().acting.bind(blocked.clone());
+    node.hive().acting.bind(Arc::<Resolving>::clone(&blocked));
     for reason in ["drop", "deadline", "cancel"] {
         let command = CommandId::try_from(reason.to_owned()).unwrap();
         write.command = Some(command.clone());
@@ -350,7 +344,7 @@ async fn cancelling_a_local_write_before_submission_leaves_its_command_retryable
         done
     );
 
-    node.hive().acting.bind(blocked.clone());
+    node.hive().acting.bind(Arc::<Resolving>::clone(&blocked));
     write.command = Some(CommandId::try_from("shutdown".to_owned()).unwrap());
     let mut call = Box::pin(docs.write_on_behalf(&context, authorization, write.clone()));
     tokio::select! {
@@ -528,9 +522,7 @@ async fn a_trusted_service_can_sign_on_behalf_without_lending_the_signer_its_gra
         (3, bound.capability_id, None, &owner),
     ] {
         let write = WriteDatums {
-            drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                big_cabinet_core::drawer::GroupKey([0; 32]),
-            ),
+            drawer: DRAWER,
             command: None,
             doc_id: created.doc_id.clone(),
             mode: WriteMode::AtCurrent,
@@ -654,9 +646,7 @@ async fn a_trusted_service_can_sign_on_behalf_without_lending_the_signer_its_gra
                 RequestContext::root(),
                 Authorization::identity(narrowed.capability_id).metadata(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32])
-                    ),
+                    drawer: DRAWER,
                     command: None,
                     doc_id: created.doc_id,
                     mode: WriteMode::AtCurrent,
@@ -702,9 +692,7 @@ async fn a_write_condition_cannot_observe_a_datum_outside_the_grant() {
             .await
             .unwrap();
         let write = WriteDatums {
-            drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                big_cabinet_core::drawer::GroupKey([0; 32]),
-            ),
+            drawer: DRAWER,
             command: None,
             doc_id: created.doc_id.clone(),
             mode: WriteMode::IfDatumsUnchanged {
@@ -761,9 +749,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
                 RequestContext::root(),
                 Authorization::identity(capability).metadata(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32])
-                    ),
+                    drawer: DRAWER,
                     command: None,
                     doc_id: created.doc_id.clone(),
                     mode: WriteMode::AtCurrent,
@@ -782,9 +768,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
                 RequestContext::root(),
                 Authorization::identity(capability).metadata(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32])
-                    ),
+                    drawer: DRAWER,
                     command: None,
                     doc_id: created.doc_id.clone(),
                     mode: WriteMode::AtCurrent,
@@ -802,9 +786,7 @@ async fn a_document_capability_limits_set_and_remove_to_its_datum_kinds() {
                 RequestContext::root(),
                 Authorization::identity(capability).metadata(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32])
-                    ),
+                    drawer: DRAWER,
                     command: None,
                     doc_id: created.doc_id,
                     mode: WriteMode::AtCurrent,
@@ -989,13 +971,8 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
         Rights::USE | Rights::NARROW | Rights::DELEGATE | Rights::MINT_CHILD,
     )
     .await;
-    node.grant(
-        &owner,
-        LedgerAccess::object(AccessRequest::Create {
-            placement: PLACEMENT,
-        }),
-    )
-    .await;
+    node.grant(&owner, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+        .await;
     let victim = actor(&node, "victim", Rights::USE).await;
     let agent = node
         .authority
@@ -1079,9 +1056,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
                     }
                     .metadata(),
                     WriteDatums {
-                        drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                            big_cabinet_core::drawer::GroupKey([0; 32])
-                        ),
+                        drawer: DRAWER,
                         command: None,
                         doc_id: created.doc_id.clone(),
                         mode: WriteMode::AtCurrent,
@@ -1098,9 +1073,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
             RequestContext::root(),
             Authorization::identity(delegate.capability_id).metadata(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                    big_cabinet_core::drawer::GroupKey([0; 32]),
-                ),
+                drawer: DRAWER,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,
@@ -1140,9 +1113,7 @@ async fn a_delegate_handle_cannot_be_rebound_to_another_actor_nor_sign_as_one() 
             RequestContext::root(),
             Authorization::identity(introduced.capability_id).metadata(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                    big_cabinet_core::drawer::GroupKey([0; 32]),
-                ),
+                drawer: DRAWER,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,
@@ -1175,7 +1146,7 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
                 created.doc_id.clone(),
                 big_cabinet_core::doc::DatumKinds::All,
             )]),
-            create: BTreeSet::from([PLACEMENT.into()]),
+            create: BTreeSet::from([DRAWER]),
             ..DocScope::default()
         },
         Rights::USE | Rights::NARROW,
@@ -1223,7 +1194,7 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
                             created.doc_id.clone(),
                             big_cabinet_core::doc::DatumKinds::All
                         )]),
-                        create: BTreeSet::from([PLACEMENT.into()]),
+                        create: BTreeSet::from([DRAWER]),
                         ..DocScope::default()
                     })
                     .unwrap()
@@ -1270,8 +1241,7 @@ async fn resource_requests_refuse_identity_unbound_and_wrong_namespace_without_f
 }
 
 async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id: &DocId) {
-    let dummy_drawer =
-        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([0; 32]));
+    let dummy_drawer = DRAWER;
     assert_eq!(
         op(node
             .client()
@@ -1324,12 +1294,12 @@ async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id:
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 CreateDoc {
-                    capability,
                     command: "denied-create".to_owned().try_into().unwrap(),
-                    placement: PLACEMENT.into(),
+                    drawer: DRAWER,
                     datums: BTreeMap::new(),
                 },
             )
@@ -1339,16 +1309,16 @@ async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id:
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 BranchDoc {
-                    capability,
                     command: "denied-branch".to_owned().try_into().unwrap(),
                     doc_id: doc_id.clone(),
                     at: At::Current,
                     path: "/denied".into(),
                     stealth: false,
-                    placement: PLACEMENT.into(),
+                    drawer: DRAWER,
                 },
             )
             .await),
@@ -1410,48 +1380,6 @@ async fn assert_resource_requests_denied(node: &Node, capability: CapId, doc_id:
     ));
 }
 
-/// Delegates to the ledger, but parks every placement forever after reporting it, so a create or
-/// branch stops between committing its document and granting its owner access.
-struct InterruptedPlacement {
-    ledger: Arc<LedgerAccess>,
-    entered: tokio::sync::mpsc::UnboundedSender<(Option<Uuid7>, DocId, String)>,
-}
-
-impl DocAccess for InterruptedPlacement {
-    fn prove<'a>(
-        &'a self,
-        context: &'a RequestContext,
-        holder: Holder,
-        scope: &'a DocScope,
-    ) -> AccessFuture<'a, Vec<CapId>> {
-        self.ledger.prove(context, holder, scope)
-    }
-
-    fn check<'a>(
-        &'a self,
-        context: &'a RequestContext,
-        holder: Holder,
-        request: AccessRequest<'a>,
-    ) -> AccessFuture<'a, bool> {
-        self.ledger.check(context, holder, request)
-    }
-
-    fn place<'a>(
-        &'a self,
-        _context: &'a RequestContext,
-        actor: Option<Uuid7>,
-        document: &'a DocId,
-        placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
-        Box::pin(async move {
-            self.entered
-                .send((actor, document.clone(), placement.to_owned()))
-                .unwrap();
-            std::future::pending().await
-        })
-    }
-}
-
 /// Asserts, for every subject, whether `access` grants it both read and write on each receipt.
 async fn assert_doc_access(
     access: &LedgerAccess,
@@ -1480,320 +1408,135 @@ async fn assert_doc_access(
     }
 }
 
-/// The create and branch requests the recovery test interrupts, each with a handle minted for
-/// the owner (the plugin signs only by being presented as the call's signer), and the scopes the
-/// handles were minted for.
-async fn bound_creation_requests(
-    node: &Node,
-    owner: &OpenedActor,
-    signer: &OpenedActor,
-    origin: &WriteReceipt,
-) -> (DocScope, DocScope, CreateDoc, BranchDoc) {
-    let create_scope = DocScope {
-        create: BTreeSet::from([PLACEMENT.into()]),
-        ..DocScope::default()
-    };
-    let source = mint(
-        node,
-        Authorization::identity(owner.capability),
-        create_scope.clone(),
-        Rights::USE | Rights::NARROW,
+/// A plugin that creates or branches through its owner's handle signs what it writes, and the owner
+/// is the one granted access to it. A retry answers with the same receipt, after a restart too.
+#[tokio::test]
+async fn creation_grants_the_originating_actor_and_not_the_bound_signer() {
+    let mut node = Node::boot().await;
+    let owner = actor(
+        &node,
+        "owner",
+        Rights::USE | Rights::NARROW | Rights::DELEGATE | Rights::MINT_CHILD,
     )
     .await;
-    let bound = mint(
-        node,
-        Authorization {
-            authority: source.capability_id,
-            signer: owner.capability,
-        },
-        create_scope.clone(),
-        Rights::USE | Rights::NARROW,
-    )
-    .await;
-    let attenuated = node
+    node.grant(&owner, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+        .await;
+    // The plugin is the owner's own descendant, the only kind of actor the owner can introduce a
+    // handle to.
+    let signer = node
         .authority
         .client
         .call(
             RequestContext::root(),
-            AttenuateCapability {
-                capability: bound.capability_id,
+            OpenActor {
+                parent: owner.capability,
+                path: "owner/plugin".into(),
                 rights: Rights::USE,
-                subject: None,
             },
         )
         .await
         .unwrap();
+    let origin = node
+        .create(&owner, "origin", [(key("main"), note("content"))])
+        .await
+        .unwrap();
+    let scope = DocScope {
+        write: BTreeMap::from([(origin.doc_id.clone(), DatumKinds::All)]),
+        create: BTreeSet::from([DRAWER]),
+        ..DocScope::default()
+    };
     let create = CreateDoc {
-        capability: attenuated.capability_id,
         command: "bound-create".to_owned().try_into().unwrap(),
-        placement: PLACEMENT.into(),
+        drawer: DRAWER,
         datums: BTreeMap::from([(key("main"), note("content"))]),
     };
-    let branch_scope = DocScope {
-        write: std::collections::BTreeMap::from([(
-            origin.doc_id.clone(),
-            big_cabinet_core::doc::DatumKinds::All,
-        )]),
-        ..create_scope.clone()
-    };
-    let branch_cap = mint(
-        node,
-        Authorization {
-            authority: owner.capability,
-            signer: signer.capability,
-        },
-        branch_scope.clone(),
-        Rights::USE,
-    )
-    .await;
     let branch = BranchDoc {
-        capability: branch_cap.capability_id,
         command: "bound-branch".to_owned().try_into().unwrap(),
         doc_id: origin.doc_id.clone(),
         at: At::Current,
         path: "/plugin".into(),
         stealth: false,
-        placement: PLACEMENT.into(),
+        drawer: DRAWER,
     };
-    (create_scope, branch_scope, create, branch)
-}
-
-#[tokio::test]
-async fn creation_and_recovery_grant_originating_actor_not_bound_signer() {
-    use crate::doc::commands::Commands;
-    use crate::doc::commands::Detail;
-    use crate::doc::commands::Kind;
-    use crate::doc::commands::Row;
-    use crate::doc::commands::State;
-
-    let mut node = Node::boot().await;
-    let owner = node.writer("owner").await;
-    let signer = actor(&node, "plugin", Rights::USE).await;
-    let origin = node
-        .create(&owner, "origin", [(key("main"), note("content"))])
-        .await
-        .unwrap();
-    node.crash_docs().await;
-    let (entered, mut placements) = tokio::sync::mpsc::unbounded_channel();
-    let access = Arc::new(InterruptedPlacement {
-        ledger: Arc::clone(&node.access),
-        entered,
-    });
-    node.start_with(access, None).await.unwrap();
-    let (create_scope, branch_scope, mut create, mut branch) =
-        bound_creation_requests(&node, &owner, &signer, &origin).await;
-    // Each handle is bound to the owner; the plugin signs because the call presents the plugin's
-    // handle as its signer.
-    let through = |handle: CapId, signer: CapId| {
-        Authorization {
-            authority: handle,
-            signer,
-        }
-        .metadata()
+    let run = async |node: &Node, handle: CapId, signer: CapId| {
+        let through = || {
+            Authorization {
+                authority: handle,
+                signer,
+            }
+            .metadata()
+        };
+        let client = node.client();
+        [
+            op(client
+                .call_with(RequestContext::root(), through(), create.clone())
+                .await),
+            op(client
+                .call_with(RequestContext::root(), through(), branch.clone())
+                .await),
+        ]
     };
-    let creating = {
-        let client = node.client().clone();
-        let request = create.clone();
-        let metadata = through(request.capability, signer.capability);
-        tokio::spawn(async move {
-            client
-                .call_with(RequestContext::root(), metadata, request)
-                .await
-        })
+    let introduced = async |node: &Node| {
+        op(node
+            .client()
+            .call_with(
+                RequestContext::root(),
+                Authorization::identity(owner.capability).metadata(),
+                MintDocCapability {
+                    capability: None,
+                    scope: scope.clone(),
+                    rights: Rights::USE,
+                    subject: Some(signer.actor.actor_id),
+                },
+            )
+            .await)
+        .unwrap()
     };
-    let branching = {
-        let client = node.client().clone();
-        let request = branch.clone();
-        let metadata = through(request.capability, signer.capability);
-        tokio::spawn(async move {
-            client
-                .call_with(RequestContext::root(), metadata, request)
-                .await
-        })
+    let handle = introduced(&node).await;
+    let receipts = run(&node, handle.capability_id, signer.capability).await;
+    let [Ok(created), Ok(branched)] = receipts else {
+        panic!("{receipts:?}");
     };
-    let entered = [
-        placements.recv().await.unwrap(),
-        placements.recv().await.unwrap(),
-    ];
-    let ledger = Commands::open(node.sql.clone()).await.unwrap();
-    let rows = [
-        ledger.get(&create.command).await.unwrap().unwrap(),
-        ledger.get(&branch.command).await.unwrap().unwrap(),
-    ];
-    for (row, kind, detail) in [
-        (
-            &rows[0],
-            Kind::Create,
-            Detail::Create {
-                owner_id: Some(owner.actor.actor_id),
-            },
-        ),
-        (
-            &rows[1],
-            Kind::Branch,
-            Detail::Branch {
-                origin: origin.doc_id.clone(),
-                path: branch.path.clone(),
-                stealth: branch.stealth,
-                owner_id: Some(owner.actor.actor_id),
-            },
-        ),
-    ] {
-        assert_eq!(
-            (row.kind, row.actor, row.state, row.detail.as_ref()),
-            (kind, signer.actor.actor_id, State::Committed, Some(&detail))
-        );
-        assert_eq!(row.placement.as_deref(), Some(PLACEMENT));
-        assert!(!row.heads.is_empty());
-    }
-    let receipts = rows.each_ref().map(|row| WriteReceipt {
-        doc_id: row.document.clone().unwrap(),
-        heads: row.heads.clone(),
-    });
+    let receipts = [created, branched];
     assert_ne!(receipts[0].doc_id, receipts[1].doc_id);
-    assert_eq!(
-        entered.into_iter().collect::<BTreeSet<_>>(),
-        receipts
-            .iter()
-            .map(|receipt| {
-                (
-                    Some(owner.actor.actor_id),
-                    receipt.doc_id.clone(),
-                    PLACEMENT.to_owned(),
-                )
-            })
-            .collect::<BTreeSet<_>>()
-    );
+    let other_owner = node.writer("other-owner").await;
     assert_doc_access(
         &node.access,
-        &receipts,
-        &[(&owner, false), (&signer, false)],
-    )
-    .await;
-    assert_eq!(
-        op(node
-            .client()
-            .call_with(
-                RequestContext::root(),
-                through(create.capability, signer.capability),
-                create.clone()
-            )
-            .await),
-        Err(DocsError::CommandInFlight {
-            command: create.command.clone(),
-        })
-    );
-    assert_eq!(
-        op(node
-            .client()
-            .call_with(
-                RequestContext::root(),
-                through(branch.capability, signer.capability),
-                branch.clone()
-            )
-            .await),
-        Err(DocsError::CommandInFlight {
-            command: branch.command.clone(),
-        })
-    );
-    let other_owner = node.writer("other-owner").await;
-    for (authorization, presenting) in [
-        (Authorization::identity(owner.capability), owner.capability),
-        (
-            Authorization {
-                authority: other_owner.capability,
-                signer: signer.capability,
-            },
-            signer.capability,
-        ),
-    ] {
-        let different = mint(&node, authorization, create_scope.clone(), Rights::USE).await;
-        assert_eq!(
-            op(node
-                .client()
-                .call_with(
-                    RequestContext::root(),
-                    through(different.capability_id, presenting),
-                    CreateDoc {
-                        capability: different.capability_id,
-                        ..create.clone()
-                    },
-                )
-                .await),
-            Err(DocsError::CommandReused {
-                command: create.command.clone(),
-            })
-        );
-    }
-    assert!(!creating.is_finished());
-    assert!(!branching.is_finished());
-    node.restart().await.unwrap();
-    for result in [creating.await.unwrap(), branching.await.unwrap()] {
-        assert_eq!(op(result), Err(DocsError::Context(ContextError::Cancelled)));
-    }
-    assert_eq!(placements.recv().await, None);
-    assert!(ledger.unresolved().await.unwrap().is_empty());
-    for row in &rows {
-        assert_eq!(
-            ledger.get(&row.command).await.unwrap().unwrap(),
-            Row {
-                state: State::Done,
-                ..row.clone()
-            }
-        );
-    }
-    let refreshed = mint(
-        &node,
-        Authorization {
-            authority: owner.capability,
-            signer: signer.capability,
-        },
-        branch_scope,
-        Rights::USE,
-    )
-    .await;
-    create.capability = refreshed.capability_id;
-    branch.capability = refreshed.capability_id;
-    assert_eq!(
-        node.client()
-            .call_with(
-                RequestContext::root(),
-                through(create.capability, signer.capability),
-                create
-            )
-            .await
-            .unwrap(),
-        receipts[0]
-    );
-    assert_eq!(
-        node.client()
-            .call_with(
-                RequestContext::root(),
-                through(branch.capability, signer.capability),
-                branch
-            )
-            .await
-            .unwrap(),
-        receipts[1]
-    );
-    let reopened = LedgerAccess::open(
-        node.sql.clone(),
-        node.authority.client.clone(),
-        node.docs_namespace,
-    )
-    .await
-    .unwrap();
-    for receipt in &receipts {
-        assert!(
-            matches!(node.read_one(&owner, &receipt.doc_id, At::Current, &key("main")).await, DatumRead::Accepted { value, .. } if value == note("content"))
-        );
-    }
-    assert_doc_access(
-        &reopened,
         &receipts,
         &[(&owner, true), (&signer, false), (&other_owner, false)],
     )
     .await;
+
+    // The same command signed by the owner is another request.
+    let own = mint(
+        &node,
+        Authorization::identity(owner.capability),
+        scope.clone(),
+        Rights::USE,
+    )
+    .await;
+    assert_eq!(
+        run(&node, own.capability_id, owner.capability).await[0],
+        Err(DocsError::CommandReused {
+            command: create.command.clone(),
+        })
+    );
+
+    node.restart().await.unwrap();
+    let handle = introduced(&node).await;
+    let replayed = run(&node, handle.capability_id, signer.capability).await;
+    assert_eq!(replayed, receipts.clone().map(Ok));
+    for receipt in &receipts {
+        assert_eq!(
+            accepted(
+                &node
+                    .read_one(&owner, &receipt.doc_id, At::Current, &key("main"))
+                    .await
+            )
+            .0,
+            &note("content")
+        );
+    }
     node.stop().await;
 }
 
@@ -1835,14 +1578,14 @@ async fn datum_ref_selector_is_authorized_before_lookup_and_origins_are_batched(
             panic!("reference queries must not check identity grants")
         }
 
-        fn place<'a>(
+        fn creation<'a>(
             &'a self,
             _context: &'a RequestContext,
             _actor: Option<Uuid7>,
+            _drawer: DrawerId,
             _document: &'a DocId,
-            _placement: &'a str,
-        ) -> AccessFuture<'a, ()> {
-            panic!("reference queries must not place documents")
+        ) -> AccessFuture<'a, Option<Creation>> {
+            panic!("reference queries must not create documents")
         }
 
         fn scoped_docs<'a>(
@@ -2045,14 +1788,14 @@ async fn identity_mint_proves_the_whole_scope_once_and_retains_every_grant_depen
             panic!("mint and scoped invocation must not perform identity checks")
         }
 
-        fn place<'a>(
+        fn creation<'a>(
             &'a self,
             context: &'a RequestContext,
             actor: Option<Uuid7>,
+            drawer: DrawerId,
             document: &'a DocId,
-            placement: &'a str,
-        ) -> AccessFuture<'a, ()> {
-            self.ledger.place(context, actor, document, placement)
+        ) -> AccessFuture<'a, Option<Creation>> {
+            self.ledger.creation(context, actor, drawer, document)
         }
     }
 
@@ -2067,16 +1810,14 @@ async fn identity_mint_proves_the_whole_scope_once_and_retains_every_grant_depen
             write_doc.clone(),
             big_cabinet_core::doc::DatumKinds::All,
         )]),
-        create: BTreeSet::from([PLACEMENT.into()]),
+        create: BTreeSet::from([DRAWER]),
         ..DocScope::default()
     };
     let objects = [
         LedgerAccess::object(AccessRequest::Read(&read_doc)),
         LedgerAccess::object(AccessRequest::Read(&write_doc)),
         LedgerAccess::object(AccessRequest::Write(&write_doc)),
-        LedgerAccess::object(AccessRequest::Create {
-            placement: PLACEMENT,
-        }),
+        LedgerAccess::object(AccessRequest::Create(DRAWER)),
     ];
     for object in &objects {
         node.grant(&owner, object.clone()).await;
@@ -2265,13 +2006,8 @@ async fn a_held_handle_named_in_the_body_narrows_onto_a_descendant_and_never_wid
         Rights::USE | Rights::NARROW | Rights::DELEGATE | Rights::MINT_CHILD,
     )
     .await;
-    node.grant(
-        &owner,
-        LedgerAccess::object(AccessRequest::Create {
-            placement: PLACEMENT,
-        }),
-    )
-    .await;
+    node.grant(&owner, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+        .await;
     let agent = node
         .authority
         .client
@@ -2506,7 +2242,7 @@ async fn shutdown_drains_before_retiring_the_namespace_and_restart_refreshes_gra
             created.doc_id.clone(),
             big_cabinet_core::doc::DatumKinds::All,
         )]),
-        create: BTreeSet::from([PLACEMENT.into()]),
+        create: BTreeSet::from([DRAWER]),
         ..DocScope::default()
     };
     let resource = mint(
@@ -2767,13 +2503,8 @@ async fn quiet_support_retraction_terminates_narrowed_and_attenuated_observation
             Rights::USE | Rights::NARROW | Rights::DELEGATE | Rights::MINT_CHILD,
         )
         .await;
-        node.grant(
-            &owner,
-            LedgerAccess::object(AccessRequest::Create {
-                placement: PLACEMENT,
-            }),
-        )
-        .await;
+        node.grant(&owner, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+            .await;
         // The plugin is the owner's own descendant, the only kind of actor the owner can
         // introduce a handle to.
         let signer = node

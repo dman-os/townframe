@@ -5,7 +5,6 @@ use big_hive::document::Rejected;
 
 use super::commands::Detail;
 use super::commands::Kind;
-use super::commands::State;
 use super::pipeline::digest;
 use super::*;
 
@@ -78,7 +77,6 @@ impl DocsService {
                     request_digest,
                     actor.actor_id,
                     Some(&params.target_id),
-                    None,
                     Some(&Detail::Merge {
                         source: params.source_id.clone(),
                         heads: heads.clone(),
@@ -121,7 +119,7 @@ impl DocsService {
         match (&params.command, merged) {
             (_, Ok(heads)) => {
                 if let Some(command) = &params.command {
-                    self.commands.advance(command, State::Done, &heads).await?;
+                    self.commands.finish(command, &heads).await?;
                 }
                 Ok(WriteReceipt {
                     doc_id: params.target_id,

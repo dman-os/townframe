@@ -110,6 +110,7 @@ use big_cabinet_core::doc::VerifiedSignatureEvidence;
 use big_cabinet_core::doc::WriteDatums;
 use big_cabinet_core::doc::WriteMode;
 use big_cabinet_core::doc::WriteReceipt;
+use big_cabinet_core::drawer::node::DrawerId;
 use method_core::ContextError;
 use method_core::EventStream;
 use serde_json::Value as Json;
@@ -163,7 +164,7 @@ pub use self::claim_history::reconstruct_current_claims;
 pub(crate) mod commands;
 use self::commands::Commands;
 
-mod create;
+pub(crate) mod create;
 
 pub(crate) mod gate;
 use self::gate::DMETA_KEY;
@@ -431,17 +432,13 @@ impl DocsService {
         authority: &DomainAuthority<DocScope>,
         request: AccessRequest<'_>,
     ) -> Result<bool, DocsError> {
-        // Every read, write and create names its document or drawer here, before the policy
-        // derives a key from it: a request id of any other width is refused, not looked up.
+        // Every read and write names its document here, before the policy derives a key from it:
+        // a request id of any other width is refused, not looked up.
         match &request {
             AccessRequest::Read(doc) | AccessRequest::Write(doc) => {
                 DocsError::ensure_doc_id(doc)?;
             }
-            AccessRequest::Create { placement } => {
-                if let Some((_, drawer)) = crate::drawer::parse_placement(placement) {
-                    DocsError::ensure_doc_id(&drawer)?;
-                }
-            }
+            AccessRequest::Create(_) => {}
         }
         match authority {
             DomainAuthority::Operator | DomainAuthority::Identity(_) => access_policy
@@ -456,14 +453,15 @@ impl DocsService {
                 AccessRequest::Write(_) => unreachable!(
                     "writes go through authorize_write so datum kinds are enforced there"
                 ),
-                AccessRequest::Create { placement } => Ok(scope.create.contains(placement)
-                    || crate::drawer::parse_placement(placement).is_some_and(|(_, drawer)| {
-                        scope.drawer_steward
-                            || scope.drawers.get(&drawer).is_some_and(|reach| {
-                                reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
-                                    && !reach.write.admits_nothing()
-                            })
-                    })),
+                AccessRequest::Create(drawer) => Ok(scope.create.contains(&drawer)
+                    || scope.drawer_steward
+                    || scope
+                        .drawers
+                        .get(&DocId::new(drawer.node().0))
+                        .is_some_and(|reach| {
+                            reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
+                                && !reach.write.admits_nothing()
+                        })),
                 AccessRequest::Read(doc) => Ok(Self::reach(
                     access_policy,
                     context,
@@ -477,20 +475,19 @@ impl DocsService {
         }
     }
 
-    /// The datum kinds `authority` may write into a document it creates at `placement`, which
-    /// it must already be allowed to create at: a bare `create` placement is unnarrowed and a
-    /// drawer placement carries that drawer's kinds.
-    fn create_kinds(authority: &DomainAuthority<DocScope>, placement: &str) -> DatumKinds {
+    /// The datum kinds `authority` may write into a document it creates in `drawer`, which it must
+    /// already be allowed to create in: a bare `create` grant is unnarrowed and a grant on the
+    /// drawer carries that drawer's kinds.
+    fn create_kinds(authority: &DomainAuthority<DocScope>, drawer: DrawerId) -> DatumKinds {
         let DomainAuthority::Scoped(scope) = authority else {
             return DatumKinds::All;
         };
-        if scope.create.contains(placement)
-            || (scope.drawer_steward && crate::drawer::parse_placement(placement).is_some())
-        {
+        if scope.create.contains(&drawer) || scope.drawer_steward {
             return DatumKinds::All;
         }
-        crate::drawer::parse_placement(placement)
-            .and_then(|(_, drawer)| scope.drawers.get(&drawer))
+        scope
+            .drawers
+            .get(&DocId::new(drawer.node().0))
             .map_or(DatumKinds::All, |reach| reach.write.clone())
     }
 
@@ -760,10 +757,6 @@ impl DocsService {
         operation: impl FnOnce(&Automerge) -> R + Send + 'static,
     ) -> Result<R, DocsError> {
         handle.read(operation).await.map_err(rejected)
-    }
-
-    async fn heads_of(handle: &DocHandle) -> Result<Vec<ChangeHash>, DocsError> {
-        Self::on_doc(handle, |doc| sorted(doc.get_heads())).await
     }
 }
 

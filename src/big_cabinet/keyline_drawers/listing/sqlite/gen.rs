@@ -24,6 +24,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 17, name: "017_system_drawer.sql", sql: include_str!("migrations/017_system_drawer.sql") },
     Migration { version: 18, name: "018_follow_generation.sql", sql: include_str!("migrations/018_follow_generation.sql") },
     Migration { version: 19, name: "019_local_foundings.sql", sql: include_str!("migrations/019_local_foundings.sql") },
+    Migration { version: 20, name: "020_followed.sql", sql: include_str!("migrations/020_followed.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,11 +71,6 @@ pub async fn anchor_realm(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawe
 pub const BEGIN_LOCAL_FOUNDING_SQL: &str = include_str!("queries/begin_local_founding.sql");
 pub async fn begin_local_founding(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(BEGIN_LOCAL_FOUNDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
-}
-
-pub const BUMP_FOLLOW_GENERATION_SQL: &str = include_str!("queries/bump_follow_generation.sql");
-pub async fn bump_follow_generation(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(BUMP_FOLLOW_GENERATION_SQL, &[]).await
 }
 
 pub const CLEAR_INVENTORIES_SQL: &str = include_str!("queries/clear_inventories.sql");
@@ -142,72 +138,14 @@ pub async fn delete_unbound_realm(db: &impl crate::sqlite_rs_alias::Executor, gr
     db.execute(DELETE_UNBOUND_REALM_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(group_id)]).await
 }
 
-pub const DISMISS_LAPSED_SQL: &str = include_str!("queries/dismiss_lapsed.sql");
-pub async fn dismiss_lapsed(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DISMISS_LAPSED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await
-}
-
-pub const DRAWERS_WITH_DOC_SQL: &str = include_str!("queries/drawers_with_doc.sql");
-pub async fn drawers_with_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
-    let set = db.query(DRAWERS_WITH_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
-    set.all()
-}
-
 pub const END_SUBMITTED_BID_SQL: &str = include_str!("queries/end_submitted_bid.sql");
 pub async fn end_submitted_bid(db: &impl crate::sqlite_rs_alias::Executor, outcome: String, drawer: Option<Vec<u8>>, group_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(END_SUBMITTED_BID_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(outcome), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(group_id)]).await
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct EntriesRow {
-    pub doc: Vec<u8>,
-    pub kind: String,
-    pub state: String,
-    pub signer: Vec<u8>,
-    pub lapsed_at: Option<i64>,
-}
-impl crate::sqlite_rs_alias::FromRow for EntriesRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(5)?;
-        Ok(EntriesRow { doc: row.get::<Vec<u8>>("doc")?, kind: row.get::<String>("kind")?, state: row.get::<String>("state")?, signer: row.get::<Vec<u8>>("signer")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
-    }
-}
-
-pub const ENTRIES_SQL: &str = include_str!("queries/entries.sql");
-pub async fn entries(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Vec<EntriesRow>> {
-    let set = db.query(ENTRIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct EntryRow {
-    pub kind: String,
-    pub state: String,
-    pub signer: Vec<u8>,
-    pub lapsed_at: Option<i64>,
-}
-impl crate::sqlite_rs_alias::FromRow for EntryRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(EntryRow { kind: row.get::<String>("kind")?, state: row.get::<String>("state")?, signer: row.get::<Vec<u8>>("signer")?, lapsed_at: row.get::<Option<i64>>("lapsed_at")? })
-    }
-}
-
-pub const ENTRY_SQL: &str = include_str!("queries/entry.sql");
-pub async fn entry(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<Option<EntryRow>> {
-    let set = db.query(ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
-    set.optional()
-}
-
 pub const FINISH_LOCAL_FOUNDING_SQL: &str = include_str!("queries/finish_local_founding.sql");
 pub async fn finish_local_founding(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(FINISH_LOCAL_FOUNDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
-}
-
-pub const FOLLOW_GENERATION_SQL: &str = include_str!("queries/follow_generation.sql");
-pub async fn follow_generation(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
-    let set = db.query(FOLLOW_GENERATION_SQL, &[]).await?;
-    set.one()
 }
 
 pub const FORGET_SUBMITTED_BIDS_SQL: &str = include_str!("queries/forget_submitted_bids.sql");
@@ -313,24 +251,6 @@ pub async fn local_foundings(db: &impl crate::sqlite_rs_alias::QueryExecutor) ->
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct NodeOfRow {
-    pub drawer: Vec<u8>,
-    pub role: String,
-}
-impl crate::sqlite_rs_alias::FromRow for NodeOfRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(NodeOfRow { drawer: row.get::<Vec<u8>>("drawer")?, role: row.get::<String>("role")? })
-    }
-}
-
-pub const NODE_OF_SQL: &str = include_str!("queries/node_of.sql");
-pub async fn node_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, node: Vec<u8>) -> SqlResult<Vec<NodeOfRow>> {
-    let set = db.query(NODE_OF_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(node)]).await?;
-    set.all()
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct NodesOfRow {
     pub node: Vec<u8>,
     pub role: String,
@@ -366,18 +286,6 @@ pub const OWN_PROFILE_SQL: &str = include_str!("queries/own_profile.sql");
 pub async fn own_profile(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<OwnProfileRow>> {
     let set = db.query(OWN_PROFILE_SQL, &[]).await?;
     set.optional()
-}
-
-pub const POSITION_SQL: &str = include_str!("queries/position.sql");
-pub async fn position(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<i64>> {
-    let set = db.query(POSITION_SQL, &[]).await?;
-    set.optional()
-}
-
-pub const PUT_ENTRY_SQL: &str = include_str!("queries/put_entry.sql");
-#[allow(clippy::too_many_arguments)]
-pub async fn put_entry(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, doc: Vec<u8>, doc_id: String, kind: String, state: String, signer: Vec<u8>, lapsed_at: Option<i64>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(PUT_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(signer), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at)]).await
 }
 
 pub const PUT_INVENTORY_SQL: &str = include_str!("queries/put_inventory.sql");
@@ -505,11 +413,6 @@ pub async fn set_invite_individual_served(db: &impl crate::sqlite_rs_alias::Exec
     db.execute(SET_INVITE_INDIVIDUAL_SERVED_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(served), crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await
 }
 
-pub const SET_POSITION_SQL: &str = include_str!("queries/set_position.sql");
-pub async fn set_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(SET_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
-}
-
 pub const SET_REALM_STANDING_SQL: &str = include_str!("queries/set_realm_standing.sql");
 pub async fn set_realm_standing(db: &impl crate::sqlite_rs_alias::Executor, standing: String, lapsed_at: Option<i64>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_REALM_STANDING_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(standing), crate::sqlite_rs_alias::IntoValue::into_value(lapsed_at), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
@@ -563,29 +466,6 @@ pub async fn system_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> S
     set.all()
 }
 
-pub const TRACK_DRAWER_SQL: &str = include_str!("queries/track_drawer.sql");
-pub async fn track_drawer(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, descriptor: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(TRACK_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(descriptor)]).await
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TrackedRow {
-    pub drawer: Vec<u8>,
-    pub descriptor: Vec<u8>,
-}
-impl crate::sqlite_rs_alias::FromRow for TrackedRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(TrackedRow { drawer: row.get::<Vec<u8>>("drawer")?, descriptor: row.get::<Vec<u8>>("descriptor")? })
-    }
-}
-
-pub const TRACKED_SQL: &str = include_str!("queries/tracked.sql");
-pub async fn tracked(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<TrackedRow>> {
-    let set = db.query(TRACKED_SQL, &[]).await?;
-    set.all()
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnboundRealmRow {
     pub group_id: Vec<u8>,
@@ -632,13 +512,7 @@ pub async fn unbound_realm_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, i
 }
 
 pub const UNBOUND_REALMS_SQL: &str = include_str!("queries/unbound_realms.sql");
-pub async fn unbound_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<crate::keyline_drawers::listing::sqlite::UnboundRealmRow>> {
+pub async fn unbound_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<crate::keyline_drawers::followed::sqlite::UnboundRealmRow>> {
     let set = db.query(UNBOUND_REALMS_SQL, &[]).await?;
-    set.all_with(|row| Ok(crate::keyline_drawers::listing::sqlite::UnboundRealmRow { group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, invite_drawer: row.get::<Vec<u8>>("invite_drawer")?, invite_realm: row.get::<Vec<u8>>("invite_realm")?, bid_doc: row.get::<Vec<u8>>("bid_doc")?, invite_doc: row.get::<Vec<u8>>("invite_doc")?, bid_device: row.get::<Vec<u8>>("bid_device")?, expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?, nonce: row.get::<Vec<u8>>("nonce")?, invite_commitment: row.get::<Vec<u8>>("invite_commitment")? }))
-}
-
-pub const VISIBLE_DRAWERS_WITH_DOC_SQL: &str = include_str!("queries/visible_drawers_with_doc.sql");
-pub async fn visible_drawers_with_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc: Vec<u8>) -> SqlResult<Vec<Vec<u8>>> {
-    let set = db.query(VISIBLE_DRAWERS_WITH_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await?;
-    set.all()
+    set.all_with(|row| Ok(crate::keyline_drawers::followed::sqlite::UnboundRealmRow { group_id: row.get::<Vec<u8>>("group_id")?, steward: row.get::<Vec<u8>>("steward")?, device: row.get::<Vec<u8>>("device")?, invite_drawer: row.get::<Vec<u8>>("invite_drawer")?, invite_realm: row.get::<Vec<u8>>("invite_realm")?, bid_doc: row.get::<Vec<u8>>("bid_doc")?, invite_doc: row.get::<Vec<u8>>("invite_doc")?, bid_device: row.get::<Vec<u8>>("bid_device")?, expires_at_ms: row.get::<Option<i64>>("expires_at_ms")?, nonce: row.get::<Vec<u8>>("nonce")?, invite_commitment: row.get::<Vec<u8>>("invite_commitment")? }))
 }

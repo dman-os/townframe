@@ -25,8 +25,8 @@ use big_cabinet_core::query::Predicate;
 use method_core::ContextError;
 use serde_json::json;
 
+use super::DRAWER;
 use super::NOTE;
-use super::PLACEMENT;
 use super::datum_map;
 use super::key;
 use super::note;
@@ -373,7 +373,10 @@ fn docs_error_wire() {
             "error_authority_unavailable",
             DocsError::AuthorityUnavailable("connection refused".into()),
         ),
-        ("error_access", DocsError::Access("placement denied".into())),
+        (
+            "error_access",
+            DocsError::Access("not a curator of the drawer".into()),
+        ),
         (
             "error_repository",
             DocsError::Repository("disk full".into()),
@@ -500,9 +503,8 @@ fn docs_error_wire() {
 #[test]
 fn create_doc_wire() {
     insta::assert_json_snapshot!(CreateDoc {
-        capability: capability(1),
         command: command("create-note-1"),
-        placement: PLACEMENT.into(),
+        drawer: DRAWER,
         datums: datum_map(&[(&key("main"), note("hello"))]),
     });
 }
@@ -513,25 +515,23 @@ fn branch_doc_wire() {
         (
             "branch_doc_announced",
             BranchDoc {
-                capability: capability(1),
                 command: command("branch-1"),
                 doc_id: document(1),
                 at: At::Heads(vec![hash(1)]),
                 path: "/draft".into(),
                 stealth: false,
-                placement: PLACEMENT.into(),
+                drawer: DRAWER,
             },
         ),
         (
             "branch_doc_stealth",
             BranchDoc {
-                capability: capability(1),
                 command: command("branch-2"),
                 doc_id: document(1),
                 at: At::Current,
                 path: "/private".into(),
                 stealth: true,
-                placement: PLACEMENT.into(),
+                drawer: DRAWER,
             },
         ),
     ] {

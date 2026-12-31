@@ -2,6 +2,8 @@ use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
 use big_sync_core::revisioned_store::RevisionedStoreReader;
@@ -1128,27 +1130,17 @@ async fn seed_entry(sql: &Database, route: &DatumRoute) {
     .unwrap();
 }
 
-async fn seed_listing(sql: &Database) {
-    use crate::keyline_drawers::listing::sqlite as listing;
-    sql.apply_migrations(listing::MIGRATION_TABLE, listing::MIGRATIONS)
-        .await
-        .unwrap();
-}
+const LISTED: RosterEntry = RosterEntry {
+    listed: true,
+    removed: false,
+};
+const REMOVED: RosterEntry = RosterEntry {
+    listed: false,
+    removed: true,
+};
 
-/// A row of the listing the way its worker writes one.
-async fn seed_listed(sql: &Database, drawer: &DocId, doc: &DocId, state: &str) {
-    crate::keyline_drawers::listing::sqlite::put_entry(
-        sql,
-        drawer.as_bytes().to_vec(),
-        doc.as_bytes().to_vec(),
-        doc.to_string(),
-        "owned".to_owned(),
-        state.to_owned(),
-        vec![0; 32],
-        None,
-    )
-    .await
-    .unwrap();
+fn drawer(id: &DocId) -> DrawerId {
+    DrawerId::new(GroupKey(id.to_bytes32().unwrap()))
 }
 
 fn routes(records: Vec<DatumRecord>) -> Vec<(DocId, DatumKey)> {
@@ -1418,7 +1410,6 @@ async fn matching_docs_bounds_the_predicate_to_its_candidates_without_needing_en
 async fn matching_docs_agrees_with_the_evaluator_on_the_conformance_cases() {
     let sql = ephemeral();
     let store = DatumSetStore::new(sql.clone(), schemas()).await.unwrap();
-    seed_listing(&sql).await;
     let fixture = big_cabinet_core::query::conformance::Fixture::new();
     for (doc_id, datum_key) in &fixture.entries {
         seed_entry(
@@ -1430,9 +1421,9 @@ async fn matching_docs_agrees_with_the_evaluator_on_the_conformance_cases() {
         )
         .await;
     }
-    for (drawer, docs) in &fixture.rosters {
+    for (id, docs) in &fixture.rosters {
         for doc_id in docs {
-            seed_listed(&sql, drawer, doc_id, "listed").await;
+            store.state_entry(drawer(id), doc_id, LISTED).await;
         }
     }
     assert!(
@@ -1458,17 +1449,16 @@ async fn matching_docs_agrees_with_the_evaluator_on_the_conformance_cases() {
 async fn in_drawer_is_the_listing_of_the_drawer() {
     let sql = ephemeral();
     let store = DatumSetStore::new(sql.clone(), schemas()).await.unwrap();
-    seed_listing(&sql).await;
     let (first, second) = (doc(10), doc(11));
-    for (drawer, doc_id, state) in [
-        (&first, doc(1), "listed"),
-        (&first, doc(2), "listed"),
-        (&first, doc(3), "delisted"),
-        (&first, doc(4), "lapsed"),
-        (&second, doc(4), "listed"),
-        (&second, doc(5), "listed"),
+    for (id, doc_id, entry) in [
+        (&first, doc(1), LISTED),
+        (&first, doc(2), LISTED),
+        (&first, doc(3), REMOVED),
+        (&first, doc(4), LISTED),
+        (&second, doc(4), LISTED),
+        (&second, doc(5), LISTED),
     ] {
-        seed_listed(&sql, drawer, &doc_id, state).await;
+        store.state_entry(drawer(id), &doc_id, entry).await;
     }
     for doc_id in [doc(1), doc(4)] {
         seed_entry(
@@ -1486,7 +1476,6 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
         transitive: true,
         at_least: DrawerAccess::Read,
     };
-    // A delisted entry is out of the drawer; a lapsed one is in until dismissed, as the drawer host reads it.
     assert_eq!(
         store
             .matching_docs(&in_drawer(&first), &candidates)
@@ -1538,18 +1527,18 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
             .unwrap(),
         BTreeSet::from([doc(2)])
     );
-    // A doc a drawer hides or listed once still has an entry there: that is what a poll uses to
+    // A doc a drawer removed or listed once still has an entry there: that is what a poll uses to
     // tell a move out of a drawer from a move that concerns another one.
     assert_eq!(
         store
-            .listed_in(std::slice::from_ref(&first), &candidates)
+            .known_in(std::slice::from_ref(&first), &candidates)
             .await
             .unwrap(),
         BTreeSet::from([doc(1), doc(2), doc(3), doc(4)])
     );
     assert_eq!(
         store
-            .listed_in(
+            .known_in(
                 &[second, doc(50)],
                 &BTreeSet::from([doc(1), doc(4), doc(5)])
             )
@@ -1557,7 +1546,7 @@ async fn in_drawer_is_the_listing_of_the_drawer() {
             .unwrap(),
         BTreeSet::from([doc(4), doc(5)])
     );
-    assert!(store.listed_in(&[], &candidates).await.unwrap().is_empty());
+    assert!(store.known_in(&[], &candidates).await.unwrap().is_empty());
 }
 
 #[tokio::test]

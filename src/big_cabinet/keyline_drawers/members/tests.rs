@@ -1,9 +1,14 @@
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::node::DocKind;
+use big_cabinet_core::drawer::node::DrawerId;
 
 use super::*;
 use crate::keyline_drawers::found::NewDrawer;
 use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
+use crate::keyline_drawers::signed;
 use crate::keyline_drawers::test_hive::Person;
 use crate::keyline_drawers::test_hive::people;
 use crate::keyline_drawers::test_hive::read_note;
@@ -652,21 +657,27 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         .await
         .expect("a non-owner manager founds a ManagerMeta doc");
 
-    // Frank alone accepted and hid a drawer-owned document. Rotating him out
-    // must preserve both decisions under a survivor, without moving the root.
-    let owned = Founding::new()
-        .rooted(vec![(
-            Principal::Id(identifier(drawer_id.node())),
-            Power::Edit,
-        )])
-        .found(&hive, frank.device)
+    // Frank alone listed one document and removed another. The roster is not of his generation, so
+    // rotating him out has to leave both statements standing, signed by nobody but him.
+    let roster = crate::hive::doc_id(open.verified_roster_source().await.unwrap());
+    let mut taken_out = DrawerDocEntry::listed();
+    taken_out
+        .removals
+        .insert("by-frank".into(), "2026-12-31T12:00:00Z".parse().unwrap());
+    let by_frank = [(41, DrawerDocEntry::listed()), (42, taken_out)].map(|(target, entry)| {
+        let target = big_cabinet_core::DocId::new([target; 32]).to_string();
+        (
+            DatumKey::from_text(DrawerDocEntry::ID, target).unwrap(),
+            serde_json::to_value(entry).unwrap(),
+        )
+    });
+    signed::edit(&hive, frank.device, &roster, by_frank.to_vec())
         .await
         .unwrap();
     let as_frank = OpenDrawer::open(&hive, frank, reference.clone())
         .await
         .unwrap();
-    as_frank.attest(owned).await.unwrap();
-    as_frank.delist(owned).await.unwrap();
+    assert!(as_frank.is_curator().await.unwrap());
     // Rotation must use the descriptor heads left by the previous rewrite on this handle.
     open.add_inventory("backup").await.unwrap();
     open.rotate(frank_group).await.unwrap();
@@ -682,11 +693,15 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     assert!(rotated.descriptor().inventory("backup").is_some());
     let version = hive.certificate_version().await;
     assert!(
-        matches!(
-            as_frank.delist(owned).await,
-            Err(DrawerError::Denied { .. })
-        ),
-        "an old handle cannot sign on retired authority"
+        matches!(as_frank.is_curator().await, Err(DrawerError::Denied { .. })),
+        "an old handle has no seat on retired authority"
+    );
+    let unlisted = (by_frank[0].0.clone(), by_frank[1].1.clone());
+    assert!(
+        signed::edit(&hive, frank.device, &roster, vec![unlisted])
+            .await
+            .is_err(),
+        "a manager rotated out cannot write the roster"
     );
     assert!(
         matches!(
@@ -697,18 +712,15 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     );
     assert_eq!(hive.certificate_version().await, version);
     drop(as_frank);
-    let signals = hive.delegations_about(&[owned.into()]).await;
-    for role in [
-        drawer_id.node(),
-        rotated.role_node(RoleKind::Delisted).unwrap(),
-    ] {
-        assert!(
-            signals[&owned.into()].iter().any(|edge| {
-                edge.audience == identifier(role)
-                    && edge.power == Power::Relay
-                    && edge.issuer == Identifier::from(open.acting.steward)
-            }),
-            "a survivor must preserve the observed decision for {role:?}"
+    assert_eq!(
+        crate::hive::doc_id(rotated.verified_roster_source().await.unwrap()),
+        roster
+    );
+    for (key, stated) in by_frank {
+        assert_eq!(
+            signed::read_value(&hive, &roster, key).await.unwrap(),
+            Some(stated),
+            "what a rotated-out curator stated still counts"
         );
     }
     let new_members = rotated.descriptor().role(&RoleKind::Members).unwrap();
@@ -1149,48 +1161,49 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
     hive.shutdown().await;
 }
 
+/// A curator who becomes a member keeps their access and their place in the member list.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_parent_is_included_in_a_child_and_cut_by_the_child_alone() {
-    let (hive, who) = people(3).await;
-    let (parent, _, parent_open) = drawer(&hive, who[0]).await;
-    let (bob, bob_group) = invitee(&hive, who[2], parent.drawer).await;
-    parent_open
-        .add_member(bob_group, Level::Edit)
-        .await
-        .unwrap();
-    let (child, child_realm, mut child_open) = drawer(&hive, who[1]).await;
+async fn a_curator_becomes_a_member_and_back_in_one_step() {
+    use big_cabinet_core::anchoring::MemberRole;
 
-    // direct inclusion rides the includer's standing; a level above theirs is not theirs to give
-    child_open
-        .include(parent.drawer, Level::Edit, false)
-        .await
-        .unwrap();
-    assert!(power(&hive, &bob, child.drawer.node()).await >= Some(Power::Edit));
-    child_open.cut(parent.drawer, false).await.unwrap();
-    assert_eq!(power(&hive, &bob, child.drawer.node()).await, None);
+    let (hive, who) = people(2).await;
+    let (reference, _, open) = drawer(&hive, who[0]).await;
+    let (alice, group) = invitee(&hive, who[1], reference.drawer).await;
+    // both seats at once, as the two separate grants leave somebody
+    open.add_member(group, Level::Edit).await.unwrap();
+    open.add_curator(group).await.unwrap();
+    let as_alice = OpenDrawer::open(&hive, alice, reference).await.unwrap();
+    assert!(as_alice.is_curator().await.unwrap());
+    let seats = async || {
+        let mut seats = Vec::new();
+        for role in [RoleKind::Members, RoleKind::Curators] {
+            seats.push(power(&hive, &alice, open.role_node(role).unwrap()).await);
+        }
+        let row = open
+            .list_members()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.proxy == alice.group)
+            .unwrap();
+        assert_eq!(row.removed_at, None);
+        (seats, row.role)
+    };
+    open.set_role(group, ContentRole::MemberRead).await.unwrap();
+    let as_member = (vec![Some(Power::Read), None], MemberRole::MemberRead);
+    assert_eq!(seats().await, as_member);
+    assert!(!as_alice.is_curator().await.unwrap());
 
-    // through Links: the child's managers include and cut, the parent cannot
-    child_open.add_links_role().await.unwrap();
-    child_open
-        .include(parent.drawer, Level::Read, true)
-        .await
-        .unwrap();
-    assert_eq!(
-        power(&hive, &bob, child.drawer.node()).await,
-        Some(Power::Read)
-    );
-    let as_parent_owner = OpenDrawer::open(&hive, child_realm, child.clone())
-        .await
-        .unwrap();
-    assert!(
-        as_parent_owner
-            .descriptor()
-            .role(&RoleKind::Links)
-            .is_some()
-    );
-    child_open.cut(parent.drawer, true).await.unwrap();
-    assert_eq!(power(&hive, &bob, child.drawer.node()).await, None);
-    drop((parent_open, child_open, as_parent_owner));
+    // the same role again writes nothing
+    let version = hive.certificate_version().await;
+    open.set_role(group, ContentRole::MemberRead).await.unwrap();
+    assert_eq!(hive.certificate_version().await, version);
+
+    open.set_role(group, ContentRole::Curator).await.unwrap();
+    let as_curator = (vec![None, Some(Power::Edit)], MemberRole::Curator);
+    assert_eq!(seats().await, as_curator);
+    assert!(as_alice.is_curator().await.unwrap());
+    drop((open, as_alice));
     hive.shutdown().await;
 }
 
@@ -1479,10 +1492,17 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
         open.add_member_manager(manager_group).await.unwrap();
         open.add_links_role().await.unwrap();
-        open.include(parent.drawer, Level::Read, true)
-            .await
-            .unwrap();
         let old_links = open.role_node(RoleKind::Links).unwrap();
+        // The parent takes this drawer through its Links, as adding a child drawer grants it.
+        let mut batch = MembershipBatch::new();
+        batch.add(
+            identifier(parent.drawer.node()),
+            group(old_links),
+            Power::Read,
+        );
+        let mut plan = Plan::<_, Infallible>::new(&hive);
+        plan.memberships(owner.device, batch);
+        hive.write_docs(plan).await.unwrap();
         assert_eq!(
             power(&hive, &manager, old_links).await,
             Some(Power::Admin),

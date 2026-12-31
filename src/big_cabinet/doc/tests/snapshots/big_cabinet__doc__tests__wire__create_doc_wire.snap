@@ -1,11 +1,10 @@
 ---
 source: src/big_cabinet/doc/tests/wire.rs
-expression: "CreateDoc\n{\n    capability: capability(1), command: command(\"create-note-1\"), placement:\n    PLACEMENT.into(), datums: datum_map(&[(&key(\"main\"), note(\"hello\"))]),\n}"
+expression: "CreateDoc\n{\n    command: command(\"create-note-1\"), drawer: DRAWER, datums:\n    datum_map(&[(&key(\"main\"), note(\"hello\"))]),\n}"
 ---
 {
-  "capability": "01010101-0101-0101-0101-010101010101",
   "command": "create-note-1",
-  "placement": "drawer test",
+  "drawer": "z11111111111111111111111111111111",
   "datums": {
     "org.example.note/main": {
       "$type": "org.example.note",

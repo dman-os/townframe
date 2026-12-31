@@ -51,6 +51,8 @@ mod queries {
     include!("datum_set/sqlite/gen.rs");
 }
 
+mod access;
+mod listing;
 mod roster;
 pub use roster::RosterEntry;
 pub(crate) use roster::put_roster_doc;
@@ -227,15 +229,17 @@ impl Backfill {
                     }
                 }
                 let mut shards_moved = false;
+                let mut moved = Vec::new();
                 if let Some(rows) = rows {
                     for (key, access) in rows.roster {
                         if key.tag().as_str() == big_cabinet_core::drawer::DrawerRosterShard::ID {
                             shards_moved = true;
                         }
-                        roster::write(&tx, &source, &key, access).await?;
+                        moved.extend(roster::write(&tx, &source, &key, access).await?);
                     }
                     write_edges(&tx, rows.edges).await?;
                 }
+                let moved = store.roster_moved(&tx, &source, moved).await?;
                 if state.pending_backfill != pending {
                     state.pending_backfill = pending;
                     queries::put_doc(&tx, source, serde_json::to_vec(&state)?).await?;
@@ -244,6 +248,7 @@ impl Backfill {
                 if !pending {
                     store.settled.send_modify(|settles| *settles += 1);
                 }
+                store.listing_committed(moved);
                 if shards_moved {
                     store.roster_shards_moved.send_modify(|n| *n += 1);
                 }
@@ -300,6 +305,7 @@ pub struct DatumSetStore {
     /// Bumped when any `drawer.rosterShard/<docId>` slot is written or retracted, so the single
     /// drawer follower refreshes `big_cabinet_drawer_roster_docs` without waking on every datum.
     roster_shards_moved: Arc<tokio::sync::watch::Sender<u64>>,
+    listing: listing::Signals,
 }
 
 impl DatumSetStore {
@@ -322,6 +328,7 @@ impl DatumSetStore {
             schemas,
             settled: Arc::new(settled),
             roster_shards_moved: Arc::new(roster_shards_moved),
+            listing: listing::Signals::default(),
         })
     }
 
@@ -402,80 +409,6 @@ impl DatumSetStore {
                 .await
                 .expect("the store owns the settle counter");
         }
-    }
-
-    /// The subset of `docs` that has an entry, of any state, in one of `drawers`: the documents a
-    /// drawer lists, hides or listed once.
-    pub(crate) async fn listed_in(
-        &self,
-        drawers: &[DocId],
-        docs: &BTreeSet<DocId>,
-    ) -> Res<BTreeSet<DocId>> {
-        if drawers.is_empty() || docs.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let mut query = Sql::new(
-            "SELECT DISTINCT listed.doc_id AS doc_id FROM big_cabinet_listing_entries AS listed WHERE listed.doc_id IN (SELECT value FROM json_each(",
-        );
-        query
-            .bind(serde_json::to_string(docs)?)
-            .push(")) AND listed.drawer IN (");
-        for (index, drawer) in drawers.iter().enumerate() {
-            if index != 0 {
-                query.push(", ");
-            }
-            query.bind(drawer.as_bytes().to_vec());
-        }
-        query.push(")");
-        query
-            .query(&self.sql)
-            .await?
-            .rows
-            .into_iter()
-            .map(|row| Ok(row.get::<String>("doc_id")?.parse::<DocId>()?))
-            .collect()
-    }
-
-    /// Records in the frontier that the listing moved `docs` (a drawer listed, delisted or lapsed
-    /// them), in the transaction that wrote the entries. Membership of a drawer is a fact of the
-    /// authority graph and carries no datum, so a poll that follows a drawer learns that a doc joined
-    /// or left from this entry: one route per doc under [`LISTING_MOVED`], so its history stays one
-    /// row per doc however often it moves. A poll's page re-evaluates the predicate of the docs that
-    /// carry one and is the only reader that does anything with it. Call [`Self::listing_committed`]
-    /// after the transaction commits.
-    pub(crate) async fn listing_moved(
-        &self,
-        transaction: &mut sqlite_rs::Tx,
-        docs: impl IntoIterator<Item = DocId>,
-    ) -> Res<()> {
-        let datum_key = LISTING_MOVED
-            .parse()
-            .expect("the listing key is well formed");
-        self.frontier
-            .apply_in_context(
-                transaction,
-                docs.into_iter().map(|doc_id| {
-                    (
-                        DatumRoute {
-                            doc_id,
-                            datum_key: DatumKey::clone(&datum_key),
-                        },
-                        Some(DatumMembership::Present {
-                            doc_heads: Vec::new(),
-                            datum_heads: Vec::new(),
-                            clock: 0,
-                        }),
-                    )
-                }),
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Wakes the pollers of the frontier after the transaction [`Self::listing_moved`] wrote in
-    /// committed.
-    pub(crate) fn listing_committed(&self) {
-        self.frontier.notify_changed();
     }
 
     #[cfg(test)]
@@ -663,7 +596,7 @@ impl DatumSetStore {
     }
 
     async fn settle(&self, prepared: Prepared) -> Res<()> {
-        let mut transaction = self.sql.begin_write().await?;
+        let transaction = self.sql.begin_write().await?;
         let doc_id = prepared.work.doc_id.to_string();
         let stored = queries::doc_state(&transaction, doc_id.clone()).await?;
         let stored: Option<DocState> = stored
@@ -707,23 +640,26 @@ impl DatumSetStore {
         });
         if !slots.is_empty() {
             self.frontier
-                .apply_in_context(&mut transaction, mutations)
+                .apply_in_context(&transaction, mutations)
                 .await?;
         }
         let mut shards_moved = false;
+        let mut moved = Vec::new();
         for (key, value) in slots {
             let tag = key.tag().as_str();
             if roster::TAGS.contains(&tag) {
                 if tag == big_cabinet_core::drawer::DrawerRosterShard::ID {
                     shards_moved = true;
                 }
-                roster::write(
-                    &transaction,
-                    &doc_id,
-                    &key,
-                    prepared.roster.get(&key).copied(),
-                )
-                .await?;
+                moved.extend(
+                    roster::write(
+                        &transaction,
+                        &doc_id,
+                        &key,
+                        prepared.roster.get(&key).copied(),
+                    )
+                    .await?,
+                );
             }
             match value {
                 DatumMembership::Present {
@@ -759,6 +695,7 @@ impl DatumSetStore {
         // the entries' transaction is what lets a reader ask for the edges as of
         // one datum-set revision: both move with the same revision.
         write_edges(&transaction, prepared.ref_edges).await?;
+        let moved = self.roster_moved(&transaction, &doc_id, moved).await?;
         queries::put_doc(
             &transaction,
             doc_id,
@@ -770,6 +707,7 @@ impl DatumSetStore {
         if shards_moved {
             self.roster_shards_moved.send_modify(|n| *n += 1);
         }
+        self.listing_committed(moved);
         self.frontier.notify_changed();
         Ok(())
     }
@@ -1366,7 +1304,12 @@ impl DatumSetStore {
         // without moving either heads or epoch. Subscribe before the boot pass.
         let mut moves = hive.moves();
         let mut backfill = self.backfill_tags(&hive, concurrency).await?;
-        let walk = worker::drive(self, Arc::clone(&hive), concurrency, shutdown, ready);
+        let walk = async {
+            tokio::select! {
+                result = worker::drive(self, Arc::clone(&hive), concurrency, shutdown, ready) => result,
+                result = access::follow(self, &hive) => match result? {},
+            }
+        };
         tokio::pin!(walk);
         if !backfill.docs.is_empty() {
             let resume = async {
@@ -1502,8 +1445,8 @@ async fn write_edges(
 /// Append the SQL boolean for `predicate` over the candidate document column `doc`.
 ///
 /// Every clause is one indexed question about the candidate document: `EXISTS` over the entries
-/// table for tags and keys, the reference-edge join for `HasReferenceTo`, and a join of the listing
-/// for `InDrawer`. The combinators are the SQL boolean operators, so the caller gets one
+/// table for tags and keys, the reference-edge join for `HasReferenceTo`, and the rosters'
+/// entries for `InDrawer`. The combinators are the SQL boolean operators, so the caller gets one
 /// statement and no document set crosses into Rust.
 fn push_predicate(query: &mut Sql, doc: &str, predicate: &Predicate) {
     match predicate {
@@ -1526,7 +1469,7 @@ fn push_predicate(query: &mut Sql, doc: &str, predicate: &Predicate) {
         Predicate::IsDoc { doc_id } => {
             query.push(doc).push(" = ").bind(doc_id.to_string());
         }
-        Predicate::InDrawer { drawer_id, .. } => push_in_drawer(query, doc, drawer_id),
+        Predicate::InDrawer { drawer_id, .. } => listing::push_in_drawer(query, doc, drawer_id),
         Predicate::HasReferenceTo {
             target_tag,
             target_doc,
@@ -1572,21 +1515,6 @@ fn push_conjunction(
         push_predicate(query, doc, clause);
     }
     query.push(")");
-}
-
-/// `InDrawer`: the candidate is a doc the drawer lists. A drawer's membership is its listing (ADR 073):
-/// the entries the listing worker keeps in `big_cabinet_listing_entries`, joined on the doc id in the
-/// form this index names it. A delisted entry is a doc the drawer hides and is not in; listed and
-/// lapsed ones are, as the drawer host reads the listing. The drawer has no children and no per-doc
-/// level, so `transitive` and `at_least` have nothing to bound: the caller's standing in the drawer
-/// is proved when the poll is authorized, not here.
-fn push_in_drawer(query: &mut Sql, doc: &str, drawer_id: &DocId) {
-    query
-        .push("EXISTS (SELECT 1 FROM big_cabinet_listing_entries AS listed WHERE listed.doc_id = ")
-        .push(doc)
-        .push(" AND listed.drawer = ")
-        .bind(drawer_id.as_bytes().to_vec())
-        .push(" AND listed.state <> 'delisted')");
 }
 
 #[cfg(test)]

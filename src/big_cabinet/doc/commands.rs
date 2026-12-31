@@ -1,24 +1,21 @@
 //! The command ledger: idempotency and crash recovery for creates, writes, branches and merges.
 //!
-//! A row is inserted **before** the first durable side effect of its command and advanced
-//! `pending → committed → done`; `done` is written only once everything the receipt asserts is
-//! durable. A completed command replays its stored receipt; one that is not `done` is refused as
-//! in flight until the boot pass resolves it. Each row stores a digest of the request it was
-//! written for, so a command id reused for a different request is refused rather than answered
-//! with an unrelated receipt.
+//! A command whose whole effect is one hive plan is written by [`record`], in the plan's own
+//! transaction: a crash leaves either everything or nothing, and it is never in flight. Creating a
+//! document and adding or removing a drawer entry work this way. A branch does too, but its row
+//! starts `committed` when its origin still has to be told of it.
 //!
-//! A command whose whole effect is one hive plan needs none of that: its row is inserted already
-//! `done` by [`record`], in the plan's own transaction. It is never in flight, and a crash leaves
-//! either everything or nothing. Adding and removing drawer entries work this way.
+//! Any other command inserts a `pending` row **before** its first durable side effect, and `done` is
+//! written only once everything the receipt asserts is durable. A completed command replays its
+//! stored receipt; one that is not `done` is refused as in flight until the boot pass resolves it.
+//! Each row stores a digest of the request it was written for, so a command id reused for a
+//! different request is refused rather than answered with an unrelated receipt.
 //!
 //! The boot pass resolves what a crash left behind using facts that already live elsewhere, never
 //! a second copy of them:
-//! - a create's BigRepo reservation and Keyhive document say which side of `commit_id` the crash
-//!   fell on;
 //! - a write's Automerge change carries the command id as its commit message, so whether it was
 //!   committed is read off the document itself;
-//! - a branch is a create whose initial content is the origin's changes, so its document says the
-//!   same as a create's, and its origin backlink is a write that carries the command id;
+//! - a branch's origin backlink is a write that carries the command id;
 //! - a merge adds no change of its own, so it happened exactly when the target holds the source
 //!   heads the row recorded.
 
@@ -76,15 +73,8 @@ pub(crate) enum Detail {
     RemoveEntry {
         drawer_still_has: big_cabinet_core::drawer::Can,
     },
-    Create {
-        owner_id: Option<Uuid7>,
-    },
-    Branch {
-        origin: DocId,
-        path: String,
-        stealth: bool,
-        owner_id: Option<Uuid7>,
-    },
+    /// The row's document is the branch.
+    Branch { origin: DocId },
     /// The row's document is the target; `heads` are the source heads merged into it.
     Merge {
         source: DocId,
@@ -116,7 +106,6 @@ pub(crate) struct Row {
     pub digest: [u8; 32],
     pub actor: Uuid7,
     pub document: Option<DocId>,
-    pub placement: Option<String>,
     pub detail: Option<Detail>,
     pub state: State,
     pub heads: Vec<ChangeHash>,
@@ -154,7 +143,7 @@ fn now_micros() -> i64 {
         .as_micros() as i64
 }
 
-/// A command whose effects and receipt commit in one transaction ([`record`]).
+/// A command whose effects and row commit in one transaction ([`record`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
     pub command: CommandId,
@@ -162,11 +151,28 @@ pub(crate) struct Record {
     pub digest: [u8; 32],
     pub actor: Uuid7,
     pub document: DocId,
-    pub detail: Detail,
+    pub detail: Option<Detail>,
+    /// `Done`, or `Committed` when something outside that transaction still has to follow.
+    pub state: State,
     pub heads: Vec<ChangeHash>,
 }
 
-/// Insert `done` on the transaction that carries its effects. `NoRows` when the id is already
+impl From<Record> for Row {
+    fn from(record: Record) -> Self {
+        Self {
+            command: record.command,
+            kind: record.kind,
+            digest: record.digest,
+            actor: record.actor,
+            document: Some(record.document),
+            detail: record.detail,
+            state: record.state,
+            heads: record.heads,
+        }
+    }
+}
+
+/// Insert the row on the transaction that carries its effects. `NoRows` when the id is already
 /// taken, which must abort that transaction: the caller then answers from the row that won.
 pub(crate) async fn record(db: &impl sqlite_rs::Executor, done: &Record) -> Result<(), SqlError> {
     let inserted = sqlite::record_command(
@@ -176,7 +182,10 @@ pub(crate) async fn record(db: &impl sqlite_rs::Executor, done: &Record) -> Resu
         done.digest.to_vec(),
         done.actor.to_string(),
         done.document.to_string(),
-        serde_json::to_string(&done.detail).expect("a detail serializes"),
+        done.detail
+            .as_ref()
+            .map(|detail| serde_json::to_string(detail).expect("a detail serializes")),
+        done.state.as_str().to_owned(),
         serde_json::to_string(&done.heads).expect("heads serialize"),
         now_micros(),
     )
@@ -209,10 +218,6 @@ impl Commands {
 
     /// Insert a pending row. A row that already exists means a concurrent or earlier command with
     /// the same id, which is in flight from this command's point of view.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one per column of the row it inserts"
-    )]
     pub(crate) async fn begin(
         &self,
         command: &CommandId,
@@ -220,7 +225,6 @@ impl Commands {
         digest: [u8; 32],
         actor: Uuid7,
         document: Option<&DocId>,
-        placement: Option<&str>,
         detail: Option<&Detail>,
     ) -> Result<(), DocsError> {
         let inserted = sqlite::begin_command(
@@ -230,7 +234,6 @@ impl Commands {
             digest.to_vec(),
             actor.to_string(),
             document.map(ToString::to_string),
-            placement.map(str::to_owned),
             detail.map(|detail| serde_json::to_string(detail).expect("a detail serializes")),
             now_micros(),
         )
@@ -253,48 +256,21 @@ impl Commands {
         Ok(())
     }
 
-    pub(super) async fn set_document(
+    /// Mark an open command `done` with the heads its receipt names.
+    pub(crate) async fn finish(
         &self,
         command: &CommandId,
-        document: &DocId,
-    ) -> Result<(), DocsError> {
-        let updated = sqlite::set_command_document(
-            &self.sql,
-            document.to_string(),
-            command.as_str().to_owned(),
-        )
-        .await
-        .map_err(storage)?;
-        assert_eq!(updated.rows_affected, 1, "a pending creating row is ours");
-        Ok(())
-    }
-
-    pub(crate) async fn advance(
-        &self,
-        command: &CommandId,
-        to: State,
         heads: &[ChangeHash],
     ) -> Result<(), DocsError> {
-        let from: &[&str] = match to {
-            State::Pending => unreachable!("rows start pending"),
-            State::Committed => &["pending"],
-            State::Done => &["pending", "committed"],
-        };
-        let updated = sqlite::advance_command(
+        let updated = sqlite::finish_command(
             &self.sql,
-            to.as_str().to_owned(),
             serde_json::to_string(heads).expect("heads serialize"),
             now_micros(),
             command.as_str().to_owned(),
-            from[0].to_owned(),
-            from[from.len() - 1].to_owned(),
         )
         .await
         .map_err(storage)?;
-        assert_eq!(
-            updated.rows_affected, 1,
-            "command {command} advances from {from:?} to {to:?}"
-        );
+        assert_eq!(updated.rows_affected, 1, "command {command} is open");
         Ok(())
     }
 
@@ -348,7 +324,6 @@ impl Commands {
             digest,
             actor,
             Some(&reserved.descriptor),
-            None,
             Some(&Detail::CreateDrawer {
                 drawer: reserved.drawer,
             }),
@@ -370,7 +345,7 @@ impl Commands {
     }
 
     pub(crate) async fn finish_drawer(&self, command: &CommandId) -> Result<(), DocsError> {
-        self.advance(command, State::Done, &[]).await
+        self.finish(command, &[]).await
     }
 
     pub(super) async fn purge_done(&self) -> Result<(), DocsError> {
@@ -407,7 +382,6 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
         document: row
             .doc_id
             .map(|document| document.parse().expect("stored document ids parse")),
-        placement: row.placement,
         detail: row
             .detail_json
             .map(|detail| serde_json::from_str(&detail).expect("stored details parse")),

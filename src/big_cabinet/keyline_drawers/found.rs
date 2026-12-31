@@ -164,7 +164,7 @@ impl Reserved {
         mut self,
         db: &sqlite_rs::Database,
     ) -> Result<Self, sqlite_rs::SqlError> {
-        super::listing::sqlite::begin_local_founding(db, self.drawer().node().0.to_vec()).await?;
+        super::followed::sqlite::begin_local_founding(db, self.drawer().node().0.to_vec()).await?;
         self.journaled = true;
         Ok(self)
     }
@@ -325,7 +325,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             let root = root.clone();
             Box::pin(async move {
                 let changed =
-                    super::listing::sqlite::commit_local_founding(tx, drawer.node().0.to_vec())
+                    super::followed::sqlite::commit_local_founding(tx, drawer.node().0.to_vec())
                         .await?;
                 if changed.rows_affected != 1 {
                     return Err(sqlite_rs::SqlError::NoRows);

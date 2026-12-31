@@ -12,7 +12,6 @@ use std::time::Duration;
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::views::EntryState;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteRecord;
 use big_hive::Interest;
@@ -30,7 +29,10 @@ use super::dialer::Dialer;
 use super::dialer::DialerPolicy;
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::host::repository;
 use super::invites::invite_demands;
+use super::members::DrawerError;
+use super::members::OpenDrawer;
 use super::realm::RealmEntry;
 use crate::hive::Hive;
 
@@ -176,11 +178,15 @@ struct DrawerInterests {
     docs: BTreeMap<DocId, Interest<Database>>,
 }
 
-async fn want(hive: &Arc<Hive>, device: IndividualId, doc: &DocId) -> Interest<Database> {
-    let document = crate::hive::document_id(doc).expect("a followed doc id is a document id");
-    hive.interest(device, Subject::Document(document))
+/// `None` for an id that no document can have. A roster names whatever its curators wrote, and one
+/// of them may run somewhere else, so such a name is skipped like any other that never syncs.
+async fn want(hive: &Arc<Hive>, device: IndividualId, doc: &DocId) -> Option<Interest<Database>> {
+    let document = crate::hive::document_id(doc).ok()?;
+    let interest = hive
+        .interest(device, Subject::Document(document))
         .await
-        .expect("the hive outlives the follower")
+        .expect("the hive outlives the follower");
+    Some(interest)
 }
 
 impl KeylineDrawers {
@@ -234,8 +240,9 @@ impl Following {
         for key in wanted {
             if let Entry::Vacant(slot) = self.metadata.entry(key) {
                 let (who, doc) = slot.key();
-                let interest = want(&self.hive, *who, doc).await;
-                slot.insert(interest);
+                if let Some(interest) = want(&self.hive, *who, doc).await {
+                    slot.insert(interest);
+                }
             }
         }
         Ok(())
@@ -260,20 +267,25 @@ impl Following {
             let interests = match self.held.entry((drawer, device)) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => slot.insert(DrawerInterests {
-                    _descriptor: want(&self.hive, device, &entry.descriptor).await,
+                    _descriptor: want(&self.hive, device, &entry.descriptor)
+                        .await
+                        .expect("a drawer that stands was opened by its descriptor"),
                     docs: BTreeMap::new(),
                 }),
             };
-            let wanted: BTreeSet<_> = view
-                .docs
-                .into_iter()
-                .filter(|entry| entry.state == EntryState::Listed)
-                .map(|entry| entry.doc)
-                .collect();
+            // Whatever the drawer lists is wanted, readable or not: a grant that has not arrived yet
+            // comes with the document's own sync.
+            let wanted = self
+                .drawers
+                .datum_set()
+                .listed(drawer)
+                .await
+                .map_err(repository)?;
             interests.docs.retain(|doc, _| wanted.contains(doc));
             for doc in wanted {
-                if let Entry::Vacant(slot) = interests.docs.entry(doc) {
-                    let interest = want(&self.hive, device, slot.key()).await;
+                if let Entry::Vacant(slot) = interests.docs.entry(doc)
+                    && let Some(interest) = want(&self.hive, device, slot.key()).await
+                {
                     slot.insert(interest);
                 }
             }
@@ -297,16 +309,20 @@ impl Following {
         {
             return self.everything().await;
         }
-        let listing = self.drawers.listing();
-        // One revocation can move several rows for the same doc. Reconcile it once.
+        // One commit can name the same doc for several drawers. Reconcile it once.
         for doc in moved.iter().collect::<BTreeSet<_>>() {
-            let visible = listing.drawers_listing(doc).await?;
+            let listing = self
+                .drawers
+                .datum_set()
+                .drawers_listing(doc)
+                .await
+                .map_err(repository)?;
             for (&(drawer, device), interests) in &mut self.held {
-                // Visibility also includes lapsed rows kept for display until dismissed.
-                if visible.contains(&drawer) && listing.is_listed(drawer, doc).await? {
-                    if !interests.docs.contains_key(doc) {
-                        let interest = want(&self.hive, device, doc).await;
-                        interests.docs.insert(doc.clone(), interest);
+                if listing.contains(&drawer) {
+                    if let Entry::Vacant(slot) = interests.docs.entry(doc.clone())
+                        && let Some(interest) = want(&self.hive, device, doc).await
+                    {
+                        slot.insert(interest);
                     }
                 } else {
                     interests.docs.remove(doc);
@@ -347,46 +363,23 @@ async fn pump_dialer(
     Ok(())
 }
 
-/// Refresh `big_cabinet_drawer_roster_docs` from each realm's verified roster shard chain.
-/// Owned by the single background drawer follower (and called by tests that drive without it).
-/// Fails closed on [`DrawerError::NotADescriptor`] by clearing the drawer's rows; leaves rows
-/// untouched on transient [`DrawerError::Absent`], [`DrawerError::Unreadable`], or
-/// [`DrawerError::Draining`].
+/// Verify again which roster documents each drawer selects. The background follower owns this, and
+/// tests that drive without one call it.
 pub(super) async fn sync_roster_docs(
     drawers: &KeylineDrawers,
     hive: &Arc<Hive>,
 ) -> Result<(), HostError> {
-    use super::members::DrawerError;
-    use super::members::OpenDrawer;
-
-    let index = drawers.listing().datum_set();
     for entry in drawers.realm_entries().await? {
         let drawer = entry.realm.drawer;
-        let open = match OpenDrawer::open(hive, entry.realm, entry.reference()).await {
-            Ok(open) => open,
+        match OpenDrawer::open(hive, entry.realm, entry.reference()).await {
+            Ok(open) => drawers.refresh_rosters(&open).await?,
+            // This is not the descriptor of the drawer, so nothing it selected counts.
             Err(DrawerError::NotADescriptor) => {
-                index
+                drawers
+                    .datum_set()
                     .replace_roster_docs(drawer, &[])
                     .await
-                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
-                continue;
-            }
-            Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::Draining) => continue,
-            Err(other) => return Err(other.into()),
-        };
-        match open.verified_roster_chain().await {
-            Ok(chain) => {
-                let sources: Vec<DocId> = chain.into_iter().map(crate::hive::doc_id).collect();
-                index
-                    .replace_roster_docs(drawer, &sources)
-                    .await
-                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
-            }
-            Err(DrawerError::NotADescriptor) => {
-                index
-                    .replace_roster_docs(drawer, &[])
-                    .await
-                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
+                    .map_err(repository)?;
             }
             Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::Draining) => {}
             Err(other) => return Err(other.into()),
@@ -415,8 +408,8 @@ async fn drive(
     cancelled: impl Future<Output = ()>,
 ) -> Result<(), HostError> {
     tokio::pin!(cancelled);
-    let mut moves = drawers.listing().subscribe_moves();
-    let mut shard_moves = drawers.listing().datum_set().subscribe_roster_shards();
+    let mut moves = drawers.datum_set().subscribe_moves();
+    let mut shard_moves = drawers.datum_set().subscribe_roster_shards();
     let mut hive_moves = hive.moves();
     let mut following = Following::new(Arc::clone(&drawers), Arc::clone(&hive));
     let wake = Arc::clone(&drawers.dialer_wake);
@@ -502,7 +495,7 @@ async fn drive(
             batch = moves.recv() => { refresh = true; match batch {
                 Ok(moved) => following.moved(&moved).await?,
                 Err(RecvError::Lagged(_)) => following.everything().await?,
-                Err(RecvError::Closed) => unreachable!("the listing outlives the follower"),
+                Err(RecvError::Closed) => unreachable!("the datum set outlives the follower"),
             }},
             changed = shard_moves.changed() => {
                 changed.expect("the datum set outlives the follower");
@@ -511,7 +504,6 @@ async fn drive(
             changed = hive_moves.changed() => {
                 refresh = true;
                 changed.expect("the hive outlives the follower");
-                drawers.listing().catch_up().await?;
                 following.reconcile().await?;
             }
             () = &mut sleep => {
@@ -597,17 +589,15 @@ async fn invite_watches_page_from_baseline_and_invalidate_only_affected_paths() 
 mod tests {
     use std::sync::Arc;
 
+    use big_cabinet_core::drawer::Item;
+    use big_cabinet_core::drawer::Share;
     use big_cabinet_core::drawer::node::DocKind;
-    use big_cabinet_core::drawer::node::RoleKind;
-    use big_cabinet_core::drawer::views::EntryState;
     use big_hive::NewDoc;
     use big_hive::Subject;
     use keyhive_crypto::identifier::Identifier;
     use keyline::power::Power;
 
     use super::Following;
-    use super::KeylineDrawers;
-    use crate::keyline_drawers::invites::NoopInviteNetwork;
     use crate::keyline_drawers::test_hive;
 
     #[tokio::test(flavor = "multi_thread")]
@@ -620,39 +610,34 @@ mod tests {
         overlapping_drawers(false).await;
     }
 
+    /// A and B list the same document, which only A's device can read. Each keeps its own interest
+    /// for as long as its drawer lists the document, and what a device can read changes neither.
     async fn overlapping_drawers(incremental: bool) {
         let test = test_hive::node(1).await;
+        let drawers = test.drawers().await;
         let hive = test.hive;
-        let drawers = Arc::new(
-            KeylineDrawers::open(
-                &hive,
-                test.db.clone(),
-                test_hive::index(&test.db).await,
-                test.secrets,
-                test_hive::NODE,
-                Arc::new(NoopInviteNetwork),
-            )
-            .await
-            .unwrap(),
-        );
+        let (worker, _tasks) = test_hive::start_datum_worker(drawers.datum_set(), &hive).await;
         let create = async || {
             let reference = drawers.create(DocKind::everything(), false).await.unwrap();
-            drawers.get(reference).await.unwrap()
+            let device = drawers.realm(reference.drawer).await.unwrap().device;
+            (reference.drawer, device)
         };
-        let a = create().await;
-        let b = create().await;
-        let (alice, bob) = (a.acting().device, b.acting().device);
+        let ((a, alice), (b, bob)) = (create().await, create().await);
         assert_ne!(alice, bob);
 
-        // Each device can supply independently. Withdrawing A's supply will leave a
-        // visible historical row in A, not a current listing or a reason to sync.
         let document = hive.create_doc(alice, NewDoc::default()).await.unwrap();
-        hive.grant_doc_access(alice, document, bob.into(), Power::Edit)
-            .await
-            .unwrap();
-        a.supply(document, alice).await.unwrap();
         let doc = crate::hive::doc_id(document);
         let subject = Subject::Document(document);
+        let list = async |drawer| {
+            let item = Item::doc(doc.clone());
+            test_hive::add_entry(&drawers, drawer, item, Share::none())
+                .await
+                .unwrap();
+        };
+        let remove = async |drawer| {
+            test_hive::remove_doc(&drawers, drawer, &doc).await.unwrap();
+        };
+        list(a).await;
         let a_interests = hive.interests(alice);
         let mut b_interests = hive.interests(bob);
         let mut following = Following::new(Arc::clone(&drawers), Arc::clone(&hive));
@@ -660,38 +645,36 @@ mod tests {
         assert!(a_interests.borrow().contains(&subject));
         assert!(!b_interests.borrow().contains(&subject));
 
-        let mut moves = drawers.listing().subscribe_moves();
-        let mut refresh = async |following: &mut Following| {
-            if incremental {
-                drawers.listing().catch_up().await.unwrap();
-                let moved = moves.try_recv().unwrap();
-                assert!(moved.contains(&doc));
+        // Subscribed before each write, so that only the write itself can name the document.
+        let subscribe = || drawers.datum_set().subscribe_moves();
+        let refresh = async |following: &mut Following,
+                             mut moves: tokio::sync::broadcast::Receiver<_>| {
+            if !incremental {
+                return following.everything().await.unwrap();
+            }
+            loop {
+                let moved: Arc<[_]> = moves.recv().await.unwrap();
                 following.moved(&moved).await.unwrap();
-            } else {
-                following.everything().await.unwrap();
+                if moved.contains(&doc) {
+                    break;
+                }
             }
         };
-        b.supply(document, bob).await.unwrap();
-        refresh(&mut following).await;
+        let moves = subscribe();
+        list(b).await;
+        refresh(&mut following, moves).await;
         assert!(a_interests.borrow().contains(&subject));
-        assert!(b_interests.borrow_and_update().contains(&subject));
+        assert!(
+            b_interests.borrow_and_update().contains(&subject),
+            "what B lists is wanted before B can read it"
+        );
+        let readers = [Identifier::from(alice), Identifier::from(bob)];
+        let held = async || hive.standing(document.into(), &readers).await;
+        assert_eq!(held().await, [Some(Power::Admin), None]);
 
-        let shared = Identifier::from_bytes(a.role_node(RoleKind::Shared).unwrap().0).unwrap();
-        hive.revoke_doc_access(alice, document, shared)
-            .await
-            .unwrap();
-        refresh(&mut following).await;
-        let state = async |drawer| {
-            drawers
-                .listing()
-                .entry(drawer, &doc)
-                .await
-                .unwrap()
-                .unwrap()
-                .state
-        };
-        assert_eq!(state(a.acting().drawer).await, EntryState::Lapsed);
-        assert_eq!(state(b.acting().drawer).await, EntryState::Listed);
+        let moves = subscribe();
+        remove(a).await;
+        refresh(&mut following, moves).await;
         assert!(!a_interests.borrow().contains(&subject));
         assert!(b_interests.borrow().contains(&subject));
         assert!(
@@ -699,12 +682,18 @@ mod tests {
             "B's lease must not cycle"
         );
 
-        b.delist(document).await.unwrap();
-        refresh(&mut following).await;
-        assert_eq!(state(b.acting().drawer).await, EntryState::Delisted);
+        let moves = subscribe();
+        remove(b).await;
+        refresh(&mut following, moves).await;
         assert!(!a_interests.borrow().contains(&subject));
         assert!(!b_interests.borrow().contains(&subject));
-        drop((following, a, b, drawers));
+        assert_eq!(
+            held().await,
+            [Some(Power::Admin), None],
+            "A stopped following what it can still read"
+        );
+        worker.stop().await;
+        drop((following, drawers));
         hive.shutdown().await;
     }
 }

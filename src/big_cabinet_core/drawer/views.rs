@@ -1,10 +1,9 @@
-//! Drawer membership and listings, and the request to add an existing document.
+//! How an individual stands in a drawer, and what that permits.
 
 use serde::Deserialize;
 use serde::Serialize;
 
 use super::node::DrawerId;
-use crate::dmeta::DocId;
 use crate::invite::KnownInviteGrantRole;
 
 /// What a member may do with the drawer's content.
@@ -62,27 +61,6 @@ pub enum EntryKind {
     Shared,
 }
 
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub enum EntryState {
-    Listed,
-    /// A current curator hides it from the listing. Members still reach it.
-    Delisted,
-    /// The drawer no longer lists this document. It stays visible until dismissed.
-    Lapsed,
-}
-
-/// One doc of a drawer's listing.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListedDoc {
-    pub doc: DocId,
-    pub kind: EntryKind,
-    pub state: EntryState,
-}
-
 /// One drawer the individual knows.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,25 +81,4 @@ pub struct DrawerView {
     /// which are installed. Nobody can be let into it. A node made before they had a drawer of their
     /// own keeps them in its default drawer, which is then both.
     pub system: bool,
-    /// What the drawer lists, delisted entries left out.
-    pub docs: Vec<ListedDoc>,
-}
-
-/// A curator adds an existing document to the listing, whether owned by the drawer or shared
-/// with it.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AddDoc {
-    pub drawer: DrawerId,
-    pub doc: DocId,
-}
-
-/// The entry the curator added. Granting access alone is not a successful Add.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AddedDoc {
-    pub doc: DocId,
-    pub kind: EntryKind,
 }

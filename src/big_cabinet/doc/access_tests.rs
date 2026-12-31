@@ -33,14 +33,14 @@ impl DocAccess for BoundedAccess {
         panic!("resource filtering must not check identity grants")
     }
 
-    fn place<'a>(
+    fn creation<'a>(
         &'a self,
         _context: &'a RequestContext,
         _actor: Option<Uuid7>,
+        _drawer: DrawerId,
         _document: &'a DocId,
-        _placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
-        panic!("resource filtering must not place documents")
+    ) -> AccessFuture<'a, Option<Creation>> {
+        panic!("resource filtering must not create documents")
     }
 
     fn scoped_docs<'a>(

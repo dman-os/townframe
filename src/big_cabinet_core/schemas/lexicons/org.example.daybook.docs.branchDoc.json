@@ -27,19 +27,16 @@
           "ref": "#At",
           "type": "ref"
         },
-        "capability": {
-          "type": "string"
-        },
         "command": {
           "type": "string"
         },
         "docId": {
           "type": "string"
         },
-        "path": {
+        "drawer": {
           "type": "string"
         },
-        "placement": {
+        "path": {
           "type": "string"
         },
         "stealth": {
@@ -48,12 +45,11 @@
         }
       },
       "required": [
-        "capability",
         "command",
+        "drawer",
         "docId",
         "at",
-        "path",
-        "placement"
+        "path"
       ],
       "type": "object"
     },

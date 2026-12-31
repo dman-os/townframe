@@ -144,8 +144,7 @@ pub(super) async fn refresh_collection(
         return Ok(());
     }
     let owner = usher::decode_bundle(&record.owner_device_bundle)?.individual_id();
-    let id = crate::hive::document_id(&record.invite_doc)
-        .map_err(|_| HostError::NotADoc(record.invite_doc.clone()))?;
+    let id = crate::hive::document_id(&record.invite_doc)?;
     let handle = drawers
         .hive()
         .get_doc(&id, OpenOptions::default())

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
@@ -37,6 +38,7 @@ use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_hive::DocEdit;
+use big_hive::DocReservation;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Resource;
@@ -56,11 +58,14 @@ use sqlite_rs::SqlError;
 
 use super::HostError;
 use super::KeylineDrawers;
+use super::repository;
 use crate::authority::DomainAuthority;
+use crate::doc::access::Creation;
 use crate::doc::commands;
 use crate::doc::commands::Detail;
 use crate::doc::commands::Kind;
 use crate::doc::commands::Record;
+use crate::doc::commands::State;
 use crate::hive::DocHandle;
 use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::members::OpenDrawer;
@@ -90,11 +95,6 @@ fn can_of_power(power: Option<Power>) -> Can {
     }
 }
 
-/// A projection/frontier read failure is a repository error, as the discovery follow reports it.
-fn repository(err: impl std::fmt::Display) -> HostError {
-    big_cabinet_core::doc::DocsError::Repository(err.to_string()).into()
-}
-
 fn node_id(drawer: DrawerId) -> Identifier {
     Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key")
 }
@@ -116,7 +116,7 @@ impl KeylineDrawers {
         if params.removed {
             require_curator(&open).await?;
         }
-        let index = self.listing.datum_set();
+        let index = &self.index;
         let through = index.latest_revision().await.map_err(repository)?;
 
         // BTreeMap keeps the targets of all the sources ascending.
@@ -162,6 +162,65 @@ impl KeylineDrawers {
             caught_up: true,
             complete,
         })
+    }
+
+    /// How `doc`, reserved and not founded yet, comes to be owned and listed by the drawer `open`
+    /// names. The seat has to be a curator there: the hive refuses the entry otherwise.
+    pub(in crate::keyline_drawers) async fn creation(
+        &self,
+        open: &OpenDrawer,
+        doc: &DocId,
+    ) -> Result<Creation, HostError> {
+        let individual = open.acting().device;
+        let roster = crate::hive::doc_id(open.verified_roster_source().await?);
+        // A drawer that just admitted this node can be written to before the follower has read
+        // which rosters it selects, and the listing would leave the new document out until then.
+        let drawer = open.reference().drawer;
+        if !self
+            .index
+            .roster_docs(drawer)
+            .await
+            .map_err(repository)?
+            .contains(&roster)
+        {
+            self.refresh_rosters(open).await?;
+        }
+        let key = DatumKey::from_text(DrawerDocEntry::ID, doc.to_string())
+            .expect("a document id is a valid slot");
+        let (handle, listing) =
+            signed::prepare_new(&self.hive, individual, &roster, key, list(None))
+                .await
+                .map_err(repository)?;
+        Ok(Creation {
+            individual,
+            root: node_id(drawer),
+            roster,
+            handle,
+            listing,
+            index: Arc::clone(&self.index),
+        })
+    }
+
+    /// Found the reserved document with `history`, owned and listed by the drawer `open` names.
+    pub(in crate::keyline_drawers) async fn found_in(
+        &self,
+        open: &OpenDrawer,
+        reservation: &DocReservation,
+        history: Automerge,
+    ) -> Result<DocId, HostError> {
+        let doc = crate::hive::doc_id(reservation.id());
+        let creation = self.creation(open, &doc).await?;
+        let founded = crate::doc::create::found(
+            &self.hive,
+            creation.individual,
+            Some(creation),
+            reservation,
+            history,
+            None,
+        )
+        .await?;
+        assert!(founded, "only a command id that is taken stops a founding");
+        Ok(doc)
     }
 
     /// `items` as entries of the drawer. `youCan` is what this node's own seat in this drawer may do,
@@ -247,7 +306,8 @@ fn target(item: &Item) -> Result<Target, EntryError> {
     })
 }
 
-async fn require_curator(open: &OpenDrawer) -> Result<(), HostError> {
+/// Refuse a caller whose seat may not change what the drawer lists.
+pub(super) async fn require_curator(open: &OpenDrawer) -> Result<(), HostError> {
     if open.is_curator().await? {
         return Ok(());
     }
@@ -516,7 +576,8 @@ impl Command {
             digest: self.digest,
             actor: self.actor,
             document: target.doc.clone(),
-            detail,
+            detail: Some(detail),
+            state: State::Done,
             heads: Vec::new(),
         }
     }
@@ -529,10 +590,16 @@ async fn roster_sources(open: &OpenDrawer) -> Result<Vec<DocId>, HostError> {
 }
 
 /// Wait for the projection to cover the rosters as they are now, so that the listing a caller asks
-/// for next shows what it was just told.
+/// for next shows what it was just told. Which rosters those are is written here too: the follower
+/// may not have read them yet in a drawer that just admitted this node.
 async fn projected(drawers: &KeylineDrawers, open: &OpenDrawer) -> Result<(), HostError> {
-    let index = drawers.listing.datum_set();
-    for source in roster_sources(open).await? {
+    let index = &drawers.index;
+    let sources = roster_sources(open).await?;
+    index
+        .replace_roster_docs(open.reference().drawer, &sources)
+        .await
+        .map_err(repository)?;
+    for source in sources {
         let heads = read_hydrated(&drawers.hive, &source, |doc| Ok(doc.get_heads()))
             .await
             .map_err(repository)?

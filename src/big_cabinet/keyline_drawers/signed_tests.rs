@@ -10,8 +10,6 @@ use crate::hive::test_support::TestHive;
 use crate::keyline_drawers::invites::doc_ops::read_datum;
 use crate::keyline_drawers::test_hive;
 
-mod editorial;
-
 fn value(slot: &str, route: &str) -> (DatumKey, serde_json::Value) {
     (
         DatumKey::from_text(NodeTicket::ID, slot).unwrap(),

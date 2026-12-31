@@ -33,6 +33,7 @@ pub(crate) struct Poller {
     predicate: Predicate,
     datums: DatumSelection,
     after: u64,
+    limit: u32,
     replayed: bool,
     pending: VecDeque<DatumEvent>,
 }
@@ -45,6 +46,7 @@ impl Poller {
             predicate: request.predicate,
             datums: request.datums,
             after: request.after,
+            limit: request.limit,
             replayed: false,
             pending: VecDeque::new(),
         }
@@ -84,7 +86,7 @@ impl Poller {
             predicate: self.predicate.clone(),
             datums: self.datums.clone(),
             after: self.after,
-            limit: 0,
+            limit: self.limit,
             hold_ms,
         }
     }

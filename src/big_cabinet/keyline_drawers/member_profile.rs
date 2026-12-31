@@ -16,13 +16,13 @@ use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocTicket;
+use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::PresentedAs;
 use big_cabinet_core::profile::IdentityScope;
 use big_cabinet_core::profile::Profile;
 use big_cabinet_core::text::TITLE;
 use big_cabinet_core::text::TextDatum;
-use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Principal;
 use keyhive_core::principal::document::id::DocumentId;
@@ -76,15 +76,16 @@ fn datums(
     (set, remove)
 }
 
-/// Found a member document in `plan`, listed in the drawer by `batch`. We found it ourselves and
-/// never take one a bidder names, so nobody is granted anything over a document of theirs.
+/// Found a member document in `plan`, owned and listed by the drawer. We found it ourselves and
+/// never take one a bidder names, so nobody is granted anything over a document of theirs. The
+/// steward writes the entry, because the plans this is part of also change memberships, and a batch
+/// has one writer.
 pub(super) async fn found<E: Send + 'static>(
     open: &OpenDrawer,
     plan: &mut Plan<sqlite_rs::Database, E>,
-    batch: &mut MembershipBatch,
     profile: Profile,
     identity: Option<&Identity>,
-) -> Result<(DocId, DocumentId), InviteHostError> {
+) -> Result<(DocId, DocumentId), HostError> {
     let reservation = open.hive().reserve_doc();
     let doc = crate::hive::doc_id(reservation.id());
     let history = signed::stage(
@@ -101,10 +102,24 @@ pub(super) async fn found<E: Send + 'static>(
         .rooted(vec![(Principal::Id(drawer), Power::Edit)])
         .with_history(history)
         .reserved(&reservation);
+    let steward = open.acting().steward;
     let document = plan
-        .found(open.acting().steward, founding.into_new_doc())
+        .found(steward, founding.into_new_doc())
         .map_err(|error| InviteHostError::Failed(format!("profile founding: {error}")))?;
-    batch.add(drawer, document, Power::Relay);
+    let roster = crate::hive::doc_id(open.verified_roster_source().await?);
+    let entry = serde_json::to_value(DrawerDocEntry::listed()).expect("a datum serializes");
+    let (handle, listing) = signed::prepare_as(
+        open.hive(),
+        open.acting().device,
+        steward,
+        &roster,
+        vec![(key::<DrawerDocEntry>(&doc.to_string()), entry)],
+        BTreeSet::new(),
+    )
+    .await
+    .map_err(InviteHostError::Failed)?
+    .expect("a document being founded is not listed yet");
+    plan.edit(&handle, steward, listing);
     Ok((doc, document))
 }
 
@@ -175,9 +190,7 @@ impl KeylineDrawers {
             // There is nothing to take back: a presented profile always has its document.
             _ if profile.display_name.is_none() && identity.is_none() => return Ok(()),
             _ => {
-                let mut batch = MembershipBatch::new();
-                let (doc, _) = found(&open, &mut plan, &mut batch, profile, identity).await?;
-                plan.memberships(steward, batch);
+                let (doc, _) = found(&open, &mut plan, profile, identity).await?;
                 doc
             }
         };

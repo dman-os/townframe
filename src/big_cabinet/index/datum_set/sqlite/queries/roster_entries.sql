@@ -6,4 +6,5 @@ SELECT datum_tag
      , listed
      , removed
   FROM big_cabinet_roster_entries
- WHERE source = :source;
+ WHERE source = :source
+   AND (listed = 1 OR removed = 1);

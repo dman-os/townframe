@@ -7,7 +7,6 @@ use big_hive::document::OpError;
 use big_hive::document::Rejected;
 
 use super::commands::Kind;
-use super::commands::State;
 use super::pipeline::Failure;
 use super::pipeline::Plan;
 use super::pipeline::digest;
@@ -98,19 +97,11 @@ impl DocsService {
             self.tasks
                 .spawn(async move {
                     commands
-                        .begin(
-                            &command,
-                            Kind::Write,
-                            digest,
-                            actor_id,
-                            Some(&doc_id),
-                            None,
-                            None,
-                        )
+                        .begin(&command, Kind::Write, digest, actor_id, Some(&doc_id), None)
                         .await?;
                     match commit.await {
                         Ok(heads) => {
-                            commands.advance(&command, State::Done, &heads).await?;
+                            commands.finish(&command, &heads).await?;
                             Ok(WriteReceipt { doc_id, heads })
                         }
                         Err(Failure::Refused(error)) => {

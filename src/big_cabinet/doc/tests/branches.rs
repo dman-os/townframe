@@ -14,6 +14,7 @@ use super::*;
 use crate::doc::commands::Commands;
 use crate::doc::commands::Detail;
 use crate::doc::commands::Kind;
+use crate::doc::commands::Record;
 use crate::doc::commands::State;
 
 fn command(text: &str) -> CommandId {
@@ -49,33 +50,35 @@ impl Node {
     ) -> Result<WriteReceipt, DocsError> {
         op(self
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
-                BranchDoc {
-                    capability: self
-                        .capability(
-                            actor,
-                            DocScope {
-                                read: DocScope::read_all([origin.clone()]),
-                                write: if stealth {
-                                    std::collections::BTreeMap::new()
-                                } else {
-                                    std::collections::BTreeMap::from([(
-                                        origin.clone(),
-                                        big_cabinet_core::doc::DatumKinds::All,
-                                    )])
-                                },
-                                create: BTreeSet::from([PLACEMENT.into()]),
-                                ..DocScope::default()
+                Authorization::identity(
+                    self.capability(
+                        actor,
+                        DocScope {
+                            read: DocScope::read_all([origin.clone()]),
+                            write: if stealth {
+                                std::collections::BTreeMap::new()
+                            } else {
+                                std::collections::BTreeMap::from([(
+                                    origin.clone(),
+                                    big_cabinet_core::doc::DatumKinds::All,
+                                )])
                             },
-                        )
-                        .await?,
+                            create: BTreeSet::from([DRAWER]),
+                            ..DocScope::default()
+                        },
+                    )
+                    .await?,
+                )
+                .metadata(),
+                BranchDoc {
                     command: CommandId::try_from(command.to_owned()).unwrap(),
                     doc_id: origin.clone(),
                     at: At::Current,
                     path: path.into(),
                     stealth,
-                    placement: PLACEMENT.into(),
+                    drawer: DRAWER,
                 },
             )
             .await)
@@ -105,9 +108,7 @@ impl Node {
             .call(
                 RequestContext::root(),
                 MergeDoc {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32]),
-                    ),
+                    drawer: DRAWER,
                     capability: self
                         .capability(
                             actor,
@@ -271,29 +272,31 @@ async fn a_historical_branch_pins_its_concrete_parent_and_preserves_inherited_br
     .unwrap();
     let branch = op(node
         .client()
-        .call(
+        .call_with(
             RequestContext::root(),
+            Authorization::identity(
+                node.capability(
+                    &alice,
+                    DocScope {
+                        write: std::collections::BTreeMap::from([(
+                            origin.doc_id.clone(),
+                            big_cabinet_core::doc::DatumKinds::All,
+                        )]),
+                        create: BTreeSet::from([DRAWER]),
+                        ..DocScope::default()
+                    },
+                )
+                .await
+                .unwrap(),
+            )
+            .metadata(),
             BranchDoc {
-                capability: node
-                    .capability(
-                        &alice,
-                        DocScope {
-                            write: std::collections::BTreeMap::from([(
-                                origin.doc_id.clone(),
-                                big_cabinet_core::doc::DatumKinds::All,
-                            )]),
-                            create: BTreeSet::from([PLACEMENT.into()]),
-                            ..DocScope::default()
-                        },
-                    )
-                    .await
-                    .unwrap(),
                 command: command("historical"),
                 doc_id: origin.doc_id.clone(),
                 at: At::Heads(origin.heads.clone()),
                 path: "/historical".into(),
                 stealth: false,
-                placement: PLACEMENT.into(),
+                drawer: DRAWER,
             },
         )
         .await)
@@ -362,7 +365,7 @@ async fn branching_from_a_datum_kind_limited_source_is_refused() {
                     origin.doc_id.clone(),
                     DatumKinds::Only(BTreeSet::from([key("main").tag().clone()])),
                 )]),
-                create: BTreeSet::from([PLACEMENT.into()]),
+                create: BTreeSet::from([DRAWER]),
                 ..DocScope::default()
             },
         )
@@ -371,16 +374,16 @@ async fn branching_from_a_datum_kind_limited_source_is_refused() {
     assert_eq!(
         op(node
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(capability).metadata(),
                 BranchDoc {
-                    capability,
                     command: "limited-source".to_owned().try_into().unwrap(),
                     doc_id: origin.doc_id,
                     at: At::Current,
                     path: "/limited".into(),
                     stealth: false,
-                    placement: PLACEMENT.into(),
+                    drawer: DRAWER,
                 },
             )
             .await),
@@ -622,7 +625,7 @@ async fn merges_refuse_unrelated_documents_unaccepted_sources_and_missing_access
 }
 
 #[tokio::test]
-async fn the_boot_pass_announces_and_places_a_committed_branch_and_abandons_an_uncommitted_one() {
+async fn the_boot_pass_announces_a_committed_branch_once() {
     let mut node = Node::boot().await;
     let alice = node.writer("alice").await;
     let origin = node
@@ -630,48 +633,39 @@ async fn the_boot_pass_announces_and_places_a_committed_branch_and_abandons_an_u
         .await
         .unwrap();
     let ledger = Commands::open(node.sql.clone()).await.unwrap();
-    let committed = node
-        .branch(&alice, "seed-committed", &origin.doc_id, "/committed", true)
+    let branch = node
+        .branch(&alice, "seed", &origin.doc_id, "/committed", true)
         .await
-        .unwrap()
-        .doc_id;
-    let uncommitted = crate::hive::doc_id(node.hive().hive.reserve_doc().id());
-    for (name, branch) in [("committed", &committed), ("uncommitted", &uncommitted)] {
-        ledger
-            .begin(
-                &command(name),
-                Kind::Branch,
-                [0; 32],
-                alice.actor.actor_id,
-                None,
-                Some(PLACEMENT),
-                Some(&Detail::Branch {
-                    origin: origin.doc_id.clone(),
-                    path: format!("/{name}"),
-                    stealth: false,
-                    owner_id: Some(alice.actor.actor_id),
-                }),
-            )
-            .await
-            .unwrap();
-        ledger.set_document(&command(name), branch).await.unwrap();
-    }
+        .unwrap();
+    // The branch and its row commit together. A crash can only come after that, before the origin
+    // is told.
+    ledger
+        .record(&Record {
+            command: command("committed"),
+            kind: Kind::Branch,
+            digest: [0; 32],
+            actor: alice.actor.actor_id,
+            document: branch.doc_id.clone(),
+            detail: Some(Detail::Branch {
+                origin: origin.doc_id.clone(),
+            }),
+            state: State::Committed,
+            heads: branch.heads.clone(),
+        })
+        .await
+        .unwrap();
     node.restart().await.unwrap();
     let settled = ledger.get(&command("committed")).await.unwrap().unwrap();
-    assert_eq!(settled.state, State::Done);
-    assert!(ledger.get(&command("uncommitted")).await.unwrap().is_none());
-    assert_eq!(
-        node.read(&alice, &committed, At::Current, false)
-            .await
-            .unwrap()
-            .heads,
-        settled.heads,
-        "placement granted the brancher access"
-    );
+    assert_eq!((settled.state, settled.heads), (State::Done, branch.heads));
     assert_eq!(
         accepted(
             &node
-                .read_one(&alice, &origin.doc_id, At::Current, &branch_key(&committed))
+                .read_one(
+                    &alice,
+                    &origin.doc_id,
+                    At::Current,
+                    &branch_key(&branch.doc_id)
+                )
                 .await
         )
         .0,
@@ -715,7 +709,6 @@ async fn the_boot_pass_settles_a_merge_by_whether_the_target_holds_the_source_he
                 [0; 32],
                 alice.actor.actor_id,
                 Some(&origin.doc_id),
-                None,
                 Some(&Detail::Merge {
                     source: branch.doc_id.clone(),
                     heads: heads.clone(),

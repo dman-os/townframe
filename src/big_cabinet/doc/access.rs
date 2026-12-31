@@ -1,14 +1,14 @@
 //! Who may read, write, and create documents.
 //!
 //! DocsRepo does not know what a drawer is. It asks a [`DocAccess`] policy, owned above
-//! it, whether an actor may act on a document, and hands that policy the document it created so the
-//! policy can place it (for DrawerService: enter it in the named drawer and the local drawers).
+//! it, whether an actor may act on a document, and how a document is founded in the drawer it is
+//! created in.
 //! Containment — "doc X is in drawer D, so write on D covers X" — is the policy's decision, because
 //! the policy is the one that named D.
 //!
 //! [`LedgerAccess`] is the policy this crate ships: standing grants in the local domain ledger on
 //! objects DocsRepo names itself (`read document <id>`, `write document <id>`,
-//! `create document in <placement>`). It is a complete policy for an embedding without drawers and
+//! `create document in <drawer>`). It is a complete policy for an embedding without drawers and
 //! for tests, not a stand-in.
 
 use std::collections::BTreeMap;
@@ -26,17 +26,24 @@ use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::doc::MintDocCapability;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_hive::DocEdit;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
 use service_client_core_rs::transport::Client;
 use service_utils_rs::ClientError;
 use service_utils_rs::HttpMetadata;
 use service_utils_rs::RequestContext;
 use sqlite_rs::Database;
+use sqlite_rs::SqlError;
 
 use crate::authority::DomainAuthority;
 use crate::authority::Holder;
 use crate::doc::DocsService;
 use crate::grants::GrantError;
 use crate::grants::Grants;
+use crate::hive::DocHandle;
+use crate::index::datum_set::DatumSetStore;
 
 pub type AccessFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AccessError>> + Send + 'a>>;
 
@@ -44,7 +51,7 @@ pub type AccessFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AccessError
 pub enum AccessRequest<'a> {
     Read(&'a DocId),
     Write(&'a DocId),
-    Create { placement: &'a str },
+    Create(DrawerId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -53,6 +60,21 @@ pub enum AccessError {
     Unavailable(String),
     #[error("access policy refused: {0}")]
     Refused(String),
+}
+
+/// How a document created in a drawer is founded: the drawer's node is its one root, and the
+/// drawer's root roster lists it. Both commit in the plan that founds it
+/// ([`found`](super::create::found)), so a document is never owned by a drawer that doesn't list it.
+pub struct Creation {
+    /// This node's seat in the drawer, which signs the founding and the listing.
+    pub(crate) individual: IndividualId,
+    pub(crate) root: Identifier,
+    pub(crate) roster: DocId,
+    pub(crate) handle: DocHandle,
+    pub(crate) listing: DocEdit<(), SqlError>,
+    /// Where the listing is projected in the same transaction, so that whoever is told of the
+    /// document finds it in the drawer.
+    pub(crate) index: Arc<DatumSetStore>,
 }
 
 pub trait DocAccess: Send + Sync + 'static {
@@ -71,35 +93,22 @@ pub trait DocAccess: Send + Sync + 'static {
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool>;
 
-    /// The realm device authorized to found and attest an owned document in this drawer.
-    /// Checked before reservation even for scoped handles: curation can lapse independently
-    /// of the handle. Policies without drawer ownership cannot grant it.
-    fn owned_founder<'a>(
-        &'a self,
-        _drawer: &'a DocId,
-    ) -> AccessFuture<'a, Option<keyhive_core::principal::individual::id::IndividualId>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    /// Place a document `actor` just created. Called after the document's identity and initial
-    /// content are durable and before the creation is acknowledged, and replayed after a crash
-    /// between the two, so it must be idempotent for the same arguments.
-    fn place<'a>(
+    /// How `document`, reserved and not founded yet, comes to be in `drawer`, or a refusal when it may
+    /// not be created there. Asked on every create even for a scoped handle, because curation can
+    /// lapse independently of the handle. `None` for a policy with no drawers: the document is then
+    /// rooted in the individual that founds it.
+    fn creation<'a>(
         &'a self,
         context: &'a RequestContext,
         actor: Option<Uuid7>,
+        drawer: DrawerId,
         document: &'a DocId,
-        placement: &'a str,
-    ) -> AccessFuture<'a, ()>;
+    ) -> AccessFuture<'a, Option<Creation>>;
 
     /// Whether a write through `drawer` may change `doc`: this node's realm device in the drawer
     /// stands at Edit over the doc in the authority graph. The drawer's listing is membership,
     /// not authority, and is not consulted. A policy with no drawers has nothing to refuse.
-    fn writes_in<'a>(
-        &'a self,
-        _doc: &'a DocId,
-        _drawer: big_cabinet_core::drawer::node::DrawerId,
-    ) -> AccessFuture<'a, bool> {
+    fn writes_in<'a>(&'a self, _doc: &'a DocId, _drawer: DrawerId) -> AccessFuture<'a, bool> {
         Box::pin(async { Ok(true) })
     }
 
@@ -136,12 +145,6 @@ pub trait DocAccess: Send + Sync + 'static {
         })
     }
 
-    /// Brings what the policy knows of drawer membership up to date, for a reader that is about to
-    /// ask what a drawer lists. A policy with no drawers has nothing to catch up.
-    fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
     /// A watch receiver that ticks whenever drawer membership or standing grants change, or `None`
     /// when the policy has no drawer membership changes to report.
     fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
@@ -172,7 +175,7 @@ impl LedgerAccess {
         match request {
             AccessRequest::Read(document) => format!("read document {document}"),
             AccessRequest::Write(document) => format!("write document {document}"),
-            AccessRequest::Create { placement } => format!("create document in {placement}"),
+            AccessRequest::Create(drawer) => format!("create document in {drawer}"),
         }
     }
 }
@@ -223,7 +226,7 @@ impl DocAccess for LedgerAccess {
                     scope
                         .create
                         .iter()
-                        .map(|placement| Self::object(AccessRequest::Create { placement })),
+                        .map(|drawer| Self::object(AccessRequest::Create(*drawer))),
                 )
                 .collect();
             let proofs = self
@@ -265,16 +268,18 @@ impl DocAccess for LedgerAccess {
         })
     }
 
-    fn place<'a>(
+    /// The grants precede the document. A crash between the two leaves grants on an id that names
+    /// nothing, never a document its creator can't read.
+    fn creation<'a>(
         &'a self,
         context: &'a RequestContext,
         actor: Option<Uuid7>,
+        _drawer: DrawerId,
         document: &'a DocId,
-        _placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
+    ) -> AccessFuture<'a, Option<Creation>> {
         Box::pin(async move {
             let Some(actor) = actor else {
-                return Ok(());
+                return Ok(None);
             };
             for request in [
                 AccessRequest::Read(document),
@@ -285,7 +290,7 @@ impl DocAccess for LedgerAccess {
                     .await
                     .map_err(ledger_error)?;
             }
-            Ok(())
+            Ok(None)
         })
     }
 }
@@ -297,7 +302,7 @@ impl DocsService {
         &self,
         authority: &DomainAuthority<big_cabinet_core::doc::DocScope>,
         doc: &DocId,
-        drawer: big_cabinet_core::drawer::node::DrawerId,
+        drawer: DrawerId,
     ) -> Result<(), DocsError> {
         if let DomainAuthority::Scoped(scope) = authority {
             let reaches = scope.drawer_steward
@@ -379,16 +384,12 @@ impl DocsService {
                         return Err(DocsError::Denied);
                     }
                 }
-                for placement in &request.scope.create {
-                    self.authorize(
-                        context,
-                        &caller.authority,
-                        AccessRequest::Create { placement },
-                    )
-                    .await?;
+                for drawer in &request.scope.create {
+                    self.authorize(context, &caller.authority, AccessRequest::Create(*drawer))
+                        .await?;
                     // A bare create grant admits every kind, even if the parent reached
-                    // this placement through a drawer with a narrower write ceiling.
-                    Self::require_all(Self::create_kinds(&caller.authority, placement))?;
+                    // this drawer with a narrower write ceiling.
+                    Self::require_all(Self::create_kinds(&caller.authority, *drawer))?;
                 }
                 for (drawer, needed) in &request.scope.drawers {
                     // Access and kinds are both held: a minted reach never widens either.
