@@ -60,6 +60,7 @@ use crate::index::datum_set::DatumSetStore;
 
 mod allocation;
 pub(super) use allocation::create_local;
+mod entries;
 #[cfg(test)]
 mod tests;
 

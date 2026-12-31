@@ -1308,6 +1308,10 @@ impl<D: SqliteDb> BigHive<D> {
         subject: Identifier,
         keys: &[Identifier],
     ) -> Vec<Option<Power>>;
+    pub async fn standing_over(
+        &self,
+        asks: &[(Identifier, Identifier)],
+    ) -> Vec<Option<Power>>;
     pub async fn delegations_about(
         &self,
         subjects: &[Identifier],

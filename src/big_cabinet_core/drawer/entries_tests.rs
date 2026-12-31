@@ -175,6 +175,10 @@ fn item_carries_unknown_members_and_extra_fields_on_known_ones() {
     let known = json!({"$type": DocItem::ID, "doc": doc(4), "future": 1});
     let item: Item = round_trip(known);
     assert!(matches!(item, Item::Doc(_)));
+
+    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
+    let bare: Item = round_trip(json!({"$type": "folder", "name": "photos"}));
+    assert!(matches!(bare, Item::Unknown(_)));
 }
 
 #[test]
@@ -188,6 +192,10 @@ fn share_carries_unknown_members_and_extra_fields_on_known_ones() {
     });
     let share: Share = round_trip(known);
     assert!(matches!(share, Share::Grant(_)));
+
+    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
+    let bare: Share = round_trip(json!({"$type": "futureGrant", "level": "edit"}));
+    assert!(matches!(bare, Share::Unknown(_)));
 }
 
 #[test]
@@ -199,6 +207,10 @@ fn change_carries_unknown_members_and_extra_fields_on_known_ones() {
     let known = json!({"$type": PutChange::ID, "entry": entry_wire(), "future": 1});
     let change: Change = round_trip(known);
     assert!(matches!(change, Change::Put(_)));
+
+    // The known vocabulary is bare camelCase; an unknown bare-camel member is carried too.
+    let bare: Change = round_trip(json!({"$type": "moved", "to": drawer(2)}));
+    assert!(matches!(bare, Change::Unknown(_)));
 }
 
 #[test]

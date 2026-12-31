@@ -205,7 +205,9 @@ pub enum Can {
 pub struct AddEntry {
     /// Retry the same add on this node, across lost replies and restarts.
     pub command: CommandId,
+    /// The drawer whose listing the item joins.
     pub drawer: DrawerId,
+    /// The document or child drawer to list.
     pub item: Item,
     /// Required, no default: the caller states the grant (or [`Share::None`]) explicitly.
     pub share: Share,
@@ -260,9 +262,13 @@ pub struct CreateDoc {
 pub struct ShareDoc {
     /// Retry the same share on this node.
     pub command: CommandId,
+    /// The document to grant access on, without listing it.
     pub doc: DocId,
+    /// The member the grant is for.
     pub with: MemberId,
+    /// The access the grant gives.
     pub level: Level,
+    /// The drawer the grant is reached through.
     pub through: DrawerId,
 }
 
@@ -418,6 +424,7 @@ pub enum DenyAction {
 }
 
 impl DenyAction {
+    /// The wire spelling of the action, as the closed vocabulary serializes it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Curate => "curate",
@@ -462,8 +469,10 @@ impl FromStr for MemberId {
 pub struct ShareId(String);
 
 impl ShareId {
+    /// The longest a grant id may be, bounded as a [`CommandId`] is.
     pub const MAX_BYTES: usize = 256;
 
+    /// The grant id's opaque text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
