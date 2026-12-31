@@ -158,13 +158,18 @@ impl schemars::JsonSchema for Uuid7 {
 pub struct ActorMetadata {
     /// Every timestamp at which a concurrent write first introduced this binding. These are
     /// unsigned display metadata: neither the earliest value nor the set's size establishes which
-    /// binding is authoritative. The UUID, key, URL, and certificate are the binding.
+    /// binding is authoritative. The UUID, key and URL are the binding.
     #[serde(default)]
     pub created_at: Vec<Timestamp>,
     pub pubkey: MultibaseKey,
     pub actor_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegation: Option<Bytes>,
+    /// The certificates that vouch for this binding, by who issued each. A node writes a document
+    /// as the device of the drawer it reaches it through, and that device issues the certificate, so
+    /// an actor that edits one document through two drawers has two. A signature is checked against
+    /// the one from whoever wrote the change that introduced it. A certificate never changes: the
+    /// same issuer always signs the same binding to the same bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delegations: BTreeMap<MultibaseKey, Bytes>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }

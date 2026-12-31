@@ -802,7 +802,6 @@ Prior art: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architec
   - `CreateDoc { capability, placement }` and `BranchDoc`: `big_ndk`, `big_node` tests and examples, `big_node_web`, `big_nodule` tests, `clay_node`, `daytxt_core`, `daytxt_native`, `intxt_core`, `intxt_nodule`, `micro_lab`.
   - `Placement::supply`, `add_entry` and `remove_entry` answer once the datum-set worker has projected the roster: whoever calls one has to have started that worker.
   - `big_node_core/anchoring/runtime.rs` re-verifies when certificates change. An entry moves without one now, so it also has to follow `DatumSetStore::subscribe_moves`.
-- **One actor can't edit one document through two drawers of a node.** dmeta keeps one certificate per actor UUID, and each drawer's realm device issues its own, so the second write fails with "immutable actors binding is already bound to something else". It dates from the realm devices (#484), and rosters make it common. The fix is to keep an actor's certificates by issuer.
 - `signed::Draft::against` reuses an actor UUID only from the datum it edits, so every new roster entry adds an actor binding to the roster. Look one up by URL and issuer instead.
 - `directory.rs::read_shard_links` follows a shard link whose `empty` is false; `datum_set/roster.rs` does not.
 

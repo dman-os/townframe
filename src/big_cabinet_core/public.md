@@ -1019,7 +1019,7 @@ struct TextDatum {
 struct ActorMetadata {
     actorUrl: String,
     createdAt?: Vec<String>, // each format date-time
-    delegation?: Option<{ $bytes: String }>, // $bytes contentEncoding base64; x-automerge bytes; x-automerge "bytes"
+    delegations?: Map<String, { $bytes: String }>, // each $bytes contentEncoding base64; each x-automerge bytes
     pubkey: MultibaseKey,
 }
 
@@ -1822,7 +1822,7 @@ pub struct ActorMetadata {
     pub created_at: Vec<Timestamp>,
     pub pubkey: MultibaseKey,
     pub actor_url: String,
-    pub delegation: Option<Bytes>,
+    pub delegations: BTreeMap<MultibaseKey, Bytes>,
     pub extra: crate::datum::Extra,
 }
 

@@ -102,9 +102,11 @@ impl Dmeta {
             let Some(actor) = self.actors.get(&entry.actor_uuid) else {
                 return VerificationState::Rejected;
             };
-            let Some(certificate) = actor.delegation.as_ref() else {
+            let issuer = issuers.get(&entry.actor_uuid);
+            let certificate = issuer.and_then(|issuer| actor.delegations.get(issuer));
+            if actor.delegations.is_empty() || (issuer.is_some() && certificate.is_none()) {
                 return VerificationState::Rejected;
-            };
+            }
             let signed = match entry.authenticate(actor, reconstructed.get(&entry.signature)) {
                 Ok(signed) => signed,
                 Err(DmetaError::MissingMessage) => return VerificationState::Pending,
@@ -119,8 +121,8 @@ impl Dmeta {
             {
                 return VerificationState::Rejected;
             }
-            let attribution = match issuers.get(&entry.actor_uuid) {
-                Some(issuer) => {
+            let attribution = match issuer.zip(certificate) {
+                Some((issuer, certificate)) => {
                     match Attribution::verify(certificate, issuer, entry.actor_uuid, actor) {
                         Ok(_) => Evidence::Present,
                         Err(AttributionError::Unsupported(_) | AttributionError::ResourceLimit) => {

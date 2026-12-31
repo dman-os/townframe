@@ -124,16 +124,10 @@ fn verify_current(doc: &Automerge, claims: &[&SignedDatumClaim]) -> Verification
             created_at: Vec::new(),
             pubkey: attribution.pubkey.clone(),
             actor_url: attribution.actor_url.clone(),
-            delegation: Some(certificate),
+            delegations: [(issuer.clone(), certificate.clone())].into(),
         };
         assert_eq!(
-            Attribution::verify(
-                actor.delegation.as_ref().unwrap(),
-                &issuer,
-                signed.claim.actor_uuid,
-                &actor,
-            )
-            .unwrap(),
+            Attribution::verify(&certificate, &issuer, signed.claim.actor_uuid, &actor,).unwrap(),
             attribution
         );
         assert!(

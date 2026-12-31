@@ -1,6 +1,7 @@
 //! The two-phase write pipeline and boot recovery shared by create, write, and branch.
 
 use big_cabinet_core::datum::reconcile_json_in;
+use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::dpath::DpathClaim;
 
 use super::commands::Detail;
@@ -363,6 +364,8 @@ impl Codec {
         // Give write_in the binding we intend, not a peer's current value for
         // this UUID. It compares every held copy with that binding and only
         // inserts missing ones, leaving held metadata and timestamps alone.
+        let issuer = MultibaseKey::try_from(plan.individual.to_bytes().as_slice())
+            .expect("an individual's key is a key");
         dmeta.actors.insert(
             plan.actor.actor_id,
             ActorMetadata {
@@ -370,7 +373,7 @@ impl Codec {
                 created_at: vec![plan.now],
                 pubkey: plan.actor.public_key.clone(),
                 actor_url: plan.actor.url.clone(),
-                delegation: Some(plan.actor.certificate.clone()),
+                delegations: [(issuer, plan.actor.certificate.clone())].into(),
             },
         );
         // Only what this write changed is validated and written back: its datums' metadata, the

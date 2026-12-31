@@ -457,6 +457,8 @@ async fn a_poll_of_a_drawer_follows_its_roster() {
     .unwrap();
     assert_eq!(moved_in(&drain(&mut poll).await, doc, since), keys);
 
+    // Alice wrote the document through the other drawer, where another device issued her
+    // certificate.
     let writing = editor
         .node
         .capability(
@@ -475,7 +477,7 @@ async fn a_poll_of_a_drawer_follows_its_roster() {
             RequestContext::root(),
             Authorization::identity(writing).metadata(),
             WriteDatums {
-                drawer: elsewhere,
+                drawer: editor.drawer,
                 command: None,
                 doc_id: doc.clone(),
                 mode: WriteMode::AtCurrent,

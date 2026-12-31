@@ -23,7 +23,9 @@ const PORTABLE_PROOF: &str = r#"{
                 "createdAt": [],
                 "pubkey": "zGmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB",
                 "actorUrl": "did:key:test",
-                "delegation": {"$bytes": "AQID/w=="}
+                "delegations": {
+                    "zGmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB": {"$bytes": "AQID/w=="}
+                }
             }
         },
         "docUuids": {
@@ -76,7 +78,7 @@ fn signed_entry(claim: &DatumClaim) -> (ActorMetadata, DatumSignature) {
             created_at: Vec::new(),
             pubkey: MultibaseKey::try_from(key.verifying_key().to_bytes().as_slice()).unwrap(),
             actor_url: "did:key:test".into(),
-            delegation: None,
+            delegations: Default::default(),
         },
         DatumSignature {
             extra: Default::default(),
@@ -706,7 +708,10 @@ fn a_static_openssl_proof_round_trips_and_verifies_without_document_history() {
     assert!(restored.datums[&claim.datum_key].uuids[&claim.chosen_uuid]);
     let entry = &restored.datums[&claim.datum_key].signatures[0];
     let actor = &restored.actors[&entry.actor_uuid];
-    assert_eq!(actor.delegation, Some(Bytes::from(vec![1, 2, 3, 255])));
+    assert_eq!(
+        actor.delegations,
+        BTreeMap::from([(actor.pubkey.clone(), Bytes::from(vec![1, 2, 3, 255]))])
+    );
     let signed = entry.authenticate(actor, None).unwrap();
     assert_eq!(signed.claim, claim);
     signed.verify().unwrap();
@@ -790,7 +795,8 @@ utils_rs::table_tests! {
         let signature = SignatureBytes::try_from(
             node.sign(&attribution.signing_bytes().unwrap()).to_bytes().as_slice(),
         ).unwrap();
-        actor.delegation = Some(attribution.certificate(signature).unwrap());
+        actor.delegations =
+            [(issuer.clone(), attribution.certificate(signature).unwrap())].into();
         let mut issuers = BTreeMap::from([(claim.actor_uuid, issuer)]);
         if !carried_message {
             dmeta.datums.get_mut(&claim.datum_key).unwrap().signatures[0].message = None;
@@ -801,7 +807,12 @@ utils_rs::table_tests! {
             "alias" => { dmeta.datums.get_mut(&claim.datum_key).unwrap().uuids.remove(&claim.chosen_uuid).unwrap(); }
             "document" => { dmeta.doc_uuids.remove(&uuid7(9)).unwrap(); }
             "rebound document" => { dmeta.doc_uuids.insert(uuid7(9), DocId::new(b"other")).unwrap(); }
-            "certificate" => dmeta.actors.get_mut(&claim.actor_uuid).unwrap().delegation = None,
+            "certificate" => dmeta.actors.get_mut(&claim.actor_uuid).unwrap().delegations.clear(),
+            "certificate from the issuer" => {
+                let actor = dmeta.actors.get_mut(&claim.actor_uuid).unwrap();
+                let (_, certificate) = actor.delegations.pop_first().unwrap();
+                actor.delegations.insert(actor.pubkey.clone(), certificate);
+            }
             "issuer" => issuers.clear(),
             other => panic!("unknown case: {other}"),
         }
@@ -822,6 +833,7 @@ verification_evidence! {
     unbound_doc_uuid_is_invalid: ("document", true, VerificationState::Rejected),
     doc_uuid_bound_elsewhere_is_invalid: ("rebound document", true, VerificationState::Rejected),
     missing_certificate_is_invalid: ("certificate", true, VerificationState::Rejected),
+    another_issuers_certificate_is_invalid: ("certificate from the issuer", true, VerificationState::Rejected),
     unknown_external_issuer_is_pending: ("issuer", true, VerificationState::Pending),
     unsupplied_message_is_pending: ("none", false, VerificationState::Pending),
     missing_message_does_not_hide_missing_certificate: ("certificate", false, VerificationState::Rejected),
