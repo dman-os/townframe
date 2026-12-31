@@ -63,19 +63,19 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     assert_eq!(direct[&identifier(roles[&RoleKind::Curators])], Power::Edit);
     assert_eq!(direct[&identifier(roles[&RoleKind::Relays])], Power::Relay);
     assert_eq!(direct[&descriptor_doc], Power::Relay, "the discovery edge");
-    let meta = identifier(roles[&RoleKind::Meta]);
-    let meta_members = hive.members_of(&[meta], Reach::Direct).await;
-    let meta_members = &meta_members[&meta];
+    let clear_meta = identifier(roles[&RoleKind::ClearMeta]);
+    let clear_meta_members = hive.members_of(&[clear_meta], Reach::Direct).await;
+    let clear_meta_members = &clear_meta_members[&clear_meta];
     assert_eq!(
-        meta_members[&identifier(roles[&RoleKind::Owners])],
+        clear_meta_members[&identifier(roles[&RoleKind::Owners])],
         Power::Edit
     );
     assert_eq!(
-        meta_members[&identifier(roles[&RoleKind::Members])],
+        clear_meta_members[&identifier(roles[&RoleKind::Members])],
         Power::Read
     );
     assert_eq!(
-        meta_members[&identifier(roles[&RoleKind::Relays])],
+        clear_meta_members[&identifier(roles[&RoleKind::Relays])],
         Power::Read
     );
 
@@ -95,28 +95,35 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     assert!(!manager_meta_members.contains_key(&identifier(roles[&RoleKind::Relays])));
 
     // exactly these: a grant to Relays or MemberManagers on the node would be a leak
-    let sensitive = identifier(roles[&RoleKind::Sensitive]);
-    let sensitive_members = hive.members_of(&[sensitive], Reach::Direct).await;
+    let cipher_meta = identifier(roles[&RoleKind::CipherMeta]);
+    let cipher_meta_members = hive.members_of(&[cipher_meta], Reach::Direct).await;
     assert_eq!(
-        sensitive_members[&sensitive],
+        cipher_meta_members[&cipher_meta],
         BTreeMap::from([
             (identifier(roles[&RoleKind::Owners]), Power::Edit),
             (identifier(roles[&RoleKind::Members]), Power::Read),
             (identifier(roles[&RoleKind::Curators]), Power::Read),
         ])
     );
-    // sensitive_meta is rooted in Sensitive at Read and Owners at Edit, with a revocable
-    // Curators Edit grant (no direct MemberManagers grant, and nothing for Relays).
-    let sensitive_doc = descriptor
-        .sensitive_meta
-        .as_ref()
-        .expect("the sensitive doc is named");
-    let sensitive_doc = doc(sensitive_doc);
-    let doc_members = hive.members_of(&[sensitive_doc], Reach::Direct).await;
+    // the same for the node that says who is in the drawer
+    let member_docs = identifier(roles[&RoleKind::MemberDocs]);
+    let member_docs_members = hive.members_of(&[member_docs], Reach::Direct).await;
     assert_eq!(
-        doc_members[&sensitive_doc],
+        member_docs_members[&member_docs],
+        cipher_meta_members[&cipher_meta]
+    );
+    // cipher_meta is rooted in CipherMeta at Read and Owners at Edit, with a revocable
+    // Curators Edit grant (no direct MemberManagers grant, and nothing for Relays).
+    let cipher_meta_doc = descriptor
+        .cipher_meta
+        .as_ref()
+        .expect("the cipher metadata doc is named");
+    let cipher_meta_doc = doc(cipher_meta_doc);
+    let doc_members = hive.members_of(&[cipher_meta_doc], Reach::Direct).await;
+    assert_eq!(
+        doc_members[&cipher_meta_doc],
         BTreeMap::from([
-            (sensitive, Power::Read),
+            (cipher_meta, Power::Read),
             (identifier(roles[&RoleKind::Owners]), Power::Edit),
             (identifier(roles[&RoleKind::Curators]), Power::Edit),
         ])
@@ -136,7 +143,7 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     }
 
     // the main blob inventory was founded with the drawer, named by the descriptor, rooted in
-    // Meta at Read and Owners at Edit, with revocable Edit grants to Members (Read members
+    // ClearMeta at Read and Owners at Edit, with revocable Edit grants to Members (Read members
     // attenuate to Read) and Curators.
     let main = descriptor
         .inventory(MAIN_INVENTORY)
@@ -149,7 +156,7 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     assert_eq!(
         main_members[&main],
         BTreeMap::from([
-            (meta, Power::Read),
+            (clear_meta, Power::Read),
             (identifier(roles[&RoleKind::Owners]), Power::Edit),
             (members, Power::Edit),
             (curators, Power::Edit),
@@ -157,14 +164,14 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     );
     assert_eq!(power(relays, main).await, Some(Power::Read));
 
-    // Only the two stable roles are roots: Owners at Edit and Meta at Read. An otherwise
+    // Only the two stable roles are roots: Owners at Edit and ClearMeta at Read. An otherwise
     // identical root grant to Curators would survive rotation, so check issuers and powers.
     let source = descriptor.roster.as_ref().expect("the roster is named");
     let roster = doc(source);
     let grants = hive.delegations_about(&[roster]).await;
     assert_eq!(grants[&roster].len(), 3);
     for (role, issuer, expected_power) in [
-        (RoleKind::Meta, roster, Power::Read),
+        (RoleKind::ClearMeta, roster, Power::Read),
         (RoleKind::Owners, roster, Power::Edit),
         (
             RoleKind::Curators,
@@ -208,7 +215,7 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
         ("member list", doc(&descriptor.member_list)),
         ("roster", roster),
         ("manager metadata", doc(&descriptor.manager_meta)),
-        ("sensitive metadata", sensitive_doc),
+        ("cipher metadata", cipher_meta_doc),
         ("main inventory", main),
     ] {
         assert_eq!(

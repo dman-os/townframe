@@ -116,7 +116,7 @@ struct Scope {
     realm: Realm,
     drawer: Identifier,
     shared: Identifier,
-    meta: Identifier,
+    clear_meta: Identifier,
     roles: BTreeSet<Identifier>,
 }
 
@@ -130,7 +130,7 @@ impl Scope {
         let descriptor = Identifier::from(document_id(&open.reference().descriptor).ok()?);
         let role = |kind| Identifier::from_bytes(open.descriptor().role(&kind)?.0).ok();
         let shared = role(RoleKind::Shared)?;
-        let meta = role(RoleKind::Meta)?;
+        let clear_meta = role(RoleKind::ClearMeta)?;
         let roles = open
             .descriptor()
             .roles
@@ -139,12 +139,12 @@ impl Scope {
             .collect::<Option<BTreeSet<_>>>()?;
         let hive = open.hive();
         let grants = hive.delegations_about(&[drawer, descriptor, shared]).await;
-        if shared == meta
+        if shared == clear_meta
             || shared == drawer
             || !grants[&drawer]
                 .iter()
                 .any(|edge| edge.audience == descriptor && edge.conveys == Some(Power::Relay))
-            || !root(&grants[&descriptor], meta, Power::Read)
+            || !root(&grants[&descriptor], clear_meta, Power::Read)
             || !root(&grants[&shared], drawer, Power::Edit)
             || grants[&shared]
                 .iter()
@@ -156,7 +156,7 @@ impl Scope {
             realm,
             drawer,
             shared,
-            meta,
+            clear_meta,
             roles,
         };
         let local = Identifier::from_bytes(realm.group.0).ok()?;
@@ -194,7 +194,7 @@ impl Scope {
             (g.power >= Power::Edit
                 && g.audience != proxy
                 && (g.issuer == g.subject || g.conveys >= Some(Power::Edit)))
-                || (g.conveys >= Some(Power::Read) && g.audience == self.meta)
+                || (g.conveys >= Some(Power::Read) && g.audience == self.clear_meta)
         }) {
             return None;
         }

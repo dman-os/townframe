@@ -75,7 +75,7 @@ pub fn stage(descriptor: &DrawerDescriptor) -> Result<Automerge, String> {
 #[derive(Default)]
 pub(super) struct FoundingDirectory {
     pub roster: Option<DocId>,
-    sensitive: Option<(DocId, GroupKey)>,
+    cipher_meta: Option<(DocId, GroupKey)>,
 }
 
 impl FoundingDirectory {
@@ -84,12 +84,12 @@ impl FoundingDirectory {
         directory: &'a DrawerDescriptor,
         descriptor: &DocId,
     ) -> Option<&'a DocId> {
-        let (expected, role) = self.sensitive.as_ref()?;
-        let source = directory.sensitive_meta.as_ref()?;
+        let (expected, role) = self.cipher_meta.as_ref()?;
+        let source = directory.cipher_meta.as_ref()?;
         let mut names = directory
             .roles
             .iter()
-            .filter(|entry| entry.role == RoleKind::Sensitive);
+            .filter(|entry| entry.role == RoleKind::CipherMeta);
         if names.next()?.node != *role
             || names.next().is_some()
             || source != expected
@@ -162,7 +162,7 @@ pub(super) fn founding(doc: &Automerge) -> Result<FoundingDirectory, String> {
         for entry in doc.list_range_at(&roles, .., &[initial]) {
             if doc
                 .get_at(entry.id(), "role", &[initial])?
-                .is_some_and(|(role, _)| role.as_str() == Some("sensitive"))
+                .is_some_and(|(role, _)| role.as_str() == Some("cipherMeta"))
             {
                 if node.is_some() {
                     return Ok(None);
@@ -179,7 +179,7 @@ pub(super) fn founding(doc: &Automerge) -> Result<FoundingDirectory, String> {
     };
     Ok(FoundingDirectory {
         roster: source("roster").map_err(|e| e.to_string())?,
-        sensitive: source("sensitiveMeta")
+        cipher_meta: source("cipherMeta")
             .map_err(|e| e.to_string())?
             .zip(member_role().map_err(|e| e.to_string())?),
     })

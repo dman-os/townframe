@@ -3,7 +3,7 @@
     "DrawerDescriptor": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's Meta node.\n\nCarries what the graph cannot say: which node plays which role, and which kinds of doc the\ndrawer takes. The doc's id travels with the drawer's ([`DrawerRef`]); the doc names the\ndrawer back ([`Self::drawer`]), and a reader accepts a descriptor only if both sides agree\nand the doc is rooted in the Meta node the roles name. A descriptor that does not name the\ndrawer it was found for is somebody else's.",
+      "description": "`org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's ClearMeta node.\n\nCarries what the graph cannot say: which node plays which role, and which kinds of doc the\ndrawer takes. The doc's id travels with the drawer's ([`DrawerRef`]); the doc names the\ndrawer back ([`Self::drawer`]), and a reader accepts a descriptor only if both sides agree\nand the doc is rooted in the ClearMeta node the roles name. A descriptor that does not name the\ndrawer it was found for is somebody else's.",
       "properties": {
         "accepts": {
           "description": "The kinds of doc the drawer accepts.",
@@ -17,6 +17,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "cipherMeta": {
+          "description": "The member-only metadata doc rooted in `CipherMeta`: Curators write it, Members read it, and\nRelays hold nothing over it. Decode a missing pointer, as for the roster.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "drawer": {
           "description": "The Drawer node this describes.",
@@ -34,7 +41,7 @@
           "type": "string"
         },
         "memberList": {
-          "description": "Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.",
+          "description": "Manager-written `drawer.member` records, readable through `MemberDocs`. A relay carries the\ndoc without reading it. Only Keyline grants standing.",
           "type": "string"
         },
         "realmDefault": {
@@ -54,13 +61,6 @@
             "string",
             "null"
           ]
-        },
-        "sensitiveMeta": {
-          "description": "The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and\nCurators read it, and Relays hold nothing over it. `None` in a drawer founded before the\nrole was minted.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
@@ -76,7 +76,7 @@
     },
     "InventoryEntry": {
       "additionalProperties": true,
-      "description": "A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the Meta node, so\nevery role that reads metadata reads it, and named here so a reader finds it without scanning.\nFurther named inventories are added by an Admin of the drawer, who founds the doc and rewrites\nthe descriptor in one plan.",
+      "description": "A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the ClearMeta node, so\nevery role that reads metadata reads it, and named here so a reader finds it without scanning.\nFurther named inventories are added by an Admin of the drawer, who founds the doc and rewrites\nthe descriptor in one plan.",
       "properties": {
         "doc": {
           "$ref": "#/$defs/ObjKey"
@@ -109,11 +109,11 @@
             "curators",
             "relays",
             "shared",
-            "meta",
+            "clearMeta",
             "managerMeta",
-            "sensitive",
-            "links",
-            "delisted"
+            "cipherMeta",
+            "memberDocs",
+            "links"
           ],
           "type": "string"
         }

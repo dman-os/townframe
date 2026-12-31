@@ -15,7 +15,6 @@ use big_hive::Known;
 use big_hive::OpenOptions;
 use big_hive::certificates::Delegated;
 use keyhive_core::principal::document::id::DocumentId;
-use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
@@ -166,7 +165,7 @@ impl OpenDrawer {
         candidate == &self.reference.descriptor
             || candidate == &directory.member_list
             || candidate == &directory.manager_meta
-            || directory.sensitive_meta.as_ref() == Some(candidate)
+            || directory.cipher_meta.as_ref() == Some(candidate)
             || directory
                 .inventories
                 .iter()
@@ -174,32 +173,30 @@ impl OpenDrawer {
     }
 
     /// Verify every role group's sole root edge matches the drawer's authority,
-    /// and verify exact live grants on `descriptor`, `sensitive_meta`, `sensitive`,
-    /// `member_list`, and every named inventory.
+    /// and verify exact live grants on `descriptor`, `cipher_meta` and its doc,
+    /// `member_docs`, `member_list`, and every named inventory.
     ///
     /// A rewritten role directory must not let a rotation claim success while the
     /// real generation or an extra root edge survives. The plan's certificate guard
     /// keeps this snapshot current through the switch.
-    pub(super) async fn rotation_metadata(&self) -> Result<(GroupId, DocumentId), DrawerError> {
-        let source = self
-            .sensitive_meta_doc()
-            .ok_or(DrawerError::NotADescriptor)?;
+    pub(super) async fn rotation_metadata(&self) -> Result<DocumentId, DrawerError> {
+        let source = self.cipher_meta_doc().ok_or(DrawerError::NotADescriptor)?;
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
         let drawer = Identifier::from_bytes(self.descriptor.drawer.0)
             .map_err(|_| DrawerError::NotADescriptor)?;
         let descriptor = Identifier::from(
             document_id(&self.reference.descriptor).map_err(|_| DrawerError::NotADescriptor)?,
         );
-        let meta = self.directory_role(RoleKind::Meta)?;
+        let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
         let manager_meta = self.directory_role(RoleKind::ManagerMeta)?;
-        let sensitive = self.directory_role(RoleKind::Sensitive)?;
+        let cipher_meta = self.directory_role(RoleKind::CipherMeta)?;
+        let member_docs = self.directory_role(RoleKind::MemberDocs)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let managers = self.directory_role(RoleKind::MemberManagers)?;
         let members = self.directory_role(RoleKind::Members)?;
         let curators = self.directory_role(RoleKind::Curators)?;
         let relays = self.directory_role(RoleKind::Relays)?;
         let shared = self.optional_directory_role(RoleKind::Shared)?;
-        let delisted = self.optional_directory_role(RoleKind::Delisted)?;
         let links = self.optional_directory_role(RoleKind::Links)?;
         let member_list =
             document_id(&self.descriptor.member_list).map_err(|_| DrawerError::NotADescriptor)?;
@@ -208,9 +205,10 @@ impl OpenDrawer {
 
         let mut role_ids = vec![
             drawer,
-            meta,
+            clear_meta,
             manager_meta,
-            sensitive,
+            cipher_meta,
+            member_docs,
             owners,
             managers,
             members,
@@ -218,7 +216,6 @@ impl OpenDrawer {
             relays,
         ];
         role_ids.extend(shared);
-        role_ids.extend(delisted);
         role_ids.extend(links);
         if role_ids
             .iter()
@@ -251,9 +248,10 @@ impl OpenDrawer {
 
         // Every role group's sole root edge must match the drawer's authority.
         for (subject, expected_roots) in [
-            (meta, [(owners, Power::Edit)].as_slice()),
+            (clear_meta, [(owners, Power::Edit)].as_slice()),
             (manager_meta, [(owners, Power::Edit)].as_slice()),
-            (sensitive, [(owners, Power::Edit)].as_slice()),
+            (cipher_meta, [(owners, Power::Edit)].as_slice()),
+            (member_docs, [(owners, Power::Edit)].as_slice()),
             (managers, [(owners, Power::Admin)].as_slice()),
             (members, [(managers, Power::Admin)].as_slice()),
             (curators, [(managers, Power::Admin)].as_slice()),
@@ -265,16 +263,13 @@ impl OpenDrawer {
         if let Some(shared) = shared {
             check_sole_roots(&grants[&shared], shared, &[(drawer, Power::Edit)])?;
         }
-        if let Some(delisted) = delisted {
-            check_sole_roots(&grants[&delisted], delisted, &[(drawer, Power::Read)])?;
-        }
         if let Some(links) = links {
             check_sole_roots(&grants[&links], links, &[(managers, Power::Admin)])?;
         }
-        // Reject unrevocable/unexpected non-root editors on Meta and ManagerMeta.
-        if grants[&meta]
+        // Reject unrevocable/unexpected non-root editors on ClearMeta and ManagerMeta.
+        if grants[&clear_meta]
             .iter()
-            .any(|edge| edge.issuer != meta && edge.conveys >= Some(Power::Edit))
+            .any(|edge| edge.issuer != clear_meta && edge.conveys >= Some(Power::Edit))
         {
             return Err(DrawerError::NotADescriptor);
         }
@@ -288,37 +283,40 @@ impl OpenDrawer {
 
         // Checking only for the expected grants admits a directory that names
         // another role twice. Both checks see the power, and the old generation's
-        // grant survives the rotation. Check descriptor, sensitive_meta, sensitive,
+        // grant survives the rotation. Check descriptor, cipher_meta and its doc, member_docs,
         // member_list, and every named inventory before submitting a plan.
         check_exact_grants(
             &grants[&descriptor],
             descriptor,
-            &[(meta, Power::Read, true), (owners, Power::Edit, true)],
+            &[(clear_meta, Power::Read, true), (owners, Power::Edit, true)],
         )?;
         check_exact_grants(
             &grants[&doc],
             doc,
             &[
-                (sensitive, Power::Read, true),
+                (cipher_meta, Power::Read, true),
                 (owners, Power::Edit, true),
                 (curators, Power::Edit, false),
             ],
         )?;
-        check_exact_grants(
-            &grants[&sensitive],
-            sensitive,
-            &[
-                (owners, Power::Edit, true),
-                (members, Power::Read, false),
-                (curators, Power::Read, false),
-            ],
-        )?;
+        for role in [cipher_meta, member_docs] {
+            check_exact_grants(
+                &grants[&role],
+                role,
+                &[
+                    (owners, Power::Edit, true),
+                    (members, Power::Read, false),
+                    (curators, Power::Read, false),
+                ],
+            )?;
+        }
         check_exact_grants(
             &grants[&member_list],
             member_list,
             &[
-                (meta, Power::Read, true),
+                (member_docs, Power::Read, true),
                 (owners, Power::Edit, true),
+                (drawer, Power::Relay, true),
                 (managers, Power::Edit, false),
             ],
         )?;
@@ -327,21 +325,21 @@ impl OpenDrawer {
                 &grants[&inv],
                 inv,
                 &[
-                    (meta, Power::Read, true),
+                    (clear_meta, Power::Read, true),
                     (owners, Power::Edit, true),
                     (members, Power::Edit, false),
                     (curators, Power::Edit, false),
                 ],
             )?;
         }
-        Ok((GroupId::from(sensitive), document))
+        Ok(document)
     }
 
     async fn verify_roster_shard(
         &self,
         source: &DocId,
         owners: Identifier,
-        meta: Identifier,
+        clear_meta: Identifier,
         curators: Identifier,
     ) -> Result<DocumentId, DrawerError> {
         if self.is_reserved_non_roster_doc(source) {
@@ -355,7 +353,7 @@ impl OpenDrawer {
             Some(Known::Agent) => return Err(DrawerError::NotADescriptor),
         }
         let grants = self.hive.delegations_about(&[shard]).await;
-        Self::check_roster_shard_grants(&grants[&shard], shard, owners, meta, curators)?;
+        Self::check_roster_shard_grants(&grants[&shard], shard, owners, clear_meta, curators)?;
         Ok(document)
     }
 
@@ -363,7 +361,7 @@ impl OpenDrawer {
         edges: &[Delegated],
         shard: Identifier,
         owners: Identifier,
-        meta: Identifier,
+        clear_meta: Identifier,
         curators: Identifier,
     ) -> Result<(), DrawerError> {
         // A second permanent editor, or another active generation, cannot be cut by
@@ -371,7 +369,7 @@ impl OpenDrawer {
         if edges.iter().any(|edge| {
             if edge.issuer == shard {
                 !((edge.audience == owners && edge.power == Power::Edit)
-                    || (edge.audience == meta && edge.power == Power::Read))
+                    || (edge.audience == clear_meta && edge.power == Power::Read))
             } else {
                 edge.conveys >= Some(Power::Edit)
                     && (edge.audience != curators || edge.power != Power::Edit)
@@ -387,7 +385,7 @@ impl OpenDrawer {
                     && edge.conveys == Some(power)
             })
         };
-        if !has_root(meta, Power::Read)
+        if !has_root(clear_meta, Power::Read)
             || !has_root(owners, Power::Edit)
             || !edges.iter().any(|edge| {
                 edge.audience == curators
@@ -418,7 +416,7 @@ impl OpenDrawer {
         {
             return Err(DrawerError::NotADescriptor);
         }
-        let meta = self.directory_role(RoleKind::Meta)?;
+        let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let curators = self.directory_role(RoleKind::Curators)?;
         let drawer =
@@ -428,7 +426,7 @@ impl OpenDrawer {
         );
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
         let roster = Identifier::from(document);
-        let subjects = [drawer, descriptor, meta, owners, curators, roster];
+        let subjects = [drawer, descriptor, clear_meta, owners, curators, roster];
         if subjects
             .iter()
             .enumerate()
@@ -445,7 +443,7 @@ impl OpenDrawer {
         }
         let grants = self
             .hive
-            .delegations_about(&[drawer, descriptor, meta, roster])
+            .delegations_about(&[drawer, descriptor, clear_meta, roster])
             .await;
         let root = |subject: Identifier, audience, power| {
             grants[&subject].iter().any(|edge| {
@@ -458,17 +456,17 @@ impl OpenDrawer {
         if grants[&descriptor].iter().any(|edge| {
             if edge.issuer == descriptor {
                 !((edge.audience == owners && edge.power == Power::Edit)
-                    || (edge.audience == meta && edge.power == Power::Read))
+                    || (edge.audience == clear_meta && edge.power == Power::Read))
             } else {
                 edge.conveys >= Some(Power::Edit)
             }
         }) {
             return Err(DrawerError::NotADescriptor);
         }
-        Self::check_roster_shard_grants(&grants[&roster], roster, owners, meta, curators)?;
+        Self::check_roster_shard_grants(&grants[&roster], roster, owners, clear_meta, curators)?;
         if !root(drawer, owners, Power::Edit)
-            || !root(meta, owners, Power::Edit)
-            || !root(descriptor, meta, Power::Read)
+            || !root(clear_meta, owners, Power::Edit)
+            || !root(descriptor, clear_meta, Power::Read)
             || !root(descriptor, owners, Power::Edit)
             || !grants[&drawer]
                 .iter()
@@ -491,7 +489,7 @@ impl OpenDrawer {
         &self,
     ) -> Result<Vec<DocumentId>, DrawerError> {
         let root_doc = self.verified_roster_source().await?;
-        let meta = self.directory_role(RoleKind::Meta)?;
+        let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let curators = self.directory_role(RoleKind::Curators)?;
         let root_id = doc_id(root_doc);
@@ -525,7 +523,7 @@ impl OpenDrawer {
                 continue;
             }
             let target_doc = self
-                .verify_roster_shard(&target, owners, meta, curators)
+                .verify_roster_shard(&target, owners, clear_meta, curators)
                 .await?;
             let target_children = self.read_shard_links(&target_doc).await?;
             chain.push(target_doc);

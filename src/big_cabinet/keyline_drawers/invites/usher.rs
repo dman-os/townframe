@@ -186,8 +186,8 @@ impl KeylineDrawers {
         Ok((usher, owner_steward, owner_device))
     }
 
-    /// Every participant follows the member list, and everyone but a relay the
-    /// sensitive metadata doc. Only managers also follow private invite metadata,
+    /// Every participant follows the member list, which a relay carries unread, and all but a relay the
+    /// cipher metadata doc. Only managers also follow private invite metadata,
     /// active invite drawers and incoming usher bids.
     pub(in crate::keyline_drawers) async fn metadata_interests(
         &self,
@@ -242,11 +242,11 @@ impl KeylineDrawers {
             }
             // A relay opens the same descriptor, which names this doc, but holds nothing over it:
             // an interest of its device could never be served.
-            if let Some(sensitive) = open.sensitive_meta_doc() {
-                let document =
-                    crate::hive::document_id(sensitive).map_err(|_| DrawerError::NotADescriptor)?;
+            if let Some(cipher_meta) = open.cipher_meta_doc() {
+                let document = crate::hive::document_id(cipher_meta)
+                    .map_err(|_| DrawerError::NotADescriptor)?;
                 if open.readable_by_realm(document).await {
-                    wanted.push((open.acting().device, sensitive.clone()));
+                    wanted.push((open.acting().device, cipher_meta.clone()));
                 }
             }
             match open.require_manager().await {
@@ -358,7 +358,8 @@ impl KeylineDrawers {
         Ok(wanted)
     }
 
-    /// Content is rooted in the bid drawer. A curator's separate attestation is not another bid.
+    /// Content is rooted in the bid drawer. A curator's separate attestation is not another bid, and
+    /// neither is a document the drawer only carries, like its member list.
     /// Two distinct document roots prove ambiguity; neither review nor leasing needs a third.
     async fn rooted_bid_docs(
         &self,
@@ -369,7 +370,7 @@ impl KeylineDrawers {
         let mut docs = Vec::new();
         for grant in self.hive().supplies_into(drawer).await {
             let root = grant.subject;
-            if grant.conveys.is_none() || grant.issuer != root || !seen.insert(root) {
+            if grant.conveys < Some(Power::Read) || grant.issuer != root || !seen.insert(root) {
                 continue;
             }
             // An establishment can arrive after the delegation. Remember even

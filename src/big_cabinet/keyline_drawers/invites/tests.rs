@@ -728,10 +728,10 @@ async fn admitted(
     (mesh, alice, bob, target)
 }
 
-/// Alice writes into her drawer's sensitive doc. Answers its id.
-async fn write_sensitive(alice: &Site, target: &DrawerRef) -> big_cabinet_core::DocId {
+/// Alice writes into her drawer's cipher metadata doc. Answers its id.
+async fn write_cipher_meta(alice: &Site, target: &DrawerRef) -> big_cabinet_core::DocId {
     let open = alice.drawers.get(target.clone()).await.unwrap();
-    let doc = open.sensitive_meta_doc().unwrap().clone();
+    let doc = open.cipher_meta_doc().unwrap().clone();
     write_note(&alice.test.hive, &doc, open.acting().device, "members only")
         .await
         .unwrap();
@@ -750,7 +750,7 @@ async fn metadata_docs(site: &Site) -> Vec<big_cabinet_core::DocId> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_plain_member_syncs_and_reads_the_sensitive_doc() {
+async fn a_plain_member_syncs_and_reads_the_cipher_metadata() {
     let (mesh, alice, bob, target) = admitted(
         KnownInviteGrantRole::MemberRead,
         Standing::Member {
@@ -758,8 +758,8 @@ async fn a_plain_member_syncs_and_reads_the_sensitive_doc() {
         },
     )
     .await;
-    let doc = write_sensitive(&alice, &target).await;
-    until("bob reads the sensitive doc", || async {
+    let doc = write_cipher_meta(&alice, &target).await;
+    until("bob reads the cipher metadata", || async {
         read_note(&bob.test.hive, &doc).await.as_deref() == Some("members only")
     })
     .await;
@@ -774,19 +774,29 @@ async fn a_plain_member_syncs_and_reads_the_sensitive_doc() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
     let (mesh, alice, bob, target) = admitted(KnownInviteGrantRole::Relay, Standing::Relay).await;
-    // The relay reads the descriptor that names the sensitive doc and syncs the member list
-    // beside it, but neither asks for nor holds the doc.
-    let doc = write_sensitive(&alice, &target).await;
+    // The relay reads the descriptor that names the cipher metadata doc and carries the
+    // member list beside it, but neither asks for nor holds the doc.
+    let doc = write_cipher_meta(&alice, &target).await;
     let open = bob.drawers.get(target).await.unwrap();
     let list = open.descriptor().member_list.clone();
-    assert_eq!(open.sensitive_meta_doc(), Some(&doc));
-    until("the relay holds the member list", || async {
-        read_hydrated(&bob.test.hive, &list, |_| Ok(()))
+    assert_eq!(open.cipher_meta_doc(), Some(&doc));
+    let list_id = crate::hive::document_id(&list).unwrap();
+    until("the relay holds the member list's ciphertext", || async {
+        bob.test
+            .hive
+            .doc_head_state(&list_id)
             .await
-            .unwrap()
-            .is_some()
+            .is_some_and(|head| head.tree_rev > 0)
     })
     .await;
+    assert!(
+        !open.readable_by_realm(list_id).await,
+        "a relay is not told who is in the drawer"
+    );
+    assert!(matches!(
+        open.list_members().await,
+        Err(crate::keyline_drawers::members::DrawerError::Unreadable)
+    ));
     let source = open.descriptor().roster.as_ref().unwrap();
     until("the relay has fetched the verified roster", || async {
         read_hydrated(&bob.test.hive, source, |_| Ok(()))

@@ -838,6 +838,7 @@ struct DrawerChildEntry {
 // org.example.daybook.drawer.descriptor, unstable
 struct DrawerDescriptor {
     accepts: Vec<"owned" | "shared" | "reshared" | "included" | String>,
+    cipherMeta?: Option<String>,
     drawer: String,
     inventories?: Vec<InventoryEntry>,
     managerMeta: String,
@@ -845,7 +846,6 @@ struct DrawerDescriptor {
     realmDefault?: bool,
     roles: Vec<RoleEntry>,
     roster?: Option<String>,
-    sensitiveMeta?: Option<String>,
 }
 
 // org.example.daybook.drawer.docEntry, unstable
@@ -1094,7 +1094,7 @@ type ObjKey = String;
 
 struct RoleEntry {
     node: String,
-    role: "owners" | "memberManagers" | "members" | "curators" | "relays" | "shared" | "meta" | "managerMeta" | "sensitive" | "links" | "delisted" | String,
+    role: "owners" | "memberManagers" | "members" | "curators" | "relays" | "shared" | "clearMeta" | "managerMeta" | "cipherMeta" | "memberDocs" | "links" | String,
 }
 ```
 
@@ -3262,7 +3262,7 @@ pub struct DrawerDescriptor {
     pub inventories: Vec<InventoryEntry>,
     pub member_list: DocId,
     pub roster: Option<DocId>,
-    pub sensitive_meta: Option<DocId>,
+    pub cipher_meta: Option<DocId>,
     pub extra: crate::datum::Extra,
 }
 impl DrawerDescriptor {
@@ -3319,11 +3319,11 @@ pub enum RoleKind {
     Curators,
     Relays,
     Shared,
-    Meta,
+    ClearMeta,
     ManagerMeta,
-    Sensitive,
+    CipherMeta,
+    MemberDocs,
     Links,
-    Delisted,
     #[datum(other)]
     Unknown(String),
 }

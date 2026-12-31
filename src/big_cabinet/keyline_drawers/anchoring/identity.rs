@@ -186,8 +186,9 @@ impl Hosting {
     }
 
     /// Only take what this drawer lists and conveys to its relays, not everything reachable with
-    /// Relay. The main inventory must be a direct metadata root, not just a readable ID. The rosters
-    /// are part of the history, and are read to know what else is.
+    /// Relay. The main inventory must be a direct metadata root, not just a readable ID, and the
+    /// member list a root of the drawer's that this device carries without reading. The rosters are
+    /// part of the history, and are read to know what else is.
     pub async fn history(
         &self,
         row: &Enrollment,
@@ -226,16 +227,19 @@ impl Hosting {
             let id = document_id(doc).map_err(|_| Error::Terms)?;
             documents.insert(id.to_bytes());
         }
-        let meta = Identifier::from_bytes(descriptor.role(&RoleKind::Meta).ok_or(Error::Terms)?.0)
-            .map_err(|_| Error::Terms)?;
-        let supplies = hive.supplies_into(meta).await;
-        for doc in [main, &descriptor.member_list] {
+        let clear_meta =
+            Identifier::from_bytes(descriptor.role(&RoleKind::ClearMeta).ok_or(Error::Terms)?.0)
+                .map_err(|_| Error::Terms)?;
+        let drawer = Identifier::from_bytes(descriptor.drawer.0).map_err(|_| Error::Terms)?;
+        for (doc, root, power) in [
+            (main, clear_meta, Power::Read),
+            (&descriptor.member_list, drawer, Power::Relay),
+        ] {
             let resource = Identifier::from(document_id(doc).map_err(|_| Error::Terms)?);
-            if !supplies.iter().any(|edge| {
-                edge.issuer == resource
-                    && edge.subject == resource
-                    && edge.conveys == Some(Power::Read)
-            }) || hive.agent_access_on(device, resource).await != Some(Power::Read)
+            let grants = hive.delegations_about(&[resource]).await;
+            if !grants[&resource].iter().any(|edge| {
+                edge.issuer == resource && edge.audience == root && edge.conveys == Some(power)
+            }) || hive.agent_access_on(device, resource).await != Some(power)
             {
                 return Err(Error::Standing);
             }
@@ -359,7 +363,7 @@ pub(super) async fn verify_relay(
             .ok_or(Error::Standing)
     };
     let relays = role(RoleKind::Relays)?;
-    let meta = role(RoleKind::Meta)?;
+    let clear_meta = role(RoleKind::ClearMeta)?;
     let managers = role(RoleKind::ManagerMeta)?;
     let root =
         Identifier::from_bytes(drawer.reference().drawer.node().0).map_err(|_| Error::Standing)?;
@@ -369,17 +373,20 @@ pub(super) async fn verify_relay(
         Identifier::from(document_id(drawer.manager_meta_doc()).map_err(|_| Error::Standing)?);
     // Without the founding binding we cannot establish that the relay lacks
     // access to the real member-only document, even if the pointer is absent.
-    let sensitive = drawer.sensitive_meta_doc().ok_or(Error::Standing)?;
+    let cipher_meta = drawer.cipher_meta_doc().ok_or(Error::Standing)?;
+    let member_list =
+        Identifier::from(document_id(drawer.member_list_doc()).map_err(|_| Error::Standing)?);
     let withheld = [
         managers,
         custody,
-        role(RoleKind::Sensitive)?,
-        Identifier::from(document_id(sensitive).map_err(|_| Error::Standing)?),
+        role(RoleKind::MemberDocs)?,
+        role(RoleKind::CipherMeta)?,
+        Identifier::from(document_id(cipher_meta).map_err(|_| Error::Standing)?),
     ];
     let mut principals = vec![proxy, device];
     principals.extend(steward);
     let direct = hive
-        .members_of(&[proxy, relays, root, meta], Reach::Direct)
+        .members_of(&[proxy, relays, root, clear_meta], Reach::Direct)
         .await;
     let edge = |resource, subject| {
         direct
@@ -392,14 +399,15 @@ pub(super) async fn verify_relay(
         || edge(relays, proxy) != Some(Power::Read)
         || edge(root, relays) != Some(Power::Relay)
         || edge(root, descriptor) != Some(Power::Relay)
-        || edge(meta, relays) != Some(Power::Read)
+        || edge(clear_meta, relays) != Some(Power::Read)
     {
         return Err(Error::Standing);
     }
     for (resource, expected) in [
         (root, Some(Power::Relay)),
+        (member_list, Some(Power::Relay)),
         (descriptor, Some(Power::Read)),
-        (meta, Some(Power::Read)),
+        (clear_meta, Some(Power::Read)),
     ]
     .into_iter()
     .chain(withheld.into_iter().map(|resource| (resource, None)))
@@ -413,5 +421,5 @@ pub(super) async fn verify_relay(
             return Err(Error::Standing);
         }
     }
-    Ok(meta)
+    Ok(clear_meta)
 }

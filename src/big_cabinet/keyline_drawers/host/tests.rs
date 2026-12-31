@@ -832,7 +832,7 @@ async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_write
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
     let open = drawers.open_drawer(drawer.drawer).await.unwrap();
     let mut changed = open.descriptor().clone();
-    changed.sensitive_meta = Some(other.descriptor.clone());
+    changed.cipher_meta = Some(other.descriptor.clone());
     edit_hydrated(
         &test.hive,
         &drawer.descriptor,
@@ -879,10 +879,10 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
     let test = node(1).await;
     let drawers = test.drawers().await;
     let (reference, owner) = founded_by_a_person(&test, 0).await;
-    let sensitive = owner.sensitive_meta_doc().unwrap();
+    let cipher_meta = owner.cipher_meta_doc().unwrap();
     for (doc, title, description) in [
         (&reference.descriptor, "Public", "Public description"),
-        (sensitive, "Members", "Members description"),
+        (cipher_meta, "Members", "Members description"),
     ] {
         signed::edit(
             &test.hive,
@@ -904,7 +904,7 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
         vec![reference.clone()]
     );
     let reader = drawers.open_drawer(reference.drawer).await.unwrap();
-    let private = crate::hive::document_id(sensitive).unwrap();
+    let private = crate::hive::document_id(cipher_meta).unwrap();
     assert!(reader.readable_by_realm(private).await);
 
     // Neither text changes. Try the previous standing's cached reading first,
@@ -1036,10 +1036,10 @@ async fn activation_requires_exact_grant_and_service_identity() {
     ));
     owner.remove_member(device).await.unwrap();
     // So does one that reads only the metadata withheld from relays.
-    let sensitive = crate::hive::document_id(owner.sensitive_meta_doc().unwrap()).unwrap();
+    let cipher_meta = crate::hive::document_id(owner.cipher_meta_doc().unwrap()).unwrap();
     let signer = owner.acting().device;
     test.hive
-        .grant_doc_access(signer, sensitive, device, Power::Read)
+        .grant_doc_access(signer, cipher_meta, device, Power::Read)
         .await
         .unwrap();
     assert!(matches!(
@@ -1047,7 +1047,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
         Err(crate::keyline_drawers::anchoring::Error::Standing)
     ));
     test.hive
-        .revoke_doc_access(signer, sensitive, device)
+        .revoke_doc_access(signer, cipher_meta, device)
         .await
         .unwrap();
     let mut wrong = row.clone();
@@ -1123,7 +1123,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     let custody = Identifier::from(crate::hive::document_id(owner.manager_meta_doc()).unwrap());
     assert_eq!(test.hive.agent_access_on(device, custody).await, None);
     assert_eq!(
-        test.hive.agent_access_on(device, sensitive.into()).await,
+        test.hive.agent_access_on(device, cipher_meta.into()).await,
         None
     );
     // What the anchor pulls is what it was granted: the public metadata and never this doc.
@@ -1135,7 +1135,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
                 .to_bytes()
         )
     );
-    assert!(!hosted.contains(&sensitive.to_bytes()));
+    assert!(!hosted.contains(&cipher_meta.to_bytes()));
     // A second requester can use the same request ID. It reuses the restricted
     // proxy, not the first caller's reservation or expiry.
     let another = RequestAnchoring {
@@ -1885,7 +1885,7 @@ async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
         let realm = drawers.realm(drawer.drawer).await.unwrap();
         let open = drawers.open_drawer(drawer.drawer).await.unwrap();
         let owners = open.role_node(RoleKind::Owners).unwrap();
-        let meta = open.role_node(RoleKind::Meta).unwrap();
+        let meta = open.role_node(RoleKind::ClearMeta).unwrap();
         let curators = open.role_node(RoleKind::Curators).unwrap();
         root_id = crate::hive::doc_id(open.verified_roster_source().await.unwrap());
 

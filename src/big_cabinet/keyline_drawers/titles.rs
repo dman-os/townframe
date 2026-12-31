@@ -259,7 +259,7 @@ impl KeylineDrawers {
         }
         // Never substitute public storage for an unverified member-only root.
         let target = if sensitive {
-            open.sensitive_meta_doc()
+            open.cipher_meta_doc()
                 .cloned()
                 .ok_or(HostError::NoSensitiveRoot(drawer))?
         } else {

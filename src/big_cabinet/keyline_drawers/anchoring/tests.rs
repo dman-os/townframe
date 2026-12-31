@@ -238,7 +238,7 @@ async fn an_incomplete_member_directory_cannot_bootstrap_a_relay_seat() {
     let root = Identifier::from_bytes(reference.drawer.node().0).unwrap();
     let drawer = drawers.get(reference.clone()).await.unwrap();
     let mut changed = drawer.descriptor().clone();
-    changed.sensitive_meta = None;
+    changed.cipher_meta = None;
     edit_hydrated(
         &node.hive,
         &reference.descriptor,

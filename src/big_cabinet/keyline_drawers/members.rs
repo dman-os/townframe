@@ -22,8 +22,8 @@
 //!
 //! # One plan per operation, including the descriptor
 //!
-//! The descriptor names role nodes by key. A rotation, a new Links role and a first Shared or
-//! Delisted node found groups, so they found them under reserved identities
+//! The descriptor names role nodes by key. A rotation and a new Links role found
+//! groups, so they found them under reserved identities
 //! ([`Hive::reserve_group`]): the new descriptor is known before the plan runs, and its rewrite is an
 //! entry of the same plan as the nodes and memberships, all or nothing.
 
@@ -239,7 +239,7 @@ impl OpenDrawer {
 
     /// The member-only metadata doc, only if the original binding still holds.
     /// Callers also have to check the acting realm's live authority on the doc.
-    pub fn sensitive_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {
+    pub fn cipher_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {
         self.founding
             .member_metadata(&self.descriptor, &self.reference.descriptor)
     }
@@ -568,7 +568,7 @@ impl OpenDrawer {
         self.commit_rewriting(plan, next).await
     }
 
-    /// Add a named blob inventory: a doc rooted in Meta at Read (so metadata readers read it) and
+    /// Add a named blob inventory: a doc rooted in ClearMeta at Read (so metadata readers read it) and
     /// Owners at Edit, with revocable Edit grants to Members (Read members attenuate to Read) and
     /// Curators, plus the descriptor's rewrite naming it, as one plan. Needs Admin over Owners,
     /// since only an owner may write the descriptor. Answers the inventory's doc.
@@ -580,7 +580,7 @@ impl OpenDrawer {
             return Err(DrawerError::InventoryExists(name.to_owned()));
         }
         let owners = self.administered(RoleKind::Owners).await?;
-        let meta = self.role(RoleKind::Meta)?;
+        let clear_meta = self.role(RoleKind::ClearMeta)?;
         let members = self.role(RoleKind::Members)?;
         let curators = self.role(RoleKind::Curators)?;
         let reserved = self.hive.reserve_doc();
@@ -597,7 +597,7 @@ impl OpenDrawer {
             self.acting.steward,
             Founding::new()
                 .rooted(vec![
-                    (Principal::Id(identifier(meta)), Power::Read),
+                    (Principal::Id(identifier(clear_meta)), Power::Read),
                     (Principal::Id(identifier(owners)), Power::Edit),
                 ])
                 .reserved(&reserved)
@@ -650,13 +650,14 @@ impl OpenDrawer {
     /// MemberManagers, Members and Curators, re-admitting everyone who stays, in one plan signed by
     /// `by`, an owner. An ex-Admin keeps deny-only revocation power over what they
     /// administered forever, so the roles are replaced rather than edited, and nothing they can
-    /// still revoke is live afterwards. The member list keeps its Meta root and the
-    /// sensitive doc its Sensitive root, but the new generation replaces the old manager Edit
+    /// still revoke is live afterwards. The member list keeps its MemberDocs root and the
+    /// cipher metadata doc its CipherMeta root, but the new generation replaces the old manager Edit
     /// grants and the removed manager's direct placeholder grant is revoked. Only the new
     /// Curators generation keeps the revocable Edit grant on the verified roster.
     ///
     /// Memberships are re-issued without `retain_others`: re-admission is the point, and the old
-    /// generation is retired from the Drawer node, Meta and Sensitive in the same batch. The new
+    /// generation is retired from the Drawer node, ClearMeta, CipherMeta and MemberDocs in the same
+    /// batch. The new
     /// nodes are founded under reserved identities, so the descriptor's rewrite is an entry of the
     /// same plan.
     /// Rotation is refused if this build does not understand every role: an unhandled role may
@@ -675,23 +676,33 @@ impl OpenDrawer {
                 | RoleKind::Curators
                 | RoleKind::Relays
                 | RoleKind::Shared
-                | RoleKind::Meta
+                | RoleKind::ClearMeta
                 | RoleKind::ManagerMeta
-                | RoleKind::Sensitive
-                | RoleKind::Links
-                | RoleKind::Delisted => {}
+                | RoleKind::CipherMeta
+                | RoleKind::MemberDocs
+                | RoleKind::Links => {}
             }
         }
-        let (old_managers, old_members, old_curators, meta, manager_meta) = (
+        // Never transfer authority to a document on the strength of a descriptor pointer alone.
+        let roster_chain = self.verified_roster_chain().await?;
+        let cipher_meta_doc = self.rotation_metadata().await?;
+        let [
+            old_managers,
+            old_members,
+            old_curators,
+            clear_meta,
+            manager_meta,
+            cipher_meta,
+            member_docs,
+        ] = [
             self.role(RoleKind::MemberManagers)?,
             self.role(RoleKind::Members)?,
             self.role(RoleKind::Curators)?,
-            self.role(RoleKind::Meta)?,
+            self.role(RoleKind::ClearMeta)?,
             self.role(RoleKind::ManagerMeta)?,
-        );
-        // Never transfer authority to a document on the strength of a descriptor pointer alone.
-        let roster_chain = self.verified_roster_chain().await?;
-        let (sensitive, sensitive_meta) = self.rotation_metadata().await?;
+            self.role(RoleKind::CipherMeta)?,
+            self.role(RoleKind::MemberDocs)?,
+        ];
         let old_links = self.descriptor.role(&RoleKind::Links);
         let drawer = group(self.reference.drawer.node());
         let (managers, members, curators) = futures::join!(
@@ -719,14 +730,14 @@ impl OpenDrawer {
             .map_err(|_| DrawerError::NotADescriptor)?;
         batch
             .add(new_members, drawer, Power::Edit)
-            .add(new_members, group(meta), Power::Read)
+            .add(new_members, group(clear_meta), Power::Read)
             .add(new_curators, drawer, Power::Edit)
-            .add(new_curators, group(meta), Power::Read)
+            .add(new_curators, group(clear_meta), Power::Read)
             .add(new_managers, group(manager_meta), Power::Edit)
             .revoke(identifier(old_managers), group(manager_meta), false)
             .add(new_managers, member_list, Power::Edit)
             .revoke(identifier(old_managers), member_list, false);
-        // Every shard's Meta and Owners roots stay put, and the old Curators class must lose Edit.
+        // Every shard's ClearMeta and Owners roots stay put, and the old Curators class must lose Edit.
         for shard in roster_chain {
             batch.add(new_curators, shard, Power::Edit).revoke(
                 identifier(old_curators),
@@ -758,18 +769,21 @@ impl OpenDrawer {
         }
         batch
             .revoke(identifier(old_members), drawer, false)
-            .revoke(identifier(old_members), group(meta), false)
+            .revoke(identifier(old_members), group(clear_meta), false)
             .revoke(identifier(old_curators), drawer, false)
-            .revoke(identifier(old_curators), group(meta), false);
+            .revoke(identifier(old_curators), group(clear_meta), false);
         // Every rotation must revoke the old curators' Edit on the member-only
-        // metadata doc and the old generations' Read through the member-only role.
+        // metadata doc and the old generations' Read through the member-only roles.
+        for node in [cipher_meta, member_docs].map(group) {
+            batch
+                .add(new_members, node, Power::Read)
+                .add(new_curators, node, Power::Read)
+                .revoke(identifier(old_members), node, false)
+                .revoke(identifier(old_curators), node, false);
+        }
         batch
-            .add(new_members, sensitive, Power::Read)
-            .add(new_curators, sensitive, Power::Read)
-            .revoke(identifier(old_members), sensitive, false)
-            .revoke(identifier(old_curators), sensitive, false)
-            .add(new_curators, sensitive_meta, Power::Edit)
-            .revoke(identifier(old_curators), sensitive_meta, false);
+            .add(new_curators, cipher_meta_doc, Power::Edit)
+            .revoke(identifier(old_curators), cipher_meta_doc, false);
         // Transfer revocable Edit grants on every named inventory so old
         // Members and Curators generations cannot keep writing pin lists.
         for entry in &self.descriptor.inventories {

@@ -127,12 +127,12 @@ async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twic
     let (reference, owner_realm, mut drawer) = drawer(&hive, who[0]).await;
     let (bob, bob_group) = invitee(&hive, who[1], reference.drawer).await;
     let added = drawer
-        .add_inventory("sensitive")
+        .add_inventory("spare")
         .await
         .expect("an owner adds one");
-    assert_eq!(drawer.descriptor().inventory("sensitive"), Some(&added));
+    assert_eq!(drawer.descriptor().inventory("spare"), Some(&added));
     assert!(matches!(
-        drawer.add_inventory("sensitive").await,
+        drawer.add_inventory("spare").await,
         Err(DrawerError::InventoryExists(_))
     ));
     drawer.add_member(bob_group, Level::Read).await.unwrap();
@@ -145,7 +145,7 @@ async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twic
     let reopened = OpenDrawer::open(&hive, owner_realm, reference)
         .await
         .unwrap();
-    assert_eq!(reopened.descriptor().inventory("sensitive"), Some(&added));
+    assert_eq!(reopened.descriptor().inventory("spare"), Some(&added));
     assert!(reopened.descriptor().inventory("main").is_some());
     assert_eq!(
         reopened.verified_roster_source().await.unwrap(),
@@ -243,9 +243,10 @@ fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn member_list_is_readable_by_relays_but_writable_only_by_managers() {
+async fn the_member_list_is_read_by_members_and_only_carried_by_relays_and_parent_drawers() {
     let (hive, who) = people(4).await;
-    let (reference, _, open) = drawer(&hive, who[0]).await;
+    let (parent, _, parent_open) = drawer(&hive, who[0]).await;
+    let (reference, _, mut open) = drawer(&hive, who[0]).await;
     let value = serde_json::to_value(open.descriptor()).unwrap();
     let list: big_cabinet_core::DocId = serde_json::from_value(value["memberList"].clone())
         .expect("the descriptor names the member list");
@@ -257,19 +258,32 @@ async fn member_list_is_readable_by_relays_but_writable_only_by_managers() {
     open.add_relay(relay).await.unwrap();
     open.add_member_manager(manager).await.unwrap();
     open.add_member(editor, Level::Edit).await.unwrap();
-    assert_eq!(hive.agent_access_on(relay, list).await, Some(Power::Read));
+    // the parent drawer reads the child's content, and not who is in it
+    open.add_links_role().await.unwrap();
+    let links = group(open.role_node(RoleKind::Links).unwrap());
+    let parent = identifier(parent.drawer.node());
+    let mut batch = MembershipBatch::new();
+    batch.add(parent, links, Power::Read);
+    open.commit(open.acting().steward, batch).await.unwrap();
+    let content = identifier(reference.drawer.node());
+    assert_eq!(
+        hive.agent_access_on(parent, content).await,
+        Some(Power::Read)
+    );
+    assert_eq!(hive.agent_access_on(parent, list).await, Some(Power::Relay));
+    assert_eq!(hive.agent_access_on(relay, list).await, Some(Power::Relay));
     assert_eq!(hive.agent_access_on(editor, list).await, Some(Power::Read));
     assert_eq!(hive.agent_access_on(manager, list).await, Some(Power::Edit));
-    drop(open);
+    drop((open, parent_open));
     hive.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sensitive_metadata_is_read_by_members_written_by_curators_and_closed_to_relays() {
+async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_relays() {
     let (hive, who) = people(6).await;
     let (reference, _, open) = drawer(&hive, who[0]).await;
-    let node = identifier(open.role_node(RoleKind::Sensitive).unwrap());
-    let named = open.sensitive_meta_doc().expect("a new drawer names it");
+    let node = identifier(open.role_node(RoleKind::CipherMeta).unwrap());
+    let named = open.cipher_meta_doc().expect("a new drawer names it");
     let doc = Identifier::from(crate::hive::document_id(named).unwrap());
     let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
     let (manager, manager_group) = invitee(&hive, who[2], reference.drawer).await;
@@ -642,11 +656,12 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     assert_eq!(power(&hive, &bob, manager_meta).await, None);
     let old_managers = open.role_node(RoleKind::MemberManagers).unwrap();
     let old_curators = open.role_node(RoleKind::Curators).unwrap();
-    let sensitive = open.role_node(RoleKind::Sensitive).unwrap();
-    let sensitive_doc = open.sensitive_meta_doc().unwrap().clone();
-    let sensitive_id = Identifier::from(crate::hive::document_id(&sensitive_doc).unwrap());
+    let cipher_meta = open.role_node(RoleKind::CipherMeta).unwrap();
+    let member_docs = open.role_node(RoleKind::MemberDocs).unwrap();
+    let cipher_doc = open.cipher_meta_doc().unwrap().clone();
+    let cipher_id = Identifier::from(crate::hive::document_id(&cipher_doc).unwrap());
     assert_eq!(
-        hive.standing(sensitive_id, &[frank_group, bob_group]).await,
+        hive.standing(cipher_id, &[frank_group, bob_group]).await,
         [Some(Power::Edit), Some(Power::Read)]
     );
 
@@ -766,10 +781,13 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         hive.agent_access_on(alice_group, list).await,
         Some(Power::Edit)
     );
-    // Sensitive stays where it was. Only the live generations reach it and its doc; managers
+    // CipherMeta and MemberDocs stay where they were. Only the live generations reach it and its doc; managers
     // read the node as Admins of Members, and hold Edit on the doc alone.
-    assert_eq!(rotated.role_node(RoleKind::Sensitive).unwrap(), sensitive);
-    assert_eq!(rotated.sensitive_meta_doc(), Some(&sensitive_doc));
+    assert_eq!(
+        rotated.role_node(RoleKind::CipherMeta).unwrap(),
+        cipher_meta
+    );
+    assert_eq!(rotated.cipher_meta_doc(), Some(&cipher_doc));
     let new_curators = rotated.role_node(RoleKind::Curators).unwrap();
     let seats = [
         new_managers,
@@ -781,29 +799,21 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     ]
     .map(identifier);
     assert_eq!(
-        hive.standing(identifier(sensitive), &seats).await,
-        [
-            Some(Power::Read),
-            Some(Power::Read),
-            Some(Power::Read),
-            None,
-            None,
-            None
-        ]
+        rotated.role_node(RoleKind::MemberDocs).unwrap(),
+        member_docs
     );
+    let [read, edit] = [Power::Read, Power::Edit].map(Some);
+    for (node, live) in [
+        (identifier(cipher_meta), [read, read, read]),
+        (identifier(member_docs), [read, read, read]),
+        (cipher_id, [edit, read, edit]),
+        (list, [edit, read, read]),
+    ] {
+        let held = hive.standing(node, &seats).await;
+        assert_eq!((&held[..3], &held[3..]), (&live[..], &[None; 3][..]));
+    }
     assert_eq!(
-        hive.standing(sensitive_id, &seats).await,
-        [
-            Some(Power::Edit),
-            Some(Power::Read),
-            Some(Power::Edit),
-            None,
-            None,
-            None
-        ]
-    );
-    assert_eq!(
-        hive.standing(sensitive_id, &[frank_group, alice_group, bob_group])
+        hive.standing(cipher_id, &[frank_group, alice_group, bob_group])
             .await,
         [None, Some(Power::Edit), Some(Power::Read)]
     );
@@ -826,11 +836,11 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         );
     }
     assert!(
-        write_note(&hive, &sensitive_doc, frank.device, "after removal")
+        write_note(&hive, &cipher_doc, frank.device, "after removal")
             .await
             .is_err()
     );
-    write_note(&hive, &sensitive_doc, alice.device, "a survivor")
+    write_note(&hive, &cipher_doc, alice.device, "a survivor")
         .await
         .expect("a surviving manager still writes it");
     let former = entry(&rotated, frank.group).await;
@@ -908,7 +918,7 @@ async fn a_missing_founding_roster_blocks_rotation_even_if_the_real_pointer_is_a
     hive.shutdown().await;
 }
 
-async fn assert_sensitive_rotation_refused(
+async fn assert_cipher_rotation_refused(
     open: &OpenDrawer,
     manager: Identifier,
     original: &big_cabinet_core::DocId,
@@ -922,13 +932,13 @@ async fn assert_sensitive_rotation_refused(
     // The roster is still genuine. It is the independent grant on the original
     // member-only document that rotation must not silently leave behind.
     current.verified_roster_source().await.unwrap();
-    let sensitive = Identifier::from(crate::hive::document_id(original).unwrap());
+    let cipher_meta = Identifier::from(crate::hive::document_id(original).unwrap());
     let seats = [manager];
-    let before = hive.standing(sensitive, &seats).await;
+    let before = hive.standing(cipher_meta, &seats).await;
     assert_eq!(before, [Some(Power::Edit)], "{case}");
     let version = hive.certificate_version().await;
     let result = current.rotate(manager).await;
-    let after = hive.standing(sensitive, &seats).await;
+    let after = hive.standing(cipher_meta, &seats).await;
     assert!(
         matches!(result, Err(DrawerError::NotADescriptor)),
         "{case}: rotation returned {result:?}; manager now holds {after:?}"
@@ -942,30 +952,30 @@ async fn assert_sensitive_rotation_refused(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rotation_refuses_a_deleted_or_substituted_sensitive_binding() {
+async fn rotation_refuses_a_deleted_or_substituted_cipher_binding() {
     let (hive, who) = people(2).await;
     let (_, _, other) = drawer(&hive, who[0]).await;
     let (reference, _, mut open) = drawer(&hive, who[0]).await;
     let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
     open.add_member_manager(manager).await.unwrap();
-    let original = open.sensitive_meta_doc().unwrap().clone();
+    let original = open.cipher_meta_doc().unwrap().clone();
     let directory = open.descriptor().clone();
     let mut no_doc = directory.clone();
-    no_doc.sensitive_meta = None;
+    no_doc.cipher_meta = None;
     let mut no_role = directory.clone();
     no_role
         .roles
-        .retain(|entry| entry.role != RoleKind::Sensitive);
+        .retain(|entry| entry.role != RoleKind::CipherMeta);
     let mut neither = no_role.clone();
-    neither.sensitive_meta = None;
+    neither.cipher_meta = None;
     let mut substituted = directory.clone();
-    substituted.sensitive_meta = other.sensitive_meta_doc().cloned();
+    substituted.cipher_meta = other.cipher_meta_doc().cloned();
     let mut duplicate = directory.clone();
     duplicate.roles.push(
         directory
             .roles
             .iter()
-            .find(|entry| entry.role == RoleKind::Sensitive)
+            .find(|entry| entry.role == RoleKind::CipherMeta)
             .unwrap()
             .clone(),
     );
@@ -992,7 +1002,7 @@ async fn rotation_refuses_a_deleted_or_substituted_sensitive_binding() {
         ("deleted role", no_role),
         ("another document", substituted),
         ("duplicate role", duplicate),
-        ("another role", replace(RoleKind::Sensitive)),
+        ("another role", replace(RoleKind::CipherMeta)),
         (
             "another managers generation",
             replace(RoleKind::MemberManagers),
@@ -1003,7 +1013,7 @@ async fn rotation_refuses_a_deleted_or_substituted_sensitive_binding() {
         open.commit_rewriting(Plan::new(&hive), changed)
             .await
             .unwrap();
-        assert_sensitive_rotation_refused(&open, manager, &original, case).await;
+        assert_cipher_rotation_refused(&open, manager, &original, case).await;
     }
     drop((other, open));
     hive.shutdown().await;
@@ -1026,12 +1036,12 @@ async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
         |original| {
             let mut doc = descriptor_doc::stage(original)?;
             let mut changed = original.clone();
-            changed.sensitive_meta = None;
+            changed.cipher_meta = None;
             let mut tx = doc.transaction();
             descriptor_doc::write(&mut tx, &changed)?;
             tx.commit();
             let mut other = doc.fork();
-            changed.sensitive_meta = Some(original.member_list.clone());
+            changed.cipher_meta = Some(original.member_list.clone());
             for (branch, actor, value) in [(&mut doc, 2u8, original), (&mut other, 1u8, &changed)] {
                 branch.set_actor(ActorId::from([actor; 32]));
                 let mut tx = branch.transaction();
@@ -1048,9 +1058,9 @@ async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
     let open = OpenDrawer::open(&hive, owner, founded.reference)
         .await
         .unwrap();
-    assert!(open.descriptor().sensitive_meta.is_some());
+    assert!(open.descriptor().cipher_meta.is_some());
     assert!(
-        open.sensitive_meta_doc().is_none(),
+        open.cipher_meta_doc().is_none(),
         "trusted a conflicted winner"
     );
     drop(open);
@@ -1058,7 +1068,7 @@ async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rotation_refuses_a_real_sensitive_pointer_added_only_after_founding() {
+async fn rotation_refuses_a_real_cipher_pointer_added_only_after_founding() {
     let (hive, who) = people(2).await;
     let reserved = Reserved::new(&hive);
     let owner = who[0].founder(&reserved);
@@ -1075,7 +1085,7 @@ async fn rotation_refuses_a_real_sensitive_pointer_added_only_after_founding() {
         },
         |descriptor| {
             let mut unbound = descriptor.clone();
-            source = unbound.sensitive_meta.take();
+            source = unbound.cipher_meta.take();
             descriptor_doc::stage(&unbound)
         },
     )
@@ -1089,11 +1099,11 @@ async fn rotation_refuses_a_real_sensitive_pointer_added_only_after_founding() {
     open.add_member_manager(manager).await.unwrap();
     let original = source.unwrap();
     let mut changed = open.descriptor().clone();
-    changed.sensitive_meta = Some(original.clone());
+    changed.cipher_meta = Some(original.clone());
     open.commit_rewriting(Plan::new(&hive), changed)
         .await
         .unwrap();
-    assert_sensitive_rotation_refused(&open, manager, &original, "late pointer").await;
+    assert_cipher_rotation_refused(&open, manager, &original, "late pointer").await;
     drop(open);
     hive.shutdown().await;
 }
@@ -1214,13 +1224,13 @@ async fn found_test_shard(
     extra_editor: Option<Identifier>,
 ) -> (big_cabinet_core::DocId, DocumentId) {
     let owners = open.role_node(RoleKind::Owners).unwrap();
-    let meta = open.role_node(RoleKind::Meta).unwrap();
+    let clear_meta = open.role_node(RoleKind::ClearMeta).unwrap();
     let curators = open.role_node(RoleKind::Curators).unwrap();
     let reserved = hive.reserve_doc();
     let doc = reserved.id();
     let id = crate::hive::doc_id(doc);
     let mut roots = vec![
-        (Principal::Id(identifier(meta)), Power::Read),
+        (Principal::Id(identifier(clear_meta)), Power::Read),
         (Principal::Id(identifier(owners)), Power::Edit),
     ];
     if let Some(extra) = extra_editor {
@@ -1359,13 +1369,13 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
         hive.shutdown().await;
     }
 
-    // 3. Reserved doc collision (pointing a shard link at sensitive_meta)
+    // 3. Reserved doc collision (pointing a shard link at cipher_meta)
     {
         let (hive, who) = people(1).await;
         let (_, owner, open) = drawer(&hive, who[0]).await;
         let root = open.verified_roster_source().await.unwrap();
-        let sensitive = open.sensitive_meta_doc().unwrap().clone();
-        link_test_shard(&hive, owner.device, root, &sensitive).await;
+        let cipher_meta = open.cipher_meta_doc().unwrap().clone();
+        link_test_shard(&hive, owner.device, root, &cipher_meta).await;
         assert!(matches!(
             open.verified_roster_chain().await,
             Err(DrawerError::NotADescriptor)
@@ -1536,8 +1546,8 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         hive.shutdown().await;
     }
 
-    // 2. Extra non-root Edit on Meta or ManagerMeta refuses rotation before submitting a plan.
-    for target_role in [RoleKind::Meta, RoleKind::ManagerMeta] {
+    // 2. Extra non-root Edit on ClearMeta or ManagerMeta refuses rotation before submitting a plan.
+    for target_role in [RoleKind::ClearMeta, RoleKind::ManagerMeta] {
         let (hive, who) = people(3).await;
         let (reference, owner, mut open) = drawer(&hive, who[0]).await;
         let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;

@@ -1440,7 +1440,7 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
     let open = drawers.get(drawer.clone()).await.unwrap();
     let sensitive = open
-        .sensitive_meta_doc()
+        .cipher_meta_doc()
         .expect("a new drawer has a member-only root")
         .clone();
     let descriptor = drawer.descriptor.clone();
@@ -1513,7 +1513,7 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
     // Deleting the binding must not redirect a private write to public storage.
     let open = drawers.get(drawer.clone()).await.unwrap();
     let mut stripped = open.descriptor().clone();
-    stripped.sensitive_meta = None;
+    stripped.cipher_meta = None;
     doc_ops::edit_hydrated(&hive, &descriptor, open.acting().steward, move |tx| {
         descriptor_doc::write(tx, &stripped)
     })

@@ -333,7 +333,7 @@ impl Store {
         let drawer = self.requester_drawer(record).await?;
         let hive = drawer.hive();
         // Refuse an unverifiable directory before granting a new seat.
-        if drawer.sensitive_meta_doc().is_none()
+        if drawer.cipher_meta_doc().is_none()
             || drawer.acting().device.to_bytes() != record.introducer.0
             || hive.agent_access_on(card.id().into(), proxy).await != Some(Power::Edit)
         {
