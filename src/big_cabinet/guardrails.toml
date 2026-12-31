@@ -65,6 +65,7 @@ default_features = true
 "src/big_cabinet/index/datum_set/sqlite/migrations/003_walk.sql" = "0489548b477d6b0f3cd706d7374b3e3824e61530c16fe99c0d2e9d58408d1286"
 "src/big_cabinet/index/datum_set/sqlite/migrations/004_roster_entries.sql" = "d68075e5b4ec6e7e8d4767e02c22f47a9e5205923ecc45da1589232aa0eb9021"
 "src/big_cabinet/index/datum_set/sqlite/migrations/005_roster_shards.sql" = "fc918e833a9d38c82e8e9e62c3ef917a8adc5c682d9835a6f6102edb0be83178"
+"src/big_cabinet/index/datum_set/sqlite/migrations/006_drawer_roster_docs.sql" = "cec53af75514f131b7baf594df7b643727c978ccb4736f1f68ce3a1f7eef2494"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/003_entry_doc_id.sql" = "50c5cd02f4bbf1976193fd47790a9798b3cc90f700fa48e226efe09c796a4483"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/004_realms.sql" = "39dea8686731abc63f5a8f9b2125d5fb6220921893e809b9c43da62ea5b66c01"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/005_drop_known.sql" = "df549c1585005907e378f5375f21c82368298548d119d793644d63005923161b"

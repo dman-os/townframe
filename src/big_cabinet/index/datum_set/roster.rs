@@ -10,6 +10,8 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::DrawerRosterShard;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
 use serde::Deserialize;
 use serde_json::Value;
 use utils_rs::prelude::Res;
@@ -139,5 +141,54 @@ impl DatumSetStore {
             .into_iter()
             .map(|target| Ok(target.parse()?))
             .collect()
+    }
+
+    /// The verified active roster source documents persisted for `drawer` by the drawer follower.
+    /// Reads SQL only — never walks Keyline grants or the Automerge shard graph.
+    pub async fn roster_docs(&self, drawer: DrawerId) -> Res<Vec<DocId>> {
+        queries::roster_docs_of_drawer(&self.sql, drawer.node().0.to_vec())
+            .await?
+            .into_iter()
+            .map(|source| Ok(source.parse()?))
+            .collect()
+    }
+
+    /// The drawers whose persisted roster selection currently includes `source`.
+    pub async fn drawers_with_roster_doc(&self, source: &DocId) -> Res<Vec<DrawerId>> {
+        queries::drawers_with_roster_doc(&self.sql, source.to_string())
+            .await?
+            .into_iter()
+            .map(|bytes| {
+                let key: [u8; 32] = bytes.try_into().map_err(|_| {
+                    utils_rs::prelude::ferr!("roster doc row has invalid drawer key")
+                })?;
+                Ok(DrawerId::new(GroupKey(key)))
+            })
+            .collect()
+    }
+
+    /// Replace `drawer`'s persisted roster source set when it changed. Returns `true` when rows
+    /// were updated, so unchanged wakes do not write or notify.
+    pub(crate) async fn replace_roster_docs(
+        &self,
+        drawer: DrawerId,
+        sources: &[DocId],
+    ) -> Res<bool> {
+        let key = drawer.node().0.to_vec();
+        let mut next: Vec<String> = sources.iter().map(DocId::to_string).collect();
+        next.sort();
+        next.dedup();
+        let tx = self.sql.begin_write().await?;
+        let current = queries::roster_docs_of_drawer(&tx, key.clone()).await?;
+        if current == next {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        queries::clear_drawer_roster_docs(&tx, key.clone()).await?;
+        for source in next {
+            queries::put_drawer_roster_doc(&tx, key.clone(), source).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 }

@@ -733,6 +733,8 @@ impl DatumSetStore {
         source: &DocId,
     ) -> Res<BTreeMap<DatumKey, RosterEntry>>;
     pub async fn roster_shards(&self, source: &DocId) -> Res<BTreeSet<DocId>>;
+    pub async fn roster_docs(&self, drawer: DrawerId) -> Res<Vec<DocId>>;
+    pub async fn drawers_with_roster_doc(&self, source: &DocId) -> Res<Vec<DrawerId>>;
 }
 impl RevisionedStore for DatumSetStore;
 

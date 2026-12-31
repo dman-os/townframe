@@ -756,6 +756,11 @@ impl KeylineDrawers {
             && entry.lapsed_at.is_some()
         {
             entry.realm.retire(self).await?;
+            self.listing
+                .datum_set()
+                .replace_roster_docs(drawer, &[])
+                .await
+                .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
             self.texts.forget(&entry.descriptor);
             self.pending
                 .lock()

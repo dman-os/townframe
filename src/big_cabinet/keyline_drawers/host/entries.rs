@@ -72,8 +72,8 @@ impl KeylineDrawers {
         _hold_ms: u32,
     ) -> Result<EntryPage, HostError> {
         let open = self.open_drawer(drawer).await?;
-        let sources = open.verified_roster_chain().await?;
         let index = self.listing.datum_set();
+        let sources = index.roster_docs(drawer).await.map_err(repository)?;
 
         // Union the verified sources, deduping by target. The BTreeMap keeps targets sorted ascending.
         // An editorial removal occurrence in any selected source removes its target from the drawer,
@@ -82,7 +82,6 @@ impl KeylineDrawers {
             std::collections::BTreeMap::new();
         let mut removed: std::collections::BTreeSet<DocId> = std::collections::BTreeSet::new();
         for source in sources {
-            let source = crate::hive::doc_id(source);
             for (key, state) in index.roster_entries(&source).await.map_err(repository)? {
                 let Ok(slot) = std::str::from_utf8(key.slot_bytes()) else {
                     continue;

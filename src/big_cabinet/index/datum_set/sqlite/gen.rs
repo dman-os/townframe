@@ -10,7 +10,13 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 3, name: "003_walk.sql", sql: include_str!("migrations/003_walk.sql") },
     Migration { version: 4, name: "004_roster_entries.sql", sql: include_str!("migrations/004_roster_entries.sql") },
     Migration { version: 5, name: "005_roster_shards.sql", sql: include_str!("migrations/005_roster_shards.sql") },
+    Migration { version: 6, name: "006_drawer_roster_docs.sql", sql: include_str!("migrations/006_drawer_roster_docs.sql") },
 ];
+
+pub const CLEAR_DRAWER_ROSTER_DOCS_SQL: &str = include_str!("queries/clear_drawer_roster_docs.sql");
+pub async fn clear_drawer_roster_docs(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(CLEAR_DRAWER_ROSTER_DOCS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
+}
 
 pub const DELETE_EDGES_SQL: &str = include_str!("queries/delete_edges.sql");
 pub async fn delete_edges(db: &impl crate::sqlite_rs_alias::Executor, origin_doc: String, origin_datum: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
@@ -44,6 +50,12 @@ pub async fn doc_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, doc_id: 
     set.optional()
 }
 
+pub const DRAWERS_WITH_ROSTER_DOC_SQL: &str = include_str!("queries/drawers_with_roster_doc.sql");
+pub async fn drawers_with_roster_doc(db: &impl crate::sqlite_rs_alias::QueryExecutor, source: String) -> SqlResult<Vec<Vec<u8>>> {
+    let set = db.query(DRAWERS_WITH_ROSTER_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source)]).await?;
+    set.all()
+}
+
 pub const INSERT_EDGE_SQL: &str = include_str!("queries/insert_edge.sql");
 pub async fn insert_edge(db: &impl crate::sqlite_rs_alias::Executor, origin_doc: String, origin_datum: String, origin_path: String, target_doc: String, target_datum: String, ref_heads: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(INSERT_EDGE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(origin_doc), crate::sqlite_rs_alias::IntoValue::into_value(origin_datum), crate::sqlite_rs_alias::IntoValue::into_value(origin_path), crate::sqlite_rs_alias::IntoValue::into_value(target_doc), crate::sqlite_rs_alias::IntoValue::into_value(target_datum), crate::sqlite_rs_alias::IntoValue::into_value(ref_heads)]).await
@@ -52,6 +64,11 @@ pub async fn insert_edge(db: &impl crate::sqlite_rs_alias::Executor, origin_doc:
 pub const PUT_DOC_SQL: &str = include_str!("queries/put_doc.sql");
 pub async fn put_doc(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, state: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(state)]).await
+}
+
+pub const PUT_DRAWER_ROSTER_DOC_SQL: &str = include_str!("queries/put_drawer_roster_doc.sql");
+pub async fn put_drawer_roster_doc(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, source: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_DRAWER_ROSTER_DOC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(source)]).await
 }
 
 pub const PUT_ENTRY_SQL: &str = include_str!("queries/put_entry.sql");
@@ -88,6 +105,12 @@ pub async fn ref_tag_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, tags:
 pub const REF_TAGS_SQL: &str = include_str!("queries/ref_tags.sql");
 pub async fn ref_tags(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<String>> {
     let set = db.query(REF_TAGS_SQL, &[]).await?;
+    set.all()
+}
+
+pub const ROSTER_DOCS_OF_DRAWER_SQL: &str = include_str!("queries/roster_docs_of_drawer.sql");
+pub async fn roster_docs_of_drawer(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>) -> SqlResult<Vec<String>> {
+    let set = db.query(ROSTER_DOCS_OF_DRAWER_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await?;
     set.all()
 }
 

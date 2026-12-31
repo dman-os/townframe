@@ -219,6 +219,7 @@ impl Following {
         self.watches.advance::<128>(&self.hive).await;
         self.drawers.follow_unbound(&mut self.watches).await?;
         self.drawers.follow_pending().await?;
+        sync_roster_docs(&self.drawers, &self.hive).await?;
         self.everything().await
     }
 
@@ -346,6 +347,54 @@ async fn pump_dialer(
     Ok(())
 }
 
+/// Refresh `big_cabinet_drawer_roster_docs` from each realm's verified roster shard chain.
+/// Owned by the single background drawer follower (and called by tests that drive without it).
+/// Fails closed on [`DrawerError::NotADescriptor`] by clearing the drawer's rows; leaves rows
+/// untouched on transient [`DrawerError::Absent`], [`DrawerError::Unreadable`], or
+/// [`DrawerError::Draining`].
+pub(super) async fn sync_roster_docs(
+    drawers: &KeylineDrawers,
+    hive: &Arc<Hive>,
+) -> Result<(), HostError> {
+    use super::members::DrawerError;
+    use super::members::OpenDrawer;
+
+    let index = drawers.listing().datum_set();
+    for entry in drawers.realm_entries().await? {
+        let drawer = entry.realm.drawer;
+        let open = match OpenDrawer::open(hive, entry.realm, entry.reference()).await {
+            Ok(open) => open,
+            Err(DrawerError::NotADescriptor) => {
+                index
+                    .replace_roster_docs(drawer, &[])
+                    .await
+                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
+                continue;
+            }
+            Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::Draining) => continue,
+            Err(other) => return Err(other.into()),
+        };
+        match open.verified_roster_chain().await {
+            Ok(chain) => {
+                let sources: Vec<DocId> = chain.into_iter().map(crate::hive::doc_id).collect();
+                index
+                    .replace_roster_docs(drawer, &sources)
+                    .await
+                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
+            }
+            Err(DrawerError::NotADescriptor) => {
+                index
+                    .replace_roster_docs(drawer, &[])
+                    .await
+                    .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
+            }
+            Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::Draining) => {}
+            Err(other) => return Err(other.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Follows the drawers this node's realms stand in and drives the local Dialer until `cancelled`.
 pub async fn follow(
     drawers: Arc<KeylineDrawers>,
@@ -367,8 +416,9 @@ async fn drive(
 ) -> Result<(), HostError> {
     tokio::pin!(cancelled);
     let mut moves = drawers.listing().subscribe_moves();
+    let mut shard_moves = drawers.listing().datum_set().subscribe_roster_shards();
     let mut hive_moves = hive.moves();
-    let mut following = Following::new(Arc::clone(&drawers), hive);
+    let mut following = Following::new(Arc::clone(&drawers), Arc::clone(&hive));
     let wake = Arc::clone(&drawers.dialer_wake);
     let mut dialer = Dialer::new(DialerPolicy::default());
     let mut attempts = JoinSet::new();
@@ -454,6 +504,10 @@ async fn drive(
                 Err(RecvError::Lagged(_)) => following.everything().await?,
                 Err(RecvError::Closed) => unreachable!("the listing outlives the follower"),
             }},
+            changed = shard_moves.changed() => {
+                changed.expect("the datum set outlives the follower");
+                sync_roster_docs(&drawers, &hive).await?;
+            }
             changed = hive_moves.changed() => {
                 refresh = true;
                 changed.expect("the hive outlives the follower");

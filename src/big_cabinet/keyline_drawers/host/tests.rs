@@ -1375,8 +1375,11 @@ async fn write_and_project(
     index.settled_through(hive, source, &heads).await.unwrap();
 }
 
-/// The root roster source of a drawer, as a doc id.
+/// The root roster source of a drawer, as a doc id, after persisting its verified roster chain.
 async fn roster_source(drawers: &KeylineDrawers, drawer: DrawerId) -> DocId {
+    crate::keyline_drawers::follow::sync_roster_docs(drawers, &drawers.hive)
+        .await
+        .unwrap();
     let open = drawers.open_drawer(drawer).await.unwrap();
     crate::hive::doc_id(open.verified_roster_source().await.unwrap())
 }
@@ -1797,5 +1800,211 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
 
     worker_stop.stop().await;
     drop((hive, index, drawers));
+    test.hive.shutdown().await;
+}
+
+/// The drawer follower owns `big_cabinet_drawer_roster_docs`: linking a valid shard wakes it via
+/// `roster_shards_moved`, the persisted mapping survives reopen with no follower or worker running,
+/// and an invalid shard chain (cycle back to root) fails closed by clearing the drawer's rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
+    use std::collections::BTreeSet;
+    use std::convert::Infallible;
+    use std::time::Duration;
+
+    use big_cabinet_core::drawer::DrawerRosterShard;
+    use big_cabinet_core::drawer::node::RoleKind;
+    use big_hive::MembershipBatch;
+    use big_hive::Plan;
+    use big_hive::Principal;
+    use keyline::power::Power;
+
+    use crate::hive::Founding;
+
+    let test = node(1).await;
+    let hive = Arc::clone(&test.hive);
+    let drawer_id;
+    let root_id;
+    let shard_id;
+    let root_doc;
+    let shard_doc;
+    {
+        let drawers = Arc::new(service(&test).await);
+        let index = Arc::clone(drawers.listing().datum_set());
+        let (worker_stop, _worker_tasks) = start_datum_worker(&index, &hive).await;
+        let (follow_stop, follow_tasks) = service_utils_rs::StopToken::new();
+        let follow_owner = follow_tasks.clone();
+        let (follow_drawers, follow_hive) = (Arc::clone(&drawers), Arc::clone(&hive));
+        follow_tasks
+            .spawn(async move {
+                crate::keyline_drawers::follow::follow(
+                    follow_drawers,
+                    follow_hive,
+                    follow_owner.cancelled(),
+                )
+                .await
+                .unwrap();
+            })
+            .unwrap();
+
+        let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+        drawer_id = drawer.drawer;
+        let realm = drawers.realm(drawer.drawer).await.unwrap();
+        let open = drawers.open_drawer(drawer.drawer).await.unwrap();
+        let owners = open.role_node(RoleKind::Owners).unwrap();
+        let meta = open.role_node(RoleKind::Meta).unwrap();
+        let curators = open.role_node(RoleKind::Curators).unwrap();
+        root_id = crate::hive::doc_id(open.verified_roster_source().await.unwrap());
+
+        let root_owned = drawers.create_owned(drawer.drawer, "root").await.unwrap();
+        let shard_owned = drawers.create_owned(drawer.drawer, "shard").await.unwrap();
+        write_and_project(
+            &hive,
+            &index,
+            &root_id,
+            realm.device,
+            vec![doc_entry(&root_owned)],
+        )
+        .await;
+
+        // Found a valid shard rooted under owners/meta with curators added as editors.
+        let reserved = hive.reserve_doc();
+        let shard_document = reserved.id();
+        shard_id = crate::hive::doc_id(shard_document);
+        let mut plan = Plan::<_, Infallible>::new(&hive);
+        plan.found(
+            realm.steward,
+            Founding::new()
+                .rooted(vec![
+                    (
+                        Principal::Id(Identifier::from_bytes(meta.0).unwrap()),
+                        Power::Read,
+                    ),
+                    (
+                        Principal::Id(Identifier::from_bytes(owners.0).unwrap()),
+                        Power::Edit,
+                    ),
+                ])
+                .with_history(crate::hive::seeded_history())
+                .reserved(&reserved)
+                .into_new_doc(),
+        )
+        .expect("a seeded shard is storable");
+        let mut batch = MembershipBatch::new();
+        batch.add(
+            Identifier::from_bytes(curators.0).unwrap(),
+            shard_document,
+            Power::Edit,
+        );
+        plan.memberships(realm.steward, batch);
+        hive.write_docs(plan).await.unwrap();
+
+        write_and_project(
+            &hive,
+            &index,
+            &shard_id,
+            realm.device,
+            vec![doc_entry(&shard_owned)],
+        )
+        .await;
+
+        // Link the shard from the root roster doc; the datum worker bumps `roster_shards_moved`,
+        // and the background follower must persist both docs in `big_cabinet_drawer_roster_docs`.
+        let link_key = DatumKey::from_text(DrawerRosterShard::ID, shard_id.to_string()).unwrap();
+        let link_value = serde_json::to_value(DrawerRosterShard::link()).unwrap();
+        write_and_project(
+            &hive,
+            &index,
+            &root_id,
+            realm.device,
+            vec![(link_key, link_value)],
+        )
+        .await;
+
+        let expected_sources = BTreeSet::from([root_id.clone(), shard_id.clone()]);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current: BTreeSet<DocId> = index
+                    .roster_docs(drawer_id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                if current == expected_sources {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("follower persists linked shard in big_cabinet_drawer_roster_docs");
+
+        let page = drawers
+            .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+            .await
+            .unwrap();
+        let items: BTreeSet<String> = puts(&page)
+            .into_iter()
+            .map(|entry| serde_json::to_string(&entry.item).unwrap())
+            .collect();
+        let expected: BTreeSet<String> = [
+            Item::doc(root_owned.clone()),
+            Item::doc(shard_owned.clone()),
+        ]
+        .into_iter()
+        .map(|item| serde_json::to_string(&item).unwrap())
+        .collect();
+        assert_eq!(items, expected);
+        root_doc = root_owned;
+        shard_doc = shard_owned;
+
+        follow_stop.stop().await;
+        worker_stop.stop().await;
+        drop((follow_tasks, index, drawers));
+    }
+
+    // Reopen with neither follower nor datum worker running: SQL still serves both docs.
+    let reopened = service(&test).await;
+    let page = reopened
+        .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+        .await
+        .unwrap();
+    let items: BTreeSet<String> = puts(&page)
+        .into_iter()
+        .map(|entry| serde_json::to_string(&entry.item).unwrap())
+        .collect();
+    let expected: BTreeSet<String> = [Item::doc(root_doc), Item::doc(shard_doc)]
+        .into_iter()
+        .map(|item| serde_json::to_string(&item).unwrap())
+        .collect();
+    assert_eq!(items, expected);
+
+    // Introduce a cycle (shard -> root) and project it; `sync_roster_docs` must fail closed.
+    let index = Arc::clone(reopened.listing().datum_set());
+    let (worker_stop, _worker_tasks) = start_datum_worker(&index, &hive).await;
+    let realm = reopened.realm(drawer_id).await.unwrap();
+    let cycle_key = DatumKey::from_text(DrawerRosterShard::ID, root_id.to_string()).unwrap();
+    let cycle_value = serde_json::to_value(DrawerRosterShard::link()).unwrap();
+    write_and_project(
+        &hive,
+        &index,
+        &shard_id,
+        realm.device,
+        vec![(cycle_key, cycle_value)],
+    )
+    .await;
+
+    crate::keyline_drawers::follow::sync_roster_docs(&reopened, &hive)
+        .await
+        .unwrap();
+    assert!(index.roster_docs(drawer_id).await.unwrap().is_empty());
+    let page = reopened
+        .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+        .await
+        .unwrap();
+    assert!(page.changes.is_empty());
+
+    worker_stop.stop().await;
+    drop((index, reopened, hive));
     test.hive.shutdown().await;
 }
