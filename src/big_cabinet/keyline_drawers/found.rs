@@ -578,11 +578,20 @@ pub(super) fn proxy_membership(
 
 /// The role a Drawer node was founded under: the audience of its root edge, which only the node's own
 /// key can sign.
-fn owners_of(node: Identifier, about: &[Delegated]) -> Option<Identifier> {
+pub(super) fn owners_of(node: Identifier, about: &[Delegated]) -> Option<Identifier> {
     about
         .iter()
         .find(|edge| edge.issuer == node)
         .map(|edge| edge.audience)
+}
+
+/// Whether a document was founded under `owners`, the Owners role of a drawer, from the edges about it.
+/// Every document a drawer keeps about itself is: its descriptor, its member list, its rosters. A
+/// document made in the drawer is founded under the Drawer node.
+pub(super) fn founded_under(about: &[Delegated], owners: Identifier) -> bool {
+    about
+        .iter()
+        .any(|edge| edge.issuer == edge.subject && edge.audience == owners)
 }
 
 /// What the owners of the Drawer node `node` name as its descriptor: the audiences the node is

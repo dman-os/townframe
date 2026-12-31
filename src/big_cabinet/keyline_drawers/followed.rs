@@ -21,6 +21,8 @@ use sqlite_rs::Database;
 use sqlite_rs::SqlError;
 
 use super::found::drawer_node;
+use super::found::founded_under;
+use super::found::owners_of;
 use super::members::OpenDrawer;
 use super::realm::drawer_of;
 use crate::hive::Hive;
@@ -69,11 +71,27 @@ impl Followed {
     pub(super) async fn track(&self, open: &OpenDrawer) -> Result<(), SqlError> {
         let drawer = open.drawer().to_bytes().to_vec();
         let descriptor = open.descriptor();
+        // A descriptor can name anybody's document, and an inventory belongs to one drawer: a false
+        // claim would take it from the drawer that really keeps it.
+        let mut inventories = Vec::new();
+        if let Some(owners) = descriptor.role(&RoleKind::Owners).map(node) {
+            let ids: Vec<_> = descriptor
+                .inventories
+                .iter()
+                .filter_map(|inventory| crate::hive::document_id(&inventory.doc).ok())
+                .map(Identifier::from)
+                .collect();
+            let about = self.hive.delegations_about(&ids).await;
+            inventories.extend(
+                ids.into_iter()
+                    .filter(|inventory| founded_under(&about[inventory], owners)),
+            );
+        }
         let tx = self.db.begin_write().await?;
         sqlite::clear_nodes(&tx, drawer.clone()).await?;
         sqlite::clear_inventories(&tx, drawer.clone()).await?;
-        for inventory in &descriptor.inventories {
-            sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone()).await?;
+        for inventory in inventories {
+            sqlite::put_inventory(&tx, bytes(inventory), drawer.clone()).await?;
         }
         for (role, key) in [
             (DRAWER, Some(descriptor.drawer)),
@@ -196,6 +214,18 @@ impl Followed {
             Some(node) => Ok(Some(*node)),
             None => Ok(drawer_node(&self.hive, drawer).await),
         }
+    }
+
+    /// The Owners role of a drawer, found the way [`Self::node_of`] finds its node.
+    pub(super) async fn owners_of(&self, drawer: DrawerId) -> Result<Option<Identifier>, SqlError> {
+        if let Some(owners) = self.nodes(drawer).await?.get(OWNERS) {
+            return Ok(Some(*owners));
+        }
+        let Some(node) = drawer_node(&self.hive, drawer).await else {
+            return Ok(None);
+        };
+        let about = self.hive.delegations_about(&[node]).await;
+        Ok(owners_of(node, &about[&node]))
     }
 
     /// The followed nodes of a drawer, by role.

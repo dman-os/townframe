@@ -595,6 +595,14 @@ impl KeylineDrawers {
         Ok(self.followed.node_of(drawer).await?)
     }
 
+    /// The Owners role of a drawer. `None` while its descriptor has not arrived.
+    pub(super) async fn owners_of(
+        &self,
+        drawer: DrawerId,
+    ) -> Result<Option<Identifier>, HostError> {
+        Ok(self.followed.owners_of(drawer).await?)
+    }
+
     /// Open a drawer through this node's realm in it.
     pub async fn open_drawer(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError> {
         let entry = self.entry(drawer).await?;

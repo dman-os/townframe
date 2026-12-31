@@ -74,6 +74,27 @@ impl DatumSetStore {
         )
     }
 
+    /// What `drawer` states of the item `key` names now, over all its rosters. `None` if none of them
+    /// has an entry for it.
+    pub async fn listing_state(
+        &self,
+        drawer: DrawerId,
+        key: &DatumKey,
+    ) -> Res<Option<super::RosterEntry>> {
+        let target = std::str::from_utf8(key.slot_bytes())?.to_owned();
+        let state = queries::listing_state(
+            &self.sql,
+            drawer.to_bytes().to_vec(),
+            key.tag().as_str().to_owned(),
+            target,
+        )
+        .await?;
+        Ok(state.map(|state| super::RosterEntry {
+            listed: state.listed != 0,
+            removed: state.removed != 0,
+        }))
+    }
+
     /// The drawers that list `doc` now.
     pub async fn drawers_listing(&self, doc: &DocId) -> Res<Vec<DrawerId>> {
         Ok(queries::drawers_listing(&self.sql, doc.to_string())
