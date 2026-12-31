@@ -12,6 +12,7 @@ use keyhive_core::principal::document::id::DocumentId;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_core::principal::membered::id::MemberedId;
 use keyhive_crypto::identifier::Identifier;
+use keyhive_sqlite::SqliteKeyhiveStore;
 use keyline::power::Power;
 use sedimentree_core::loose_commit::id::CommitId;
 use sqlite_rs::Database;
@@ -307,6 +308,44 @@ async fn a_revoked_sibling_cannot_use_another_individuals_keys() {
             stored(&world, b, pair.scene.doc, pair.a.head).await,
             (false, false),
             "nothing of A's was copied to the revoked B"
+        );
+    })
+    .await;
+}
+
+/// The individual a document's decryptions go to is remembered, and it is chosen among the
+/// registered ones. Content asked for while A was unregistered went to B, which does not open it;
+/// once A is registered again it goes back to A.
+#[tokio::test]
+async fn content_goes_back_to_the_individual_that_opens_it_once_it_is_registered() {
+    let world = World::on(fresh_db().await).await;
+    let b = world.add_individual().await;
+    let (pair, for_b) = pair_with(&world, b, Some(Power::Read)).await;
+    driven(&world, quick(), async |a_handle, _notices| {
+        joined(&a_handle, &pair.scene).await;
+        join_as(&a_handle, b, &for_b).await;
+        a_learns(&a_handle, &pair).await;
+
+        SqliteKeyhiveStore::<Ref, _>::forget_individual(&world.db, world.us)
+            .await
+            .unwrap();
+        a_handle.individuals_changed();
+        assert_eq!(
+            a_handle.decrypt(DOC, vec![pair.sealed_a.clone()]).await,
+            Ok(vec![Opened::NoKey])
+        );
+
+        let tx = world.db.begin_write().await.unwrap();
+        SqliteKeyhiveStore::<Ref, _>::new(world.db.clone(), world.us, kek())
+            .session(&tx)
+            .register_individual()
+            .await
+            .unwrap();
+        <Database as SqliteDb>::commit(tx).await.unwrap();
+        a_handle.individuals_changed();
+        assert_eq!(
+            a_handle.decrypt(DOC, vec![pair.sealed_a.clone()]).await,
+            Ok(vec![Opened::Plain(pair.a.bytes.clone())])
         );
     })
     .await;

@@ -274,6 +274,25 @@ impl PrekeyBundle {
     }
 }
 
+/// The registration row of `who` is committed: have the documents it stands over read again, by
+/// whichever individual now reads each of them best.
+pub(super) async fn individual_registered<D: SqliteDb>(hive: &BigHive<D>, who: IndividualId) {
+    // the registry comes first: a grant that lands after the documents are listed is reported as
+    // a move of its own, and is judged with `who` registered
+    let newly = hive
+        .registered
+        .lock()
+        .expect("never held across a panic")
+        .insert(who);
+    if newly {
+        // before the documents are read again: a document a sibling failed to open while `who`
+        // was away would go to that sibling again
+        hive.keyhive.individuals_changed();
+        let docs = hive.directory.standing_of(&hive.keyline, who).await;
+        hive.hub.readers_moved(docs);
+    }
+}
+
 impl<D: SqliteDb> BigHive<D> {
     /// Sign an application message without exporting the individual's prekey
     /// bundle. The caller supplies the protocol's domain-separated bytes;
@@ -309,15 +328,7 @@ impl<D: SqliteDb> BigHive<D> {
         self.keyring
             .register_imported(bundle, frozen, &self.frozen)
             .await?;
-        let newly = self
-            .registered
-            .lock()
-            .expect("never held across a panic")
-            .insert(who);
-        if newly {
-            let docs = self.directory.standing_of(&self.keyline, who).await;
-            self.hub.readers_moved(docs);
-        }
+        individual_registered(self, who).await;
         Ok(who)
     }
 
