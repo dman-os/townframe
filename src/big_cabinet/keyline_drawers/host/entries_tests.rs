@@ -11,13 +11,17 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::Can;
 use big_cabinet_core::drawer::Change;
+use big_cabinet_core::drawer::DescribeAccess;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Entry;
 use big_cabinet_core::drawer::EntryPage;
+use big_cabinet_core::drawer::GrantedTo;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::ItemGrant;
 use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::Listing;
 use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::ShareDoc;
@@ -1103,6 +1107,113 @@ async fn a_document_is_shared_with_one_member_and_taken_back() {
     assert_eq!(renewed, share);
     fx.unshare(operator, "take back", &share).await.unwrap();
     assert_eq!(fx.standing(&doc, member).await, Some(Power::Edit));
+    fx.stop().await;
+}
+
+/// Every grant that a drawer has to do with is told once, with what withdraws it if the caller may.
+#[tokio::test(flavor = "multi_thread")]
+async fn access_is_explained_by_its_grants() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let access = async |auth: &Authorization, drawer, item: &Item| {
+        let params = DescribeAccess {
+            drawer,
+            item: item.clone(),
+        };
+        let client = &fx.host.service.client;
+        client
+            .call_with(RequestContext::root(), auth.metadata(), params)
+            .await
+    };
+    let grant = |to, member: Option<GroupKey>, can, share: Option<&ShareId>| ItemGrant {
+        to,
+        member: member.map(MemberId),
+        can,
+        share: share.cloned(),
+    };
+
+    // Owned: the drawer needs no grant, and one member has more than the others.
+    let doc = fx.doc_of(fx.drawer).await;
+    let item = Item::doc(doc.clone());
+    let member = fx.reader().await;
+    for (id, level) in [("read", Level::Read), ("edit", Level::Edit)] {
+        fx.share_doc(operator, id, &doc, member, level)
+            .await
+            .unwrap();
+    }
+    let share = fx
+        .share_doc(operator, "edit", &doc, member, Level::Edit)
+        .await
+        .unwrap();
+    let owned = access(operator, fx.drawer, &item).await.unwrap();
+    let to_member = grant(GrantedTo::Member, Some(member), Can::Edit, Some(&share));
+    assert_eq!(owned.listing, Listing::Listed);
+    assert_eq!(owned.drawer_has, Can::Edit);
+    assert_eq!(owned.entry, fx.listed(fx.drawer).await.pop().unwrap());
+    assert_eq!(owned.grants, std::slice::from_ref(&to_member));
+
+    // Given to another drawer from here: each side sees it from where it stands.
+    let added = fx
+        .add(
+            operator,
+            "give",
+            fx.other,
+            &item,
+            Share::grant(Level::Read, fx.drawer),
+        )
+        .await
+        .unwrap();
+    let given = added.share.unwrap();
+    let here = access(operator, fx.drawer, &item).await.unwrap();
+    let elsewhere = grant(GrantedTo::Elsewhere, None, Can::Read, Some(&given));
+    assert_eq!(here.grants, [to_member, elsewhere]);
+    let there = access(operator, fx.other, &item).await.unwrap();
+    assert_eq!(there.drawer_has, Can::Read);
+    assert_eq!(there.entry.origin, EntryKind::Shared);
+    let to_drawer = grant(GrantedTo::Drawer, None, Can::Read, Some(&given));
+    assert_eq!(there.grants, [to_drawer]);
+
+    // Off the list the drawer still has it. A handle on that drawer alone is told so if it may add it
+    // back, and nobody's withdrawal is offered to it.
+    fx.remove(operator, "remove", fx.other, &item)
+        .await
+        .unwrap();
+    let writer = fx.scoped([(fx.other, DrawerAccess::Write)]).await;
+    let removed = access(&writer, fx.other, &item).await.unwrap();
+    assert_eq!(removed.listing, Listing::Removed);
+    assert_eq!(removed.drawer_has, Can::Read);
+    assert_eq!(
+        removed.grants,
+        [grant(GrantedTo::Drawer, None, Can::Read, None)]
+    );
+    let reader = fx.scoped([(fx.other, DrawerAccess::Read)]).await;
+    let refused = refusal(access(&reader, fx.other, &item).await);
+    assert!(matches!(refused, DrawersError::NotListed { .. }), "{refused:?}");
+
+    // Withdrawn, the drawer has nothing to do with it any more, and only what it once listed is left.
+    fx.unshare(operator, "take back", &given).await.unwrap();
+    let gone = access(operator, fx.other, &item).await.unwrap();
+    assert_eq!((gone.drawer_has, gone.grants), (Can::None, Vec::new()));
+    let unknown = Item::doc(fx.doc_of(fx.drawer).await);
+    let refused = refusal(access(operator, fx.other, &unknown).await);
+    assert!(matches!(refused, DrawersError::NotListed { .. }), "{refused:?}");
+
+    // A child drawer, given from itself.
+    let child = Item::drawer(fx.other);
+    let added = fx
+        .add(
+            operator,
+            "child",
+            fx.drawer,
+            &child,
+            Share::grant(Level::Read, fx.other),
+        )
+        .await
+        .unwrap();
+    let linked = access(operator, fx.drawer, &child).await.unwrap();
+    assert_eq!(linked.drawer_has, Can::Read);
+    let to_drawer = grant(GrantedTo::Drawer, None, Can::Read, added.share.as_ref());
+    assert_eq!(linked.grants, [to_drawer]);
     fx.stop().await;
 }
 

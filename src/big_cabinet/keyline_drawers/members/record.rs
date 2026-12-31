@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 
 use super::*;
 use crate::keyline_drawers::invites::doc_ops::read_datum;
+use crate::keyline_drawers::invites::doc_ops::read_each_datum;
 use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::signed;
 
@@ -190,6 +191,25 @@ impl OpenDrawer {
         Ok(self.resolve_standing(who).await)
     }
 
+    /// Everybody the member list names, those removed since too. None if this seat does not read it.
+    pub(in crate::keyline_drawers) async fn recorded_members(
+        &self,
+    ) -> Result<std::collections::BTreeSet<GroupKey>, DrawerError> {
+        let list = &self.descriptor.member_list;
+        let document = crate::hive::document_id(list).map_err(|_| DrawerError::NotADescriptor)?;
+        if !self.readable_by_realm(document).await {
+            return Ok(Default::default());
+        }
+        let recorded = read_hydrated(&self.hive, list, read_each_datum::<DrawerMember>)
+            .await
+            .map_err(|err| DrawerError::MemberList(err.to_string()))?
+            .unwrap_or_default();
+        let named = recorded
+            .into_iter()
+            .filter_map(|(slot, _)| slot.parse().ok());
+        Ok(named.collect())
+    }
+
     async fn resolve_standing(
         &self,
         who: Identifier,
@@ -285,7 +305,6 @@ impl OpenDrawer {
     pub async fn list_members(
         &self,
     ) -> Result<Vec<big_cabinet_core::drawer::service::MemberEntry>, DrawerError> {
-        use crate::keyline_drawers::invites::doc_ops::read_each_datum;
         let list = &self.descriptor.member_list;
         let document = crate::hive::document_id(list).map_err(|_| DrawerError::NotADescriptor)?;
         if !self.readable_by_realm(document).await {

@@ -26,6 +26,8 @@ pub use super::entries::ShareDoc;
 pub use super::entries::ShareId;
 pub use super::entries::Shared;
 pub use super::entries::Unshare;
+pub use super::item_access::DescribeAccess;
+pub use super::item_access::ItemAccess;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::views::DrawerView;
@@ -506,6 +508,7 @@ method_core::methods! {
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
     ListEntries => EntryPage, query, "listEntries";
+    DescribeAccess => ItemAccess, procedure, "describeAccess";
     AddEntry => Added, procedure, "addEntry";
     RemoveEntry => Removed, procedure, "removeEntry";
     ShareDoc => Shared, procedure, "shareDoc";
@@ -527,6 +530,7 @@ declare_service_protocol! {
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
             ListEntries(ListEntries),
+            DescribeAccess(DescribeAccess),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
             ShareDoc(ShareDoc),

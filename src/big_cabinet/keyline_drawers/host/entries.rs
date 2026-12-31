@@ -83,6 +83,8 @@ use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::signed;
 
+mod item_access;
+
 #[cfg(test)]
 #[path = "entries_tests.rs"]
 mod tests;

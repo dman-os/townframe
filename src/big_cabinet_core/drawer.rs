@@ -43,6 +43,13 @@ pub use entries::ShareId;
 pub use entries::Shared;
 pub use entries::Unshare;
 
+pub mod item_access;
+pub use item_access::DescribeAccess;
+pub use item_access::GrantedTo;
+pub use item_access::ItemAccess;
+pub use item_access::ItemGrant;
+pub use item_access::Listing;
+
 pub mod node;
 pub mod service;
 pub mod views;

@@ -25,6 +25,7 @@ use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
+use big_cabinet_core::drawer::service::DescribeAccess;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DescribeProfile;
 use big_cabinet_core::drawer::service::DescribedProfile;
@@ -44,6 +45,7 @@ use big_cabinet_core::drawer::service::FetchedProfile;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InventoryMetadata;
 use big_cabinet_core::drawer::service::IssueInvite;
+use big_cabinet_core::drawer::service::ItemAccess;
 use big_cabinet_core::drawer::service::IssuedInvite;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListEntries;
@@ -539,6 +541,21 @@ impl DrawersService {
             .map_err(|error| host_error(error, Some(drawer)))
     }
 
+    async fn describe_access(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: DescribeAccess,
+    ) -> Result<ItemAccess, DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Read)?;
+        let drawer = params.drawer;
+        self.drawers
+            .describe_access(&caller.authority, params)
+            .await
+            .map_err(|error| host_error(error, Some(drawer)))
+    }
+
     async fn add_entry(
         &self,
         context: &RequestContext,
@@ -957,6 +974,7 @@ handle! {
     DescribeDrawer => DrawerMetadata, describe;
     ListMembers => DrawerMembers, list_members;
     ListEntries => EntryPage, list_entries;
+    DescribeAccess => ItemAccess, describe_access;
     AddEntry => Added, add_entry;
     RemoveEntry => Removed, remove_entry;
     ShareDoc => Shared, share_doc;
@@ -988,6 +1006,7 @@ service_utils_rs::bind_service_protocol! {
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
             ListEntries(ListEntries),
+            DescribeAccess(DescribeAccess),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
             ShareDoc(ShareDoc),
