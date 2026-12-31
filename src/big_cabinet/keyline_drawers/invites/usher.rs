@@ -45,6 +45,7 @@ use crate::keyline_drawers::follow::InviteWatches;
 use crate::keyline_drawers::follow::UnboundWatch;
 use crate::keyline_drawers::follow::UsherWatch;
 use crate::keyline_drawers::found::descriptor_by_edge;
+use crate::keyline_drawers::found::descriptor_edges;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::DrawerError;
@@ -386,23 +387,17 @@ impl KeylineDrawers {
         docs
     }
 
-    // Follow the same reverse Relay edge as descriptor_by_edge. Remember its
+    // Follow the same owner-signed Relay edge as descriptor_by_edge. Remember its
     // audience even before the document's establishment has reached this hive.
     async fn watched_descriptor(
         &self,
         drawer: Identifier,
         visited: &mut BTreeSet<Identifier>,
     ) -> Option<DocId> {
-        let direct = self
-            .hive()
-            .members_of(&[drawer], big_hive::Reach::Direct)
-            .await;
-        for (&member, &power) in direct.get(&drawer)? {
-            if power == keyline::power::Power::Relay {
-                visited.insert(member);
-                if self.hive().known_as(member).await == Some(Known::Document) {
-                    return Some(DocId::new(member.to_bytes()));
-                }
+        for named in descriptor_edges(self.hive(), drawer).await {
+            visited.insert(named);
+            if self.hive().known_as(named).await == Some(Known::Document) {
+                return Some(DocId::new(named.to_bytes()));
             }
         }
         None

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use big_hive::Reach;
+
 use super::*;
 use crate::keyline_drawers::descriptor_doc;
 use crate::keyline_drawers::test_hive::people;
@@ -220,6 +222,71 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     assert_eq!(
         descriptor_by_edge(&hive, founded.reference.drawer).await,
         Some(founded.reference.descriptor.clone())
+    );
+    hive.shutdown().await;
+}
+
+/// Whoever reads a drawer can sign the same kind of edge the descriptor is found by, and name a
+/// document of their own with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_names_the_descriptor() {
+    let (hive, who) = people(2).await;
+    let [owner, reader] = [&who[0], &who[1]];
+    let reserved = Reserved::new(&hive);
+    let founder = owner.founder(&reserved);
+    let founded = found_drawer(
+        &hive,
+        reserved,
+        &founder,
+        NewDrawer {
+            realm_default: true,
+            accepts: DocKind::everything(),
+        },
+        descriptor_doc::stage,
+    )
+    .await
+    .expect("the drawer is founded");
+    let node = identifier(founded.reference.drawer.node());
+    let (_, members) = founded
+        .roles
+        .iter()
+        .find(|(role, _)| *role == RoleKind::Members)
+        .unwrap();
+    let sign = async |by, batch| {
+        let mut plan = Plan::<_, Infallible>::new(&hive);
+        plan.memberships(by, batch);
+        hive.write_docs(plan).await.unwrap();
+    };
+    let mut admit = MembershipBatch::new();
+    let members = GroupId::from(identifier(*members));
+    admit.add(reader.device, members, Power::Read);
+    sign(owner.steward, admit).await;
+
+    // The reader picks a key that sorts before the descriptor's, so taking the first edge finds it.
+    let descriptor = founded.reference.descriptor.clone();
+    let fake = loop {
+        let fake = hive.reserve_doc();
+        if Identifier::from(fake.id()).to_bytes() < descriptor.to_bytes32().unwrap() {
+            break fake;
+        }
+    };
+    let mut plan = Plan::<_, Infallible>::new(&hive);
+    let history = crate::hive::seeded_history();
+    let founding = Founding::new().with_history(history).reserved(&fake);
+    plan.found(reader.device, founding.into_new_doc()).unwrap();
+    hive.write_docs(plan).await.unwrap();
+    let mut named = MembershipBatch::new();
+    named.add(fake.id(), GroupId::from(node), Power::Relay);
+    sign(reader.device, named).await;
+    let direct = hive.members_of(&[node], Reach::Direct).await;
+    let relayed = direct[&node]
+        .values()
+        .filter(|power| **power == Power::Relay);
+    assert!(relayed.count() > 2, "the reader's edge is live");
+
+    assert_eq!(
+        descriptor_by_edge(&hive, founded.reference.drawer).await,
+        Some(descriptor)
     );
     hive.shutdown().await;
 }

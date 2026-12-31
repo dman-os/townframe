@@ -48,7 +48,8 @@
 //! cannot name the descriptor doc. The edge is added as a membership of the Drawer node signed by
 //! the founder, an Admin of Owners, which the batch runs after the descriptor is founded. It
 //! conveys only ciphertext and puts the descriptor in the Drawer's closure, so
-//! [`descriptor_by_edge`] finds it from the drawer id alone when a node holds no [`DrawerRef`]. The
+//! [`descriptor_by_edge`] finds it from the drawer id alone when a node holds no [`DrawerRef`]. Any
+//! reader of the drawer can sign an edge like it, so only one signed by an Admin of Owners counts. The
 //! difference from the ADR: it rides the founder's standing and lapses if the founder leaves
 //! Owners, where a root edge would not. That is acceptable for a fallback; the primary path is the
 //! [`DrawerRef`], which costs nothing. Reading the edge costs every membership certificate of the
@@ -78,7 +79,6 @@ use big_hive::Known;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Principal;
-use big_hive::Reach;
 use big_hive::Roots;
 use big_hive::coordinator::PlanError;
 use keyhive_core::principal::group::id::GroupId;
@@ -550,19 +550,44 @@ pub(super) fn proxy_membership(
     batch
 }
 
-/// The descriptor of `drawer` when nothing tells where it is: the doc the Drawer node itself
-/// delegates to at Relay (the reverse edge written at founding). The only doc among the Drawer
-/// node's direct members; every other member is a role.
+/// What the owners of `drawer` name as its descriptor: the audiences the Drawer node is delegated to
+/// at Relay by an Admin of its Owners, whether or not this node knows yet what each one is.
+///
+/// Everybody who stands over the drawer can sign such an edge, down to somebody who only reads it,
+/// so the edge alone would let any of them name a document of their own that states this drawer. The
+/// Owners role is taken from the Drawer's root edge, which only the Drawer's own key can sign.
+pub(super) async fn descriptor_edges(hive: &Hive, drawer: Identifier) -> Vec<Identifier> {
+    let mut about = hive.delegations_about(&[drawer]).await;
+    let edges = about.remove(&drawer).unwrap_or_default();
+    let Some(owners) = edges.iter().find(|edge| edge.issuer == drawer) else {
+        return Vec::new();
+    };
+    let named: Vec<_> = edges
+        .iter()
+        .filter(|edge| edge.conveys == Some(Power::Relay))
+        .collect();
+    let issuers: Vec<_> = named.iter().map(|edge| edge.issuer).collect();
+    let standing = hive.standing(owners.audience, &issuers).await;
+    named
+        .into_iter()
+        .zip(standing)
+        .filter(|(_, issuer)| *issuer == Some(Power::Admin))
+        .map(|(edge, _)| edge.audience)
+        .collect()
+}
+
+/// The descriptor of `drawer` when nothing tells where it is: the doc its owners delegate the Drawer
+/// node to at Relay (the reverse edge written at founding, [`descriptor_edges`]). The only doc among
+/// those; every other one is a role.
 ///
 /// `None` if the hive knows no such edge: the drawer was not founded on this layout, or its
 /// certificates have not reached this node yet. A node that holds the drawer's [`DrawerRef`]
 /// never asks.
 pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> {
     let node = Identifier::from_bytes(drawer.node().0).ok()?;
-    let direct = hive.members_of(&[node], Reach::Direct).await;
-    for (member, power) in direct.get(&node)? {
-        if *power == Power::Relay && hive.known_as(*member).await == Some(Known::Document) {
-            return Some(DocId::new(member.to_bytes()));
+    for named in descriptor_edges(hive, node).await {
+        if hive.known_as(named).await == Some(Known::Document) {
+            return Some(DocId::new(named.to_bytes()));
         }
     }
     None
