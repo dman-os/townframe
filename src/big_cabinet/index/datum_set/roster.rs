@@ -60,26 +60,26 @@ pub(super) fn value(key: &DatumKey, raw: &Value) -> Option<RosterValue> {
     }
 }
 
-/// Store what one slot of `source` states. Answers the document whose place in the listing this
-/// changed: a roster is written through when a document is created, and settling that same entry
+/// Store what one slot of `source` states. Answers whether that changed an item's place in the
+/// listing: a roster is written through when a document is created, and settling that same entry
 /// later is no news.
 pub(super) async fn write(
     db: &impl crate::sqlite_rs_alias::Executor,
     source: &str,
     key: &DatumKey,
     projected: Option<RosterValue>,
-) -> Res<Option<DocId>> {
+) -> Res<bool> {
     let tag = key.tag().as_str();
     debug_assert!(TAGS.contains(&tag));
     let Ok(slot) = std::str::from_utf8(key.slot_bytes()) else {
-        return Ok(None);
+        return Ok(false);
     };
     let Ok(target) = slot.parse::<DocId>() else {
-        return Ok(None);
+        return Ok(false);
     };
     // A second spelling must never overwrite (or delete) the canonical slot.
     if target.to_string() != slot {
-        return Ok(None);
+        return Ok(false);
     }
     if tag == DrawerRosterShard::ID {
         match projected {
@@ -91,7 +91,7 @@ pub(super) async fn write(
             }
             Some(RosterValue::Entry(_)) => {}
         }
-        return Ok(None);
+        return Ok(false);
     }
     let written = match projected {
         Some(RosterValue::Entry(entry)) => {
@@ -109,9 +109,9 @@ pub(super) async fn write(
             queries::retract_roster_entry(db, source.to_owned(), tag.to_owned(), slot.to_owned())
                 .await?
         }
-        Some(RosterValue::Shard) => return Ok(None),
+        Some(RosterValue::Shard) => return Ok(false),
     };
-    Ok((written.rows_affected != 0 && tag == DrawerDocEntry::ID).then_some(target))
+    Ok(written.rows_affected != 0)
 }
 
 /// Select `source` as a roster document of `drawer`, in the transaction that founds the drawer.
@@ -205,15 +205,15 @@ impl DatumSetStore {
         let moved = queries::roster_targets(&tx, serde_json::to_string(&changed)?)
             .await?
             .into_iter()
-            .map(|target| Ok(target.parse()?))
-            .collect::<Res<Vec<DocId>>>()?;
+            .map(|row| Ok(DatumKey::from_text(row.datum_tag, row.target)?))
+            .collect::<Res<Vec<DatumKey>>>()?;
         queries::clear_drawer_roster_docs(&tx, key.clone()).await?;
         for source in next {
             queries::put_drawer_roster_doc(&tx, key.clone(), source).await?;
         }
-        self.listing_moved(&tx, moved.iter().cloned()).await?;
+        let moved = self.entries_moved(&tx, moved).await?;
         tx.commit().await?;
-        self.listing_committed(moved);
+        self.entries_committed(moved);
         Ok(true)
     }
 }

@@ -235,7 +235,9 @@ impl Backfill {
                         if key.tag().as_str() == big_cabinet_core::drawer::DrawerRosterShard::ID {
                             shards_moved = true;
                         }
-                        moved.extend(roster::write(&tx, &source, &key, access).await?);
+                        if roster::write(&tx, &source, &key, access).await? {
+                            moved.push(key);
+                        }
                     }
                     write_edges(&tx, rows.edges).await?;
                 }
@@ -248,7 +250,7 @@ impl Backfill {
                 if !pending {
                     store.settled.send_modify(|settles| *settles += 1);
                 }
-                store.listing_committed(moved);
+                store.entries_committed(moved);
                 if shards_moved {
                     store.roster_shards_moved.send_modify(|n| *n += 1);
                 }
@@ -651,15 +653,10 @@ impl DatumSetStore {
                 if tag == big_cabinet_core::drawer::DrawerRosterShard::ID {
                     shards_moved = true;
                 }
-                moved.extend(
-                    roster::write(
-                        &transaction,
-                        &doc_id,
-                        &key,
-                        prepared.roster.get(&key).copied(),
-                    )
-                    .await?,
-                );
+                let stated = prepared.roster.get(&key).copied();
+                if roster::write(&transaction, &doc_id, &key, stated).await? {
+                    moved.push(key.clone());
+                }
             }
             match value {
                 DatumMembership::Present {
@@ -707,7 +704,7 @@ impl DatumSetStore {
         if shards_moved {
             self.roster_shards_moved.send_modify(|n| *n += 1);
         }
-        self.listing_committed(moved);
+        self.entries_committed(moved);
         self.frontier.notify_changed();
         Ok(())
     }

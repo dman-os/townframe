@@ -5,6 +5,7 @@ use big_hive::Reach;
 
 use super::*;
 use crate::keyline_drawers::descriptor_doc;
+use crate::keyline_drawers::test_hive::Person;
 use crate::keyline_drawers::test_hive::people;
 
 fn identifier(node: GroupKey) -> Identifier {
@@ -231,6 +232,44 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
         Some(founded.drawer)
     );
     assert_eq!(drawer_node(&hive, founded.drawer).await, Some(drawer));
+    hive.shutdown().await;
+}
+
+/// Somebody who knows a drawer's id can delegate a drawer of their own to its descriptor. The id still
+/// leads to the node its own owners named, by the certificates alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_drawer_is_not_the_node_of_a_descriptor() {
+    let (hive, who) = people(2).await;
+    let [owner, stranger] = [&who[0], &who[1]];
+    let found = async |founder: &Person| {
+        let reserved = Reserved::new(&hive);
+        let founder = founder.founder(&reserved);
+        let new = NewDrawer {
+            realm_default: true,
+            accepts: DocKind::everything(),
+        };
+        found_drawer(&hive, reserved, &founder, new, descriptor_doc::stage)
+            .await
+            .expect("the drawer is founded")
+    };
+    let founded = found(owner).await;
+    let node = identifier(founded.node);
+    // A node that sorts first, so taking the first edge finds it.
+    let foreign = loop {
+        let foreign = identifier(found(stranger).await.node);
+        if foreign.to_bytes() < node.to_bytes() {
+            break foreign;
+        }
+    };
+    let descriptor = crate::hive::document_id(&founded.drawer.doc()).unwrap();
+    let mut named = MembershipBatch::new();
+    named.add(descriptor, GroupId::from(foreign), Power::Relay);
+    let mut plan = Plan::<_, Infallible>::new(&hive);
+    plan.memberships(stranger.steward, named);
+    hive.write_docs(plan).await.unwrap();
+    assert_eq!(hive.supplies_into(descriptor.into()).await.len(), 2);
+
+    assert_eq!(drawer_node(&hive, founded.drawer).await, Some(node));
     hive.shutdown().await;
 }
 

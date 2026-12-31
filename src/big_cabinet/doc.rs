@@ -178,6 +178,7 @@ mod inspect;
 mod list;
 mod merge;
 mod observe;
+pub(crate) use self::observe::MAX_HOLD;
 
 pub(crate) mod pipeline;
 use self::pipeline::Codec;

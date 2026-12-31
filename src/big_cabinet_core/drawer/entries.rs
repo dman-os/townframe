@@ -220,7 +220,11 @@ pub struct RemoveEntry {
 }
 
 /// List a drawer's entries and watch them in one long poll (ADR cursor-consumption-is-long-poll).
-/// A current-state read is `after = 0` with `holdMs = 0`, paged until `caughtUp`.
+/// Start with `after = 0`, send each answer's `through` as the next `after`, and there is the whole
+/// listing once `caughtUp`. Going on from there with a hold is the watch.
+///
+/// Changes come in the order they happened. An item that changed several times comes once, as it is
+/// now, and one that did not change can come again: a put replaces what the caller had of the item.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -324,8 +328,9 @@ pub struct Shared {
     pub share: ShareId,
 }
 
-/// One page of a listing long poll. `complete` says the page covers the whole listing (a snapshot
-/// read), distinct from `caughtUp`, which says the replay boundary was reached.
+/// One page of a listing long poll. `caughtUp` says nothing follows it yet. `complete` says that it is
+/// the whole listing by itself: it started from 0 and nothing follows, so what it does not name isn't
+/// there.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
