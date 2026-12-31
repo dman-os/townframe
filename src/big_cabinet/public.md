@@ -1110,11 +1110,8 @@ impl KeylineDrawers {
     pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError>;
     pub async fn list_entries(
         &self,
-        drawer: DrawerId,
         caller: &DomainAuthority<HostScope>,
-        _after: u64,
-        limit: u32,
-        _hold_ms: u32,
+        params: ListEntries,
     ) -> Result<EntryPage, HostError>;
     pub async fn issue_invite(
         self: &Arc<Self>,

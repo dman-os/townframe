@@ -13,7 +13,7 @@
       "type": "string"
     },
     "Entry": {
-      "description": "One entry of a drawer's listing. `youCan` is computed from live authority, never stored; losing\naccess leaves the entry listed at `Can::None` until a curator removes it.",
+      "description": "One entry of a drawer's listing. `youCan` is computed from live authority, never stored; losing\naccess leaves the entry listed at `Can::None` until a curator removes it.\n\n`you_can` is what this node's identity in this drawer may do, within the caller's grant. A stronger\none through another drawer is not counted, because using it would sign as somebody else.",
       "properties": {
         "addedBy": {
           "anyOf": [

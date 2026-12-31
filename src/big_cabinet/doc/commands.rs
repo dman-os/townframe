@@ -7,6 +7,10 @@
 //! written for, so a command id reused for a different request is refused rather than answered
 //! with an unrelated receipt.
 //!
+//! A command whose whole effect is one hive plan needs none of that: its row is inserted already
+//! `done` by [`record`], in the plan's own transaction. It is never in flight, and a crash leaves
+//! either everything or nothing. Adding and removing drawer entries work this way.
+//!
 //! The boot pass resolves what a crash left behind using facts that already live elsewhere, never
 //! a second copy of them:
 //! - a create's BigRepo reservation and Keyhive document say which side of `commit_id` the crash
@@ -39,7 +43,6 @@ pub(crate) enum Kind {
     CreateDrawer,
     AddEntry,
     RemoveEntry,
-    CreateDrawerDoc,
     Create,
     Write,
     Branch,
@@ -52,7 +55,6 @@ impl Kind {
             Self::CreateDrawer => "createDrawer",
             Self::AddEntry => "addEntry",
             Self::RemoveEntry => "removeEntry",
-            Self::CreateDrawerDoc => "createDrawerDoc",
             Self::Create => "create",
             Self::Write => "write",
             Self::Branch => "branch",
@@ -69,16 +71,10 @@ pub(crate) enum Detail {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     },
     AddEntry {
-        drawer: big_cabinet_core::drawer::node::DrawerId,
         share: Option<big_cabinet_core::drawer::ShareId>,
-        entry_json: String,
     },
     RemoveEntry {
-        drawer: big_cabinet_core::drawer::node::DrawerId,
         drawer_still_has: big_cabinet_core::drawer::Can,
-    },
-    CreateDrawerDoc {
-        drawer: big_cabinet_core::drawer::node::DrawerId,
     },
     Create {
         owner_id: Option<Uuid7>,
@@ -158,7 +154,45 @@ fn now_micros() -> i64 {
         .as_micros() as i64
 }
 
+/// A command whose effects and receipt commit in one transaction ([`record`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Record {
+    pub command: CommandId,
+    pub kind: Kind,
+    pub digest: [u8; 32],
+    pub actor: Uuid7,
+    pub document: DocId,
+    pub detail: Detail,
+    pub heads: Vec<ChangeHash>,
+}
+
+/// Insert `done` on the transaction that carries its effects. `NoRows` when the id is already
+/// taken, which must abort that transaction: the caller then answers from the row that won.
+pub(crate) async fn record(db: &impl sqlite_rs::Executor, done: &Record) -> Result<(), SqlError> {
+    let inserted = sqlite::record_command(
+        db,
+        done.command.as_str().to_owned(),
+        done.kind.as_str().to_owned(),
+        done.digest.to_vec(),
+        done.actor.to_string(),
+        done.document.to_string(),
+        serde_json::to_string(&done.detail).expect("a detail serializes"),
+        serde_json::to_string(&done.heads).expect("heads serialize"),
+        now_micros(),
+    )
+    .await?;
+    if inserted.rows_affected == 0 {
+        return Err(SqlError::NoRows);
+    }
+    Ok(())
+}
+
 impl Commands {
+    /// Record a command that turned out to have nothing to write, so its retry is answered the same.
+    pub(crate) async fn record(&self, done: &Record) -> Result<(), SqlError> {
+        record(&self.sql, done).await
+    }
+
     pub(crate) async fn open(sql: Database) -> Result<Self, DocsError> {
         sql.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await
@@ -354,7 +388,6 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
             "createDrawer" => Kind::CreateDrawer,
             "addEntry" => Kind::AddEntry,
             "removeEntry" => Kind::RemoveEntry,
-            "createDrawerDoc" => Kind::CreateDrawerDoc,
             "create" => Kind::Create,
             "write" => Kind::Write,
             "branch" => Kind::Branch,

@@ -1,19 +1,25 @@
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::AddEntry;
 use big_cabinet_core::drawer::Can;
 use big_cabinet_core::drawer::Change;
+use big_cabinet_core::drawer::DenyAction;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Entry;
+use big_cabinet_core::drawer::EntryError;
 use big_cabinet_core::drawer::EntryPage;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::ListEntries;
+use big_cabinet_core::drawer::RemoveEntry;
+use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -50,6 +56,7 @@ use crate::keyline_drawers::signed;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::node;
+use crate::keyline_drawers::test_hive::start_datum_worker;
 use crate::keyline_drawers::titles::DrawerText;
 
 async fn service(test: &TestNode) -> KeylineDrawers {
@@ -1359,6 +1366,17 @@ fn child_entry(target: DrawerId) -> (DatumKey, serde_json::Value) {
     )
 }
 
+/// Everything `drawer` lists, in one page.
+fn whole(drawer: DrawerId) -> ListEntries {
+    ListEntries {
+        drawer,
+        after: 0,
+        limit: 0,
+        hold_ms: 0,
+        removed: false,
+    }
+}
+
 /// Write roster datums into `source` as `by` and wait for the worker to project them.
 async fn write_and_project(
     hive: &Arc<Hive>,
@@ -1382,28 +1400,6 @@ async fn roster_source(drawers: &KeylineDrawers, drawer: DrawerId) -> DocId {
         .unwrap();
     let open = drawers.open_drawer(drawer).await.unwrap();
     crate::hive::doc_id(open.verified_roster_source().await.unwrap())
-}
-
-/// The datum-set worker over the node's hive, running until the returned token stops it. The
-/// roster projection is written by this worker, so a `listEntries` test drives it while it reads.
-async fn start_datum_worker(
-    index: &Arc<DatumSetStore>,
-    hive: &Arc<Hive>,
-) -> (service_utils_rs::StopToken, service_utils_rs::Spawner) {
-    let (stop, tasks) = service_utils_rs::StopToken::new();
-    let (ready, started) = tokio::sync::oneshot::channel();
-    let owner = tasks.clone();
-    let (index, hive) = (Arc::clone(index), Arc::clone(hive));
-    tasks
-        .spawn(async move {
-            index
-                .run_until(hive, NonZeroUsize::MIN, owner.cancelled(), &mut Some(ready))
-                .await
-                .unwrap();
-        })
-        .unwrap();
-    started.await.unwrap().unwrap();
-    (stop, tasks)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1454,7 +1450,7 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
 
     // The operator acts as the realm device: live per-doc standing, and origin from the graph.
     let page = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
@@ -1497,7 +1493,7 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
         ..Default::default()
     };
     let page = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Scoped(scope), 0, 0, 0)
+        .list_entries(&DomainAuthority::Scoped(scope), whole(drawer.drawer))
         .await
         .unwrap();
     assert!(page.complete);
@@ -1546,7 +1542,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
 
     // The operator acts as this node's admitted realm device, which only reaches the doc at Read.
     let page = drawers
-        .list_entries(reference.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(reference.drawer))
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
@@ -1555,6 +1551,68 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     assert_eq!(entries[0].item, Item::doc(doc.clone()));
     assert_eq!(entries[0].you_can, Can::Read);
     assert_eq!(entries[0].origin, EntryKind::Shared);
+
+    // Only a curator reviews removals or changes what the drawer lists.
+    let curates = |error: HostError| {
+        assert!(
+            matches!(
+                error,
+                HostError::Entry(EntryError::Denied {
+                    action: DenyAction::Curate
+                })
+            ),
+            "{error}"
+        );
+    };
+    curates(
+        drawers
+            .list_entries(
+                &DomainAuthority::Operator,
+                ListEntries {
+                    removed: true,
+                    ..whole(reference.drawer)
+                },
+            )
+            .await
+            .unwrap_err(),
+    );
+    let before = read_hydrated(&hive, &source, |doc| Ok(doc.get_heads()))
+        .await
+        .unwrap();
+    curates(
+        super::entries::add_entry(
+            &drawers,
+            Default::default(),
+            None,
+            &DomainAuthority::Operator,
+            AddEntry {
+                command: CommandId::try_from("add-as-reader".to_owned()).unwrap(),
+                drawer: reference.drawer,
+                item: Item::doc(doc.clone()),
+                share: Share::none(),
+            },
+        )
+        .await
+        .unwrap_err(),
+    );
+    curates(
+        super::entries::remove_entry(
+            &drawers,
+            Default::default(),
+            None,
+            RemoveEntry {
+                command: CommandId::try_from("remove-as-reader".to_owned()).unwrap(),
+                drawer: reference.drawer,
+                item: Item::doc(doc.clone()),
+            },
+        )
+        .await
+        .unwrap_err(),
+    );
+    let after = read_hydrated(&hive, &source, |doc| Ok(doc.get_heads()))
+        .await
+        .unwrap();
+    assert_eq!(after, before);
 
     // Revoke the Shared role's grant on the doc. The roster datum is untouched, so the entry stays
     // listed, but the live standing falls to None.
@@ -1571,7 +1629,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     .await
     .unwrap();
     let page = drawers
-        .list_entries(reference.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(reference.drawer))
         .await
         .unwrap();
     assert!(page.complete);
@@ -1612,7 +1670,7 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
     .await;
 
     let full = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
         .await
         .unwrap();
     assert!(full.complete);
@@ -1620,7 +1678,13 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
 
     // A two-entry page covers the first two sorted targets and is not complete.
     let page = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 2, 0)
+        .list_entries(
+            &DomainAuthority::Operator,
+            ListEntries {
+                limit: 2,
+                ..whole(drawer.drawer)
+            },
+        )
         .await
         .unwrap();
     assert!(!page.complete);
@@ -1634,7 +1698,13 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
 
     // The interim snapshot always starts at the first target, so the same call repeats the page.
     let again = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 2, 0)
+        .list_entries(
+            &DomainAuthority::Operator,
+            ListEntries {
+                limit: 2,
+                ..whole(drawer.drawer)
+            },
+        )
         .await
         .unwrap();
     assert_eq!(again.changes, page.changes);
@@ -1665,7 +1735,7 @@ async fn list_entries_snapshot_survives_reopen() {
         let source = roster_source(&drawers, drawer.drawer).await;
         write_and_project(&hive, &index, &source, device, vec![doc_entry(&owned)]).await;
         let page = drawers
-            .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+            .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
             .await
             .unwrap();
         assert!(page.complete);
@@ -1677,7 +1747,7 @@ async fn list_entries_snapshot_survives_reopen() {
     // Reopen on the same database. No worker runs, yet the committed projection still answers.
     let reopened = service(&test).await;
     let page = reopened
-        .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer_id))
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
@@ -1717,7 +1787,7 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
     .await;
     let listed = async || {
         let page = drawers
-            .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+            .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
             .await
             .unwrap();
         assert!(page.complete);
@@ -1788,7 +1858,7 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
     // With every key deleted the entry stands again, and the grant never moved.
     write_and_project(&hive, &index, &source, device, vec![doc_entry(&removed)]).await;
     let page = drawers
-        .list_entries(drawer.drawer, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
         .await
         .unwrap();
     let entries = puts(&page);
@@ -1939,8 +2009,61 @@ async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
         .await
         .expect("follower persists linked shard in big_cabinet_drawer_roster_docs");
 
+        // A curator elsewhere removes the shard's document by editing the shard. The write path
+        // sees it there, and adding the document back takes the removal off the shard itself.
+        let mut taken_out = DrawerDocEntry::listed();
+        taken_out
+            .removals
+            .insert("elsewhere".into(), jiff::Timestamp::now());
+        write_and_project(
+            &hive,
+            &index,
+            &shard_id,
+            realm.device,
+            vec![(
+                doc_entry(&shard_owned).0,
+                serde_json::to_value(&taken_out).unwrap(),
+            )],
+        )
+        .await;
+        let removed = drawers
+            .list_entries(
+                &DomainAuthority::Operator,
+                ListEntries {
+                    removed: true,
+                    ..whole(drawer_id)
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            puts(&removed)
+                .iter()
+                .map(|entry| &entry.item)
+                .collect::<Vec<_>>(),
+            [&Item::doc(shard_owned.clone())]
+        );
+        super::entries::add_entry(
+            &drawers,
+            Default::default(),
+            None,
+            &DomainAuthority::Operator,
+            AddEntry {
+                command: CommandId::try_from("add-back".to_owned()).unwrap(),
+                drawer: drawer_id,
+                item: Item::doc(shard_owned.clone()),
+                share: Share::none(),
+            },
+        )
+        .await
+        .unwrap();
+        let on_shard = signed::read_value(&hive, &shard_id, doc_entry(&shard_owned).0)
+            .await
+            .unwrap();
+        assert_eq!(on_shard, Some(doc_entry(&shard_owned).1));
+
         let page = drawers
-            .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+            .list_entries(&DomainAuthority::Operator, whole(drawer_id))
             .await
             .unwrap();
         let items: BTreeSet<String> = puts(&page)
@@ -1966,7 +2089,7 @@ async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
     // Reopen with neither follower nor datum worker running: SQL still serves both docs.
     let reopened = service(&test).await;
     let page = reopened
-        .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer_id))
         .await
         .unwrap();
     let items: BTreeSet<String> = puts(&page)
@@ -1999,7 +2122,7 @@ async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
         .unwrap();
     assert!(index.roster_docs(drawer_id).await.unwrap().is_empty());
     let page = reopened
-        .list_entries(drawer_id, &DomainAuthority::Operator, 0, 0, 0)
+        .list_entries(&DomainAuthority::Operator, whole(drawer_id))
         .await
         .unwrap();
     assert!(page.changes.is_empty());

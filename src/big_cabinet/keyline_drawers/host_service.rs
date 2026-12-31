@@ -11,6 +11,9 @@ use big_cabinet_core::authority::Capability;
 use big_cabinet_core::authority::Namespace;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::DrawerRef;
@@ -24,9 +27,7 @@ use big_cabinet_core::drawer::service::ChangeListing;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::ChangeText;
-use big_cabinet_core::drawer::service::CreateDoc;
 use big_cabinet_core::drawer::service::CreateDrawer;
-use big_cabinet_core::drawer::service::Created;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DescribeProfile;
@@ -105,7 +106,7 @@ use crate::index::datum_set::DatumSetStore;
 
 #[cfg(test)]
 #[path = "host_service_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 /// What the service is made of.
 pub struct DrawersConfig {
@@ -523,17 +524,20 @@ impl DrawersService {
     ) -> Result<EntryPage, DrawersError> {
         // No body capability: the request's own envelope credential is the grant, as CreateDrawer.
         let caller = self.caller(context, metadata, None).await?;
-        caller.names(params.drawer, DrawerAccess::Read)?;
+        // Reviewing what was removed is a curator's job, so a reading grant doesn't cover it.
+        caller.names(
+            params.drawer,
+            if params.removed {
+                DrawerAccess::Write
+            } else {
+                DrawerAccess::Read
+            },
+        )?;
+        let drawer = params.drawer;
         self.drawers
-            .list_entries(
-                params.drawer,
-                &caller.authority,
-                params.after,
-                params.limit,
-                params.hold_ms,
-            )
+            .list_entries(&caller.authority, params)
             .await
-            .map_err(|error| host_error(error, Some(params.drawer)))
+            .map_err(|error| host_error(error, Some(drawer)))
     }
 
     async fn add_entry(
@@ -544,6 +548,20 @@ impl DrawersService {
     ) -> Result<Added, DrawersError> {
         let caller = self.caller(context, metadata, None).await?;
         caller.names(params.drawer, DrawerAccess::Write)?;
+        if let Share::Grant(share) = &params.share {
+            // The grant is signed by the node's own identity in `from`, which may reach more than
+            // this caller does. The caller's own grant there has to cover what it gives away.
+            caller.names(
+                share.from,
+                match share.level {
+                    Level::Read => DrawerAccess::Read,
+                    Level::Edit => DrawerAccess::Write,
+                },
+            )?;
+            if let Item::Drawer(child) = &params.item {
+                self.require_shareable(child.drawer).await?;
+            }
+        }
         let drawer = params.drawer;
         crate::keyline_drawers::host::entries::add_entry(
             &self.drawers,
@@ -566,25 +584,6 @@ impl DrawersService {
         caller.names(params.drawer, DrawerAccess::Write)?;
         let drawer = params.drawer;
         crate::keyline_drawers::host::entries::remove_entry(
-            &self.drawers,
-            caller.actor,
-            caller.origin,
-            params,
-        )
-        .await
-        .map_err(|error| host_error(error, Some(drawer)))
-    }
-
-    async fn create_doc(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: CreateDoc,
-    ) -> Result<Created, DrawersError> {
-        let caller = self.caller(context, metadata, None).await?;
-        caller.names(params.drawer, DrawerAccess::Write)?;
-        let drawer = params.drawer;
-        crate::keyline_drawers::host::entries::create_doc(
             &self.drawers,
             caller.actor,
             caller.origin,
@@ -1002,7 +1001,6 @@ handle! {
     ListEntries => EntryPage, list_entries;
     AddEntry => Added, add_entry;
     RemoveEntry => Removed, remove_entry;
-    CreateDoc => Created, create_doc;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     PutDoc => AddedDoc, put_doc;
@@ -1035,7 +1033,6 @@ service_utils_rs::bind_service_protocol! {
             ListEntries(ListEntries),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
-            CreateDoc(CreateDoc),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

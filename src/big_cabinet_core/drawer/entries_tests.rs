@@ -2,10 +2,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::*;
-use crate::DatumKey;
 use crate::datum::DatumMember;
 use crate::dmeta::DocId;
-use crate::doc::ChangeHash;
 use crate::doc::CommandId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
@@ -56,7 +54,7 @@ fn add_entry_round_trips_with_an_explicit_grant() {
         "command": command(),
         "drawer": drawer(1),
         "item": {"$type": DocItem::ID, "doc": doc(4)},
-        "share": {"$type": ShareGrant::ID, "level": "edit", "through": drawer(2)},
+        "share": {"$type": ShareGrant::ID, "level": "edit", "from": drawer(2)},
     });
     let request: AddEntry = round_trip(wire);
     assert_eq!(request.item, Item::doc(doc(4)));
@@ -86,23 +84,17 @@ fn remove_entry_round_trips() {
 #[test]
 fn list_entries_round_trips() {
     let request: ListEntries = round_trip(json!({
-        "drawer": drawer(1), "after": 7, "limit": 50, "holdMs": 2000,
+        "drawer": drawer(1), "after": 7, "limit": 50, "holdMs": 2000, "removed": true,
     }));
     assert_eq!(
-        (request.after, request.limit, request.hold_ms),
-        (7, 50, 2000)
+        (
+            request.after,
+            request.limit,
+            request.hold_ms,
+            request.removed
+        ),
+        (7, 50, 2000, true)
     );
-}
-
-#[test]
-fn create_doc_round_trips_with_initial_datums() {
-    let key = DatumKey::from_text("org.example.daybook.note", "main").unwrap();
-    let request: CreateDoc = round_trip(json!({
-        "command": command(),
-        "drawer": drawer(1),
-        "datums": {key.to_string(): {"content": "hi"}},
-    }));
-    assert_eq!(request.datums.len(), 1);
 }
 
 #[test]
@@ -112,7 +104,7 @@ fn share_doc_round_trips() {
         "doc": doc(4),
         "with": member(7),
         "level": "read",
-        "through": drawer(2),
+        "from": drawer(2),
     }));
     assert_eq!(request.with, member(7));
     assert_eq!(request.level, Level::Read);
@@ -140,9 +132,6 @@ fn results_round_trip_with_their_camel_case_shape() {
 
     let removed: Removed = round_trip(json!({"drawerStillHas": "none"}));
     assert_eq!(removed.drawer_still_has, Can::None);
-
-    let created: Created = round_trip(json!({"doc": doc(4), "heads": [ChangeHash([1; 32])]}));
-    assert_eq!(created.heads, vec![ChangeHash([1; 32])]);
 
     let shared: Shared = round_trip(json!({"share": share_id()}));
     assert_eq!(shared.share, share_id());
@@ -212,7 +201,7 @@ fn share_carries_unknown_members_and_extra_fields_on_known_ones() {
     assert!(matches!(share, Share::Unknown(_)));
 
     let known = json!({
-        "$type": ShareGrant::ID, "level": "read", "through": drawer(2), "future": 1,
+        "$type": ShareGrant::ID, "level": "read", "from": drawer(2), "future": 1,
     });
     let share: Share = round_trip(known);
     assert!(matches!(share, Share::Grant(_)));
@@ -312,7 +301,15 @@ fn share_id_enforces_its_byte_bound() {
 #[test]
 fn list_entries_defaults_absent_cursor_limit_and_hold_to_zero() {
     let request: ListEntries = serde_json::from_value(json!({"drawer": drawer(1)})).unwrap();
-    assert_eq!((request.after, request.limit, request.hold_ms), (0, 0, 0));
+    assert_eq!(
+        (
+            request.after,
+            request.limit,
+            request.hold_ms,
+            request.removed
+        ),
+        (0, 0, 0, false)
+    );
 }
 
 #[test]

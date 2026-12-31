@@ -317,7 +317,12 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         // A submitted plan can outlive its caller. Recovery takes the same
         // SQL writer to retire unfinished reservations. Only one can win.
         let drawer = founder.drawer;
+        let root = descriptor
+            .roster
+            .clone()
+            .expect("founding reserves a roster");
         plan.with_rows(move |tx| {
+            let root = root.clone();
             Box::pin(async move {
                 let changed =
                     super::listing::sqlite::commit_local_founding(tx, drawer.node().0.to_vec())
@@ -325,7 +330,9 @@ pub async fn found_drawer<E: std::fmt::Debug>(
                 if changed.rows_affected != 1 {
                     return Err(sqlite_rs::SqlError::NoRows);
                 }
-                Ok(())
+                // The drawer lists what is added to it from the first write on. The follower keeps
+                // the selection from here, as the drawer's roster grows shards.
+                crate::index::datum_set::put_roster_doc(tx, drawer, &root).await
             })
         });
     }

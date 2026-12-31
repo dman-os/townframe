@@ -14,18 +14,18 @@
     "ShareGrant": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "Grant `level` on the item, reached through `drawer`, tagged by its member NSID. Sharing more than\nthe caller holds is refused, not lowered. A service-union member published as a member declaration,\nnot a stored datum.",
+      "description": "Grant `level` on the item, tagged by its member NSID. Sharing more than the signing seat holds is\nrefused, not lowered. A service-union member published as a member declaration, not a stored\ndatum.\n\n`from` is the drawer the item is shared from. A node has a separate identity in each drawer, and\nthe one in this drawer signs: the drawer's own id when its members already reach the item there,\nanother drawer's to bring the item over. Signing from another drawer shows both sets of members\nthat the two identities belong to one node, so it is stated and never chosen for the caller. The\ngrant ends if that identity loses its access.",
       "properties": {
+        "from": {
+          "$ref": "#/$defs/DrawerId"
+        },
         "level": {
           "$ref": "#/$defs/Level"
-        },
-        "through": {
-          "$ref": "#/$defs/DrawerId"
         }
       },
       "required": [
         "level",
-        "through"
+        "from"
       ],
       "title": "ShareGrant",
       "type": "object",

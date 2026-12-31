@@ -12,18 +12,18 @@
     },
     "main": {
       "properties": {
-        "level": {
-          "ref": "#Level",
+        "from": {
+          "ref": "#DrawerId",
           "type": "ref"
         },
-        "through": {
-          "ref": "#DrawerId",
+        "level": {
+          "ref": "#Level",
           "type": "ref"
         }
       },
       "required": [
         "level",
-        "through"
+        "from"
       ],
       "type": "object"
     }

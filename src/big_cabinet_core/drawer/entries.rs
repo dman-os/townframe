@@ -10,20 +10,16 @@
 //! knows a future member. The closed vocabularies ([`Level`], [`Can`], [`DenyAction`]) refuse a
 //! value outside them, because an operation must interpret those to act.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::Deserialize;
 use serde::Serialize;
-use serde_json::Value as Json;
 
 use super::GroupKey;
 use super::node::DrawerId;
 use super::views::EntryKind;
-use crate::DatumKey;
 use crate::dmeta::DocId;
-use crate::doc::ChangeHash;
 use crate::doc::CommandId;
 
 /// The collection API's union-member namespace. `Item`/`Share`/`Change` are service unions, not
@@ -105,11 +101,11 @@ impl Share {
         Self::None(NoShare::new())
     }
 
-    /// List the item and grant `level` on it, reached through `drawer`.
-    pub fn grant(level: Level, through: DrawerId) -> Self {
+    /// List the item and grant `level` on it, signed by this node's seat in `from`.
+    pub fn grant(level: Level, from: DrawerId) -> Self {
         Self::Grant(ShareGrant {
             level,
-            through,
+            from,
             extra: Default::default(),
         })
     }
@@ -145,16 +141,22 @@ impl Default for NoShare {
     }
 }
 
-/// Grant `level` on the item, reached through `drawer`, tagged by its member NSID. Sharing more than
-/// the caller holds is refused, not lowered. A service-union member published as a member declaration,
-/// not a stored datum.
+/// Grant `level` on the item, tagged by its member NSID. Sharing more than the signing seat holds is
+/// refused, not lowered. A service-union member published as a member declaration, not a stored
+/// datum.
+///
+/// `from` is the drawer the item is shared from. A node has a separate identity in each drawer, and
+/// the one in this drawer signs: the drawer's own id when its members already reach the item there,
+/// another drawer's to bring the item over. Signing from another drawer shows both sets of members
+/// that the two identities belong to one node, so it is stated and never chosen for the caller. The
+/// grant ends if that identity loses its access.
 #[macros::datum(authority = MEMBER_AUTHORITY, name = "shareGrant")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareGrant {
     pub level: Level,
-    pub through: DrawerId,
+    pub from: DrawerId,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
@@ -233,21 +235,12 @@ pub struct ListEntries {
     /// How long the server may hold an otherwise empty page. `0` answers at once.
     #[serde(default)]
     pub hold_ms: u32,
+    /// List what was removed instead of what is listed, for a curator to review and add back.
+    #[serde(default)]
+    pub removed: bool,
 }
 
-/// Create a document that the drawer owns and lists, atomically; a curator is required. The initial
-/// datums are the same payload the docs service's create carries.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateDoc {
-    /// Retry the same create on this node only; another node given the same id creates its own.
-    pub command: CommandId,
-    pub drawer: DrawerId,
-    pub datums: BTreeMap<DatumKey, Json>,
-}
-
-/// Grant access to a document without listing it: `level` for `with`, reached through `drawer`.
+/// Grant access to a document without listing it: `level` for `with`, signed by the seat in `from`.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -260,8 +253,8 @@ pub struct ShareDoc {
     pub with: MemberId,
     /// The access the grant gives.
     pub level: Level,
-    /// The drawer the grant is reached through.
-    pub through: DrawerId,
+    /// The drawer the document is shared from, as for [`ShareGrant::from`].
+    pub from: DrawerId,
 }
 
 /// Withdraw one grant by its id. Withdrawal is independent of listing.
@@ -276,6 +269,9 @@ pub struct Unshare {
 
 /// One entry of a drawer's listing. `youCan` is computed from live authority, never stored; losing
 /// access leaves the entry listed at `Can::None` until a curator removes it.
+///
+/// `you_can` is what this node's identity in this drawer may do, within the caller's grant. A stronger
+/// one through another drawer is not counted, because using it would sign as somebody else.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -304,22 +300,13 @@ pub struct Added {
     pub share: Option<ShareId>,
 }
 
-/// What [`RemoveEntry`] answers: the access the caller still holds through this drawer, if any.
+/// What [`RemoveEntry`] answers: the access this drawer still gives its members on the item, since
+/// a removal takes none away.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     pub drawer_still_has: Can,
-}
-
-/// What [`CreateDoc`] answers: the new document and the heads of its founding change.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Created {
-    pub doc: DocId,
-    #[cfg_attr(feature = "schemars", schemars(with = "Vec<String>"))]
-    pub heads: Vec<ChangeHash>,
 }
 
 /// What [`ShareDoc`] answers: the id of the grant that was made.

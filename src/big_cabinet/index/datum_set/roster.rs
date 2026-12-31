@@ -112,6 +112,16 @@ pub(super) async fn write(
     Ok(())
 }
 
+/// Select `source` as a roster document of `drawer`, in the transaction that founds the drawer.
+pub(crate) async fn put_roster_doc(
+    db: &impl sqlite_rs::Executor,
+    drawer: DrawerId,
+    source: &DocId,
+) -> Result<(), sqlite_rs::SqlError> {
+    queries::put_drawer_roster_doc(db, drawer.node().0.to_vec(), source.to_string()).await?;
+    Ok(())
+}
+
 impl DatumSetStore {
     /// Verified entry states by slot in a single source document. A target is in the drawer only
     /// when some selected source states `listed` and no selected source states `removed`; what the

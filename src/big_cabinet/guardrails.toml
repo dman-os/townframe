@@ -54,7 +54,7 @@ default_features = true
 
 [migrations]
 "src/big_cabinet/doc/sqlite/migrations/002_drawer_commands.sql" = "3b9cade64ca4ab614ac2b11cfbab0fdb94f41acbd26ccd1695b7b2e066798942"
-"src/big_cabinet/doc/sqlite/migrations/003_entry_commands.sql" = "a806b3a62d3fea88104a3c91c802f3c447259add2f9e107f860acf077e1da3b9"
+"src/big_cabinet/doc/sqlite/migrations/003_entry_commands.sql" = "78f9d76992482b3defef0b785cf822421de8064e3a45262f8fc90b258d846bbb"
 "src/big_cabinet/authority/sqlite/migrations/001_authority.sql" = "dc3aaf9edd46b7ad210d66982e7ab07e6e8e3f3e6c8b66a91420a2ea82c0ceaa"
 "src/big_cabinet/doc/sqlite/migrations/001_commands.sql" = "aaa1c0302ac480daef3055e0200cfddfc868cfeff4d509233bca021060b702db"
 "src/big_cabinet/grants/sqlite/migrations/001_grants.sql" = "edb7fc250a18bc27e1acaf04f61cefe73a5077ab9fc4baa9f09ae74adeb58380"

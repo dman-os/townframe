@@ -108,7 +108,7 @@ pub struct DrawerView {
 }
 
 /// A curator adds an existing document to the listing, whether owned by the drawer or shared
-/// with it. To create a new drawer-owned document use `CreateDoc` with an owned placement.
+/// with it.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

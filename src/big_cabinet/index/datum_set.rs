@@ -53,6 +53,7 @@ mod queries {
 
 mod roster;
 pub use roster::RosterEntry;
+pub(crate) use roster::put_roster_doc;
 mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";
@@ -322,11 +323,6 @@ impl DatumSetStore {
             settled: Arc::new(settled),
             roster_shards_moved: Arc::new(roster_shards_moved),
         })
-    }
-
-    /// The compiled schema repository backing this projection, reused by drawer document creates.
-    pub(crate) fn schemas(&self) -> &Arc<SchemaRepo> {
-        &self.schemas
     }
 
     /// Watch `drawer.rosterShard/<docId>` updates (writes or retractions).

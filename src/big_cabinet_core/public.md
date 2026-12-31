@@ -14,7 +14,6 @@ procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstabl
 procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
 procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
-procedure org.example.daybook.drawers.createDoc(CreateDoc) -> Created; // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerHandle; // unstable
 query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: String) -> DrawerMetadata; // unstable
@@ -26,7 +25,7 @@ procedure org.example.daybook.drawers.invites.manageInvite(ManageInvite) -> (); 
 procedure org.example.daybook.drawers.invites.openInvite(OpenInvite) -> OpenedInvite; // unstable
 procedure org.example.daybook.drawers.invites.submitInviteBid(SubmitInviteBid) -> SubmittedInviteBid; // unstable
 query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerViews; // unstable
-query org.example.daybook.drawers.listEntries(after?: u64, drawer: String, holdMs?: u32, limit?: u32) -> EntryPage; // unstable
+query org.example.daybook.drawers.listEntries(after?: u64, drawer: String, holdMs?: u32, limit?: u32, removed?: bool) -> EntryPage; // unstable
 query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
 procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
@@ -191,21 +190,10 @@ struct CreateDoc {
     placement: String,
 }
 
-struct CreateDoc {
-    command: String,
-    datums: unknown,
-    drawer: String,
-}
-
 struct CreateDrawer {
     accepts?: Option<Vec<"owned" | "shared" | "reshared" | "included" | String>>,
     capability?: Option<String>,
     command: String,
-}
-
-struct Created {
-    doc: String,
-    heads: Vec<String>,
 }
 
 struct DatumClaim {
@@ -919,8 +907,8 @@ struct PutChange {
 
 // org.example.daybook.drawer.entries.shareGrant, unstable
 struct ShareGrant {
+    from: DrawerId,
     level: Level,
-    through: DrawerId,
 }
 
 // org.example.daybook.drawer, unstable
@@ -2772,8 +2760,6 @@ pub use entries::AddEntry;
 pub use entries::Added;
 pub use entries::Can;
 pub use entries::Change;
-pub use entries::CreateDoc;
-pub use entries::Created;
 pub use entries::DenyAction;
 pub use entries::DocItem;
 pub use entries::DrawerItem;
@@ -3075,19 +3061,6 @@ impl Change {
     pub fn gone(item: Item) -> Self;
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CreateDoc {
-    pub command: CommandId,
-    pub drawer: DrawerId,
-    pub datums: BTreeMap<DatumKey, Json>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Created {
-    pub doc: DocId,
-    pub heads: Vec<ChangeHash>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DenyAction {
     Curate,
@@ -3184,6 +3157,7 @@ pub struct ListEntries {
     pub after: u64,
     pub limit: u32,
     pub hold_ms: u32,
+    pub removed: bool,
 }
 
 #[derive(
@@ -3244,7 +3218,7 @@ pub enum Share {
 }
 impl Share {
     pub fn none() -> Self;
-    pub fn grant(level: Level, through: DrawerId) -> Self;
+    pub fn grant(level: Level, from: DrawerId) -> Self;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3253,14 +3227,14 @@ pub struct ShareDoc {
     pub doc: DocId,
     pub with: MemberId,
     pub level: Level,
-    pub through: DrawerId,
+    pub from: DrawerId,
 }
 
 #[macros::datum(authority = MEMBER_AUTHORITY, name = "shareGrant")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareGrant {
     pub level: Level,
-    pub through: DrawerId,
+    pub from: DrawerId,
     pub extra: crate::datum::Extra,
 }
 
@@ -3418,8 +3392,6 @@ pub use profiles::PresentedAs;
 pub use profiles::ProfileFetch;
 pub use super::entries::AddEntry;
 pub use super::entries::Added;
-pub use super::entries::CreateDoc;
-pub use super::entries::Created;
 pub use super::entries::EntryError;
 pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;

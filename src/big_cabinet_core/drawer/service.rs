@@ -17,8 +17,6 @@ use super::GroupKey;
 // re-exports them as it does the invite and profile requests.
 pub use super::entries::AddEntry;
 pub use super::entries::Added;
-pub use super::entries::CreateDoc;
-pub use super::entries::Created;
 pub use super::entries::EntryError;
 pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
@@ -590,7 +588,6 @@ method_core::methods! {
     ListEntries => EntryPage, query, "listEntries";
     AddEntry => Added, procedure, "addEntry";
     RemoveEntry => Removed, procedure, "removeEntry";
-    CreateDoc => Created, procedure, "createDoc";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -613,7 +610,6 @@ declare_service_protocol! {
             ListEntries(ListEntries),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
-            CreateDoc(CreateDoc),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

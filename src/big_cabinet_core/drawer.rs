@@ -21,8 +21,6 @@ pub use entries::AddEntry;
 pub use entries::Added;
 pub use entries::Can;
 pub use entries::Change;
-pub use entries::CreateDoc;
-pub use entries::Created;
 pub use entries::DenyAction;
 pub use entries::DocItem;
 pub use entries::DrawerItem;

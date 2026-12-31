@@ -74,16 +74,16 @@ fn drawer_errors_keep_diagnostics_out_of_application_replies() {
     );
 }
 
-struct TestHost {
-    hive: Arc<crate::hive::Hive>,
-    people: Vec<crate::keyline_drawers::test_hive::Person>,
-    service: super::Drawers,
-    stop: service_utils_rs::StopToken,
-    authority: crate::authority::Authority,
-    authority_stop: service_utils_rs::StopToken,
+pub(in crate::keyline_drawers) struct TestHost {
+    pub(in crate::keyline_drawers) hive: Arc<crate::hive::Hive>,
+    pub(in crate::keyline_drawers) people: Vec<crate::keyline_drawers::test_hive::Person>,
+    pub(in crate::keyline_drawers) service: super::Drawers,
+    pub(in crate::keyline_drawers) stop: service_utils_rs::StopToken,
+    pub(in crate::keyline_drawers) authority: crate::authority::Authority,
+    pub(in crate::keyline_drawers) authority_stop: service_utils_rs::StopToken,
 }
 
-async fn boot_test_host() -> TestHost {
+pub(in crate::keyline_drawers) async fn boot_test_host() -> TestHost {
     let test = node(1).await;
     let (hive, db, people) = (test.hive, test.db, test.people);
     let keyring = keyring_core::mock::Store::new().unwrap() as Arc<keyring_core::CredentialStore>;
@@ -212,6 +212,7 @@ async fn assert_unknown_drawer(
                 after: 0,
                 limit: 0,
                 hold_ms: 0,
+                removed: false,
             },
         )
         .await;
@@ -909,6 +910,7 @@ async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
                 after: 0,
                 limit: 0,
                 hold_ms: 0,
+                removed: false,
             },
         )
         .await;
@@ -945,244 +947,13 @@ async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
                 after: 0,
                 limit: 0,
                 hold_ms: 0,
+                removed: false,
             },
         )
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
     assert!(page.changes.is_empty());
-
-    drop(service);
-    stop.stop().await;
-    authority_stop.stop().await;
-    hive.shutdown().await;
-}
-
-/// End-to-end wire test for `createDoc`, `addEntry` (`Share::None`, same-drawer and cross-drawer
-/// `Share::Grant`), `removeEntry` (never revokes access), idempotent replay, command reuse,
-/// capability checks, and unknown-member refusal.
-#[tokio::test(flavor = "multi_thread")]
-async fn collection_writes_create_add_remove_readd_and_replay_cleanly() {
-    use big_cabinet_core::doc::CommandId;
-    use big_cabinet_core::drawer::Can;
-    use big_cabinet_core::drawer::Item;
-    use big_cabinet_core::drawer::Level;
-    use big_cabinet_core::drawer::Share;
-    use big_cabinet_core::drawer::views::EntryKind;
-
-    let TestHost {
-        hive,
-        people: _,
-        service,
-        stop,
-        authority,
-        authority_stop,
-    } = boot_test_host().await;
-    let operator = Authorization::identity(authority.root);
-    let client = &service.client;
-    let call = RequestContext::root;
-
-    let drawer = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            DefaultDrawer { capability: None },
-        )
-        .await
-        .unwrap();
-    let other = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            CreateDrawer {
-                capability: None,
-                command: CommandId::try_from("cmd-other-drawer".to_owned()).unwrap(),
-                accepts: None,
-            },
-        )
-        .await
-        .unwrap();
-
-    // A Read-only handle is denied on writes.
-    let reader = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            MintHostCapability {
-                capability: None,
-                scope: HostScope {
-                    drawers: [(drawer.drawer, DrawerAccess::Read)].into(),
-                    ..Default::default()
-                },
-                rights: Rights::USE,
-                subject: None,
-            },
-        )
-        .await
-        .unwrap()
-        .capability_id;
-    let denied = client
-        .call_with(
-            call(),
-            Authorization::identity(reader).metadata(),
-            super::CreateDoc {
-                command: CommandId::try_from("cmd-denied-create".to_owned()).unwrap(),
-                drawer: drawer.drawer,
-                datums: Default::default(),
-            },
-        )
-        .await;
-    assert!(
-        matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
-        "{denied:?}"
-    );
-
-    // CreateDoc creates and lists atomically, replays cleanly, and refuses command reuse.
-    let create_cmd = CommandId::try_from("cmd-create-doc-1".to_owned()).unwrap();
-    let created = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::CreateDoc {
-                command: create_cmd.clone(),
-                drawer: drawer.drawer,
-                datums: Default::default(),
-            },
-        )
-        .await
-        .unwrap();
-    let replayed = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::CreateDoc {
-                command: create_cmd.clone(),
-                drawer: drawer.drawer,
-                datums: Default::default(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(replayed, created);
-    let reused = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::CreateDoc {
-                command: create_cmd,
-                drawer: other.drawer,
-                datums: Default::default(),
-            },
-        )
-        .await;
-    assert!(
-        matches!(
-            reused,
-            Err(ClientError::Method(DrawersError::CommandReused { .. }))
-        ),
-        "{reused:?}"
-    );
-
-    // RemoveEntry inserts a removal occurrence without revoking access, and replays cleanly.
-    let remove_cmd = CommandId::try_from("cmd-remove-doc-1".to_owned()).unwrap();
-    let removed = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::RemoveEntry {
-                command: remove_cmd.clone(),
-                drawer: drawer.drawer,
-                item: Item::doc(created.doc.clone()),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(removed.drawer_still_has, Can::Edit);
-    let remove_replay = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::RemoveEntry {
-                command: remove_cmd,
-                drawer: drawer.drawer,
-                item: Item::doc(created.doc.clone()),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(remove_replay, removed);
-
-    // AddEntry re-adds with Share::None and preserves Owned origin; replays cleanly.
-    let add_cmd = CommandId::try_from("cmd-add-doc-1".to_owned()).unwrap();
-    let added = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::AddEntry {
-                command: add_cmd.clone(),
-                drawer: drawer.drawer,
-                item: Item::doc(created.doc.clone()),
-                share: Share::none(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(added.share, None);
-    assert_eq!(added.entry.origin, EntryKind::Owned);
-    assert_eq!(added.entry.you_can, Can::Edit);
-    let add_replay = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::AddEntry {
-                command: add_cmd,
-                drawer: drawer.drawer,
-                item: Item::doc(created.doc.clone()),
-                share: Share::none(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(add_replay, added);
-
-    // AddEntry with same-drawer Share::Grant returns a ShareId.
-    let grant_added = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::AddEntry {
-                command: CommandId::try_from("cmd-add-grant-same".to_owned()).unwrap(),
-                drawer: drawer.drawer,
-                item: Item::doc(created.doc.clone()),
-                share: Share::grant(Level::Read, drawer.drawer),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(grant_added.share.is_some());
-
-    // AddEntry with unknown union member is refused as InvalidRequest.
-    let unknown_item: Item =
-        serde_json::from_value(serde_json::json!({ "$type": "org.example.future.item" })).unwrap();
-    let invalid = client
-        .call_with(
-            call(),
-            operator.metadata(),
-            super::AddEntry {
-                command: CommandId::try_from("cmd-add-unknown".to_owned()).unwrap(),
-                drawer: drawer.drawer,
-                item: unknown_item,
-                share: Share::none(),
-            },
-        )
-        .await;
-    assert!(
-        matches!(
-            invalid,
-            Err(ClientError::Method(DrawersError::InvalidRequest))
-        ),
-        "{invalid:?}"
-    );
 
     drop(service);
     stop.stop().await;
