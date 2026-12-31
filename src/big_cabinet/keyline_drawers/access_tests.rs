@@ -11,7 +11,7 @@ use crate::keyline_drawers::test_hive;
 use crate::keyline_drawers::test_hive::doc_entry;
 
 fn root(drawer: DrawerId) -> DocId {
-    DocId::new(drawer.node().0)
+    drawer.doc()
 }
 
 /// Whether the node may create in `drawer`. The three places that decide it have to agree.
@@ -55,7 +55,7 @@ impl Editor {
     async fn boot() -> Self {
         let (hive, acting, drawers, owner) = editor_fixture().await;
         let (worker, _) = test_hive::start_datum_worker(drawers.datum_set(), &hive).await;
-        let drawer = owner.reference().drawer;
+        let drawer = owner.drawer();
         Self {
             access: KeylineAccess::new(Arc::clone(&hive), acting, Arc::clone(&drawers)),
             device: drawers.realm(drawer).await.unwrap().device,
@@ -151,23 +151,18 @@ async fn drawer_steward_scoped_docs_enumerate_drawers_and_read_only_real_roots()
     let (worker, _tasks) = test_hive::start_datum_worker(drawers.datum_set(), &hive).await;
     let first = drawers.create(DocKind::everything(), false).await.unwrap();
     let second = drawers.create(DocKind::everything(), false).await.unwrap();
-    let device = drawers.realm(first.drawer).await.unwrap().device;
+    let device = drawers.realm(first).await.unwrap().device;
     let access = KeylineAccess::new(
         Arc::clone(&hive),
         Acting::node(device),
         Arc::clone(&drawers),
     );
     let member = crate::hive::doc_id(hive.create_doc(device, NewDoc::default()).await.unwrap());
-    test_hive::share_doc(&drawers, first.drawer, &member)
+    test_hive::share_doc(&drawers, first, &member)
         .await
         .unwrap();
     let stranger = DocId::new([250; 32]);
-    let candidates = BTreeSet::from([
-        member.clone(),
-        root(first.drawer),
-        root(second.drawer),
-        stranger,
-    ]);
+    let candidates = BTreeSet::from([member.clone(), root(first), root(second), stranger]);
     let reached = async |needed| {
         access
             .scoped_docs(
@@ -185,8 +180,8 @@ async fn drawer_steward_scoped_docs_enumerate_drawers_and_read_only_real_roots()
         reached(DrawerAccess::Read).await,
         BTreeMap::from([
             (member.clone(), DrawerAccess::Write),
-            (root(first.drawer), DrawerAccess::Admin),
-            (root(second.drawer), DrawerAccess::Admin),
+            (root(first), DrawerAccess::Read),
+            (root(second), DrawerAccess::Read),
         ])
     );
     assert_eq!(
@@ -321,11 +316,7 @@ async fn a_created_document_is_listed_at_once_and_leaving_the_drawer_takes_no_po
     let test = test_hive::node(1).await;
     let drawers = test.drawers().await;
     let hive = test.hive;
-    let drawer = drawers
-        .create(DocKind::everything(), false)
-        .await
-        .unwrap()
-        .drawer;
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
     // the node's docs are founded by its realm's device in the drawer
     let device = drawers.realm(drawer).await.unwrap().device;
     let access = KeylineAccess::new(
@@ -335,7 +326,7 @@ async fn a_created_document_is_listed_at_once_and_leaving_the_drawer_takes_no_po
     );
     let context = RequestContext::root();
     assert!(may_create(&access, drawer).await);
-    assert!(!may_create(&access, DrawerId::new(GroupKey([5; 32]))).await);
+    assert!(!may_create(&access, DrawerId::new([5; 32])).await);
 
     // No worker projects anything yet: the entry lands with the founding.
     let mut changes = access.subscribe_changes().unwrap();

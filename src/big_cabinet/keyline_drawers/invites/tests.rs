@@ -9,7 +9,6 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
@@ -213,19 +212,24 @@ async fn assert_reserved_bid_does_not_dial(
     );
 }
 
+/// The Drawer node of a drawer `site` is in.
+async fn node_of(site: &Site, drawer: DrawerId) -> Identifier {
+    site.drawers.node_of(drawer).await.unwrap().unwrap()
+}
+
 async fn assert_zero_target_invite_edges(
     alice: &Site,
-    target: &DrawerRef,
-    invite_drawer: big_cabinet_core::drawer::node::DrawerId,
+    target: DrawerId,
+    invite_drawer: DrawerId,
 ) -> (
     InviteRecord,
     big_cabinet_core::drawer::node::DrawerDescriptor,
 ) {
-    let target_open = alice.drawers.get(target.clone()).await.unwrap();
+    let target_open = alice.drawers.open_drawer(target).await.unwrap();
     let desc = target_open.descriptor().clone();
     let mut target_nodes = vec![
-        id_of(target.drawer.node()),
-        id_of(alice.drawers.realm(target.drawer).await.unwrap().group),
+        target_open.node(),
+        id_of(alice.drawers.realm(target).await.unwrap().group),
     ];
     for role in &desc.roles {
         target_nodes.push(id_of(role.node));
@@ -244,7 +248,7 @@ async fn assert_zero_target_invite_edges(
         .await
         .unwrap();
     let invite_principals = [
-        id_of(invite_drawer.node()),
+        node_of(alice, invite_drawer).await,
         id_of(record.owner_group),
         Identifier::from(owner_steward),
         Identifier::from(owner_device),
@@ -275,7 +279,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     let bob = Site::boot(1, &mesh).await;
     let carol = Site::boot(2, &mesh).await;
 
-    let target: DrawerRef = alice
+    let target: DrawerId = alice
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -285,7 +289,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
                 title: Some("Project Oak".into()),
@@ -300,7 +304,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
 
     // Verify zero Keyline authority edges between the target drawer's graph and any invite object.
     let (record, desc) =
-        assert_zero_target_invite_edges(&alice, &target, issued.invite_drawer).await;
+        assert_zero_target_invite_edges(&alice, target, issued.invite_drawer).await;
 
     // Both Bob and Carol open the same URL-fragment invite link sequentially (proving transient
     // `reader_id` unserve/close prevents `conns[0]` starvation on `D_io`) and submit isolated bids.
@@ -342,7 +346,10 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         assert_eq!(
             bob.test
                 .hive
-                .agent_access_on(Identifier::from(who), id_of(carol_bid.invite_realm.node()),)
+                .agent_access_on(
+                    Identifier::from(who),
+                    node_of(&carol, carol_bid.invite_realm).await,
+                )
                 .await,
             None
         );
@@ -352,7 +359,10 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
             carol
                 .test
                 .hive
-                .agent_access_on(Identifier::from(who), id_of(bob_bid.invite_realm.node()),)
+                .agent_access_on(
+                    Identifier::from(who),
+                    node_of(&bob, bob_bid.invite_realm).await,
+                )
                 .await,
             None
         );
@@ -362,7 +372,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     until("alice sees both pending bids", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|res| res.invites.len() == 1 && res.invites[0].pending_bids.len() == 2)
             .unwrap_or(false)
@@ -374,7 +384,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: bob_bid.invite_realm,
@@ -387,7 +397,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         alice
             .drawers
             .manage_invite(
-                target.drawer,
+                target,
                 InviteAction::AdmitBid {
                     invite_drawer: issued.invite_drawer,
                     invite_realm: bob_bid.invite_realm,
@@ -400,7 +410,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: carol_bid.invite_realm,
@@ -413,7 +423,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     // Bob's follower verifies `invite_commitment` and binds `G''` to `target`.
     until("bob binds admitted drawer", || async {
         bob.drawers.list_drawers().await.unwrap().iter().any(|v| {
-            v.drawer == target.drawer
+            v.drawer == target
                 && v.standing
                     == Standing::Member {
                         level: MemberLevel::Edit,
@@ -422,7 +432,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     })
     .await;
     // Plain member Bob holds zero standing on `ManagerMeta`.
-    let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
+    let bob_realm = bob.drawers.realm(target).await.unwrap();
     let manager_meta_node =
         Identifier::from_bytes(desc.manager_meta.to_bytes32().unwrap()).unwrap();
     assert_eq!(
@@ -440,14 +450,14 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::Close {
                 invite_drawer: issued.invite_drawer,
             },
         )
         .await
         .unwrap();
-    let listed = alice.drawers.list_invites(target.drawer).await.unwrap();
+    let listed = alice.drawers.list_invites(target).await.unwrap();
     assert_eq!(
         listed.invites[0].status.known(),
         Some(KnownInviteRecordStatus::Closed)
@@ -456,7 +466,10 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         alice
             .test
             .hive
-            .agent_access_on(id_of(record.reader_id), id_of(issued.invite_drawer.node()),)
+            .agent_access_on(
+                id_of(record.reader_id),
+                node_of(&alice, issued.invite_drawer).await,
+            )
             .await,
         None,
         "closing an invite revokes its invite reader"
@@ -474,7 +487,7 @@ async fn multi_invitee_isolation_reader_reuse_and_bulletin_board_close() {
         alice
             .test
             .hive
-            .agent_access_on(id_of(bob_realm.group), id_of(target.drawer.node()))
+            .agent_access_on(id_of(bob_realm.group), node_of(&alice, target).await)
             .await,
         Some(Power::Edit),
         "closing the invite must not affect already-admitted members"
@@ -499,7 +512,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
 
-    let target: DrawerRef = alice
+    let target: DrawerId = alice
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -509,7 +522,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
                 title: Some("Project Cedar".into()),
@@ -538,7 +551,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     until("alice sees bob's bid", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|res| res.invites.len() == 1 && res.invites[0].pending_bids.len() == 1)
             .unwrap_or(false)
@@ -548,7 +561,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     // Bob roots a second document in the same bid realm, as any writer holding Edit on the realm
     // could (a retry that reused the realm, or a future "update your bid"). The realm is the
     // attempt's identity, so two documents leave no way to know which one is the bid.
-    let bid_drawer_node = id_of(bob_bid.invite_realm.node());
+    let bid_drawer_node = node_of(&bob, bob_bid.invite_realm).await;
     let mut writer = None;
     for who in bob.test.hive.individuals() {
         if bob
@@ -591,7 +604,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
     until("alice hides the ambiguous bid realm", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|res| res.invites.len() == 1 && res.invites[0].pending_bids.is_empty())
             .unwrap_or(false)
@@ -610,7 +623,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         alice
             .drawers
             .manage_invite(
-                target.drawer,
+                target,
                 InviteAction::AdmitBid {
                     invite_drawer: issued.invite_drawer,
                     invite_realm,
@@ -623,7 +636,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         alice
             .drawers
             .manage_invite(
-                target.drawer,
+                target,
                 InviteAction::RejectBid {
                     invite_drawer: issued.invite_drawer,
                     invite_realm,
@@ -635,18 +648,13 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         alice
             .test
             .hive
-            .agent_access_on(id_of(bob_bid.offered_group), id_of(target.drawer.node()))
+            .agent_access_on(id_of(bob_bid.offered_group), node_of(&alice, target).await)
             .await,
         None,
         "an ambiguous realm must not be granted standing in the target drawer"
     );
     assert_eq!(
-        alice
-            .drawers
-            .list_invites(target.drawer)
-            .await
-            .unwrap()
-            .invites[0]
+        alice.drawers.list_invites(target).await.unwrap().invites[0]
             .pending_bids
             .len(),
         0
@@ -659,10 +667,7 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
 
 /// Bob at his own site, admitted to Alice's drawer by an invite granting `grant`, once he holds it
 /// at `standing`.
-async fn admitted(
-    grant: KnownInviteGrantRole,
-    standing: Standing,
-) -> (Mesh, Site, Site, DrawerRef) {
+async fn admitted(grant: KnownInviteGrantRole, standing: Standing) -> (Mesh, Site, Site, DrawerId) {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
@@ -675,7 +680,7 @@ async fn admitted(
         .drawers
         .issue_invite(IssueInvite {
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: grant,
             notice: InviteNotice::default(),
             expires_at: None,
@@ -698,7 +703,7 @@ async fn admitted(
     until("alice sees the bid", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|res| res.invites.len() == 1 && res.invites[0].pending_bids.len() == 1)
             .unwrap_or(false)
@@ -707,7 +712,7 @@ async fn admitted(
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: bid.invite_realm,
@@ -722,15 +727,15 @@ async fn admitted(
             .await
             .unwrap()
             .iter()
-            .any(|view| view.drawer == target.drawer && view.standing == standing)
+            .any(|view| view.drawer == target && view.standing == standing)
     })
     .await;
     (mesh, alice, bob, target)
 }
 
 /// Alice writes into her drawer's cipher metadata doc. Answers its id.
-async fn write_cipher_meta(alice: &Site, target: &DrawerRef) -> big_cabinet_core::DocId {
-    let open = alice.drawers.get(target.clone()).await.unwrap();
+async fn write_cipher_meta(alice: &Site, target: DrawerId) -> big_cabinet_core::DocId {
+    let open = alice.drawers.open_drawer(target).await.unwrap();
     let doc = open.cipher_meta_doc().unwrap().clone();
     write_note(&alice.test.hive, &doc, open.acting().device, "members only")
         .await
@@ -758,7 +763,7 @@ async fn a_plain_member_syncs_and_reads_the_cipher_metadata() {
         },
     )
     .await;
-    let doc = write_cipher_meta(&alice, &target).await;
+    let doc = write_cipher_meta(&alice, target).await;
     until("bob reads the cipher metadata", || async {
         read_note(&bob.test.hive, &doc).await.as_deref() == Some("members only")
     })
@@ -776,8 +781,8 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
     let (mesh, alice, bob, target) = admitted(KnownInviteGrantRole::Relay, Standing::Relay).await;
     // The relay reads the descriptor that names the cipher metadata doc and carries the
     // member list beside it, but neither asks for nor holds the doc.
-    let doc = write_cipher_meta(&alice, &target).await;
-    let open = bob.drawers.get(target).await.unwrap();
+    let doc = write_cipher_meta(&alice, target).await;
+    let open = bob.drawers.open_drawer(target).await.unwrap();
     let list = open.descriptor().member_list.clone();
     assert_eq!(open.cipher_meta_doc(), Some(&doc));
     let list_id = crate::hive::document_id(&list).unwrap();
@@ -841,7 +846,7 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: drawer.drawer,
+            drawer,
             grant_role: KnownInviteGrantRole::MemberRead,
             notice: InviteNotice::default(),
             expires_at: None,
@@ -849,7 +854,7 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
         })
         .await
         .unwrap();
-    let open = owner.drawers.get(drawer.clone()).await.unwrap();
+    let open = owner.drawers.open_drawer(drawer).await.unwrap();
     let invite_drawer = issued.invite_drawer;
     let slot = invite_drawer.to_string();
     let mut record = read_hydrated(&owner.test.hive, open.manager_meta_doc(), {
@@ -861,7 +866,10 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
     .flatten()
     .unwrap();
     // Model a record that arrived before its invite descriptor. Its custody alone cannot close it.
-    record.invite_descriptor = crate::hive::doc_id(owner.test.hive.reserve_doc().id());
+    let undelivered = crate::hive::doc_id(owner.test.hive.reserve_doc().id());
+    let undelivered = DrawerId::of(&undelivered).unwrap();
+    record.invite_drawer = undelivered;
+    let slot = undelivered.to_string();
     edit_hydrated(
         &owner.test.hive,
         open.manager_meta_doc(),
@@ -872,10 +880,15 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
     .unwrap();
     let close = owner
         .drawers
-        .manage_invite(drawer.drawer, InviteAction::Close { invite_drawer })
+        .manage_invite(
+            drawer,
+            InviteAction::Close {
+                invite_drawer: undelivered,
+            },
+        )
         .await;
     assert!(close.is_err(), "closing without the descriptor must fail");
-    let listed = owner.drawers.list_invites(drawer.drawer).await.unwrap();
+    let listed = owner.drawers.list_invites(drawer).await.unwrap();
     assert_eq!(
         listed.invites[0].status.known(),
         Some(KnownInviteRecordStatus::Open)
@@ -908,7 +921,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: real_drawer.drawer,
+            drawer: real_drawer,
             grant_role: KnownInviteGrantRole::MemberRead,
             notice: InviteNotice {
                 title: Some("Expired".into()),
@@ -939,7 +952,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         alice
             .drawers
             .manage_invite(
-                real_drawer.drawer,
+                real_drawer,
                 InviteAction::AdmitBid {
                     invite_drawer: expired.invite_drawer,
                     invite_realm: expired_bid.invite_realm,
@@ -957,7 +970,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: real_drawer.drawer,
+            drawer: real_drawer,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
                 title: Some("Real".into()),
@@ -994,7 +1007,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     until("alice receives spoofed_bid", || async {
         alice
             .drawers
-            .list_invites(real_drawer.drawer)
+            .list_invites(real_drawer)
             .await
             .map(|res| {
                 res.invites
@@ -1035,7 +1048,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .hive
         .keyhive_events_of(bob_unbound_steward, id_of(spoofed_bid.offered_group))
         .await;
-    let decoy_open = alice.drawers.get(decoy_drawer.clone()).await.unwrap();
+    let decoy_open = alice.drawers.open_drawer(decoy_drawer).await.unwrap();
     alice
         .test
         .hive
@@ -1083,7 +1096,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
             .await
             .unwrap()
             .iter()
-            .all(|d| d.drawer != decoy_drawer.drawer),
+            .all(|d| d.drawer != decoy_drawer),
         "bob must never bind the wrong drawer on commitment mismatch"
     );
 
@@ -1105,7 +1118,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         .create(DocKind::everything(), false)
         .await
         .unwrap();
-    let mut open = owner.drawers.get(drawer.clone()).await.unwrap();
+    let mut open = owner.drawers.open_drawer(drawer).await.unwrap();
     let manager_doc = crate::hive::document_id(open.manager_meta_doc()).unwrap();
     let owner_device = Identifier::from(open.acting().device);
     let owner_card = owner
@@ -1115,11 +1128,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         .await;
 
     for manager in [&removed, &survivor] {
-        let offer = manager
-            .drawers
-            .prepare_admission(drawer.clone())
-            .await
-            .unwrap();
+        let offer = manager.drawers.prepare_admission(drawer).await.unwrap();
         let group = id_of(offer.group);
         let device = Identifier::from(offer.card.id());
         owner
@@ -1148,7 +1157,6 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
 
     let issue = |site: &Site| {
         let drawers = Arc::clone(&site.drawers);
-        let drawer = drawer.drawer;
         async move {
             drawers
                 .issue_invite(IssueInvite {
@@ -1170,7 +1178,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         until("manager sees the original invite", || async {
             manager
                 .drawers
-                .list_invites(drawer.drawer)
+                .list_invites(drawer)
                 .await
                 .is_ok_and(|listed| {
                     listed
@@ -1182,7 +1190,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         .await;
     }
 
-    let departed = removed.drawers.realm(drawer.drawer).await.unwrap();
+    let departed = removed.drawers.realm(drawer).await.unwrap();
     let tree_rev_before = removed
         .test
         .hive
@@ -1210,12 +1218,12 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
     // all three without querying the manager in a timer loop. If convergence
     // stalls, the last move identifies which dependency is still missing.
     let mut moves = survivor.test.hive.moves();
-    let manager = survivor.drawers.realm(drawer.drawer).await.unwrap();
-    let descriptor = crate::hive::document_id(&drawer.descriptor).unwrap();
+    let manager = survivor.drawers.realm(drawer).await.unwrap();
+    let descriptor = crate::hive::document_id(&drawer.doc()).unwrap();
     let expected_manager = owner.test.hive.tree_heads(&manager_doc).await;
     let expected_descriptor = owner.test.hive.tree_heads(&descriptor).await;
     loop {
-        let result = survivor.drawers.list_invites(drawer.drawer).await;
+        let result = survivor.drawers.list_invites(drawer).await;
         if result.as_ref().is_ok_and(|listed| {
             listed
                 .invites
@@ -1239,7 +1247,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
     until("owner sees the surviving manager's invite", || async {
         owner
             .drawers
-            .list_invites(drawer.drawer)
+            .list_invites(drawer)
             .await
             .unwrap()
             .invites
@@ -1330,7 +1338,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
 
-    let target: DrawerRef = alice
+    let target: DrawerId = alice
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -1340,7 +1348,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: InviteNotice {
                 title: Some("Project Elm".into()),
@@ -1366,7 +1374,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     until("alice sees bob's bid", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|listed| {
                 listed.invites.iter().any(|invite| {
@@ -1379,7 +1387,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: bob_bid.invite_realm,
@@ -1390,7 +1398,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         .unwrap();
 
     // The admission decision names the profile document minted in the same plan.
-    let listed = alice.drawers.list_invites(target.drawer).await.unwrap();
+    let listed = alice.drawers.list_invites(target).await.unwrap();
     let admission = listed.invites[0]
         .admissions
         .iter()
@@ -1412,7 +1420,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
             .unwrap()
             .iter()
             .any(|view| {
-                view.drawer == target.drawer
+                view.drawer == target
                     && view.standing
                         == Standing::Member {
                             level: MemberLevel::Edit,
@@ -1420,7 +1428,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
             })
     })
     .await;
-    let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
+    let bob_realm = bob.drawers.realm(target).await.unwrap();
     // The drawer-rooted profile arrives with the admission and is listed as an owned document.
     until("bob receives the placeholder profile", || async {
         read_hydrated(&bob.test.hive, &profile_doc, |doc| {
@@ -1432,7 +1440,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         .is_some()
     })
     .await;
-    bob.lists_as_owned(target.drawer, &profile_doc).await;
+    bob.lists_as_owned(target, &profile_doc).await;
     let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
         read_datum::<Profile>(doc, "main")
     })
@@ -1475,7 +1483,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
 
     // Removing the participant revokes the role grant and the direct profile grant together
     // (ADR 086 section 3, ADR 085 section 7).
-    let open = alice.drawers.get(target.clone()).await.unwrap();
+    let open = alice.drawers.open_drawer(target).await.unwrap();
     open.remove_member(id_of(bob_realm.group)).await.unwrap();
     let profile_node =
         Identifier::from_bytes(profile_doc.to_bytes32().expect("a doc id is 32 bytes")).unwrap();
@@ -1483,7 +1491,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         alice
             .test
             .hive
-            .agent_access_on(id_of(bob_realm.group), id_of(target.drawer.node()))
+            .agent_access_on(id_of(bob_realm.group), node_of(&alice, target).await)
             .await,
         None,
         "removing the member revokes standing in the drawer"
@@ -1509,7 +1517,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
 async fn interrupt_collection(
     alice: &Site,
     bob: &Site,
-    target: &DrawerRef,
+    target: DrawerId,
     attempt: &crate::keyline_drawers::realm::UnboundRealm,
 ) {
     bob.stop_follow().await;
@@ -1517,7 +1525,7 @@ async fn interrupt_collection(
     // pulls on this connection only, leaving authenticated grant sync intact.
     bob.endpoint.serve_graph_only(attempt.device).await;
     assert_eq!(bob.drawers.collect_pending_admissions().await.unwrap(), 1);
-    let owner = alice.drawers.realm(target.drawer).await.unwrap();
+    let owner = alice.drawers.realm(target).await.unwrap();
     bob.test
         .hive
         .sync_keyhive_with_peer(attempt.device, owner.device.into())
@@ -1525,10 +1533,10 @@ async fn interrupt_collection(
         .unwrap();
     bob.endpoint.unserve(attempt.device).await;
     assert_eq!(
-        crate::keyline_drawers::found::descriptor_by_edge(&bob.test.hive, target.drawer).await,
-        Some(target.descriptor.clone())
+        crate::keyline_drawers::found::drawer_node(&bob.test.hive, target).await,
+        alice.drawers.node_of(target).await.unwrap()
     );
-    let descriptor = crate::hive::document_id(&target.descriptor).unwrap();
+    let descriptor = crate::hive::document_id(&target.doc()).unwrap();
     assert!(
         bob.test
             .hive
@@ -1543,14 +1551,7 @@ async fn interrupt_collection(
             .contains(&format!("invite-collect:{}:0", attempt.group)),
         "graph-only admission must not consume the last collection route"
     );
-    assert!(
-        bob.drawers
-            .realms()
-            .get(target.drawer)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(bob.drawers.realms().get(target).await.unwrap().is_none());
 
     // A fresh follower must rederive the contact and descriptor interest and
     // complete collection without an explicit check or another certificate.
@@ -1570,7 +1571,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     let bob = Site::boot(1, &mesh).await;
     let carol = Site::boot(2, &mesh).await;
 
-    let target: DrawerRef = alice
+    let target: DrawerId = alice
         .drawers
         .create(DocKind::everything(), false)
         .await
@@ -1585,7 +1586,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: KnownInviteGrantRole::MemberEdit,
             notice: notice.clone(),
             expires_at: None,
@@ -1619,7 +1620,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     until("alice sees bob's bid", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .map(|listed| {
                 listed.invites.iter().any(|invite| {
@@ -1661,7 +1662,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: bob_bid.invite_realm,
@@ -1680,14 +1681,14 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     assert!(
         owed[0].starts_with(&format!(
             "invite-deliver:{}:{}:",
-            target.drawer, issued.invite_drawer
+            target, issued.invite_drawer
         )) && owed[0].ends_with(&bob_bid.invite_realm.to_string()),
         "{}",
         owed[0]
     );
 
-    assert_zero_target_invite_edges(&alice, &target, issued.invite_drawer).await;
-    let listed = alice.drawers.list_invites(target.drawer).await.unwrap();
+    assert_zero_target_invite_edges(&alice, target, issued.invite_drawer).await;
+    let listed = alice.drawers.list_invites(target).await.unwrap();
     let admission = listed.invites[0]
         .admissions
         .iter()
@@ -1703,11 +1704,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             .await
             .unwrap()
             .iter()
-            .all(|view| view.drawer != target.drawer),
+            .all(|view| view.drawer != target),
         "the offline bidder cannot bind while unserved"
     );
 
-    interrupt_collection(&alice, &bob, &target, &attempt).await;
+    interrupt_collection(&alice, &bob, target, &attempt).await;
     until("bob binds the collected admission", || async {
         bob.drawers
             .list_drawers()
@@ -1715,7 +1716,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             .unwrap()
             .iter()
             .any(|view| {
-                view.drawer == target.drawer
+                view.drawer == target
                     && view.standing
                         == Standing::Member {
                             level: MemberLevel::Edit,
@@ -1729,7 +1730,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         "a bound participant owes no further invite dial"
     );
 
-    let bob_realm = bob.drawers.realm(target.drawer).await.unwrap();
+    let bob_realm = bob.drawers.realm(target).await.unwrap();
     until("bob receives the placeholder profile", || async {
         read_hydrated(&bob.test.hive, &profile_doc, |doc| {
             read_datum::<Profile>(doc, "main")
@@ -1740,7 +1741,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
         .is_some()
     })
     .await;
-    bob.lists_as_owned(target.drawer, &profile_doc).await;
+    bob.lists_as_owned(target, &profile_doc).await;
     let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
         read_datum::<Profile>(doc, "main")
     })
@@ -1774,7 +1775,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             .await
             .unwrap()
             .iter()
-            .all(|view| view.drawer != target.drawer)
+            .all(|view| view.drawer != target)
     );
     assert!(
         read_hydrated(&carol.test.hive, &profile_doc, |doc| {
@@ -1791,7 +1792,7 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
             carol
                 .test
                 .hive
-                .agent_access_on(Identifier::from(who), id_of(target.drawer.node()))
+                .agent_access_on(Identifier::from(who), node_of(&alice, target).await)
                 .await,
             None,
             "the link reader holds no target drawer standing"
@@ -1823,7 +1824,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     };
     alice
         .drawers
-        .change_text(target.drawer, title("Project Oak"), false)
+        .change_text(target, title("Project Oak"), false)
         .await
         .unwrap();
 
@@ -1838,7 +1839,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
             .issue_invite(IssueInvite {
                 host: None,
                 capability: None,
-                drawer: target.drawer,
+                drawer: target,
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: notice.clone(),
                 expires_at: None,
@@ -1857,11 +1858,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     // A summary is not permission to publish the member-only title or the descriptor title.
     alice
         .drawers
-        .change_text(
-            target.drawer,
-            title("Secret plans"),
-            /*sensitive*/ true,
-        )
+        .change_text(target, title("Secret plans"), /*sensitive*/ true)
         .await
         .unwrap();
     let issued = invite(None, Some("Join us")).await;
@@ -1886,7 +1883,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     until("alice sees bob's bid", || async {
         alice
             .drawers
-            .list_invites(target.drawer)
+            .list_invites(target)
             .await
             .unwrap()
             .invites
@@ -1897,7 +1894,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     alice
         .drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: issued.invite_drawer,
                 invite_realm: bid.invite_realm,
@@ -1908,27 +1905,27 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .unwrap();
     let bob_reads = async |expected: &str| {
         until(&format!("bob reads {expected}"), || async {
-            bob.drawers.drawer_text(target.drawer).await.unwrap() == title(expected)
+            bob.drawers.drawer_text(target).await.unwrap() == title(expected)
         })
         .await;
     };
     bob_reads("Secret plans").await;
     alice
         .drawers
-        .change_text(target.drawer, title(""), /*sensitive*/ true)
+        .change_text(target, title(""), /*sensitive*/ true)
         .await
         .unwrap();
     bob_reads("Project Oak").await;
     alice
         .drawers
-        .change_text(target.drawer, title("Project Elm"), false)
+        .change_text(target, title("Project Elm"), false)
         .await
         .unwrap();
     bob_reads("Project Elm").await;
 
     let refused = bob
         .drawers
-        .change_text(target.drawer, title("Project Bob"), false)
+        .change_text(target, title("Project Bob"), false)
         .await;
     assert!(
         matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),
@@ -1957,7 +1954,7 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
             .issue_invite(IssueInvite {
                 host: None,
                 capability: None,
-                drawer: target.drawer,
+                drawer: target,
                 grant_role: KnownInviteGrantRole::MemberEdit,
                 notice: InviteNotice {
                     title: Some(title.into()),
@@ -1984,7 +1981,7 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
     };
     let decide = async |bid: &SubmittedInviteBid, admit: bool| {
         until("alice sees the bid", || async {
-            let listed = alice.drawers.list_invites(target.drawer).await.unwrap();
+            let listed = alice.drawers.list_invites(target).await.unwrap();
             listed
                 .invites
                 .iter()
@@ -2005,11 +2002,7 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
                 invite_realm,
             }
         };
-        alice
-            .drawers
-            .manage_invite(target.drawer, action)
-            .await
-            .unwrap();
+        alice.drawers.manage_invite(target, action).await.unwrap();
     };
     let state = async |bid: &SubmittedInviteBid| {
         let bids = bob.drawers.submitted_bids().await.unwrap();
@@ -2031,11 +2024,9 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
     );
     decide(&rejected, false).await;
     decide(&admitted, true).await;
-    let joined = SubmittedBidState::Joined {
-        drawer: target.drawer,
-    };
+    let joined = SubmittedBidState::Joined { drawer: target };
     until("bob joins", || async { state(&admitted).await.1 == joined }).await;
-    let you = bob.drawers.realm(target.drawer).await.unwrap().group;
+    let you = bob.drawers.realm(target).await.unwrap().group;
     assert_eq!(you, admitted.offered_group);
     assert_eq!(state(&rejected).await.1, SubmittedBidState::Waiting);
 
@@ -2044,10 +2035,7 @@ async fn a_bidder_lists_what_it_asked_for_and_what_came_of_it() {
     let again = ask(&birch.invite_link).await;
     decide(&again, true).await;
     until("the second admission is dropped", || async {
-        state(&again).await.1
-            == SubmittedBidState::AlreadyHeld {
-                drawer: target.drawer,
-            }
+        state(&again).await.1 == SubmittedBidState::AlreadyHeld { drawer: target }
     })
     .await;
     assert_eq!(state(&admitted).await.1, joined);

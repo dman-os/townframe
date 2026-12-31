@@ -55,7 +55,7 @@ impl Embedder for Served {
 }
 
 fn drawer(n: u8) -> DrawerId {
-    DrawerId::new(GroupKey([n; 32]))
+    DrawerId::new([n; 32])
 }
 
 async fn keyring() -> Arc<SecretStore> {
@@ -82,21 +82,11 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
 
     let (first, second) = (
         realms
-            .mint(
-                drawer(1),
-                GroupKey([11; 32]),
-                &DocId::new([21; 32]),
-                DrawerUse::Ordinary,
-            )
+            .mint(drawer(1), GroupKey([11; 32]), DrawerUse::Ordinary)
             .await
             .unwrap(),
         realms
-            .mint(
-                drawer(2),
-                GroupKey([12; 32]),
-                &DocId::new([22; 32]),
-                DrawerUse::Default,
-            )
+            .mint(drawer(2), GroupKey([12; 32]), DrawerUse::Default)
             .await
             .unwrap(),
     );
@@ -107,12 +97,7 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
     );
     assert!(matches!(
         realms
-            .mint(
-                drawer(1),
-                GroupKey([13; 32]),
-                &DocId::new([23; 32]),
-                DrawerUse::Ordinary
-            )
+            .mint(drawer(1), GroupKey([13; 32]), DrawerUse::Ordinary)
             .await,
         Err(RealmError::Held)
     ));
@@ -120,7 +105,7 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
     assert_eq!(realms.get(drawer(3)).await.unwrap(), None);
 
     let raw = async |kind: &str, role: &str, drawer: DrawerId| {
-        let (service, name) = realms.keyring_entry(kind, role, &drawer.node().0);
+        let (service, name) = realms.keyring_entry(kind, role, &drawer.to_bytes());
         secrets
             .get_secret(service, &name)
             .await
@@ -180,14 +165,7 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
         .expect("the restarted node serves the same seed");
 
     let entry = again.realm_entry(drawer(2)).await.unwrap().unwrap();
-    assert_eq!(
-        (
-            entry.descriptor.clone(),
-            entry.realm_default,
-            entry.lapsed_at
-        ),
-        (DocId::new([22; 32]), true, None)
-    );
+    assert_eq!((entry.realm_default, entry.lapsed_at), (true, None));
     assert_eq!(again.default_entries().await.unwrap(), vec![entry.clone()]);
     again.set_standing(drawer(2), Some(7)).await.unwrap();
     assert_eq!(
@@ -212,7 +190,7 @@ async fn a_realm_is_minted_per_drawer_served_to_the_hive_and_found_again_after_a
         ("kek", "steward"),
         ("kek", "device"),
     ] {
-        let (service, name) = again.keyring_entry(kind, role, &drawer(2).node().0);
+        let (service, name) = again.keyring_entry(kind, role, &drawer(2).to_bytes());
         assert_eq!(
             again.secrets.get_secret(service, &name).await.unwrap(),
             None
@@ -291,9 +269,7 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
     assert_eq!(expiring.bid_device, bid_device);
     assert_eq!(expiring.invite_doc, DocId::new([53; 32]));
     assert!(matches!(
-        realms
-            .bind_unbound(expiring.group, drawer(50), &DocId::new([51; 32]))
-            .await,
+        realms.bind_unbound(expiring.group, drawer(50)).await,
         Err(RealmError::Expired)
     ));
     assert_eq!(
@@ -320,7 +296,7 @@ async fn unbound_proxies_and_invite_individuals_stay_out_of_bound_realms_until_b
     assert!(realms.seed(bid_device).await.is_ok());
 
     let bound = realms
-        .bind_unbound(GroupKey([31; 32]), drawer(50), &DocId::new([51; 32]))
+        .bind_unbound(GroupKey([31; 32]), drawer(50))
         .await
         .unwrap();
     assert_eq!(bound.steward, unbound.steward);
@@ -342,15 +318,10 @@ async fn a_node_whose_keyring_lost_a_realms_seed_cannot_open_its_individual() {
         .await
         .unwrap();
     let realm = realms
-        .mint(
-            drawer(4),
-            GroupKey([14; 32]),
-            &DocId::new([24; 32]),
-            DrawerUse::Ordinary,
-        )
+        .mint(drawer(4), GroupKey([14; 32]), DrawerUse::Ordinary)
         .await
         .unwrap();
-    let (service, name) = realms.keyring_entry("seed", "device", &drawer(4).node().0);
+    let (service, name) = realms.keyring_entry("seed", "device", &drawer(4).to_bytes());
     assert!(secrets.delete_secret(service, &name).await.unwrap());
     assert!(
         realms.seed(realm.device).await.is_err(),

@@ -162,7 +162,7 @@ impl OpenDrawer {
 
     fn is_reserved_non_roster_doc(&self, candidate: &DocId) -> bool {
         let directory = &self.descriptor;
-        candidate == &self.reference.descriptor
+        candidate == &self.drawer().doc()
             || candidate == &directory.member_list
             || candidate == &directory.manager_meta
             || directory.cipher_meta.as_ref() == Some(candidate)
@@ -182,10 +182,9 @@ impl OpenDrawer {
     pub(super) async fn rotation_metadata(&self) -> Result<DocumentId, DrawerError> {
         let source = self.cipher_meta_doc().ok_or(DrawerError::NotADescriptor)?;
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
-        let drawer = Identifier::from_bytes(self.descriptor.drawer.0)
-            .map_err(|_| DrawerError::NotADescriptor)?;
+        let drawer = self.node();
         let descriptor = Identifier::from(
-            document_id(&self.reference.descriptor).map_err(|_| DrawerError::NotADescriptor)?,
+            document_id(&self.drawer().doc()).map_err(|_| DrawerError::NotADescriptor)?,
         );
         let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
         let manager_meta = self.directory_role(RoleKind::ManagerMeta)?;
@@ -410,19 +409,15 @@ impl OpenDrawer {
             .roster
             .as_ref()
             .ok_or(DrawerError::NotADescriptor)?;
-        if directory.roster.as_ref() != Some(source)
-            || self.acting.drawer != self.reference.drawer
-            || self.is_reserved_non_roster_doc(source)
-        {
+        if directory.roster.as_ref() != Some(source) || self.is_reserved_non_roster_doc(source) {
             return Err(DrawerError::NotADescriptor);
         }
         let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
         let owners = self.directory_role(RoleKind::Owners)?;
         let curators = self.directory_role(RoleKind::Curators)?;
-        let drawer =
-            Identifier::from_bytes(directory.drawer.0).map_err(|_| DrawerError::NotADescriptor)?;
+        let drawer = self.node();
         let descriptor = Identifier::from(
-            document_id(&self.reference.descriptor).map_err(|_| DrawerError::NotADescriptor)?,
+            document_id(&self.drawer().doc()).map_err(|_| DrawerError::NotADescriptor)?,
         );
         let document = document_id(source).map_err(|_| DrawerError::NotADescriptor)?;
         let roster = Identifier::from(document);

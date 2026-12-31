@@ -1,5 +1,5 @@
 //! Founding a drawer on Keyline (ADR 073): every node, every role membership and the descriptor,
-//! as ONE `big_hive` plan, and finding the descriptor of a drawer later.
+//! as ONE `big_hive` plan, and finding a drawer's node from its id and back.
 //!
 //! # The nodes and who holds them
 //!
@@ -41,8 +41,7 @@
 //! first history, fixed when the plan is built. Every group and the descriptor doc are therefore
 //! founded under identities reserved up front ([`Hive::reserve_group`], [`Hive::reserve_doc`]): the
 //! descriptor is built from them, and one plan founds the nodes, the memberships and the descriptor
-//! together, all or nothing. The drawer exists exactly when that plan committed, and the descriptor
-//! doc is its id's witness ([`DrawerRef`]). A plan that fails before its commit leaves the
+//! together, all or nothing. The drawer exists exactly when that plan committed. A plan that fails before its commit leaves the
 //! reservations holding their keys, so founding again under the same identities is safe.
 //!
 //! # The reverse edge
@@ -52,13 +51,12 @@
 //! is not founded before it: a batch founds groups first and documents after, so the Drawer node
 //! cannot name the descriptor doc. The edge is added as a membership of the Drawer node signed by
 //! the founder, an Admin of Owners, which the batch runs after the descriptor is founded. It
-//! conveys only ciphertext and puts the descriptor in the Drawer's closure, so
-//! [`descriptor_by_edge`] finds it from the drawer id alone when a node holds no [`DrawerRef`]. Any
-//! reader of the drawer can sign an edge like it, so only one signed by an Admin of Owners counts. The
-//! difference from the ADR: it rides the founder's standing and lapses if the founder leaves
-//! Owners, where a root edge would not. That is acceptable for a fallback; the primary path is the
-//! [`DrawerRef`], which costs nothing. Reading the edge costs every membership certificate of the
-//! Drawer node.
+//! conveys only ciphertext. It is what binds a drawer's id, its descriptor's, to the Drawer node: a
+//! descriptor's own statement of its node is anybody's to write. Any reader of the drawer can sign an
+//! edge like it too, so only one signed by an Admin of Owners counts ([`descriptor_edges`]).
+//! [`drawer_node`] follows it from the id to the node and [`descriptor_by_edge`] back. The difference
+//! from the ADR: it rides the founder's standing and lapses if the founder leaves Owners, where a root
+//! edge would not. Reading it costs every membership certificate of the Drawer node.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -72,7 +70,6 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::MAIN_INVENTORY;
 use big_cabinet_core::drawer::node::RoleEntry;
@@ -85,6 +82,7 @@ use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Principal;
 use big_hive::Roots;
+use big_hive::certificates::Delegated;
 use big_hive::coordinator::PlanError;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
@@ -106,7 +104,9 @@ pub struct NewDrawer {
 /// A drawer that was founded.
 #[derive(Debug, Clone)]
 pub struct FoundedDrawer {
-    pub reference: DrawerRef,
+    pub drawer: DrawerId,
+    /// The Drawer node.
+    pub node: GroupKey,
     /// Every role node the drawer was founded with, in [`RoleKind::FOUNDING`] order.
     pub roles: Vec<(RoleKind, GroupKey)>,
 }
@@ -136,7 +136,7 @@ pub fn key(group: GroupId) -> GroupKey {
 /// keys, kept in the keyring by drawer id) can be made before the plan that founds the drawer.
 pub struct Reserved {
     proxy: GroupReservation,
-    drawer: GroupReservation,
+    node: GroupReservation,
     roles: [GroupReservation; 10],
     descriptor: DocReservation,
     manager_meta_doc: DocReservation,
@@ -151,7 +151,7 @@ impl Reserved {
     pub fn new(hive: &Hive) -> Self {
         Self {
             proxy: hive.reserve_group(),
-            drawer: hive.reserve_group(),
+            node: hive.reserve_group(),
             roles: std::array::from_fn(|_| hive.reserve_group()),
             descriptor: hive.reserve_doc(),
             manager_meta_doc: hive.reserve_doc(),
@@ -169,19 +169,20 @@ impl Reserved {
         mut self,
         db: &sqlite_rs::Database,
     ) -> Result<Self, sqlite_rs::SqlError> {
-        super::followed::sqlite::begin_local_founding(db, self.drawer().node().0.to_vec()).await?;
+        super::followed::sqlite::begin_local_founding(db, self.drawer().to_bytes().to_vec())
+            .await?;
         self.journaled = true;
         Ok(self)
     }
 
     /// The drawer the plan will found.
     pub fn drawer(&self) -> DrawerId {
-        DrawerId::new(key(self.drawer.id()))
+        DrawerId::new(self.descriptor.id().to_bytes())
     }
 
-    /// The descriptor doc the plan will found.
-    pub fn descriptor(&self) -> DocId {
-        crate::hive::doc_id(self.descriptor.id())
+    /// The Drawer node the plan will found.
+    pub fn node(&self) -> GroupKey {
+        key(self.node.id())
     }
 
     /// The manager-only metadata doc the plan will found.
@@ -232,7 +233,7 @@ impl Reserved {
             RoleKind::FOUNDING.iter().collect::<Vec<_>>()
         );
         DrawerDescriptor {
-            drawer: self.drawer().node(),
+            drawer: self.node(),
             roles,
             accepts: new.accepts,
             realm_default: new.realm_default,
@@ -332,7 +333,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             let root = root.clone();
             Box::pin(async move {
                 let changed =
-                    super::followed::sqlite::commit_local_founding(tx, drawer.node().0.to_vec())
+                    super::followed::sqlite::commit_local_founding(tx, drawer.to_bytes().to_vec())
                         .await?;
                 if changed.rows_affected != 1 {
                     return Err(sqlite_rs::SqlError::NoRows);
@@ -402,10 +403,8 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     hive.write_docs(plan).await.map_err(FoundError::Plan)?;
 
     Ok(FoundedDrawer {
-        reference: DrawerRef {
-            drawer: DrawerId::new(descriptor.drawer),
-            descriptor: crate::hive::doc_id(descriptor_doc.id()),
-        },
+        drawer: founder.drawer,
+        node: descriptor.drawer,
         roles: descriptor
             .roles
             .into_iter()
@@ -427,7 +426,7 @@ struct FoundingBatch {
 fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
     let Reserved {
         proxy,
-        drawer,
+        node: drawer,
         roles:
             [
                 owners,
@@ -577,16 +576,25 @@ pub(super) fn proxy_membership(
     batch
 }
 
-/// What the owners of `drawer` name as its descriptor: the audiences the Drawer node is delegated to
-/// at Relay by an Admin of its Owners, whether or not this node knows yet what each one is.
+/// The role a Drawer node was founded under: the audience of its root edge, which only the node's own
+/// key can sign.
+fn owners_of(node: Identifier, about: &[Delegated]) -> Option<Identifier> {
+    about
+        .iter()
+        .find(|edge| edge.issuer == node)
+        .map(|edge| edge.audience)
+}
+
+/// What the owners of the Drawer node `node` name as its descriptor: the audiences the node is
+/// delegated to at Relay by an Admin of its Owners, whether or not this node knows yet what each one
+/// is.
 ///
 /// Everybody who stands over the drawer can sign such an edge, down to somebody who only reads it,
-/// so the edge alone would let any of them name a document of their own that states this drawer. The
-/// Owners role is taken from the Drawer's root edge, which only the Drawer's own key can sign.
-pub(super) async fn descriptor_edges(hive: &Hive, drawer: Identifier) -> Vec<Identifier> {
-    let mut about = hive.delegations_about(&[drawer]).await;
-    let edges = about.remove(&drawer).unwrap_or_default();
-    let Some(owners) = edges.iter().find(|edge| edge.issuer == drawer) else {
+/// so the edge alone would let any of them name a document of their own that states this drawer.
+pub(super) async fn descriptor_edges(hive: &Hive, node: Identifier) -> Vec<Identifier> {
+    let mut about = hive.delegations_about(&[node]).await;
+    let edges = about.remove(&node).unwrap_or_default();
+    let Some(owners) = owners_of(node, &edges) else {
         return Vec::new();
     };
     let named: Vec<_> = edges
@@ -594,7 +602,7 @@ pub(super) async fn descriptor_edges(hive: &Hive, drawer: Identifier) -> Vec<Ide
         .filter(|edge| edge.conveys == Some(Power::Relay))
         .collect();
     let issuers: Vec<_> = named.iter().map(|edge| edge.issuer).collect();
-    let standing = hive.standing(owners.audience, &issuers).await;
+    let standing = hive.standing(owners, &issuers).await;
     named
         .into_iter()
         .zip(standing)
@@ -603,18 +611,47 @@ pub(super) async fn descriptor_edges(hive: &Hive, drawer: Identifier) -> Vec<Ide
         .collect()
 }
 
-/// The descriptor of `drawer` when nothing tells where it is: the doc its owners delegate the Drawer
-/// node to at Relay (the reverse edge written at founding, [`descriptor_edges`]). The only doc among
-/// those; every other one is a role.
+/// The drawer whose Drawer node is `node`: the doc its owners delegate the node to at Relay (the
+/// reverse edge written at founding, [`descriptor_edges`]). The only doc among those; every other one
+/// is a role. For a walk of the graph, which arrives at a node.
 ///
 /// `None` if the hive knows no such edge: the drawer was not founded on this layout, or its
-/// certificates have not reached this node yet. A node that holds the drawer's [`DrawerRef`]
-/// never asks.
-pub async fn descriptor_by_edge(hive: &Hive, drawer: DrawerId) -> Option<DocId> {
-    let node = Identifier::from_bytes(drawer.node().0).ok()?;
+/// certificates have not reached this node yet.
+pub async fn descriptor_by_edge(hive: &Hive, node: Identifier) -> Option<DrawerId> {
     for named in descriptor_edges(hive, node).await {
         if hive.known_as(named).await == Some(Known::Document) {
-            return Some(DocId::new(named.to_bytes()));
+            return Some(DrawerId::new(named.to_bytes()));
+        }
+    }
+    None
+}
+
+/// The Drawer node of `drawer`, from the certificates alone: the node whose owners name `drawer` as
+/// its descriptor. Anybody can delegate a node of their own to somebody else's document, so the node
+/// counts only if its Owners are the ones the document itself was founded under.
+///
+/// `None` while the certificates that say so have not arrived.
+pub(super) async fn drawer_node(hive: &Hive, drawer: DrawerId) -> Option<Identifier> {
+    let descriptor = Identifier::from_bytes(drawer.to_bytes()).ok()?;
+    let nodes: Vec<_> = hive
+        .supplies_into(descriptor)
+        .await
+        .into_iter()
+        .filter(|edge| edge.conveys == Some(Power::Relay))
+        .map(|edge| edge.subject)
+        .collect();
+    let about = hive
+        .delegations_about(&[&[descriptor], nodes.as_slice()].concat())
+        .await;
+    for node in nodes {
+        let Some(owners) = owners_of(node, &about[&node]) else {
+            continue;
+        };
+        if about[&descriptor].iter().any(|edge| {
+            edge.issuer == descriptor && edge.audience == owners && edge.power == Power::Edit
+        }) && descriptor_edges(hive, node).await.contains(&descriptor)
+        {
+            return Some(node);
         }
     }
     None

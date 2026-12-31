@@ -252,7 +252,7 @@ impl KeylineDrawers {
             steward: owner_steward,
             device: owner_device,
         };
-        let founded = found_drawer(
+        found_drawer(
             self.hive(),
             reserved,
             &owner_realm,
@@ -263,8 +263,7 @@ impl KeylineDrawers {
             descriptor_doc::stage,
         )
         .await?;
-        let invite_open =
-            OpenDrawer::open(self.hive(), owner_realm, founded.reference.clone()).await?;
+        let invite_open = OpenDrawer::open(self.hive(), owner_realm).await?;
 
         self.hive()
             .receive_keyhive_contact_card(owner_steward, reader_card)
@@ -286,9 +285,7 @@ impl KeylineDrawers {
     ) -> Result<Vec<u8>, HostError> {
         let node_card = if let Some(host) = host {
             let expires = expiry.expect("checked hosted term");
-            let key = self
-                .host_temporary(*open.acting(), open.reference(), host, expires)
-                .await?;
+            let key = self.host_temporary(*open.acting(), host, expires).await?;
             self.link_card(key, expires).await?
         } else {
             super::anchoring::announce(
@@ -383,7 +380,7 @@ impl KeylineDrawers {
             .found_temporary(owner_steward, owner_device, &reader_card)
             .await?;
         let owner_realm = *invite_open.acting();
-        let reference = invite_open.reference();
+        let invite_drawer = invite_open.drawer();
         let mut nonce = [0u8; 32];
         rand08::rngs::OsRng.fill_bytes(&mut nonce);
         let commitment = drawer_invite_commitment(params.drawer, &nonce);
@@ -418,8 +415,7 @@ impl KeylineDrawers {
             .publish_temporary(&invite_open, host.as_ref(), &local, expires_at)
             .await?;
         let record = InviteRecord {
-            invite_drawer: reference.drawer.node(),
-            invite_descriptor: reference.descriptor.clone(),
+            invite_drawer,
             invite_doc: invite_doc.clone(),
             kind: InviteKind::DrawerInvite,
             grant_role: params.grant_role.into(),
@@ -439,7 +435,7 @@ impl KeylineDrawers {
                 .and_then(|host| self.collection.bootstrap(params.drawer, host, &node_card)),
             extra: Default::default(),
         };
-        let slot = reference.drawer.to_string();
+        let slot = invite_drawer.to_string();
         edit_hydrated(
             self.hive(),
             open.manager_meta_doc(),
@@ -451,7 +447,7 @@ impl KeylineDrawers {
         let expires_at_ms = expires_at.and_then(|ts| u64::try_from(ts.as_millisecond()).ok());
         let link = InviteLink::V1(InviteLinkV1 {
             kind: KnownInviteKind::DrawerInvite.link_kind().to_owned(),
-            invite_drawer: reference.clone(),
+            invite_drawer,
             invite_doc,
             reader_bundle: SecretBytes::from(reader_bundle.to_bytes().as_slice()),
             addresses,
@@ -462,7 +458,7 @@ impl KeylineDrawers {
         let invite_url = params.base_url.as_deref().map(|base| link.encode_url(base));
 
         Ok(IssuedInvite {
-            invite_drawer: reference.drawer,
+            invite_drawer,
             invite_link,
             invite_url,
         })
@@ -493,14 +489,13 @@ impl KeylineDrawers {
         ContactCard::from_bytes(&v1.node_card)
             .map_err(|e| InviteHostError::InvalidLink(e.to_string()))?;
 
-        for doc in [&v1.invite_drawer.descriptor, &v1.invite_doc] {
+        for doc in [&v1.invite_drawer.doc(), &v1.invite_doc] {
             crate::hive::document_id(doc)
                 .map_err(|_| InviteHostError::InvalidLink("invalid document id".into()))?;
         }
         SharedDoc {
             reader: &reader_bundle,
-            drawer: v1.invite_drawer.drawer,
-            descriptor: Some(&v1.invite_drawer.descriptor),
+            drawer: v1.invite_drawer,
             doc: &v1.invite_doc,
             main: DatumKey::from_text(Invite::ID, "main").expect("the invite key is valid"),
             via: &[Contact {
@@ -524,7 +519,7 @@ impl KeylineDrawers {
         .await?
         .flatten()
         .ok_or_else(|| failed("missing invitation"))?;
-        Ok((v1.invite_drawer.drawer, v1.invite_doc, invite))
+        Ok((v1.invite_drawer, v1.invite_doc, invite))
     }
 
     /// Found an isolated per-invitee bid drawer and fresh unbound target proxy `G''`, grant `Read`
@@ -585,7 +580,7 @@ impl KeylineDrawers {
             .found_temporary(bid_steward, bid_device, &usher_card)
             .await?;
         let bid_founder = *bid_open.acting();
-        let reference = bid_open.reference();
+        let invite_realm = bid_open.drawer();
         let bid_doc_reservation = self.hive().reserve_doc();
         let bid_doc = crate::hive::doc_id(bid_doc_reservation.id());
 
@@ -594,7 +589,7 @@ impl KeylineDrawers {
             .mint_unbound(
                 offered_group,
                 invite_drawer,
-                reference.drawer,
+                invite_realm,
                 &bid_doc,
                 &invite_doc,
                 bid_device,
@@ -650,8 +645,7 @@ impl KeylineDrawers {
             .await?;
         if let Some(host) = routes.hosts.first() {
             let expires = expires_at.expect("validated hosted invite");
-            self.host_temporary(bid_founder, reference, host, expires)
-                .await?;
+            self.host_temporary(bid_founder, host, expires).await?;
         }
 
         // Submission is an owed demand (ADR 083 §5, ADR 085 §3): the follow driver dials the
@@ -661,7 +655,7 @@ impl KeylineDrawers {
 
         Ok(SubmittedInviteBid {
             invite_drawer,
-            invite_realm: reference.drawer,
+            invite_realm,
             offered_group,
         })
     }

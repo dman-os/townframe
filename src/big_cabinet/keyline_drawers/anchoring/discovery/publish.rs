@@ -44,7 +44,7 @@ async fn publish(
     let node_key = DatumKey::from_text(NodeTicket::ID, "main").unwrap();
     let key = DatumKey::from_text(DrawerAnchor::ID, "main").unwrap();
     let mut anchor = DrawerAnchor {
-        drawer: realm.drawer.node(),
+        drawer: realm.drawer,
         member: realm.group,
         nodes: vec![DatumReference::new(
             ReferenceDocId::SelfDoc,

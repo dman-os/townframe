@@ -31,7 +31,7 @@ use keyhive_crypto::identifier::Identifier;
 use tokio::sync::watch;
 
 use super::dialer::Contact;
-use super::found::descriptor_by_edge;
+use super::found::drawer_node;
 use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::host::RealmObserver;
@@ -50,8 +50,6 @@ const MAX_PAUSE: Duration = Duration::from_secs(16);
 pub(super) struct SharedDoc<'a> {
     pub reader: &'a PrekeyBundle,
     pub drawer: DrawerId,
-    /// The drawer's descriptor document, looked up from the drawer when it is not known.
-    pub descriptor: Option<&'a DocId>,
     pub doc: &'a DocId,
     /// The datum the document is read for: it has arrived when it holds this.
     pub main: DatumKey,
@@ -61,10 +59,12 @@ pub(super) struct SharedDoc<'a> {
     pub wait: Duration,
 }
 
-/// What [`SharedDoc::fetch`] leaves held: both documents, readable with no session.
+/// What [`SharedDoc::fetch`] leaves held: both documents, readable with no session, and the
+/// certificates that bind the descriptor to its drawer.
 pub(super) struct Fetched {
     pub reader: IndividualId,
-    pub descriptor: DocId,
+    /// The drawer's node, as the certificates have it.
+    pub node: Identifier,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -143,23 +143,18 @@ impl Drop for Served {
 }
 
 impl SharedDoc<'_> {
-    /// Both documents as they are held now, with no network and no wait. `None` if either is
-    /// missing.
+    /// What is held now, with no network and no wait. `None` if any of it is missing.
     pub(super) async fn held(&self, hive: &Arc<Hive>) -> Result<Option<Fetched>, HostError> {
-        let descriptor = match self.descriptor {
-            Some(hint) => Some(hint.clone()),
-            None => descriptor_by_edge(hive, self.drawer).await,
-        };
-        let Some(descriptor) = descriptor else {
+        let Some(node) = drawer_node(hive, self.drawer).await else {
             return Ok(None);
         };
-        Ok(self.holds_both(hive, &descriptor).await?.then(|| Fetched {
+        Ok(self.holds_both(hive).await?.then(|| Fetched {
             reader: self.reader.individual_id(),
-            descriptor,
+            node,
         }))
     }
 
-    async fn holds_both(&self, hive: &Arc<Hive>, descriptor: &DocId) -> Result<bool, HostError> {
+    async fn holds_both(&self, hive: &Arc<Hive>) -> Result<bool, HostError> {
         let holds = async |doc: &DocId, key: &DatumKey| {
             let key = key.to_string();
             let held = read_hydrated(hive, doc, move |doc| {
@@ -170,7 +165,10 @@ impl SharedDoc<'_> {
         };
         let descriptor_key = DatumKey::from_text(DrawerDescriptor::ID, "main")
             .expect("the descriptor key is well formed");
-        Ok(holds(descriptor, &descriptor_key).await? && holds(self.doc, &self.main).await?)
+        Ok(
+            holds(&self.drawer.doc(), &descriptor_key).await?
+                && holds(self.doc, &self.main).await?,
+        )
     }
 
     /// Bring the document and its drawer's descriptor into this hive, dialing only if either is
@@ -203,18 +201,15 @@ impl SharedDoc<'_> {
         drawers.serve_individual(reader).await;
         let arrived = n0_future::time::timeout(self.wait, self.arrival(drawers, reader)).await;
         served.stop().await;
-        Ok(Fetched {
-            reader,
-            descriptor: arrived.map_err(|_| FetchError::TimedOut)??,
-        })
+        arrived.map_err(|_| FetchError::TimedOut)?
     }
 
-    /// Wait until both documents are held, and answer which one is the descriptor.
+    /// Wait until everything [`Self::held`] asks for has arrived.
     async fn arrival(
         &self,
         drawers: &KeylineDrawers,
         reader: IndividualId,
-    ) -> Result<DocId, FetchError> {
+    ) -> Result<Fetched, FetchError> {
         let hive = drawers.hive();
         let want = async |doc: &DocId| {
             let document = crate::hive::document_id(doc).map_err(HostError::from)?;
@@ -224,24 +219,12 @@ impl SharedDoc<'_> {
         };
         let mut moves = hive.moves();
         let _doc = want(self.doc).await?;
-        let mut descriptor = None;
+        let _descriptor = want(&self.drawer.doc()).await?;
         let mut dialed = None;
         let mut pause = PAUSE;
         loop {
-            if descriptor.is_none() {
-                let found = match self.descriptor {
-                    Some(hint) => Some(hint.clone()),
-                    None => descriptor_by_edge(hive, self.drawer).await,
-                };
-                if let Some(found) = found {
-                    let interest = want(&found).await?;
-                    descriptor = Some((found, interest));
-                }
-            }
-            if let Some((descriptor, _)) = &descriptor
-                && self.holds_both(hive, descriptor).await?
-            {
-                return Ok(descriptor.clone());
+            if let Some(held) = self.held(hive).await? {
+                return Ok(held);
             }
             let Some(contact) = dialed else {
                 dialed = Some(self.dial(drawers, reader).await?);

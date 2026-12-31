@@ -2,7 +2,6 @@ use automerge::transaction::Transactable;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::BranchPath;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_sync_core::revisioned_store::RevisionRead;
 use big_sync_core::revisioned_store::RevisionReadLimits;
@@ -1140,7 +1139,7 @@ const REMOVED: RosterEntry = RosterEntry {
 };
 
 fn drawer(id: &DocId) -> DrawerId {
-    DrawerId::new(GroupKey(id.to_bytes32().unwrap()))
+    DrawerId::new(id.to_bytes32().unwrap())
 }
 
 fn routes(records: Vec<DatumRecord>) -> Vec<(DocId, DatumKey)> {

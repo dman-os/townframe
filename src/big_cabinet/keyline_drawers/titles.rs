@@ -148,7 +148,7 @@ impl KeylineDrawers {
         let Some(entry) = self.realms().realm_entry(drawer).await? else {
             return Ok(DrawerText::default());
         };
-        let descriptor = &entry.descriptor;
+        let descriptor = &drawer.doc();
         let document = crate::hive::document_id(descriptor)?;
         // The hive can open a document on another individual's standing. Check this
         // realm even on cache hits: grants can change without either document moving.
@@ -169,9 +169,7 @@ impl KeylineDrawers {
         } else {
             let locator = descriptor.clone();
             let read = read_hydrated(hive, descriptor, move |doc| {
-                let Some(directory) =
-                    descriptor_doc::read(doc)?.filter(|d| d.drawer_id() == drawer)
-                else {
+                let Some(directory) = descriptor_doc::read(doc)? else {
                     return Ok((DrawerText::default(), None));
                 };
                 let sensitive = descriptor_doc::founding(doc)?
@@ -263,7 +261,7 @@ impl KeylineDrawers {
                 .cloned()
                 .ok_or(HostError::NoSensitiveRoot(drawer))?
         } else {
-            open.reference().descriptor.clone()
+            drawer.doc()
         };
         edit_hydrated(self.hive(), &target, open.acting().steward, move |tx| {
             change.write(tx)

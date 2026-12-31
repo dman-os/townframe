@@ -7,7 +7,7 @@ use crate::DatumReference;
 use crate::datum::Extra;
 use crate::drawer::Drawer;
 use crate::drawer::GroupKey;
-use crate::drawer::node::DrawerRef;
+use crate::drawer::node::DrawerId;
 
 #[cfg(test)]
 #[path = "anchoring_tests.rs"]
@@ -29,7 +29,7 @@ pub struct Limits {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestAnchoring {
     pub request: [u8; 16],
-    pub reference: DrawerRef,
+    pub drawer: DrawerId,
     pub introducer: [u8; 32],
     pub expires_at_ms: i64,
     pub limits: Limits,
@@ -134,7 +134,7 @@ service_core_rs::declare_service_protocol! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerAnchor {
-    pub drawer: GroupKey,
+    pub drawer: DrawerId,
     pub member: GroupKey,
     pub nodes: Vec<DatumReference>,
     pub expires_at: Timestamp,
@@ -181,12 +181,6 @@ pub enum Accepts {
     Unknown(String),
 }
 
-// DrawerRef is a single Cabinet identifier (drawer key plus descriptor id), not a
-// reference to a datum. The pair has the same wire form as in the enrollment request.
-impl crate::datum::DatumShape for DrawerRef {
-    const SHAPE: crate::datum::Shape = crate::datum::Shape::Value;
-}
-
 // Keep the reference annotation on the non-null branch. It must be the only semantic
 // keyword at its position for the Lexicon to publish a ref to the node's datumRef def.
 #[cfg(feature = "schemars")]
@@ -218,7 +212,7 @@ pub struct Anchorship {
     pub contact: Option<DatumReference>,
     pub nodes: Vec<DatumReference>,
     pub counterparty: GroupKey,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub member: Option<GroupKey>,
     pub status: Status,
     #[cfg_attr(feature = "schemars", schemars(schema_with = "stored_limits"))]

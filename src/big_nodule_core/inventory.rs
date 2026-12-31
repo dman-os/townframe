@@ -338,18 +338,13 @@ impl RoutineScopes {
             serde_json::from_value(serde_json::Value::Object(blobs_flags))
                 .expect("a handle need's flags are fields of the blobs scope")
         });
-        // The drawer host names a drawer by its key; an id that is not one (32 bytes) names no drawer,
+        // The drawer host names a drawer by its descriptor; an id that is not 32 bytes names no drawer,
         // so a grant naming it reaches nothing.
         let host_drawers: BTreeMap<_, _> = drawers
             .iter()
             .filter_map(|(drawer, access)| {
                 let key = drawer.to_bytes32().ok()?;
-                Some((
-                    big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey(key),
-                    ),
-                    *access,
-                ))
+                Some((big_cabinet_core::drawer::node::DrawerId::new(key), *access))
             })
             .collect();
         let drawers =

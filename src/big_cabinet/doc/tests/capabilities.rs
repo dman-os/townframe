@@ -394,8 +394,7 @@ async fn a_datum_command_replayed_over_irpc_still_requires_the_live_grant() {
     // The drawer selects the attributing device. Changing it is not a retry, even
     // for a grant that reaches the same document through either drawer.
     let mut elsewhere = write.clone();
-    elsewhere.drawer =
-        big_cabinet_core::drawer::node::DrawerId::new(big_cabinet_core::drawer::GroupKey([1; 32]));
+    elsewhere.drawer = big_cabinet_core::drawer::node::DrawerId::new([1; 32]);
     assert_eq!(
         op(client
             .call_with(context.child(), authorization.metadata(), elsewhere)

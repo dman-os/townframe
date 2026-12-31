@@ -123,11 +123,8 @@ struct Scope {
 impl Scope {
     async fn new(open: &OpenDrawer) -> Option<Self> {
         let realm = *open.acting();
-        if realm.drawer != open.reference().drawer {
-            return None;
-        }
-        let drawer = Identifier::from_bytes(realm.drawer.node().0).ok()?;
-        let descriptor = Identifier::from(document_id(&open.reference().descriptor).ok()?);
+        let drawer = open.node();
+        let descriptor = Identifier::from(document_id(&open.drawer().doc()).ok()?);
         let role = |kind| Identifier::from_bytes(open.descriptor().role(&kind)?.0).ok();
         let shared = role(RoleKind::Shared)?;
         let clear_meta = role(RoleKind::ClearMeta)?;
@@ -232,7 +229,7 @@ impl Scope {
         let Ok(proxy) = Identifier::from_bytes(anchor.member.0) else {
             return Ok(vec![]);
         };
-        if anchor.drawer != self.realm.drawer.node()
+        if anchor.drawer != self.realm.drawer
             || anchor.expires_at <= now
             || anchor.nodes.is_empty()
             || anchor.nodes.len() > MAX_NODES

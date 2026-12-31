@@ -37,12 +37,12 @@ async fn unlisted_supply_is_followed_and_a_role_cut_retires_the_live_reason() {
         .await
         .unwrap(),
     );
-    let reference = drawers.create(DocKind::everything(), false).await.unwrap();
-    let owner = drawers.get(reference.clone()).await.unwrap();
-    let realm = test.people[0].invitee(&hive, reference.drawer).await;
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+    let owner = drawers.open_drawer(drawer).await.unwrap();
+    let realm = test.people[0].invitee(&hive, drawer).await;
     let proxy = Identifier::from_bytes(realm.group.0).unwrap();
     owner.add_relay(proxy).await.unwrap();
-    let relay = OpenDrawer::open(&hive, realm, reference).await.unwrap();
+    let relay = OpenDrawer::open(&hive, realm).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let discovery = tokio::spawn(discover(Arc::clone(&drawers), async {
         stopped.await.unwrap()
@@ -91,7 +91,7 @@ async fn participants() -> (OpenDrawer, OpenDrawer, OpenDrawer) {
     let (hive, people) = test_hive::people(3).await;
     let reserved = Reserved::new(&hive);
     let founder = people[0].founder(&reserved);
-    let reference = found_drawer(
+    let drawer = found_drawer(
         &hive,
         reserved,
         &founder,
@@ -103,12 +103,10 @@ async fn participants() -> (OpenDrawer, OpenDrawer, OpenDrawer) {
     )
     .await
     .unwrap()
-    .reference;
-    let owner = OpenDrawer::open(&hive, founder, reference.clone())
-        .await
-        .unwrap();
-    let reader = people[1].invitee(&hive, reference.drawer).await;
-    let relay = people[2].invitee(&hive, reference.drawer).await;
+    .drawer;
+    let owner = OpenDrawer::open(&hive, founder).await.unwrap();
+    let reader = people[1].invitee(&hive, drawer).await;
+    let relay = people[2].invitee(&hive, drawer).await;
     owner
         .add_member(
             Identifier::from_bytes(reader.group.0).unwrap(),
@@ -120,10 +118,8 @@ async fn participants() -> (OpenDrawer, OpenDrawer, OpenDrawer) {
         .add_relay(Identifier::from_bytes(relay.group.0).unwrap())
         .await
         .unwrap();
-    let reader = OpenDrawer::open(&hive, reader, reference.clone())
-        .await
-        .unwrap();
-    let relay = OpenDrawer::open(&hive, relay, reference).await.unwrap();
+    let reader = OpenDrawer::open(&hive, reader).await.unwrap();
+    let relay = OpenDrawer::open(&hive, relay).await.unwrap();
     (owner, reader, relay)
 }
 

@@ -3,7 +3,6 @@
 use big_cabinet_core::anchoring::AnchoringError;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use method_core::ContextError;
 use method_core::Method;
 use serde::Deserialize;
@@ -111,7 +110,7 @@ pub struct NodeInfo {
     /// The default drawer of the node's own realm: where its loose docs go, and the one drawer a
     /// client needs no search to find (`listDrawers` lists the rest). A drawer reference is a name,
     /// not a capability: it grants nothing.
-    pub default_drawer: DrawerRef,
+    pub default_drawer: DrawerId,
     /// The realm proxies the node holds, one per drawer it holds a direct grant on (ADR 073
     /// section 7), in drawer order. The group is what an inviter admits; the ids name no secret.
     pub realms: Vec<RealmInfo>,

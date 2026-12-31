@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::Anchorship;
 use big_cabinet_core::anchoring::Limits;
 use big_cabinet_core::anchoring::RequestAnchoring;
@@ -8,7 +7,7 @@ use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
 
@@ -40,10 +39,7 @@ fn request(byte: u8) -> RequestAnchoring {
     };
     RequestAnchoring {
         request: [byte; 16],
-        reference: DrawerRef {
-            drawer: GroupKey(key(12)).into(),
-            descriptor: DocId::new(key(13)),
-        },
+        drawer: DrawerId::new(key(12)),
         introducer: key(24),
         expires_at_ms: 600_000,
         limits: Limits {
@@ -55,15 +51,12 @@ fn request(byte: u8) -> RequestAnchoring {
 }
 
 // Stop at the durable boundary between accepting the offer and granting the seat.
-async fn offered(
-    drawers: &Arc<KeylineDrawers>,
-    reference: &DrawerRef,
-) -> (Store, [u8; 16], Anchorship) {
+async fn offered(drawers: &Arc<KeylineDrawers>, drawer: DrawerId) -> (Store, [u8; 16], Anchorship) {
     let store = Store::for_drawers(drawers);
     let now = Timestamp::now().as_millisecond();
-    let realm = drawers.realm(reference.drawer).await.unwrap();
+    let realm = drawers.realm(drawer).await.unwrap();
     let req = RequestAnchoring {
-        reference: reference.clone(),
+        drawer,
         introducer: realm.device.to_bytes(),
         expires_at_ms: now + 600_000,
         ..request(1)
@@ -115,15 +108,15 @@ async fn replay_after_publication_before_activation_reuses_the_document_without_
 
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
-    let reference = drawers.default_drawer().await.unwrap();
-    let (store, id, record) = offered(&drawers, &reference).await;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let (store, id, record) = offered(&drawers, drawer).await;
     let now = || Timestamp::now().as_millisecond();
     store
         .place_request(id, &record, vec![DnodeAddress::iroh("host").unwrap()])
         .await
         .unwrap();
     let reserved = store.status([1; 32], id, now()).await.unwrap();
-    let root = reference.drawer.node().0;
+    let root = drawer.to_bytes();
     let slot = sqlite::anchor_realm(&node.db, root.to_vec())
         .await
         .unwrap()
@@ -134,9 +127,7 @@ async fn replay_after_publication_before_activation_reuses_the_document_without_
         &slot.steward.unwrap(),
         &slot.device.unwrap(),
     );
-    let drawer = OpenDrawer::open(&node.hive, realm, reference)
-        .await
-        .unwrap();
+    let drawer = OpenDrawer::open(&node.hive, realm).await.unwrap();
     // Stop exactly between the public founding plan and the private activation
     // edit. Neither the grant nor the publication alone is an acceptance.
     let routes = vec!["dnode:iroh:host".to_string()];
@@ -182,10 +173,11 @@ async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one()
     use keyline::power::Power;
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
-    let reference = drawers.default_drawer().await.unwrap();
-    let (store, id, offered) = offered(&drawers, &reference).await;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let (store, id, offered) = offered(&drawers, drawer).await;
     let proxy = Identifier::from_bytes(offered.member.unwrap().0).unwrap();
-    let root = Identifier::from_bytes(reference.drawer.node().0).unwrap();
+    let owner = drawers.open_drawer(drawer).await.unwrap();
+    let root = owner.node();
     let place = async |record: &Anchorship| {
         store
             .place_request(id, record, vec![DnodeAddress::iroh("host").unwrap()])
@@ -212,16 +204,10 @@ async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one()
         node.hive.agent_access_on(proxy, root).await,
         Some(Power::Relay)
     );
-    drawers
-        .get(reference)
-        .await
-        .unwrap()
-        .remove_relay(proxy)
-        .await
-        .unwrap();
+    owner.remove_relay(proxy).await.unwrap();
     assert!(matches!(place(&offered).await, Err(Error::Standing)));
     assert_eq!(node.hive.agent_access_on(proxy, root).await, None);
-    drop((store, drawers));
+    drop((owner, store, drawers));
     node.hive.shutdown().await;
 }
 
@@ -232,16 +218,16 @@ async fn an_incomplete_member_directory_cannot_bootstrap_a_relay_seat() {
 
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
-    let reference = drawers.default_drawer().await.unwrap();
-    let (store, id, pending) = offered(&drawers, &reference).await;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, drawer).await;
     let proxy = Identifier::from_bytes(pending.member.unwrap().0).unwrap();
-    let root = Identifier::from_bytes(reference.drawer.node().0).unwrap();
-    let drawer = drawers.get(reference.clone()).await.unwrap();
+    let drawer = drawers.open_drawer(drawer).await.unwrap();
+    let root = drawer.node();
     let mut changed = drawer.descriptor().clone();
     changed.cipher_meta = None;
     edit_hydrated(
         &node.hive,
-        &reference.descriptor,
+        &drawer.drawer().doc(),
         drawer.acting().steward,
         move |tx| descriptor_doc::write(tx, &changed),
     )
@@ -263,8 +249,8 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
 
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
-    let reference = drawers.default_drawer().await.unwrap();
-    let (store, id, pending) = offered(&drawers, &reference).await;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, drawer).await;
     let routes = vec![DnodeAddress::iroh("host").unwrap()];
     store
         .place_request(id, &pending, routes.clone())
@@ -272,7 +258,7 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
         .unwrap();
     let bytes = decode_b64url(pending.device_card.as_deref().unwrap()).unwrap();
     let device = ContactCard::from_bytes(&bytes).unwrap().id().into();
-    let drawer = drawers.get(reference).await.unwrap();
+    let drawer = drawers.open_drawer(drawer).await.unwrap();
     drawer.add_member(device, MemberLevel::Read).await.unwrap();
     assert!(matches!(
         store.place_request(id, &pending, routes).await,
@@ -286,8 +272,8 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
 async fn requester_accepts_withdrawal_after_activation_but_not_a_delayed_activation() {
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
-    let reference = drawers.default_drawer().await.unwrap();
-    let (store, id, pending) = offered(&drawers, &reference).await;
+    let drawer = drawers.default_drawer().await.unwrap();
+    let (store, id, pending) = offered(&drawers, drawer).await;
     let read = async || {
         store
             .get(id, pending.counterparty.0, Side::Requester)
@@ -318,7 +304,7 @@ async fn requester_accepts_withdrawal_after_activation_but_not_a_delayed_activat
 #[tokio::test(flavor = "multi_thread")]
 async fn a_non_owner_can_complete_with_a_standing_proxy_even_after_reservation_lapse() {
     let (hive, _, drawers, owner) = crate::keyline_drawers::access::editor_fixture().await;
-    let (store, id, mut pending) = offered(&drawers, owner.reference()).await;
+    let (store, id, mut pending) = offered(&drawers, owner.drawer()).await;
     let proxy = Identifier::from_bytes(pending.member.unwrap().0).unwrap();
     let routes = vec![DnodeAddress::iroh("host").unwrap()];
     assert!(matches!(
@@ -391,10 +377,10 @@ async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
         .unwrap()
         .audience;
     assert!(grants[&subject].iter().all(|edge| edge.audience == root));
-    let drawer = GroupKey(root.to_bytes()).into();
-    let descriptor = crate::keyline_drawers::found::descriptor_by_edge(&node.hive, drawer)
+    let drawer = crate::keyline_drawers::found::descriptor_by_edge(&node.hive, root)
         .await
         .unwrap();
+    let descriptor = drawer.doc();
     // The private drawer's own roster lists the document, and none of the node's drawers does:
     // `realm_entries` above has no private drawer.
     let roster = doc_ops::read_hydrated(&node.hive, &descriptor, |doc| {
@@ -459,7 +445,7 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     assert!(
         !drawers
             .datum_set()
-            .listed(default.drawer)
+            .listed(default)
             .await
             .unwrap()
             .contains(&document)
@@ -474,10 +460,10 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     let key = Store::key(row.id, caller, Side::Host);
     assert_eq!(Store::parse_key(&key), Some((row.id, caller, Side::Host)));
     record.status = Status::Ended;
-    let decoy = drawers.create_owned(default.drawer, "Decoy").await.unwrap();
+    let decoy = drawers.create_owned(default, "Decoy").await.unwrap();
     crate::keyline_drawers::signed::edit(
         &node.hive,
-        drawers.realm(default.drawer).await.unwrap().device,
+        drawers.realm(default).await.unwrap().device,
         &decoy,
         vec![(key, serde_json::to_value(&record).unwrap())],
     )
@@ -768,8 +754,8 @@ async fn a_host_is_not_asked_to_keep_the_nodes_own_drawer() {
     let node = test_hive::node(1).await;
     let drawers = node.drawers().await;
     let placement = Placement::system(Arc::clone(&drawers)).await.unwrap();
-    let system = placement.reference().clone();
-    let device = drawers.realm(system.drawer).await.unwrap().device;
+    let system = placement.drawer();
+    let device = drawers.realm(system).await.unwrap().device;
     let store = Store::for_drawers(&drawers);
     let host = node
         .hive
@@ -780,7 +766,7 @@ async fn a_host_is_not_asked_to_keep_the_nodes_own_drawer() {
             &host,
             DnodeAddress::iroh("host").unwrap(),
             RequestAnchoring {
-                reference: system.clone(),
+                drawer: system,
                 introducer: Identifier::from(device).to_bytes(),
                 expires_at_ms: Timestamp::now().as_millisecond() + 600_000,
                 ..request(1)
@@ -791,7 +777,7 @@ async fn a_host_is_not_asked_to_keep_the_nodes_own_drawer() {
         matches!(
             &asked,
             Err(Error::Host(error))
-                if matches!(**error, HostError::Realm(RealmError::System(drawer)) if drawer == system.drawer)
+                if matches!(**error, HostError::Realm(RealmError::System(drawer)) if drawer == system)
         ),
         "{asked:?}"
     );

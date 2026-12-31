@@ -54,7 +54,7 @@ impl Editor {
             acting,
             db: node.sql.clone(),
         });
-        let drawer = owner.reference().drawer;
+        let drawer = owner.drawer();
         let realm = drawers.realm(drawer).await.unwrap();
         let mut editor = Self {
             node,
@@ -81,7 +81,7 @@ impl Editor {
     fn scope(&self, write: DatumKinds) -> DocScope {
         DocScope {
             drawers: BTreeMap::from([(
-                DocId::new(self.drawer.node().0),
+                self.drawer.doc(),
                 DrawerReach {
                     access: DrawerAccess::Write,
                     read: DatumKinds::All,
@@ -219,7 +219,12 @@ async fn a_created_document_is_owned_and_listed_when_its_receipt_returns() {
         (edges[0].issuer, edges[0].audience, edges[0].conveys),
         (
             doc,
-            Identifier::from_bytes(editor.drawer.node().0).unwrap(),
+            editor
+                .drawers
+                .node_of(editor.drawer)
+                .await
+                .unwrap()
+                .unwrap(),
             Some(Power::Edit)
         )
     );
@@ -395,7 +400,6 @@ async fn a_poll_of_a_drawer_follows_its_roster() {
     editor.owner.add_curator(editor.group).await.unwrap();
     let alice = editor.node.writer("alice").await;
     let elsewhere = editor.drawers.create(Vec::new(), false).await.unwrap();
-    let elsewhere = elsewhere.drawer;
     let creating = editor
         .node
         .capability(
@@ -434,7 +438,7 @@ async fn a_poll_of_a_drawer_follows_its_roster() {
             .await
             .unwrap(),
         predicate: Predicate::InDrawer {
-            drawer_id: DocId::new(editor.drawer.node().0),
+            drawer_id: editor.drawer.doc(),
             transitive: false,
             at_least: DrawerAccess::Read,
         },

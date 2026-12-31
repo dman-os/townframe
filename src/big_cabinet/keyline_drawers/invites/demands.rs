@@ -75,10 +75,9 @@ async fn delivery(
     let Ok(group) = Identifier::from_bytes(admission.offered_group.0) else {
         return Ok(None);
     };
-    let target = Identifier::from_bytes(drawer.node().0).unwrap();
     if drawers
         .hive()
-        .agent_access_on(group, target)
+        .agent_access_on(group, open.node())
         .await
         .is_none()
     {
@@ -108,9 +107,7 @@ async fn delivery(
     Ok(Some(Demand {
         id: format!(
             "invite-deliver:{}:{}:{}",
-            drawer,
-            DrawerId::new(admission.invite_drawer),
-            DrawerId::new(admission.invite_realm)
+            drawer, admission.invite_drawer, admission.invite_realm
         ),
         local: GroupKey(open.acting().device.to_bytes()),
         contact,
@@ -126,8 +123,8 @@ pub(in crate::keyline_drawers) async fn invite_demands(
     for attempt in drawers.realms().unbound_realms().await? {
         demands.extend(pending(drawers, &attempt, true).await?);
     }
-    for reference in drawers.held_drawers().await? {
-        let open = match drawers.get(reference).await {
+    for drawer in drawers.held_drawers().await? {
+        let open = match drawers.open_drawer(drawer).await {
             Ok(open) => open,
             Err(
                 HostError::NoRealm(_)
@@ -167,7 +164,7 @@ pub(in crate::keyline_drawers) async fn invite_demands(
             {
                 let owner = usher::decode_bundle(&record.owner_device_bundle)?.individual_id();
                 demands.push(Demand {
-                    id: format!("invite-owner:{}", DrawerId::new(record.invite_drawer)),
+                    id: format!("invite-owner:{}", record.invite_drawer),
                     local: GroupKey(owner.to_bytes()),
                     contact,
                     expires_at: record.expires_at,
@@ -197,10 +194,7 @@ pub(in crate::keyline_drawers) async fn invite_demands(
             }
             for (index, contact) in routes.hosts.into_iter().enumerate() {
                 demands.push(Demand {
-                    id: format!(
-                        "invite-review:{}:{index}",
-                        DrawerId::new(record.invite_drawer)
-                    ),
+                    id: format!("invite-review:{}:{index}", record.invite_drawer),
                     local: GroupKey(usher.id().to_bytes()),
                     contact,
                     expires_at: record.expires_at,

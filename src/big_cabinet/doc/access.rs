@@ -306,12 +306,9 @@ impl DocsService {
     ) -> Result<(), DocsError> {
         if let DomainAuthority::Scoped(scope) = authority {
             let reaches = scope.drawer_steward
-                || scope
-                    .drawers
-                    .get(&DocId::new(drawer.node().0))
-                    .is_some_and(|reach| {
-                        reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
-                    });
+                || scope.drawers.get(&drawer.doc()).is_some_and(|reach| {
+                    reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
+                });
             if !reaches && !scope.write.contains_key(doc) {
                 return Err(DocsError::Denied);
             }

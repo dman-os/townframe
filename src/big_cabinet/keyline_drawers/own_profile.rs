@@ -188,8 +188,7 @@ impl KeylineDrawers {
         self.found_in(&open, &reservation, history).await?;
 
         let ticket = DocTicket {
-            drawer: open.reference().drawer,
-            descriptor: Some(open.reference().descriptor.clone()),
+            drawer: open.drawer(),
             doc: doc.clone(),
             access: DocAccess::PrekeyBundle(PrekeyBundleAccess {
                 bundle: encode_b64url(reader.to_bytes().as_slice()),
@@ -207,7 +206,7 @@ impl KeylineDrawers {
         realms
             .put_own_profile(&OwnProfile {
                 person,
-                drawer: open.reference().clone(),
+                drawer: open.drawer(),
                 doc,
             })
             .await?;
@@ -217,11 +216,11 @@ impl KeylineDrawers {
     async fn open_own_profile(&self, own: &OwnProfile) -> Result<OpenDrawer, HostError> {
         let founder = self
             .realms()
-            .founder(own.drawer.drawer)
+            .founder(own.drawer)
             .await?
             .expect("the profile's row refers to its founder");
         self.register_steward(founder.steward);
-        Ok(OpenDrawer::open(self.hive(), founder, own.drawer.clone()).await?)
+        Ok(OpenDrawer::open(self.hive(), founder).await?)
     }
 
     /// This node's profile as `scope` is shown it, signed for its proxy.
@@ -248,9 +247,7 @@ impl KeylineDrawers {
         .expect("the ticket is written before the profile is remembered");
         let served = match host {
             Some((host, expires)) => {
-                let agreement = self
-                    .host_temporary(*open.acting(), open.reference(), &host, expires)
-                    .await?;
+                let agreement = self.host_temporary(*open.acting(), &host, expires).await?;
                 let card = self.link_card(agreement, expires).await?;
                 Some(node(&card, &host.addresses))
             }

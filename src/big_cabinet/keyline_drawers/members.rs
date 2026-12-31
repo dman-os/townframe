@@ -34,7 +34,7 @@ use std::sync::Arc;
 use big_cabinet_core::anchoring::MemberRole;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerDescriptor;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleEntry;
 use big_cabinet_core::drawer::node::RoleKind;
@@ -55,6 +55,7 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
 use super::descriptor_doc;
+use super::found::descriptor_edges;
 use super::found::key;
 use super::realm::Realm;
 use crate::hive::Founding;
@@ -78,14 +79,15 @@ fn power_of(level: Level) -> Power {
 #[derive(Debug, thiserror::Error)]
 pub enum DrawerError {
     /// The hive does not hold the descriptor doc, or holds it with no descriptor in it yet (its
-    /// content has not been delivered).
+    /// content has not been delivered), or knows of no owner of the drawer it states who names it (a
+    /// certificate has not been delivered, or the document states somebody else's drawer).
     #[error("the hive does not hold the descriptor doc")]
     Absent,
     /// The hive holds the descriptor doc but the acting realm cannot read it: it has not been
     /// admitted yet, or no longer reads the drawer's metadata.
     #[error("the acting realm cannot read the descriptor")]
     Unreadable,
-    #[error("the descriptor is missing or does not name this drawer")]
+    #[error("the document is not a well-formed drawer descriptor")]
     NotADescriptor,
     #[error("the descriptor cannot be read or written: {0}")]
     Descriptor(String),
@@ -125,7 +127,6 @@ pub struct OpenDrawer {
     /// The realm this node acts through in the drawer: its steward signs admin acts, its device
     /// the rest (ADR 073 section 7).
     acting: Realm,
-    reference: DrawerRef,
     descriptor: DrawerDescriptor,
     // A broken source binding must not suppress unrelated metadata.
     founding: descriptor_doc::FoundingDirectory,
@@ -142,15 +143,11 @@ fn group(node: GroupKey) -> GroupId {
 }
 
 impl OpenDrawer {
-    /// Open the drawer `reference` names as `by`: read its descriptor doc and accept it only if it
-    /// names the drawer it was found for. A reference whose descriptor names another drawer is
-    /// somebody else's.
-    pub async fn open(
-        hive: &Arc<Hive>,
-        acting: Realm,
-        reference: DrawerRef,
-    ) -> Result<Self, DrawerError> {
-        let document = crate::hive::document_id(&reference.descriptor)
+    /// Open the drawer `acting` is a realm of: read its descriptor doc, and accept it only if an owner
+    /// of the Drawer node it states names it back ([`descriptor_edges`]). A document can state any
+    /// node, somebody else's too.
+    pub async fn open(hive: &Arc<Hive>, acting: Realm) -> Result<Self, DrawerError> {
+        let document = crate::hive::document_id(&acting.drawer.doc())
             .map_err(|_| DrawerError::NotADescriptor)?;
         // Check directory presence, standing, and stored content before `get_doc` (which binds the
         // handle immediately): while only keyhive admission events have arrived (`tree_rev == 0`),
@@ -200,13 +197,17 @@ impl OpenDrawer {
         // A held doc that carries no descriptor datum is one whose content has not been delivered
         // yet (a fresh hydration), the same as not holding it: the open is retried when it moves.
         let descriptor = descriptor.ok_or(DrawerError::Absent)?;
-        if descriptor.drawer_id() != reference.drawer {
-            return Err(DrawerError::NotADescriptor);
+        let node =
+            Identifier::from_bytes(descriptor.drawer.0).map_err(|_| DrawerError::NotADescriptor)?;
+        if !descriptor_edges(hive, node)
+            .await
+            .contains(&Identifier::from(document))
+        {
+            return Err(DrawerError::Absent);
         }
         Ok(Self {
             hive: Arc::clone(hive),
             acting,
-            reference,
             descriptor,
             descriptor_heads,
             founding,
@@ -217,8 +218,13 @@ impl OpenDrawer {
         &self.descriptor
     }
 
-    pub fn reference(&self) -> &DrawerRef {
-        &self.reference
+    pub fn drawer(&self) -> DrawerId {
+        self.acting.drawer
+    }
+
+    /// The Drawer node.
+    pub(super) fn node(&self) -> Identifier {
+        identifier(self.descriptor.drawer)
     }
 
     pub fn acting(&self) -> &Realm {
@@ -241,7 +247,7 @@ impl OpenDrawer {
     /// Callers also have to check the acting realm's live authority on the doc.
     pub fn cipher_meta_doc(&self) -> Option<&big_cabinet_core::DocId> {
         self.founding
-            .member_metadata(&self.descriptor, &self.reference.descriptor)
+            .member_metadata(&self.descriptor, &self.drawer().doc())
     }
 
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
@@ -289,7 +295,7 @@ impl OpenDrawer {
         mut plan: Plan<sqlite_rs::Database>,
         next: DrawerDescriptor,
     ) -> Result<(), DrawerError> {
-        let document: DocumentId = crate::hive::document_id(&self.reference.descriptor)
+        let document: DocumentId = crate::hive::document_id(&self.drawer().doc())
             .map_err(|_| DrawerError::NotADescriptor)?;
         let handle = self
             .hive
@@ -556,7 +562,7 @@ impl OpenDrawer {
             Roots::Explicit(vec![(Principal::Id(identifier(managers)), Power::Admin)]),
             Some(&reserved),
         );
-        batch.add(links, group(self.reference.drawer.node()), Power::Edit);
+        batch.add(links, GroupId::from(self.node()), Power::Edit);
         let mut next = self.descriptor.clone();
         next.roles.push(RoleEntry {
             role: RoleKind::Links,
@@ -617,7 +623,7 @@ impl OpenDrawer {
     // to the drawer; a handle opened before that cut must not use the old seats.
     async fn active_curators(&self) -> Result<Identifier, DrawerError> {
         let curators = identifier(self.role(RoleKind::Curators)?);
-        let drawer = identifier(self.reference.drawer.node());
+        let drawer = self.node();
         if self.hive.standing(drawer, &[curators]).await[0] < Some(Power::Edit) {
             return Err(DrawerError::Denied {
                 needs: RoleKind::Curators,
@@ -704,7 +710,7 @@ impl OpenDrawer {
             self.role(RoleKind::MemberDocs)?,
         ];
         let old_links = self.descriptor.role(&RoleKind::Links);
-        let drawer = group(self.reference.drawer.node());
+        let drawer = GroupId::from(self.node());
         let (managers, members, curators) = futures::join!(
             self.roster(old_managers),
             self.roster(old_members),

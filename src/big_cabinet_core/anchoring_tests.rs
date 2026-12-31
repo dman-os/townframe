@@ -1,21 +1,17 @@
 use serde_json::json;
 
 use super::*;
-use crate::DocId;
 use crate::drawer::GroupKey;
 
-fn drawer() -> DrawerRef {
-    DrawerRef {
-        drawer: GroupKey([1; 32]).into(),
-        descriptor: DocId::new([2; 32]),
-    }
+fn drawer() -> DrawerId {
+    DrawerId::new([1; 32])
 }
 
 #[test]
 fn request_carries_terms_without_an_allowance() {
     let mut wire = json!({
         "request": ([3u8; 16]),
-        "reference": drawer(),
+        "drawer": drawer(),
         "introducer": ([4u8; 32]),
         "expiresAtMs": 123,
         "limits": {"bytes": 4194304, "objects": 1000, "concurrent": 4}

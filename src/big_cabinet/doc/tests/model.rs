@@ -596,9 +596,7 @@ async fn run(
                     actor.clone(),
                     node.capability(actor, scope).await.unwrap(),
                     WriteDatums {
-                        drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                            big_cabinet_core::drawer::GroupKey([0; 32]),
-                        ),
+                        drawer: big_cabinet_core::drawer::node::DrawerId::new([0; 32]),
                         command: Some(format!("{case}/{step}").try_into().unwrap()),
                         doc_id: model.document.clone(),
                         mode: mode.request(&model),

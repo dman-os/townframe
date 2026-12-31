@@ -96,10 +96,8 @@ pub(super) async fn found<E: Send + 'static>(
     )
     .await
     .map_err(InviteHostError::Failed)?;
-    let drawer =
-        Identifier::from_bytes(open.reference().drawer.node().0).expect("valid drawer key");
     let founding = Founding::new()
-        .rooted(vec![(Principal::Id(drawer), Power::Edit)])
+        .rooted(vec![(Principal::Id(open.node()), Power::Edit)])
         .with_history(history)
         .reserved(&reservation);
     let steward = open.acting().steward;

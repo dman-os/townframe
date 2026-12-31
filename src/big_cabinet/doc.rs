@@ -455,13 +455,10 @@ impl DocsService {
                 ),
                 AccessRequest::Create(drawer) => Ok(scope.create.contains(&drawer)
                     || scope.drawer_steward
-                    || scope
-                        .drawers
-                        .get(&DocId::new(drawer.node().0))
-                        .is_some_and(|reach| {
-                            reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
-                                && !reach.write.admits_nothing()
-                        })),
+                    || scope.drawers.get(&drawer.doc()).is_some_and(|reach| {
+                        reach.access >= big_cabinet_core::drawer::DrawerAccess::Write
+                            && !reach.write.admits_nothing()
+                    })),
                 AccessRequest::Read(doc) => Ok(Self::reach(
                     access_policy,
                     context,
@@ -487,7 +484,7 @@ impl DocsService {
         }
         scope
             .drawers
-            .get(&DocId::new(drawer.node().0))
+            .get(&drawer.doc())
             .map_or(DatumKinds::All, |reach| reach.write.clone())
     }
 

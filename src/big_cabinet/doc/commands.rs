@@ -24,7 +24,7 @@ use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DocsError;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::Database;
@@ -68,9 +68,6 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Detail {
-    CreateDrawer {
-        drawer: big_cabinet_core::drawer::node::DrawerId,
-    },
     AddEntry {
         share: Option<big_cabinet_core::drawer::ShareId>,
     },
@@ -122,17 +119,11 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    fn drawer_ref(&self) -> DrawerRef {
-        let Some(Detail::CreateDrawer { drawer }) = &self.detail else {
-            unreachable!("a drawer command records its drawer id");
-        };
-        DrawerRef {
-            drawer: *drawer,
-            descriptor: self
-                .document
-                .clone()
-                .expect("a drawer reserves its descriptor before minting"),
-        }
+    fn drawer(&self) -> DrawerId {
+        self.document
+            .as_ref()
+            .and_then(DrawerId::of)
+            .expect("a drawer command reserves its drawer before minting")
     }
 }
 
@@ -304,7 +295,7 @@ impl Commands {
         command: &CommandId,
         digest: [u8; 32],
         actor: Uuid7,
-    ) -> Result<Option<DrawerRef>, DocsError> {
+    ) -> Result<Option<DrawerId>, DocsError> {
         let Some(row) = self.get(command).await? else {
             return Ok(None);
         };
@@ -318,7 +309,7 @@ impl Commands {
                 command: command.clone(),
             });
         }
-        Ok(Some(row.drawer_ref()))
+        Ok(Some(row.drawer()))
     }
 
     pub(crate) async fn claim_drawer(
@@ -326,30 +317,28 @@ impl Commands {
         command: &CommandId,
         digest: [u8; 32],
         actor: Uuid7,
-        reserved: &DrawerRef,
+        reserved: DrawerId,
     ) -> Result<(), DocsError> {
         self.begin(
             command,
             Kind::CreateDrawer,
             digest,
             actor,
-            Some(&reserved.descriptor),
-            Some(&Detail::CreateDrawer {
-                drawer: reserved.drawer,
-            }),
+            Some(&reserved.doc()),
+            None,
         )
         .await
     }
 
-    pub(crate) async fn pending_drawers(&self) -> Result<Vec<(CommandId, DrawerRef)>, DocsError> {
+    pub(crate) async fn pending_drawers(&self) -> Result<Vec<(CommandId, DrawerId)>, DocsError> {
         Ok(sqlite::unresolved_commands(&self.sql, 1)
             .await
             .map_err(storage)?
             .into_iter()
             .map(decode)
             .map(|row| {
-                let reference = row.drawer_ref();
-                (row.command, reference)
+                let drawer = row.drawer();
+                (row.command, drawer)
             })
             .collect())
     }

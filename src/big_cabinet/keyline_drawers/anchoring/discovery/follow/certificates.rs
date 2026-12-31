@@ -123,12 +123,23 @@ impl Discovery {
         grants: BTreeMap<Identifier, Vec<Delegated>>,
         dirty: &mut Dirty,
     ) -> Result<(), HostError> {
-        let roles: Drawers = grants
+        let mut roles: Drawers = grants
             .keys()
             .filter_map(|key| self.roles.get(key))
             .flatten()
             .copied()
             .collect();
+        for edge in grants.values().flatten() {
+            roles.extend(
+                self.roles
+                    .get(&edge.audience)
+                    .into_iter()
+                    .flatten()
+                    .filter(|id| {
+                        !self.views.contains_key(id) && id.to_bytes() == edge.audience.to_bytes()
+                    }),
+            );
+        }
         for id in roles {
             self.refresh(drawers, id, dirty).await?;
         }

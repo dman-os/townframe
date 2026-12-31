@@ -19,7 +19,6 @@ use big_cabinet_core::drawer::ListEntries;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::views::DrawerView;
@@ -61,9 +60,9 @@ use crate::keyline_drawers::test_hive::whole;
 use crate::keyline_drawers::test_hive::write_and_project;
 use crate::keyline_drawers::titles::DrawerText;
 
-/// A drawer founded by `test.people[founder]`, which this node is not in yet: its reference and
+/// A drawer founded by `test.people[founder]`, which this node is not in yet: its id and
 /// the founder opened on it.
-async fn founded_by_a_person(test: &TestNode, founder: usize) -> (DrawerRef, OpenDrawer) {
+async fn founded_by_a_person(test: &TestNode, founder: usize) -> (DrawerId, OpenDrawer) {
     let reserved = Reserved::new(&test.hive);
     let realm = test.people[founder].founder(&reserved);
     let founded = found_drawer(
@@ -78,10 +77,8 @@ async fn founded_by_a_person(test: &TestNode, founder: usize) -> (DrawerRef, Ope
     )
     .await
     .unwrap();
-    let open = OpenDrawer::open(&test.hive, realm, founded.reference.clone())
-        .await
-        .unwrap();
-    (founded.reference, open)
+    let open = OpenDrawer::open(&test.hive, realm).await.unwrap();
+    (founded.drawer, open)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -98,14 +95,11 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
         let command = CommandId::try_from("root.createDrawer".to_owned()).unwrap();
         let digest = [3; 32];
         let reserved = Reserved::new(&test.hive);
-        let reference = DrawerRef {
-            drawer: reserved.drawer(),
-            descriptor: reserved.descriptor(),
-        };
+        let drawer = reserved.drawer();
         let claim = async |who| {
             drawers
                 .commands
-                .claim_drawer(&command, digest, who, &reference)
+                .claim_drawer(&command, digest, who, drawer)
                 .await
         };
         claim(actor).await.unwrap();
@@ -128,12 +122,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
             let reserved = reserved.record(&test.db).await.unwrap();
             let realm = drawers
                 .realms
-                .mint(
-                    reference.drawer,
-                    reserved.proxy(),
-                    &reference.descriptor,
-                    DrawerUse::Ordinary,
-                )
+                .mint(drawer, reserved.proxy(), DrawerUse::Ordinary)
                 .await
                 .unwrap();
             if committed {
@@ -163,12 +152,7 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
             );
         }
         assert_eq!(
-            reopened
-                .realms
-                .get(reference.drawer)
-                .await
-                .unwrap()
-                .is_some(),
+            reopened.realms.get(drawer).await.unwrap().is_some(),
             committed
         );
         let replay = async || {
@@ -178,11 +162,11 @@ async fn create_drawer_recovers_each_side_of_the_founding_commit() {
                 .unwrap()
         };
         let actual = replay().await;
-        assert_eq!(actual == reference, committed);
+        assert_eq!(actual == drawer, committed);
         assert_eq!(replay().await, actual);
         let views = reopened.list_drawers().await.unwrap();
         assert_eq!(views.len(), 1);
-        assert_eq!(views[0].drawer, actual.drawer);
+        assert_eq!(views[0].drawer, actual);
         drop(reopened);
         test.hive.shutdown().await;
     }
@@ -198,17 +182,12 @@ async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_foun
     let drawers = test.drawers().await;
     let first = drawers.default_drawer().await.unwrap();
     assert_eq!(drawers.default_drawer().await.unwrap(), first, "stable");
-    let text = drawers.drawer_text(first.drawer).await.unwrap();
+    let text = drawers.drawer_text(first).await.unwrap();
     assert_eq!(text.title.as_deref(), Some("Main drawer"));
     assert!(text.description.is_some());
-    let entry = drawers
-        .realms()
-        .realm_entry(first.drawer)
-        .await
-        .unwrap()
-        .unwrap();
+    let entry = drawers.realms().realm_entry(first).await.unwrap().unwrap();
     assert!(entry.realm_default, "the realm row says it is the default");
-    assert_eq!(entry.reference(), first);
+    assert_eq!(entry.realm.drawer, first);
     let views = drawers.list_drawers().await.unwrap();
     assert_eq!(views.len(), 1);
     assert!(views[0].realm_default);
@@ -216,17 +195,14 @@ async fn the_default_drawer_is_created_once_as_the_realm_marked_default_and_foun
     let plain = drawers.create(DocKind::everything(), false).await.unwrap();
     assert_eq!(drawers.default_drawer().await.unwrap(), first);
     assert_ne!(
-        drawers.realm(plain.drawer).await.unwrap().group,
-        drawers.realm(first.drawer).await.unwrap().group,
+        drawers.realm(plain).await.unwrap().group,
+        drawers.realm(first).await.unwrap().group,
         "one realm per drawer"
     );
     assert_eq!(drawers.list_drawers().await.unwrap().len(), 2);
-    let stranger = DrawerRef {
-        drawer: DrawerId::new(GroupKey([5; 32])),
-        descriptor: first.descriptor.clone(),
-    };
+    let stranger = DrawerId::new([5; 32]);
     assert!(matches!(
-        drawers.get(stranger).await,
+        drawers.open_drawer(stranger).await,
         Err(HostError::NoRealm(_))
     ));
     let again = test.drawers().await;
@@ -254,7 +230,7 @@ impl RealmObserver for FirstMint {
             match &self.action {
                 AfterRegistration::LoseDevice(secrets) => {
                     let (service, name) =
-                        keyring_name(NODE, "seed", "device", &realm.drawer.node().0);
+                        keyring_name(NODE, "seed", "device", &realm.drawer.to_bytes());
                     assert!(secrets.delete_secret(service, &name).await.unwrap());
                 }
                 AfterRegistration::Pause(registered) => {
@@ -302,7 +278,7 @@ async fn failed_initial_signing_releases_both_hive_registrations() {
     assert_eq!(test.hive.individuals(), before);
     assert!(!drawers.is_steward(lost.steward));
     let retry = drawers.default_drawer().await.unwrap();
-    assert_ne!(retry.drawer, lost.drawer);
+    assert_ne!(retry, lost.drawer);
     assert_eq!(drawers.held_drawers().await.unwrap(), [retry]);
     drop(drawers);
     test.hive.shutdown().await;
@@ -317,7 +293,7 @@ async fn concurrent_first_use_founds_one_default_and_one_system_drawer() {
     let lookup = async || {
         let default = drawers.default_drawer().await.unwrap();
         let system = Placement::system(Arc::clone(&drawers)).await.unwrap();
-        [default, system.reference().clone()]
+        [default, system.drawer()]
     };
     let (a, b, explicit) = tokio::join!(
         lookup(),
@@ -344,8 +320,7 @@ async fn check_interrupted_creation(used_as: DrawerUse) {
         DrawerUse::System => Placement::system(Arc::clone(drawers))
             .await
             .unwrap()
-            .reference()
-            .clone(),
+            .drawer(),
         DrawerUse::Ordinary => unreachable!(),
     };
     let test = node(1).await;
@@ -386,7 +361,7 @@ async fn check_interrupted_creation(used_as: DrawerUse) {
         // can clean them up, even if the keyring lost one of them.
         test.hive.unregister_individual(interrupted.steward).await;
         test.hive.unregister_individual(interrupted.device).await;
-        let (service, name) = keyring_name(NODE, "seed", "device", &interrupted.drawer.node().0);
+        let (service, name) = keyring_name(NODE, "seed", "device", &interrupted.drawer.to_bytes());
         assert!(test.secrets.delete_secret(service, &name).await.unwrap());
     }
     let reopened = test.drawers().await;
@@ -397,7 +372,7 @@ async fn check_interrupted_creation(used_as: DrawerUse) {
     // already make Realms::seed and Realms::kek report unavailable.
     for role in ["steward", "device"] {
         for kind in ["seed", "kek"] {
-            let (service, name) = keyring_name(NODE, kind, role, &interrupted.drawer.node().0);
+            let (service, name) = keyring_name(NODE, kind, role, &interrupted.drawer.to_bytes());
             assert!(
                 test.secrets
                     .get_secret(service, &name)
@@ -410,7 +385,7 @@ async fn check_interrupted_creation(used_as: DrawerUse) {
     }
 
     let retry = lookup(&reopened).await;
-    assert_ne!(retry.drawer, interrupted.drawer);
+    assert_ne!(retry, interrupted.drawer);
     assert_eq!(lookup(&reopened).await, retry);
     assert_eq!(reopened.held_drawers().await.unwrap(), [retry]);
     drop(reopened);
@@ -429,7 +404,7 @@ async fn check_cancelled_mint(teardown: bool) {
     let drawers = test.drawers().await;
     let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
     let drawer = reserved.drawer();
-    let (service, name) = keyring_name(NODE, "seed", "device", &drawer.node().0);
+    let (service, name) = keyring_name(NODE, "seed", "device", &drawer.to_bytes());
     let (started, entered) = tokio::sync::oneshot::channel();
     let (release, resume) = tokio::sync::oneshot::channel();
     let secrets = Arc::clone(&test.secrets);
@@ -485,29 +460,20 @@ async fn reopen_preserves_the_receipt_between_commit_and_directory_publication()
     let digest = [7; 32];
     let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
     let drawer = reserved.drawer();
-    let reference = DrawerRef {
-        drawer,
-        descriptor: reserved.descriptor(),
-    };
     drawers
         .commands
-        .claim_drawer(&command, digest, actor, &reference)
+        .claim_drawer(&command, digest, actor, drawer)
         .await
         .unwrap();
     let realm = drawers
         .realms
-        .mint(
-            drawer,
-            reserved.proxy(),
-            &reference.descriptor,
-            DrawerUse::Ordinary,
-        )
+        .mint(drawer, reserved.proxy(), DrawerUse::Ordinary)
         .await
         .unwrap();
     // Model the boundary where the Hive transaction is durable but directory
     // lookup still hides its reserved descriptor. Neither a failed boot nor
     // a retry allocating a second identity is a valid outcome.
-    sqlite::commit_local_founding(&test.db, drawer.node().0.to_vec())
+    sqlite::commit_local_founding(&test.db, drawer.to_bytes().to_vec())
         .await
         .unwrap();
     drop(drawers);
@@ -518,7 +484,7 @@ async fn reopen_preserves_the_receipt_between_commit_and_directory_publication()
             .replay_drawer(&command, digest, actor)
             .await
             .unwrap(),
-        Some(reference)
+        Some(drawer)
     );
     assert_eq!(reopened.realm(drawer).await.unwrap(), realm);
     assert!(reopened.pending.lock().unwrap().contains_key(&drawer));
@@ -534,10 +500,10 @@ async fn a_founding_that_lost_its_reservation_must_not_commit() {
     let drawers = test.drawers().await;
     let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
     let drawer = reserved.drawer();
-    let descriptor = reserved.descriptor();
+    let descriptor = drawer.doc();
     let realm = drawers
         .realms
-        .mint(drawer, reserved.proxy(), &descriptor, DrawerUse::Default)
+        .mint(drawer, reserved.proxy(), DrawerUse::Default)
         .await
         .unwrap();
     realm.register(&drawers).await.unwrap();
@@ -584,10 +550,9 @@ async fn reopen_tracks_a_local_founding_committed_before_its_reply() {
     let drawers = test.drawers().await;
     let reserved = Reserved::new(&test.hive).record(&test.db).await.unwrap();
     let drawer = reserved.drawer();
-    let descriptor = reserved.descriptor();
     let realm = drawers
         .realms
-        .mint(drawer, reserved.proxy(), &descriptor, DrawerUse::Default)
+        .mint(drawer, reserved.proxy(), DrawerUse::Default)
         .await
         .unwrap();
     realm.register(&drawers).await.unwrap();
@@ -610,7 +575,7 @@ async fn reopen_tracks_a_local_founding_committed_before_its_reply() {
 
     let reopened = test.drawers().await;
     assert!(reopened.followed.is_tracked(drawer).await.unwrap());
-    assert_eq!(reopened.default_drawer().await.unwrap(), founded.reference);
+    assert_eq!(reopened.default_drawer().await.unwrap(), founded.drawer);
     assert!(test.hive.individuals().contains(&realm.device));
     assert!(reopened.is_steward(realm.steward));
     assert!(sqlite::local_foundings(&test.db).await.unwrap().is_empty());
@@ -648,15 +613,15 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
     use crate::keyline_drawers::placement::Placement;
     use crate::keyline_drawers::signed;
 
-    async fn lookup(drawers: &Arc<KeylineDrawers>) -> [DrawerRef; 2] {
+    async fn lookup(drawers: &Arc<KeylineDrawers>) -> [DrawerId; 2] {
         let default = drawers.default_drawer().await.unwrap();
         let system = Placement::system(Arc::clone(drawers)).await.unwrap();
-        [default, system.reference().clone()]
+        [default, system.drawer()]
     }
 
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let references = lookup(&drawers).await;
+    let ids = lookup(&drawers).await;
     let expected = [
         (
             "Main drawer",
@@ -669,16 +634,16 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
     ];
     let key = |slot: &'static str| DatumKey::from_text(TextDatum::ID, slot).unwrap();
     let mut cleared = Vec::new();
-    for (reference, (title, description)) in references.iter().zip(expected) {
-        let open = drawers.open_drawer(reference.drawer).await.unwrap();
+    for (drawer, (title, description)) in ids.into_iter().zip(expected) {
+        let open = drawers.open_drawer(drawer).await.unwrap();
         let roster = open.verified_roster_source().await.unwrap();
         assert_eq!(
             roster,
             crate::hive::document_id(open.descriptor().roster.as_ref().unwrap()).unwrap()
         );
         let device = open.acting().device;
-        let descriptor = reference.descriptor.clone();
-        read_hydrated(&test.hive, &reference.descriptor, move |doc| {
+        let descriptor = drawer.doc();
+        read_hydrated(&test.hive, &drawer.doc(), move |doc| {
             // A signed follow-up edit would pass Gate too, but leave a crash window.
             let heads = doc.get_heads();
             let [founding] = heads.as_slice() else {
@@ -729,7 +694,7 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
             &test.hive,
             device,
             device,
-            &reference.descriptor,
+            &drawer.doc(),
             vec![],
             [key(TITLE), key(DESCRIPTION)].into(),
         )
@@ -742,11 +707,11 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
     drop(drawers);
 
     let reopened = test.drawers().await;
-    assert_eq!(lookup(&reopened).await, references);
-    for (reference, (roster, heads)) in references.iter().zip(cleared) {
-        let open = reopened.open_drawer(reference.drawer).await.unwrap();
+    assert_eq!(lookup(&reopened).await, ids);
+    for (drawer, (roster, heads)) in ids.into_iter().zip(cleared) {
+        let open = reopened.open_drawer(drawer).await.unwrap();
         assert_eq!(open.verified_roster_source().await.unwrap(), roster);
-        read_hydrated(&test.hive, &reference.descriptor, move |doc| {
+        read_hydrated(&test.hive, &drawer.doc(), move |doc| {
             assert_eq!(
                 doc.get_heads(),
                 heads,
@@ -769,12 +734,8 @@ async fn default_and_system_drawer_text_is_signed_at_founding_and_not_reseeded_o
 async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dismissed() {
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
-    let group = drawers
-        .prepare_admission(reference.clone())
-        .await
-        .unwrap()
-        .group;
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let group = drawers.prepare_admission(drawer).await.unwrap().group;
     assert!(drawers.list_drawers().await.unwrap().is_empty());
     assert!(drawers.held_drawers().await.unwrap().is_empty());
 
@@ -789,11 +750,8 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
             level: MemberLevel::Read
         }
     );
-    assert_eq!(
-        drawers.held_drawers().await.unwrap(),
-        vec![reference.clone()]
-    );
-    drawers.dismiss(reference.drawer).await.unwrap();
+    assert_eq!(drawers.held_drawers().await.unwrap(), vec![drawer]);
+    drawers.dismiss(drawer).await.unwrap();
     assert_eq!(drawers.list_drawers().await.unwrap().len(), 1);
 
     owner.remove_member(group_id(group)).await.unwrap();
@@ -805,15 +763,10 @@ async fn a_drawer_shows_the_standing_it_is_held_at_and_lapses_visibly_until_dism
         "kept, with its position"
     );
     assert!(drawers.held_drawers().await.unwrap().is_empty());
-    drawers.dismiss(reference.drawer).await.unwrap();
+    drawers.dismiss(drawer).await.unwrap();
     assert!(drawers.list_drawers().await.unwrap().is_empty());
     assert!(
-        drawers
-            .realms()
-            .get(reference.drawer)
-            .await
-            .unwrap()
-            .is_none(),
+        drawers.realms().get(drawer).await.unwrap().is_none(),
         "the realm was given up"
     );
     drop((owner, drawers));
@@ -827,21 +780,21 @@ async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_write
     let test = node(1).await;
     let drawers = test.drawers().await;
     let other = drawers.default_drawer().await.unwrap();
-    let original = drawers.drawer_text(other.drawer).await.unwrap();
+    let original = drawers.drawer_text(other).await.unwrap();
     assert!(original.title.is_some());
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let open = drawers.open_drawer(drawer.drawer).await.unwrap();
+    let open = drawers.open_drawer(drawer).await.unwrap();
     let mut changed = open.descriptor().clone();
-    changed.cipher_meta = Some(other.descriptor.clone());
+    changed.cipher_meta = Some(other.doc());
     edit_hydrated(
         &test.hive,
-        &drawer.descriptor,
+        &drawer.doc(),
         open.acting().steward,
         move |tx| descriptor_doc::write(tx, &changed),
     )
     .await
     .unwrap();
-    let text = drawers.drawer_text(drawer.drawer).await.unwrap();
+    let text = drawers.drawer_text(drawer).await.unwrap();
     assert_eq!(
         text,
         DrawerText::default(),
@@ -851,19 +804,14 @@ async fn a_rewritten_member_metadata_pointer_cannot_redirect_text_reads_or_write
         .metadata_interests(&mut Default::default())
         .await
         .unwrap();
-    assert!(!interests.contains(&(open.acting().device, other.descriptor.clone())));
+    assert!(!interests.contains(&(open.acting().device, other.doc())));
     assert!(interests.contains(&(open.acting().device, open.descriptor().member_list.clone())));
     let private = DrawerText {
         title: Some("Members only".into()),
         description: None,
     };
-    assert!(
-        drawers
-            .change_text(drawer.drawer, private, true)
-            .await
-            .is_err()
-    );
-    assert_eq!(drawers.drawer_text(other.drawer).await.unwrap(), original);
+    assert!(drawers.change_text(drawer, private, true).await.is_err());
+    assert_eq!(drawers.drawer_text(other).await.unwrap(), original);
     drop((open, drawers));
     test.hive.shutdown().await;
 }
@@ -878,10 +826,10 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
 
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
     let cipher_meta = owner.cipher_meta_doc().unwrap();
     for (doc, title, description) in [
-        (&reference.descriptor, "Public", "Public description"),
+        (&drawer.doc(), "Public", "Public description"),
         (cipher_meta, "Members", "Members description"),
     ] {
         signed::edit(
@@ -896,29 +844,20 @@ async fn drawer_text_follows_the_reading_realm_even_when_the_founder_shares_the_
         .await
         .unwrap();
     }
-    let admission = drawers.prepare_admission(reference.clone()).await.unwrap();
+    let admission = drawers.prepare_admission(drawer).await.unwrap();
     let proxy = group_id(admission.group);
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
-    assert_eq!(
-        drawers.held_drawers().await.unwrap(),
-        vec![reference.clone()]
-    );
-    let reader = drawers.open_drawer(reference.drawer).await.unwrap();
+    assert_eq!(drawers.held_drawers().await.unwrap(), vec![drawer]);
+    let reader = drawers.open_drawer(drawer).await.unwrap();
     let private = crate::hive::document_id(cipher_meta).unwrap();
     assert!(reader.readable_by_realm(private).await);
 
     // Neither text changes. Try the previous standing's cached reading first,
     // then force a cold read. The founder can still read both documents.
     let check = async |expected: DrawerText| {
-        assert_eq!(
-            drawers.drawer_text(reference.drawer).await.unwrap(),
-            expected
-        );
-        drawers.texts.forget(&reference.descriptor);
-        assert_eq!(
-            drawers.drawer_text(reference.drawer).await.unwrap(),
-            expected
-        );
+        assert_eq!(drawers.drawer_text(drawer).await.unwrap(), expected);
+        drawers.texts.forget(&drawer.doc());
+        assert_eq!(drawers.drawer_text(drawer).await.unwrap(), expected);
     };
     check(DrawerText {
         title: Some("Members".into()),
@@ -967,7 +906,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     use crate::keyline_drawers::anchoring::Store;
     let test = node(2).await;
     let drawers = test.drawers().await;
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
     let store = Store::for_drawers(&drawers);
     let limits = Limits {
         bytes: 1024,
@@ -980,7 +919,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
     let expiry = now() + 600_000;
     let request = RequestAnchoring {
         request: [3; 16],
-        reference: reference.clone(),
+        drawer,
         introducer: Identifier::from(owner.acting().device).to_bytes(),
         expires_at_ms: expiry,
         limits,
@@ -999,14 +938,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        drawers
-            .realms()
-            .get(reference.drawer)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(drawers.realms().get(drawer).await.unwrap().is_none());
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
     assert!(
         hosting
@@ -1016,14 +948,12 @@ async fn activation_requires_exact_grant_and_service_identity() {
     );
     owner.remove_member(proxy).await.unwrap();
     // A member cannot turn the exact same group proof into a relay grant.
-    let stranger = test.people[1].invitee(&test.hive, reference.drawer).await;
+    let stranger = test.people[1].invitee(&test.hive, drawer).await;
     owner
         .add_member(group_id(stranger.group), MemberLevel::Read)
         .await
         .unwrap();
-    let member = OpenDrawer::open(&test.hive, stranger, reference.clone())
-        .await
-        .unwrap();
+    let member = OpenDrawer::open(&test.hive, stranger).await.unwrap();
     assert!(member.add_relay(proxy).await.is_err());
     drop(member);
     owner.add_relay(proxy).await.unwrap();
@@ -1051,7 +981,7 @@ async fn activation_requires_exact_grant_and_service_identity() {
         .await
         .unwrap();
     let mut wrong = row.clone();
-    wrong.request.reference.drawer = DrawerId::new(stranger.group);
+    wrong.request.drawer = DrawerId::new(stranger.group.0);
     assert!(matches!(
         hosting.offer(&wrong, now()).await,
         Err(crate::keyline_drawers::anchoring::Error::Conflict)
@@ -1059,20 +989,18 @@ async fn activation_requires_exact_grant_and_service_identity() {
     // Even an otherwise valid realm cannot substitute its device for the one in the signed proxy.
     let slot = crate::keyline_drawers::followed::sqlite::anchor_realm(
         &test.db,
-        reference.drawer.node().0.to_vec(),
+        drawer.to_bytes().to_vec(),
     )
     .await
     .unwrap()
     .unwrap();
     let forged = crate::keyline_drawers::realm::Realm {
-        drawer: reference.drawer,
+        drawer,
         group: offer.group,
         device: stranger.device,
         steward: crate::keyline_drawers::realm::individual_of(&slot.steward.unwrap()),
     };
-    let substituted = OpenDrawer::open(&test.hive, forged, reference.clone())
-        .await
-        .unwrap();
+    let substituted = OpenDrawer::open(&test.hive, forged).await.unwrap();
     assert!(matches!(
         crate::keyline_drawers::anchoring::verify(&substituted).await,
         Err(crate::keyline_drawers::anchoring::Error::Standing)
@@ -1110,12 +1038,10 @@ async fn activation_requires_exact_grant_and_service_identity() {
         Some(Power::Edit)
     );
     assert_eq!(
-        test.hive
-            .agent_access_on(device, group_id(reference.drawer.node()))
-            .await,
+        test.hive.agent_access_on(device, owner.node()).await,
         Some(Power::Relay)
     );
-    let meta = Identifier::from(crate::hive::document_id(&reference.descriptor).unwrap());
+    let meta = Identifier::from(crate::hive::document_id(&drawer.doc()).unwrap());
     assert_eq!(
         test.hive.agent_access_on(device, meta).await,
         Some(Power::Read)
@@ -1190,16 +1116,12 @@ async fn activation_requires_exact_grant_and_service_identity() {
 async fn a_prepared_admission_is_followed_by_the_driver_once_the_group_is_admitted() {
     let test = node(1).await;
     let drawers = test.drawers().await;
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
-    let group = drawers
-        .prepare_admission(reference.clone())
-        .await
-        .unwrap()
-        .group;
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let group = drawers.prepare_admission(drawer).await.unwrap().group;
     let mut moved = drawers.datum_set().subscribe_changes();
     let mut batches = drawers.datum_set().subscribe_moves();
     drawers.follow_admitted().await.unwrap();
-    assert!(!drawers.followed.is_tracked(reference.drawer).await.unwrap());
+    assert!(!drawers.followed.is_tracked(drawer).await.unwrap());
     assert!(!moved.has_changed().unwrap());
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1214,7 +1136,7 @@ async fn a_prepared_admission_is_followed_by_the_driver_once_the_group_is_admitt
         .add_member(group_id(group), MemberLevel::Read)
         .await
         .unwrap();
-    while !drawers.followed.is_tracked(reference.drawer).await.unwrap() {
+    while !drawers.followed.is_tracked(drawer).await.unwrap() {
         moved.changed().await.unwrap();
     }
     assert!(
@@ -1235,18 +1157,14 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
     let (worker, _tasks) = start_datum_worker(drawers.datum_set(), hive).await;
 
     let (curated, owner) = founded_by_a_person(&test, 0).await;
-    let group = drawers
-        .prepare_admission(curated.clone())
-        .await
-        .unwrap()
-        .group;
+    let group = drawers.prepare_admission(curated).await.unwrap().group;
     owner.add_curator(group_id(group)).await.unwrap();
     owner
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
     let by_curator = drawers
-        .create_owned(curated.drawer, "What it is for")
+        .create_owned(curated, "What it is for")
         .await
         .unwrap();
     let text = read_hydrated(hive, &by_curator, |doc| Ok(DrawerText::read(doc)));
@@ -1255,15 +1173,15 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
         Some("What it is for")
     );
 
-    roster_source(&drawers, curated.drawer).await;
-    let device = drawers.realm(curated.drawer).await.unwrap().device;
+    roster_source(&drawers, curated).await;
+    let device = drawers.realm(curated).await.unwrap().device;
     let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
     let shared = crate::hive::doc_id(elsewhere);
-    let added = share_doc(&drawers, curated.drawer, &shared).await.unwrap();
+    let added = share_doc(&drawers, curated, &shared).await.unwrap();
     assert_eq!(added.entry.item, Item::doc(shared.clone()));
     assert_eq!(added.entry.origin, EntryKind::Shared);
     let page = drawers
-        .list_entries(&DomainAuthority::Operator, whole(curated.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(curated))
         .await
         .unwrap();
     let mut listed: Vec<_> = puts(&page)
@@ -1280,17 +1198,13 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
     );
 
     let (plain, owner_of_plain) = founded_by_a_person(&test, 0).await;
-    let group = drawers
-        .prepare_admission(plain.clone())
-        .await
-        .unwrap()
-        .group;
+    let group = drawers.prepare_admission(plain).await.unwrap().group;
     owner_of_plain
         .add_member(group_id(group), MemberLevel::Edit)
         .await
         .unwrap();
     // Even an editor must not supply a document before the curator check.
-    let target = Identifier::from_bytes(plain.drawer.node().0).unwrap();
+    let target = owner_of_plain.node();
     let access = async || {
         hive.agent_access_on(target, Identifier::from(elsewhere))
             .await
@@ -1299,9 +1213,9 @@ async fn adding_a_doc_is_owned_when_created_in_the_drawer_and_shared_when_it_exi
     // The seat in the other drawer could sign this grant, and is not asked to.
     let by_member = add_entry(
         &drawers,
-        plain.drawer,
+        plain,
         Item::doc(shared),
-        Share::grant(Level::Edit, curated.drawer),
+        Share::grant(Level::Edit, curated),
     )
     .await;
     refused_curation(by_member.unwrap_err());
@@ -1317,9 +1231,8 @@ async fn what_a_curator_stated_stands_after_they_lose_the_seat_and_they_state_no
     let drawers = test.drawers().await;
     let hive = &test.hive;
     let (worker, _tasks) = start_datum_worker(drawers.datum_set(), hive).await;
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
-    let drawer = reference.drawer;
-    let group = group_id(drawers.prepare_admission(reference).await.unwrap().group);
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
+    let group = group_id(drawers.prepare_admission(drawer).await.unwrap().group);
     owner.add_member(group, MemberLevel::Edit).await.unwrap();
     owner.add_curator(group).await.unwrap();
     roster_source(&drawers, drawer).await;
@@ -1370,8 +1283,7 @@ async fn each_role_is_permitted_what_it_can_do() {
 
     let test = node(6).await;
     let drawers = test.drawers().await;
-    let (reference, open) = founded_by_a_person(&test, 0).await;
-    let drawer = reference.drawer;
+    let (drawer, open) = founded_by_a_person(&test, 0).await;
     drawers.track(&open).await.unwrap();
     let permitted = async |realm: &Realm| {
         let who = group_id(realm.group);
@@ -1458,27 +1370,27 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
     let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
 
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let device = drawers.realm(drawer.drawer).await.unwrap().device;
+    let device = drawers.realm(drawer).await.unwrap().device;
 
     // An owned doc (rooted in the drawer), a shared doc (founded elsewhere, granted in), and a
     // child drawer added to this one.
-    let owned = drawers.create_owned(drawer.drawer, "owned").await.unwrap();
+    let owned = drawers.create_owned(drawer, "owned").await.unwrap();
     let elsewhere = hive.create_doc(device, NewDoc::default()).await.unwrap();
     let shared = crate::hive::doc_id(elsewhere);
-    share_doc(&drawers, drawer.drawer, &shared).await.unwrap();
+    share_doc(&drawers, drawer, &shared).await.unwrap();
     let child = drawers.create(DocKind::everything(), false).await.unwrap();
     add_entry(
         &drawers,
-        drawer.drawer,
-        Item::drawer(child.drawer),
-        Share::grant(Level::Edit, child.drawer),
+        drawer,
+        Item::drawer(child),
+        Share::grant(Level::Edit, child),
     )
     .await
     .unwrap();
 
     // The operator acts as the realm device: live per-doc standing, and origin from the graph.
     let page = drawers
-        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(drawer))
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
@@ -1497,14 +1409,14 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
     let shared_entry = by_item(&Item::doc(shared.clone()));
     assert_eq!(shared_entry.origin, EntryKind::Shared);
     assert_eq!(shared_entry.you_can, Can::Edit);
-    let child_entry = by_item(&Item::drawer(child.drawer));
+    let child_entry = by_item(&Item::drawer(child));
     assert_eq!(child_entry.origin, EntryKind::Shared);
     assert_eq!(child_entry.you_can, Can::Edit);
     assert!(entries.iter().all(|entry| entry.added_by.is_none()));
-    // Targets are ordered ascending (a child item sorts by its node bytes as a doc id).
+    // Targets are ordered ascending (a child item sorts by its drawer id as a doc id).
     let sort_key = |entry: &Entry| match &entry.item {
         Item::Doc(doc) => doc.doc.clone(),
-        Item::Drawer(child) => DocId::new(child.drawer.node().0),
+        Item::Drawer(child) => child.drawer.doc(),
         other => panic!("unexpected item {other:?}"),
     };
     let keys: Vec<DocId> = entries.iter().map(|entry| sort_key(entry)).collect();
@@ -1517,11 +1429,11 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
 
     // A scoped Read guest is attenuated to Read on every entry, whatever the node's standing.
     let scope = HostScope {
-        drawers: [(drawer.drawer, DrawerAccess::Read)].into(),
+        drawers: [(drawer, DrawerAccess::Read)].into(),
         ..Default::default()
     };
     let page = drawers
-        .list_entries(&DomainAuthority::Scoped(scope), whole(drawer.drawer))
+        .list_entries(&DomainAuthority::Scoped(scope), whole(drawer))
         .await
         .unwrap();
     assert!(page.complete);
@@ -1545,7 +1457,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
 
     // A drawer founded by a person, which this node joins as a Read member.
-    let (reference, owner) = founded_by_a_person(&test, 0).await;
+    let (drawer, owner) = founded_by_a_person(&test, 0).await;
     let owner_device = owner.acting().device;
     let doc = crate::hive::doc_id(
         hive.create_doc(owner_device, NewDoc::default())
@@ -1558,16 +1470,16 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     hive.grant_doc_access(owner_device, document, shared, Power::Read)
         .await
         .unwrap();
-    let admission = drawers.prepare_admission(reference.clone()).await.unwrap();
+    let admission = drawers.prepare_admission(drawer).await.unwrap();
     let proxy = group_id(admission.group);
     owner.add_member(proxy, MemberLevel::Read).await.unwrap();
 
-    let source = roster_source(&drawers, reference.drawer).await;
+    let source = roster_source(&drawers, drawer).await;
     write_and_project(&hive, &index, &source, owner_device, vec![doc_entry(&doc)]).await;
 
     // The operator acts as this node's admitted realm device, which only reaches the doc at Read.
     let page = drawers
-        .list_entries(&DomainAuthority::Operator, whole(reference.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(drawer))
         .await
         .unwrap();
     assert!(page.caught_up && page.complete);
@@ -1583,7 +1495,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
                 &DomainAuthority::Operator,
                 ListEntries {
                     removed: true,
-                    ..whole(reference.drawer)
+                    ..whole(drawer)
                 },
             )
             .await
@@ -1594,15 +1506,11 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
         .unwrap();
     let item = Item::doc(doc.clone());
     refused_curation(
-        add_entry(&drawers, reference.drawer, item, Share::none())
+        add_entry(&drawers, drawer, item, Share::none())
             .await
             .unwrap_err(),
     );
-    refused_curation(
-        remove_doc(&drawers, reference.drawer, &doc)
-            .await
-            .unwrap_err(),
-    );
+    refused_curation(remove_doc(&drawers, drawer, &doc).await.unwrap_err());
     let after = read_hydrated(&hive, &source, |doc| Ok(doc.get_heads()))
         .await
         .unwrap();
@@ -1614,7 +1522,7 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
         .await
         .unwrap();
     let page = drawers
-        .list_entries(&DomainAuthority::Operator, whole(reference.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(drawer))
         .await
         .unwrap();
     assert!(page.complete);
@@ -1637,11 +1545,11 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
     // No worker runs: a founding projects its own entry, and nothing else moves the revision.
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
     for title in ["a", "b", "c"] {
-        drawers.create_owned(drawer.drawer, title).await.unwrap();
+        drawers.create_owned(drawer, title).await.unwrap();
     }
 
     let full = drawers
-        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(drawer))
         .await
         .unwrap();
     assert!(full.complete);
@@ -1653,7 +1561,7 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
             &DomainAuthority::Operator,
             ListEntries {
                 limit: 2,
-                ..whole(drawer.drawer)
+                ..whole(drawer)
             },
         )
         .await
@@ -1673,7 +1581,7 @@ async fn list_entries_pages_deterministically_over_sorted_targets() {
             &DomainAuthority::Operator,
             ListEntries {
                 limit: 2,
-                ..whole(drawer.drawer)
+                ..whole(drawer)
             },
         )
         .await
@@ -1699,15 +1607,15 @@ async fn list_entries_snapshot_survives_reopen() {
         let index = Arc::clone(drawers.datum_set());
         let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
         let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-        drawer_id = drawer.drawer;
-        let device = drawers.realm(drawer.drawer).await.unwrap().device;
-        drawers.create_owned(drawer.drawer, "kept").await.unwrap();
+        drawer_id = drawer;
+        let device = drawers.realm(drawer).await.unwrap().device;
+        drawers.create_owned(drawer, "kept").await.unwrap();
         let shared = hive.create_doc(device, NewDoc::default()).await.unwrap();
-        share_doc(&drawers, drawer.drawer, &crate::hive::doc_id(shared))
+        share_doc(&drawers, drawer, &crate::hive::doc_id(shared))
             .await
             .unwrap();
         let page = drawers
-            .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
+            .list_entries(&DomainAuthority::Operator, whole(drawer))
             .await
             .unwrap();
         assert!(page.complete);
@@ -1742,17 +1650,14 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
     let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
 
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let device = drawers.realm(drawer.drawer).await.unwrap().device;
-    let kept = drawers.create_owned(drawer.drawer, "kept").await.unwrap();
-    let removed = drawers
-        .create_owned(drawer.drawer, "removed")
-        .await
-        .unwrap();
+    let device = drawers.realm(drawer).await.unwrap().device;
+    let kept = drawers.create_owned(drawer, "kept").await.unwrap();
+    let removed = drawers.create_owned(drawer, "removed").await.unwrap();
 
-    let source = roster_source(&drawers, drawer.drawer).await;
+    let source = roster_source(&drawers, drawer).await;
     let listed = async || {
         let page = drawers
-            .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
+            .list_entries(&DomainAuthority::Operator, whole(drawer))
             .await
             .unwrap();
         assert!(page.complete);
@@ -1823,7 +1728,7 @@ async fn list_entries_omits_a_removed_target_until_every_occurrence_is_reversed(
     // With every key deleted the entry stands again, and the grant never moved.
     write_and_project(&hive, &index, &source, device, vec![doc_entry(&removed)]).await;
     let page = drawers
-        .list_entries(&DomainAuthority::Operator, whole(drawer.drawer))
+        .list_entries(&DomainAuthority::Operator, whole(drawer))
         .await
         .unwrap();
     let entries = puts(&page);
@@ -1881,15 +1786,15 @@ async fn list_entries_follows_shard_updates_survives_reopen_and_fails_closed() {
             .unwrap();
 
         let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-        drawer_id = drawer.drawer;
-        let realm = drawers.realm(drawer.drawer).await.unwrap();
-        let open = drawers.open_drawer(drawer.drawer).await.unwrap();
+        drawer_id = drawer;
+        let realm = drawers.realm(drawer).await.unwrap();
+        let open = drawers.open_drawer(drawer).await.unwrap();
         let owners = open.role_node(RoleKind::Owners).unwrap();
         let meta = open.role_node(RoleKind::ClearMeta).unwrap();
         let curators = open.role_node(RoleKind::Curators).unwrap();
         root_id = crate::hive::doc_id(open.verified_roster_source().await.unwrap());
 
-        let root_owned = drawers.create_owned(drawer.drawer, "root").await.unwrap();
+        let root_owned = drawers.create_owned(drawer, "root").await.unwrap();
         // Listed by the shard alone, which no founding in the drawer does.
         let elsewhere = hive
             .create_doc(realm.device, NewDoc::default())

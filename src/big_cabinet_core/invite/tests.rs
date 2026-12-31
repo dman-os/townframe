@@ -19,10 +19,7 @@ fn timestamp(rfc3339: &str) -> Timestamp {
 fn sample_link() -> InviteLink {
     InviteLink::V1(InviteLinkV1 {
         kind: KnownInviteKind::DrawerInvite.link_kind().to_owned(),
-        invite_drawer: DrawerRef {
-            drawer: DrawerId::new(group(0x11)),
-            descriptor: doc(0x22),
-        },
+        invite_drawer: DrawerId::new([0x11; 32]),
         invite_doc: doc(0x33),
         reader_bundle: SecretBytes::new(vec![0xaa, 0xbb, 0xcc, 0xdd]),
         addresses: vec![
@@ -53,7 +50,7 @@ fn b64url_and_commitments_are_deterministic_and_domain_separated() {
 
     let nonce = [0x99u8; 32];
     let key = group(0x55);
-    let drawer_commit = drawer_invite_commitment(DrawerId::new(key), &nonce);
+    let drawer_commit = drawer_invite_commitment(DrawerId::new(key.0), &nonce);
     let pairing_commit = pairing_invite_commitment(key, &nonce);
     assert_ne!(
         drawer_commit, pairing_commit,
@@ -61,11 +58,11 @@ fn b64url_and_commitments_are_deterministic_and_domain_separated() {
     );
     assert_ne!(
         drawer_commit,
-        drawer_invite_commitment(DrawerId::new(group(0x56)), &nonce)
+        drawer_invite_commitment(DrawerId::new([0x56; 32]), &nonce)
     );
     assert_ne!(
         drawer_commit,
-        drawer_invite_commitment(DrawerId::new(key), &[0x98u8; 32])
+        drawer_invite_commitment(DrawerId::new(key.0), &[0x98u8; 32])
     );
 
     let expected_drawer = *blake3::Hasher::new()
@@ -143,7 +140,7 @@ fn invite_link_round_trips_binary_bare_and_fragment_urls_and_rejects_bad_envelop
     // Malformed / empty fields or unknown dnode transports inside postcard V1 are rejected.
     let bad_addr_wire = postcard::to_allocvec(&(
         "drawer-invite",
-        ([1u8; 32], [2u8; 32]),
+        [1u8; 32],
         [3u8; 32],
         vec![9u8],
         vec!["dnode:gopher:example.com"],
@@ -176,7 +173,7 @@ fn invite_link_round_trips_binary_bare_and_fragment_urls_and_rejects_bad_envelop
     ] {
         let wire = postcard::to_allocvec(&(
             kind,
-            ([1u8; 32], [2u8; 32]),
+            [1u8; 32],
             [3u8; 32],
             reader,
             addrs,
@@ -291,7 +288,6 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
 
     let record_json = json!({
         "inviteDrawer": group(1).to_string(),
-        "inviteDescriptor": doc(2).to_string(),
         "inviteDoc": doc(3).to_string(),
         "kind": "drawerInvite",
         "grantRole": "futureRole",
@@ -312,19 +308,12 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
     assert_eq!(record.kind.known(), Some(KnownInviteKind::DrawerInvite));
     assert_eq!(record.grant_role.known(), None);
     assert_eq!(record.status.known(), None);
-    assert_eq!(
-        record.invite_drawer_ref(),
-        DrawerRef {
-            drawer: DrawerId::new(group(1)),
-            descriptor: doc(2),
-        }
-    );
+    assert_eq!(record.invite_drawer, DrawerId::new([1; 32]));
     assert_eq!(serde_json::to_value(&record).unwrap(), record_json);
 
     let admission_json = json!({
         "inviteDrawer": group(1).to_string(),
         "inviteRealm": group(9).to_string(),
-        "inviteRealmDescriptor": doc(10).to_string(),
         "bidDoc": doc(11).to_string(),
         "offeredGroup": group(12).to_string(),
         "deviceCard": encode_b64url(b"d-card"),
@@ -336,13 +325,7 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
     });
     let admission: InviteAdmission = serde_json::from_value(admission_json.clone()).unwrap();
     assert_eq!(admission.status.known(), None);
-    assert_eq!(
-        admission.invite_realm_ref(),
-        DrawerRef {
-            drawer: DrawerId::new(group(9)),
-            descriptor: doc(10),
-        }
-    );
+    assert_eq!(admission.invite_realm, DrawerId::new([9; 32]));
     assert_eq!(serde_json::to_value(&admission).unwrap(), admission_json);
 }
 
@@ -389,7 +372,7 @@ fn issue_invite_carries_only_an_explicitly_selected_host() {
     use crate::drawer::service::IssueInvite;
 
     let mut wire = json!({
-        "drawer": DrawerId::new(group(1)),
+        "drawer": DrawerId::new([1; 32]),
         "grantRole": "memberRead",
         "notice": {}
     });
@@ -415,7 +398,7 @@ fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
     assert_eq!(serde_json::to_value(request).unwrap(), submit);
 
     let mut review = json!({
-        "inviteRealm": DrawerId::new(group(1)),
+        "inviteRealm": DrawerId::new([1; 32]),
         "offeredGroup": group(4), "displayName": "Alice",
         "verification": "claimed", "identity": identity
     });
@@ -651,8 +634,7 @@ mod declaration {
         round_trip_through_automerge(&compiled[InviteBid::ID], &anonymous_bid, &["/node"]);
 
         let foreign_record = InviteRecord {
-            invite_drawer: group(3),
-            invite_descriptor: doc(4),
+            invite_drawer: DrawerId::new([3; 32]),
             invite_doc: doc(5),
             kind: KnownInviteKind::PairingInvite.into(),
             grant_role: InviteGrantRole::Unknown("observer".into()),
@@ -688,9 +670,8 @@ mod declaration {
         assert_eq!(rt_record.status.known(), None);
 
         let foreign_admission = InviteAdmission {
-            invite_drawer: group(3),
-            invite_realm: group(9),
-            invite_realm_descriptor: doc(10),
+            invite_drawer: DrawerId::new([3; 32]),
+            invite_realm: DrawerId::new([9; 32]),
             bid_doc: doc(11),
             offered_group: group(12),
             profile_doc: None,

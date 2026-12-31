@@ -4,7 +4,6 @@
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::invite::InviteNotice;
 use big_hive::KeyUnavailable;
 use big_hive::PrekeyBundle;
@@ -75,7 +74,7 @@ impl BidOutcome {
         sqlite::end_submitted_bid(
             db,
             outcome.into(),
-            drawer.map(|drawer| drawer.node().0.to_vec()),
+            drawer.map(|drawer| drawer.to_bytes().to_vec()),
             group.0.to_vec(),
         )
         .await?;
@@ -97,7 +96,7 @@ pub(in crate::keyline_drawers) struct OwnProfile {
     /// The individual whose key is the person's `did:key`. It signs claims only and has no standing
     /// anywhere, so the drawer's founder can be replaced without changing who the person is.
     pub person: IndividualId,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub doc: DocId,
 }
 
@@ -255,7 +254,7 @@ impl Realms {
     ) -> Result<(), RealmError> {
         sqlite::put_invite_founder(
             &self.db,
-            realm.drawer.node().0.to_vec(),
+            realm.drawer.to_bytes().to_vec(),
             realm.group.0.to_vec(),
             Identifier::from(realm.steward).to_bytes().to_vec(),
             Identifier::from(realm.device).to_bytes().to_vec(),
@@ -269,7 +268,7 @@ impl Realms {
         &self,
         drawer: DrawerId,
     ) -> Result<Option<Realm>, RealmError> {
-        Ok(sqlite::invite_founder(&self.db, drawer.node().0.to_vec())
+        Ok(sqlite::invite_founder(&self.db, drawer.to_bytes().to_vec())
             .await?
             .map(|row| super::realm_of(&row.drawer, &row.group_id, &row.steward, &row.device)))
     }
@@ -279,10 +278,7 @@ impl Realms {
     ) -> Result<Option<OwnProfile>, RealmError> {
         Ok(sqlite::own_profile(&self.db).await?.map(|row| OwnProfile {
             person: individual_of(&row.person),
-            drawer: DrawerRef {
-                drawer: drawer_of(&row.drawer),
-                descriptor: doc_of(row.descriptor),
-            },
+            drawer: drawer_of(&row.drawer),
             doc: doc_of(row.doc),
         }))
     }
@@ -297,8 +293,7 @@ impl Realms {
         sqlite::put_own_profile(
             &self.db,
             Identifier::from(profile.person).to_bytes().to_vec(),
-            profile.drawer.drawer.node().0.to_vec(),
-            bytes(&profile.drawer.descriptor),
+            profile.drawer.to_bytes().to_vec(),
             bytes(&profile.doc),
         )
         .await?;
@@ -345,8 +340,8 @@ impl Realms {
             group.0.to_vec(),
             Identifier::from(steward).to_bytes().to_vec(),
             Identifier::from(device).to_bytes().to_vec(),
-            invite_drawer.node().0.to_vec(),
-            invite_realm.node().0.to_vec(),
+            invite_drawer.to_bytes().to_vec(),
+            invite_realm.to_bytes().to_vec(),
             bid_doc.to_bytes32().expect("a doc id is 32 bytes").to_vec(),
             invite_doc
                 .to_bytes32()
@@ -382,7 +377,7 @@ impl Realms {
         sqlite::put_submitted_bid(
             &self.db,
             attempt.group.0.to_vec(),
-            attempt.invite_drawer.node().0.to_vec(),
+            attempt.invite_drawer.to_bytes().to_vec(),
             Timestamp::now().as_millisecond(),
             attempt.expires_at.map(|at| at.as_millisecond()),
             serde_json::to_string(notice).expect("a notice serializes"),
@@ -442,7 +437,6 @@ impl Realms {
         &self,
         group: GroupKey,
         drawer: DrawerId,
-        descriptor: &DocId,
     ) -> Result<Realm, RealmError> {
         if self.get(drawer).await?.is_some() {
             return Err(RealmError::Held);
@@ -462,7 +456,7 @@ impl Realms {
                     .get_secret(src_svc, &src_name)
                     .await?
                     .ok_or(RealmError::Unavailable)?;
-                let (dst_svc, dst_name) = self.keyring_entry(kind, role, &drawer.node().0);
+                let (dst_svc, dst_name) = self.keyring_entry(kind, role, &drawer.to_bytes());
                 self.secrets.set_secret(dst_svc, &dst_name, &bytes).await?;
             }
         }
@@ -473,7 +467,7 @@ impl Realms {
             drop(tx);
             for role in ["steward", "device"] {
                 for kind in ["seed", "kek"] {
-                    let (svc, name) = self.keyring_entry(kind, role, &drawer.node().0);
+                    let (svc, name) = self.keyring_entry(kind, role, &drawer.to_bytes());
                     self.secrets.delete_secret(svc, &name).await?;
                 }
             }
@@ -481,14 +475,10 @@ impl Realms {
         }
         sqlite::put_realm(
             &tx,
-            drawer.node().0.to_vec(),
+            drawer.to_bytes().to_vec(),
             group.0.to_vec(),
             Identifier::from(unbound.steward).to_bytes().to_vec(),
             Identifier::from(unbound.device).to_bytes().to_vec(),
-            descriptor
-                .to_bytes32()
-                .expect("a descriptor id is 32 bytes")
-                .to_vec(),
             false,
             false,
         )

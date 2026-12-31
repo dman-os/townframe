@@ -119,10 +119,8 @@ impl Shared {
     }
 
     fn ticket(&self, reader: &PrekeyBundle) -> DocTicket {
-        let shared = self.open.reference();
         DocTicket {
-            drawer: shared.drawer,
-            descriptor: Some(shared.descriptor.clone()),
+            drawer: self.open.drawer(),
             doc: self.doc.clone(),
             access: DocAccess::PrekeyBundle(PrekeyBundleAccess {
                 bundle: encode_b64url(reader.to_bytes().as_slice()),
@@ -132,10 +130,6 @@ impl Shared {
             extra: Default::default(),
         }
     }
-}
-
-fn drawer_node(open: &OpenDrawer) -> Identifier {
-    Identifier::from_bytes(open.reference().drawer.node().0).unwrap()
 }
 
 fn holder(ticket: &DocTicket, node: &NodeTicket) -> Automerge {
@@ -239,13 +233,8 @@ async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() 
         read(&bob, &ticket, &shared.node, Some(&proven)).await,
         reading(VerificationStatus::Verified)
     );
-    // Without the hint the descriptor is found from the drawer.
-    let unhinted = DocTicket {
-        descriptor: None,
-        ..ticket.clone()
-    };
     assert_eq!(
-        read(&carol, &unhinted, &shared.node, Some(&proven)).await,
+        read(&carol, &ticket, &shared.node, Some(&proven)).await,
         Err(Unread::Unreachable)
     );
     // One that names nobody can never be fetched, and that is told apart.
@@ -260,7 +249,7 @@ async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() 
     alice.endpoint.serve(device).await;
     assert_put_away(&carol, &reader, &shared.node).await;
     assert_eq!(
-        read(&carol, &unhinted, &shared.node, Some(&proven)).await,
+        read(&carol, &ticket, &shared.node, Some(&proven)).await,
         reading(VerificationStatus::Verified)
     );
     assert_put_away(&carol, &reader, &shared.node).await;
@@ -280,9 +269,9 @@ async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
     let bob = Site::boot(1, &mesh).await;
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
     let shared = Shared::found(&alice, &reader, |doc| Person::new(1).profile(doc)).await;
-    // The node answers, and never has this descriptor.
+    // The node answers, and never has this drawer.
     let stuck = DocTicket {
-        descriptor: Some(crate::hive::doc_id(alice.test.hive.reserve_doc().id())),
+        drawer: DrawerId::of(&crate::hive::doc_id(alice.test.hive.reserve_doc().id())).unwrap(),
         ..shared.ticket(&reader)
     };
     let held = hold(&bob, &stuck, &shared.node).await;
@@ -354,9 +343,9 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
         reading(VerificationStatus::Invalid)
     );
 
-    // Alice's document under the descriptor of another drawer.
+    // Alice's document under another drawer, which holds nothing on it.
     let swapped = DocTicket {
-        descriptor: Some(copy.open.reference().descriptor.clone()),
+        drawer: copy.open.drawer(),
         ..ticket.clone()
     };
     assert_eq!(
@@ -367,7 +356,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
     // Alice's document shared into Mallory's drawer, which reads it but is not its root.
     let mut batch = MembershipBatch::new();
     batch.add(
-        drawer_node(&copy.open),
+        copy.open.node(),
         crate::hive::document_id(&real.doc).unwrap(),
         Power::Read,
     );
@@ -410,12 +399,11 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
         let public = SigningKey::from_bytes(&[seed; 32])
             .verifying_key()
             .to_bytes();
-        (GroupKey(public), DocId::new(public))
+        DocId::new(public)
     };
     let ticket = DocTicket {
-        drawer: key(1).0.into(),
-        descriptor: Some(key(2).1),
-        doc: key(3).1,
+        drawer: DrawerId::of(&key(1)).unwrap(),
+        doc: key(2),
         access: DocAccess::PrekeyBundle(PrekeyBundleAccess {
             bundle: encode_b64url(reader.to_bytes().as_slice()),
             extra: Default::default(),
@@ -446,7 +434,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
 
     // The same slot in a concrete document, which Bob may well hold.
     let foreign = DatumReference::new(
-        ReferenceDocId::Concrete(key(4).1),
+        ReferenceDocId::Concrete(key(3)),
         DatumKey::from_text(NodeTicket::ID, "profile-0").unwrap(),
     );
     let local = "expected a local org.example.daybook.nodeTicket reference";
@@ -485,7 +473,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
         .find(|doc| crate::hive::document_id(doc).is_err())
         .unwrap();
     assert!(altered(&|t| t.doc = off_curve.clone()).is_some());
-    assert!(altered(&|t| t.descriptor = Some(off_curve.clone())).is_some());
+    assert!(altered(&|t| t.drawer = DrawerId::of(&off_curve).unwrap()).is_some());
 
     let address = || node.addresses[0].clone();
     for addresses in [vec![address(); 9], vec!["x".repeat(8193)]] {

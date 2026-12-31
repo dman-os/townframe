@@ -20,7 +20,6 @@ use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
-use big_cabinet_core::drawer::GroupKey;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -55,7 +54,7 @@ mod writes;
 const NOTE: &str = "org.example.note";
 const TEXT_NOTE: &str = "org.example.textNote";
 /// The drawer a request names. This policy has no drawers, so any id will do.
-const DRAWER: DrawerId = DrawerId::new(GroupKey([0; 32]));
+const DRAWER: DrawerId = DrawerId::new([0; 32]);
 
 fn note(text: &str) -> Value {
     json!({"$type": NOTE, "value": text})

@@ -140,7 +140,6 @@ impl From<String> for TicketError {
 /// A ticket checked and decoded, with its routes read from the document that holds it.
 struct Ticket {
     drawer: DrawerId,
-    descriptor: Option<DocId>,
     doc: DocId,
     reader: PrekeyBundle,
     via: Vec<Contact>,
@@ -161,7 +160,7 @@ impl Ticket {
         }
         let bundle = decode_b64url(&access.bundle).map_err(|error| error.to_string())?;
         let reader = PrekeyBundle::from_bytes(&bundle).map_err(|error| error.to_string())?;
-        for doc in ticket.descriptor.iter().chain([&ticket.doc]) {
+        for doc in [&ticket.drawer.doc(), &ticket.doc] {
             crate::hive::document_id(doc).map_err(|_| format!("{doc} is not a document"))?;
         }
         let via = ticket
@@ -171,7 +170,6 @@ impl Ticket {
             .collect::<Result<_, String>>()?;
         Ok(Self {
             drawer: ticket.drawer,
-            descriptor: ticket.descriptor,
             doc: ticket.doc,
             reader,
             via,
@@ -234,7 +232,6 @@ impl KeylineDrawers {
         let ask = SharedDoc {
             reader: &ticket.reader,
             drawer: ticket.drawer,
-            descriptor: ticket.descriptor.as_ref(),
             doc: &ticket.doc,
             main: DatumKey::from_text(Profile::ID, "main").expect("the profile key is valid"),
             via: &ticket.via,
@@ -291,12 +288,15 @@ impl KeylineDrawers {
         fetched: &Fetched,
     ) -> Result<Result<(), &'static str>, HostError> {
         let hive = self.hive();
-        let descriptor = read_hydrated(hive, &fetched.descriptor, |doc| {
+        let descriptor = read_hydrated(hive, &ticket.drawer.doc(), |doc| {
             Ok(descriptor_doc::read(doc))
         })
         .await?;
-        if !matches!(descriptor, Some(Ok(Some(found))) if found.drawer_id() == ticket.drawer) {
-            return Ok(Err("the descriptor does not name the ticket's drawer"));
+        if !matches!(descriptor, Some(Ok(Some(found))) if found.drawer.0 == fetched.node.to_bytes())
+        {
+            return Ok(Err(
+                "the descriptor states another drawer than its owners do",
+            ));
         }
         let node = |doc: &DocId| {
             Identifier::from(crate::hive::document_id(doc).expect("the ticket's ids were checked"))
@@ -305,18 +305,17 @@ impl KeylineDrawers {
         // document itself, and it does so when the document is founded. Any member can share a
         // document into a drawer, and that is not the same.
         let doc = node(&ticket.doc);
-        let drawer = Identifier::from_bytes(ticket.drawer.node().0).ok();
         let rooted = hive.delegations_about(&[doc]).await[&doc]
             .iter()
             .any(|grant| {
-                grant.issuer == doc && Some(grant.audience) == drawer && grant.conveys.is_some()
+                grant.issuer == doc && grant.audience == fetched.node && grant.conveys.is_some()
             });
         if !rooted {
             return Ok(Err("the document is not rooted in the ticket's drawer"));
         }
         // The hive reads a document if any of its individuals can. A ticket gives what its own
         // reader can read, and not another document this node holds by other means.
-        for doc in [doc, node(&fetched.descriptor)] {
+        for doc in [doc, node(&ticket.drawer.doc())] {
             let reader = Identifier::from(fetched.reader);
             if hive.standing(doc, &[reader]).await[0] < Some(Power::Read) {
                 return Ok(Err("the ticket's reader cannot read its document"));

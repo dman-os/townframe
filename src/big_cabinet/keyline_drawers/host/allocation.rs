@@ -4,7 +4,7 @@
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::Standing;
 
 use super::HostError;
@@ -21,7 +21,7 @@ pub(in crate::keyline_drawers) async fn create_local(
     host: &KeylineDrawers,
     accepts: Vec<DocKind>,
     used_as: DrawerUse,
-) -> Result<DrawerRef, HostError> {
+) -> Result<DrawerId, HostError> {
     let permit = std::sync::Arc::clone(&host.local_drawer)
         .acquire_owned()
         .await
@@ -33,7 +33,7 @@ pub(in crate::keyline_drawers) async fn create_local(
     };
     for entry in entries {
         match host.judge(&entry).await? {
-            Judged::Stands(Standing::Owner) => return Ok(entry.reference()),
+            Judged::Stands(Standing::Owner) => return Ok(entry.realm.drawer),
             // A cancelled caller may have a founding still committing. Do not
             // allocate a second identity while the first is unresolved.
             Judged::Pending => return Err(DrawerError::Absent.into()),
@@ -51,17 +51,14 @@ impl KeylineDrawers {
         actor: Uuid7,
         digest: [u8; 32],
         accepts: Vec<DocKind>,
-    ) -> Result<DrawerRef, HostError> {
+    ) -> Result<DrawerId, HostError> {
         if let Some(replay) = self.commands.replay_drawer(&command, digest, actor).await? {
             return Ok(replay);
         }
         let reserved = Reserved::new(&self.hive);
-        let reference = DrawerRef {
-            drawer: reserved.drawer(),
-            descriptor: reserved.descriptor(),
-        };
+        let drawer = reserved.drawer();
         self.commands
-            .claim_drawer(&command, digest, actor, &reference)
+            .claim_drawer(&command, digest, actor, drawer)
             .await?;
         match self
             .create_reserved(reserved, accepts, DrawerUse::Ordinary, None)
@@ -74,7 +71,7 @@ impl KeylineDrawers {
             Err(error) => {
                 // Tracking the drawer may have failed *after* the founding committed.
                 // Never release the id in that case. Boot will finish tracking it.
-                if self.realms.get(reference.drawer).await?.is_none() {
+                if self.realms.get(drawer).await?.is_none() {
                     self.commands.discard(&command).await?;
                 }
                 Err(error)
@@ -109,8 +106,8 @@ impl KeylineDrawers {
         // The command reserved a fresh identity before minting. After retiring
         // every unfinished mint, only a committed founding can have kept its
         // realm. Its receipt must not depend on the drawer being tracked.
-        for (command, reference) in self.commands.pending_drawers().await? {
-            if self.realms.get(reference.drawer).await?.is_some() {
+        for (command, drawer) in self.commands.pending_drawers().await? {
+            if self.realms.get(drawer).await?.is_some() {
                 self.commands.finish_drawer(&command).await?;
             } else {
                 self.commands.discard(&command).await?;

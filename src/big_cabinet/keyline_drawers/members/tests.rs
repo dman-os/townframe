@@ -1,8 +1,10 @@
+use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_hive::NewDoc;
 
 use super::*;
 use crate::keyline_drawers::found::NewDrawer;
@@ -14,8 +16,8 @@ use crate::keyline_drawers::test_hive::people;
 use crate::keyline_drawers::test_hive::read_note;
 use crate::keyline_drawers::test_hive::write_note;
 
-/// A drawer `founder` founds: its reference, its realm in it and the drawer opened through it.
-async fn drawer(hive: &Arc<Hive>, founder: Person) -> (DrawerRef, Realm, OpenDrawer) {
+/// A drawer `founder` founds: its id, its realm in it and the drawer opened through it.
+async fn founded_by(hive: &Arc<Hive>, founder: Person) -> (DrawerId, Realm, OpenDrawer) {
     let reserved = Reserved::new(hive);
     let realm = founder.founder(&reserved);
     let founded = found_drawer(
@@ -30,10 +32,10 @@ async fn drawer(hive: &Arc<Hive>, founder: Person) -> (DrawerRef, Realm, OpenDra
     )
     .await
     .expect("the drawer is founded");
-    let open = OpenDrawer::open(hive, realm, founded.reference.clone())
+    let open = OpenDrawer::open(hive, realm)
         .await
         .expect("the founder opens its drawer");
-    (founded.reference, realm, open)
+    (founded.drawer, realm, open)
 }
 
 /// `person`'s realm in the drawer, and the identifier of its group, which is what admits it.
@@ -88,44 +90,62 @@ async fn entry(open: &OpenDrawer, proxy: GroupKey) -> serde_json::Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_descriptor_reads_back_and_resolves_the_roles() {
     let (hive, who) = people(1).await;
-    let (reference, realm, open) = drawer(&hive, who[0]).await;
+    let (drawer, realm, open) = founded_by(&hive, who[0]).await;
     for role in RoleKind::FOUNDING {
         assert!(open.descriptor().role(&role).is_some(), "{role:?}");
     }
-    // a descriptor that does not name the drawer it was found for is somebody else's
-    let (other, other_realm, _) = drawer(&hive, who[0]).await;
-    let forged = DrawerRef {
-        drawer: other.drawer,
-        descriptor: reference.descriptor,
+    assert_eq!(open.drawer(), drawer);
+    let descriptor = open.descriptor().clone();
+    drop(open);
+
+    // A descriptor that states another drawer's node isn't one of that drawer, whoever founded it.
+    let found = async |stage: &dyn Fn(&DrawerDescriptor) -> Result<Automerge, String>| {
+        let reserved = Reserved::new(&hive);
+        let owner = who[0].founder(&reserved);
+        let new = NewDrawer {
+            realm_default: false,
+            accepts: DocKind::everything(),
+        };
+        found_drawer(&hive, reserved, &owner, new, stage)
+            .await
+            .unwrap();
+        OpenDrawer::open(&hive, owner).await
     };
-    assert!(matches!(
-        OpenDrawer::open(&hive, other_realm, forged).await,
-        Err(DrawerError::NotADescriptor)
-    ));
-    // a held doc with no descriptor in it (here the drawer's main inventory, which is founded
-    // empty) reads as a descriptor whose content has not been delivered yet: absent, to be
-    // opened again when it moves, and not somebody else's
-    let undelivered = DrawerRef {
-        drawer: reference.drawer,
-        descriptor: open
-            .descriptor()
-            .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
-            .expect("the main inventory is named")
-            .clone(),
+    let borrow = |own: &DrawerDescriptor| {
+        let mut borrowed = own.clone();
+        borrowed.drawer = descriptor.drawer;
+        descriptor_doc::stage(&borrowed)
     };
+    assert!(matches!(found(&borrow).await, Err(DrawerError::Absent)));
+    // One that holds no descriptor yet is one to open again when it moves.
+    let undelivered = |_: &DrawerDescriptor| Ok(crate::hive::seeded_history());
     assert!(matches!(
-        OpenDrawer::open(&hive, realm, undelivered).await,
+        found(&undelivered).await,
         Err(DrawerError::Absent)
     ));
-    drop(open);
+    // A copy the owner made names the same node, and the owners never named it.
+    let copy = NewDoc {
+        content: Some(descriptor_doc::stage(&descriptor).unwrap()),
+        ..Default::default()
+    };
+    let copy = hive.create_doc(realm.steward, copy).await.unwrap();
+    let copied = Realm {
+        drawer: DrawerId::of(&crate::hive::doc_id(copy)).unwrap(),
+        ..realm
+    };
+    assert!(matches!(
+        OpenDrawer::open(&hive, copied).await,
+        Err(DrawerError::Absent)
+    ));
+    assert!(OpenDrawer::open(&hive, realm).await.is_ok());
     hive.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twice() {
     let (hive, who) = people(2).await;
-    let (reference, owner_realm, mut drawer) = drawer(&hive, who[0]).await;
-    let (bob, bob_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (id, owner_realm, mut drawer) = founded_by(&hive, who[0]).await;
+    let (bob, bob_group) = invitee(&hive, who[1], id).await;
     let added = drawer
         .add_inventory("spare")
         .await
@@ -142,9 +162,7 @@ async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twic
         Some(Power::Read)
     );
     // the rewrite reads back from the descriptor doc
-    let reopened = OpenDrawer::open(&hive, owner_realm, reference)
-        .await
-        .unwrap();
+    let reopened = OpenDrawer::open(&hive, owner_realm).await.unwrap();
     assert_eq!(reopened.descriptor().inventory("spare"), Some(&added));
     assert!(reopened.descriptor().inventory("main").is_some());
     assert_eq!(
@@ -160,7 +178,7 @@ async fn an_owner_adds_a_named_inventory_that_members_read_and_nobody_names_twic
 #[tokio::test(flavor = "multi_thread")]
 async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty() {
     let (hive, who) = people(1).await;
-    let (reference, _realm, mut drawer) = drawer(&hive, who[0]).await;
+    let (id, _realm, mut drawer) = founded_by(&hive, who[0]).await;
     let added = drawer.add_inventory("backup").await.unwrap();
     let main = drawer
         .descriptor()
@@ -168,7 +186,7 @@ async fn every_doc_a_drawer_founds_reads_back_ready_and_an_inventory_reads_empty
         .expect("founded with the drawer")
         .clone();
     for (doc, inventory) in [
-        (reference.descriptor.clone(), false),
+        (id.doc(), false),
         (drawer.descriptor().roster.clone().unwrap(), false),
         (main, true),
         (added, true),
@@ -245,27 +263,27 @@ fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_member_list_is_read_by_members_and_only_carried_by_relays_and_parent_drawers() {
     let (hive, who) = people(4).await;
-    let (parent, _, parent_open) = drawer(&hive, who[0]).await;
-    let (reference, _, mut open) = drawer(&hive, who[0]).await;
+    let (_, _, parent_open) = founded_by(&hive, who[0]).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
     let value = serde_json::to_value(open.descriptor()).unwrap();
     let list: big_cabinet_core::DocId = serde_json::from_value(value["memberList"].clone())
         .expect("the descriptor names the member list");
     let list = Identifier::from(crate::hive::document_id(&list).unwrap());
     assert_eq!(entry(&open, open.acting().group).await["role"], "owner");
-    let (_, relay) = invitee(&hive, who[1], reference.drawer).await;
-    let (_, manager) = invitee(&hive, who[2], reference.drawer).await;
-    let (_, editor) = invitee(&hive, who[3], reference.drawer).await;
+    let (_, relay) = invitee(&hive, who[1], drawer).await;
+    let (_, manager) = invitee(&hive, who[2], drawer).await;
+    let (_, editor) = invitee(&hive, who[3], drawer).await;
     open.add_relay(relay).await.unwrap();
     open.add_member_manager(manager).await.unwrap();
     open.add_member(editor, Level::Edit).await.unwrap();
     // the parent drawer reads the child's content, and not who is in it
     open.add_links_role().await.unwrap();
     let links = group(open.role_node(RoleKind::Links).unwrap());
-    let parent = identifier(parent.drawer.node());
+    let parent = parent_open.node();
     let mut batch = MembershipBatch::new();
     batch.add(parent, links, Power::Read);
     open.commit(open.acting().steward, batch).await.unwrap();
-    let content = identifier(reference.drawer.node());
+    let content = open.node();
     assert_eq!(
         hive.agent_access_on(parent, content).await,
         Some(Power::Read)
@@ -281,15 +299,15 @@ async fn the_member_list_is_read_by_members_and_only_carried_by_relays_and_paren
 #[tokio::test(flavor = "multi_thread")]
 async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_relays() {
     let (hive, who) = people(6).await;
-    let (reference, _, open) = drawer(&hive, who[0]).await;
+    let (drawer, _, open) = founded_by(&hive, who[0]).await;
     let node = identifier(open.role_node(RoleKind::CipherMeta).unwrap());
     let named = open.cipher_meta_doc().expect("a new drawer names it");
     let doc = Identifier::from(crate::hive::document_id(named).unwrap());
-    let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (manager, manager_group) = invitee(&hive, who[2], reference.drawer).await;
-    let (editor, editor_group) = invitee(&hive, who[3], reference.drawer).await;
-    let (curator, curator_group) = invitee(&hive, who[4], reference.drawer).await;
-    let (reader, reader_group) = invitee(&hive, who[5], reference.drawer).await;
+    let (relay, relay_group) = invitee(&hive, who[1], drawer).await;
+    let (manager, manager_group) = invitee(&hive, who[2], drawer).await;
+    let (editor, editor_group) = invitee(&hive, who[3], drawer).await;
+    let (curator, curator_group) = invitee(&hive, who[4], drawer).await;
+    let (reader, reader_group) = invitee(&hive, who[5], drawer).await;
     open.add_relay(relay_group).await.unwrap();
     open.add_member_manager(manager_group).await.unwrap();
     open.add_member(editor_group, Level::Edit).await.unwrap();
@@ -349,7 +367,7 @@ async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_re
     // The relay is seated, and reaches neither the node nor the doc by any path, not even at
     // Relay: its role, its group and both keys of its realm.
     assert_eq!(
-        power(&hive, &relay, reference.drawer.node()).await,
+        power(&hive, &relay, open.descriptor().drawer).await,
         Some(Power::Relay)
     );
     let seats = [
@@ -373,10 +391,10 @@ async fn cipher_metadata_is_read_by_members_written_by_curators_and_closed_to_re
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it() {
     let (hive, who) = people(3).await;
-    let (reference, _, open) = drawer(&hive, who[0]).await;
-    let (relay, relay_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (bob, bob_group) = invitee(&hive, who[2], reference.drawer).await;
-    let drawer_node = reference.drawer.node();
+    let (drawer, _, open) = founded_by(&hive, who[0]).await;
+    let (relay, relay_group) = invitee(&hive, who[1], drawer).await;
+    let (bob, bob_group) = invitee(&hive, who[2], drawer).await;
+    let drawer_node = open.descriptor().drawer;
     // Pause one enrollment after its checks. The other commits and is then
     // revoked before this old attempt gets to write the grant and its record.
     let pending = open.relay_grant(relay_group).await.unwrap().unwrap();
@@ -392,9 +410,7 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
     assert!(seat["removedAt"].is_null());
     // only an owner administers Relays
     open.add_member_manager(bob_group).await.unwrap();
-    let as_bob = OpenDrawer::open(&hive, bob, reference.clone())
-        .await
-        .unwrap();
+    let as_bob = OpenDrawer::open(&hive, bob).await.unwrap();
     assert!(matches!(
         as_bob.add_relay(bob_group).await,
         Err(DrawerError::Denied {
@@ -421,19 +437,16 @@ async fn an_owner_admits_a_relay_that_holds_the_drawer_at_relay_and_removes_it()
 #[tokio::test(flavor = "multi_thread")]
 async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite_provisionally() {
     let (hive, who) = people(5).await;
-    let (reference, _, open) = drawer(&hive, who[0]).await;
-    let drawer_id = reference.drawer;
-    let (manager, manager_group) = invitee(&hive, who[1], drawer_id).await;
-    let (bob, bob_group) = invitee(&hive, who[2], drawer_id).await;
-    let (carol, carol_group) = invitee(&hive, who[3], drawer_id).await;
-    let (dana, dana_group) = invitee(&hive, who[4], drawer_id).await;
-    let drawer_node = reference.drawer.node();
+    let (drawer, _, open) = founded_by(&hive, who[0]).await;
+    let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
+    let (bob, bob_group) = invitee(&hive, who[2], drawer).await;
+    let (carol, carol_group) = invitee(&hive, who[3], drawer).await;
+    let (dana, dana_group) = invitee(&hive, who[4], drawer).await;
+    let drawer_node = open.descriptor().drawer;
 
     // an owner makes a member manager; only managers add people
     open.add_member_manager(manager_group).await.unwrap();
-    let as_manager = OpenDrawer::open(&hive, manager, reference.clone())
-        .await
-        .unwrap();
+    let as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
     as_manager.add_member(bob_group, Level::Edit).await.unwrap();
     as_manager
         .add_member(carol_group, Level::Read)
@@ -443,18 +456,14 @@ async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite
     assert_eq!(power(&hive, &carol, drawer_node).await, Some(Power::Read));
 
     // a plain member may not add people by default, and invites only at or below their level
-    let as_bob = OpenDrawer::open(&hive, bob, reference.clone())
-        .await
-        .unwrap();
+    let as_bob = OpenDrawer::open(&hive, bob).await.unwrap();
     assert!(matches!(
         as_bob.add_member(dana_group, Level::Read).await,
         Err(DrawerError::Denied {
             needs: RoleKind::Members
         })
     ));
-    let as_carol = OpenDrawer::open(&hive, carol, reference.clone())
-        .await
-        .unwrap();
+    let as_carol = OpenDrawer::open(&hive, carol).await.unwrap();
     assert!(matches!(
         as_carol.invite_provisionally(dana_group, Level::Edit).await,
         Err(DrawerError::Denied { .. })
@@ -505,11 +514,11 @@ async fn managers_add_and_remove_members_at_levels_and_plain_members_only_invite
 #[tokio::test(flavor = "multi_thread")]
 async fn roster_edit_follows_current_curators_not_content_editors() {
     let (hive, who) = people(5).await;
-    let (reference, _, mut open) = drawer(&hive, who[0]).await;
-    let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (curator, curator_group) = invitee(&hive, who[2], reference.drawer).await;
-    let (editor, editor_group) = invitee(&hive, who[3], reference.drawer).await;
-    let (relay, relay_group) = invitee(&hive, who[4], reference.drawer).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
+    let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
+    let (curator, curator_group) = invitee(&hive, who[2], drawer).await;
+    let (editor, editor_group) = invitee(&hive, who[3], drawer).await;
+    let (relay, relay_group) = invitee(&hive, who[4], drawer).await;
     open.add_member_manager(manager_group).await.unwrap();
     open.add_curator(curator_group).await.unwrap();
     open.add_member(editor_group, Level::Edit).await.unwrap();
@@ -525,16 +534,14 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
         hive.standing(roster, &devices).await,
         [edit, edit, read, read]
     );
-    let directory = Identifier::from(crate::hive::document_id(&reference.descriptor).unwrap());
+    let directory = Identifier::from(crate::hive::document_id(&drawer.doc()).unwrap());
     assert_eq!(hive.standing(directory, &devices).await, [read; 4]);
-    assert_eq!(power(&hive, &editor, reference.drawer.node()).await, edit);
+    assert_eq!(power(&hive, &editor, open.descriptor().drawer).await, edit);
     write_note(&hive, &source, manager.device, "before")
         .await
         .unwrap();
 
-    let stale = OpenDrawer::open(&hive, relay, reference.clone())
-        .await
-        .unwrap();
+    let stale = OpenDrawer::open(&hive, relay).await.unwrap();
     assert_eq!(
         Identifier::from(stale.verified_roster_source().await.unwrap()),
         roster
@@ -547,9 +554,7 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
         Err(DrawerError::NotADescriptor)
     ));
     drop(stale);
-    let reopened = OpenDrawer::open(&hive, relay, reference.clone())
-        .await
-        .unwrap();
+    let reopened = OpenDrawer::open(&hive, relay).await.unwrap();
     assert_eq!(
         Identifier::from(reopened.verified_roster_source().await.unwrap()),
         roster
@@ -576,7 +581,7 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
     // Losing the curator seat must cut Edit even when the same proxy still edits content.
     open.add_member(curator_group, Level::Edit).await.unwrap();
     open.remove_curator(curator_group).await.unwrap();
-    assert_eq!(power(&hive, &curator, reference.drawer.node()).await, edit);
+    assert_eq!(power(&hive, &curator, open.descriptor().drawer).await, edit);
     assert_eq!(
         hive.standing(roster, &[curator.device.into()]).await,
         [read]
@@ -587,9 +592,7 @@ async fn roster_edit_follows_current_curators_not_content_editors() {
 
 async fn assert_roster_rejected(open: &OpenDrawer, manager: Identifier) {
     let hive = open.hive();
-    let mut reopened = OpenDrawer::open(hive, *open.acting(), open.reference().clone())
-        .await
-        .unwrap();
+    let mut reopened = OpenDrawer::open(hive, *open.acting()).await.unwrap();
     assert_eq!(reopened.descriptor(), open.descriptor());
     let version = hive.certificate_version().await;
     assert!(matches!(
@@ -606,13 +609,13 @@ async fn assert_roster_rejected(open: &OpenDrawer, manager: Identifier) {
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_refuses_a_substituted_or_deleted_roster_before_changing_grants() {
     let (hive, who) = people(2).await;
-    let (reference, _, mut open) = drawer(&hive, who[0]).await;
-    let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
+    let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
     open.add_member_manager(manager_group).await.unwrap();
     let roster = Identifier::from(open.verified_roster_source().await.unwrap());
     // An inventory shares the roots; a different drawer has a real roster. Neither is this
     // directory's source. Deleting the pointer must not bypass verification either.
-    let (_, _, other) = drawer(&hive, who[0]).await;
+    let (_, _, other) = founded_by(&hive, who[0]).await;
     let original = open.descriptor().clone();
     for pointer in [
         Some(original.inventories[0].doc.clone()),
@@ -638,16 +641,13 @@ async fn rotation_refuses_a_substituted_or_deleted_roster_before_changing_grants
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors() {
     let (hive, who) = people(4).await;
-    let (reference, _, mut open) = drawer(&hive, who[0]).await;
-    let drawer_id = reference.drawer;
-    let (alice, alice_group) = invitee(&hive, who[1], drawer_id).await;
-    let (frank, frank_group) = invitee(&hive, who[2], drawer_id).await;
-    let (bob, bob_group) = invitee(&hive, who[3], drawer_id).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
+    let (alice, alice_group) = invitee(&hive, who[1], drawer).await;
+    let (frank, frank_group) = invitee(&hive, who[2], drawer).await;
+    let (bob, bob_group) = invitee(&hive, who[3], drawer).await;
     open.add_member_manager(alice_group).await.unwrap();
     open.add_member_manager(frank_group).await.unwrap();
-    let as_alice = OpenDrawer::open(&hive, alice, reference.clone())
-        .await
-        .unwrap();
+    let as_alice = OpenDrawer::open(&hive, alice).await.unwrap();
     as_alice.add_member(bob_group, Level::Edit).await.unwrap();
     let old_members = open.descriptor().role(&RoleKind::Members).unwrap();
     let manager_meta = open.descriptor().role(&RoleKind::ManagerMeta).unwrap();
@@ -689,17 +689,13 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     signed::edit(&hive, frank.device, &roster, by_frank.to_vec())
         .await
         .unwrap();
-    let as_frank = OpenDrawer::open(&hive, frank, reference.clone())
-        .await
-        .unwrap();
+    let as_frank = OpenDrawer::open(&hive, frank).await.unwrap();
     assert!(as_frank.is_curator().await.unwrap());
     // Rotation must use the descriptor heads left by the previous rewrite on this handle.
     open.add_inventory("backup").await.unwrap();
     open.rotate(frank_group).await.unwrap();
 
-    let rotated = OpenDrawer::open(&hive, open.acting, reference.clone())
-        .await
-        .unwrap();
+    let rotated = OpenDrawer::open(&hive, open.acting).await.unwrap();
     assert_eq!(
         rotated.descriptor().role(&RoleKind::ManagerMeta),
         Some(manager_meta),
@@ -743,7 +739,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         new_members, old_members,
         "the descriptor names the new generation"
     );
-    assert!(power(&hive, &bob, reference.drawer.node()).await >= Some(Power::Edit));
+    assert!(power(&hive, &bob, open.descriptor().drawer).await >= Some(Power::Edit));
     assert_eq!(
         power(&hive, &alice, new_members).await,
         Some(Power::Admin),
@@ -846,9 +842,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     let former = entry(&rotated, frank.group).await;
     assert_eq!(former["role"], "memberManager");
     assert!(!former["removedAt"].is_null());
-    let survivor = OpenDrawer::open(&hive, alice, reference.clone())
-        .await
-        .unwrap();
+    let survivor = OpenDrawer::open(&hive, alice).await.unwrap();
     survivor
         .set_role(bob_group, ContentRole::MemberRead)
         .await
@@ -860,11 +854,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
         .unwrap();
     drop(survivor);
     // the ex-manager reads no metadata any more, so cannot even open the drawer
-    assert!(
-        OpenDrawer::open(&hive, frank, reference.clone())
-            .await
-            .is_err()
-    );
+    assert!(OpenDrawer::open(&hive, frank).await.is_err());
     // and what he still administers reaches nothing live: revoking Bob from the new Members is
     // refused
     let mut attempt = MembershipBatch::new();
@@ -872,7 +862,7 @@ async fn removing_a_member_manager_rotates_the_classes_and_keeps_the_survivors()
     let mut plan = Plan::<_, Infallible>::new(&hive);
     plan.memberships(frank.steward, attempt);
     assert!(hive.write_docs(plan).await.is_err());
-    assert!(power(&hive, &bob, reference.drawer.node()).await >= Some(Power::Edit));
+    assert!(power(&hive, &bob, open.descriptor().drawer).await >= Some(Power::Edit));
     drop((open, as_alice, rotated));
     hive.shutdown().await;
 }
@@ -884,7 +874,7 @@ async fn a_missing_founding_roster_blocks_rotation_even_if_the_real_pointer_is_a
     let owner = who[0].founder(&reserved);
     // Found the actual seeded source and its grants, but omit its ID from the first change.
     let mut source = None;
-    let reference = found_drawer(
+    let drawer = found_drawer(
         &hive,
         reserved,
         &owner,
@@ -900,11 +890,9 @@ async fn a_missing_founding_roster_blocks_rotation_even_if_the_real_pointer_is_a
     )
     .await
     .unwrap()
-    .reference;
-    let mut open = OpenDrawer::open(&hive, owner, reference.clone())
-        .await
-        .unwrap();
-    let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
+    .drawer;
+    let mut open = OpenDrawer::open(&hive, owner).await.unwrap();
+    let (_, manager) = invitee(&hive, who[1], drawer).await;
     open.add_member_manager(manager).await.unwrap();
     assert_roster_rejected(&open, manager).await;
 
@@ -925,9 +913,7 @@ async fn assert_cipher_rotation_refused(
     case: &str,
 ) {
     let hive = open.hive();
-    let mut current = OpenDrawer::open(hive, *open.acting(), open.reference().clone())
-        .await
-        .unwrap();
+    let mut current = OpenDrawer::open(hive, *open.acting()).await.unwrap();
     assert_eq!(current.descriptor(), open.descriptor(), "{case}");
     // The roster is still genuine. It is the independent grant on the original
     // member-only document that rotation must not silently leave behind.
@@ -945,18 +931,16 @@ async fn assert_cipher_rotation_refused(
     );
     assert_eq!(hive.certificate_version().await, version, "{case}");
     assert_eq!(after, before, "{case}");
-    let reopened = OpenDrawer::open(hive, *open.acting(), open.reference().clone())
-        .await
-        .unwrap();
+    let reopened = OpenDrawer::open(hive, *open.acting()).await.unwrap();
     assert_eq!(reopened.descriptor_heads, open.descriptor_heads, "{case}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_refuses_a_deleted_or_substituted_cipher_binding() {
     let (hive, who) = people(2).await;
-    let (_, _, other) = drawer(&hive, who[0]).await;
-    let (reference, _, mut open) = drawer(&hive, who[0]).await;
-    let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
+    let (_, _, other) = founded_by(&hive, who[0]).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
+    let (_, manager) = invitee(&hive, who[1], drawer).await;
     open.add_member_manager(manager).await.unwrap();
     let original = open.cipher_meta_doc().unwrap().clone();
     let directory = open.descriptor().clone();
@@ -1025,7 +1009,7 @@ async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
     let (hive, who) = people(1).await;
     let reserved = Reserved::new(&hive);
     let owner = who[0].founder(&reserved);
-    let founded = found_drawer(
+    found_drawer(
         &hive,
         reserved,
         &owner,
@@ -1055,9 +1039,7 @@ async fn a_winning_founding_pointer_does_not_resolve_a_concurrent_conflict() {
     )
     .await
     .unwrap();
-    let open = OpenDrawer::open(&hive, owner, founded.reference)
-        .await
-        .unwrap();
+    let open = OpenDrawer::open(&hive, owner).await.unwrap();
     assert!(open.descriptor().cipher_meta.is_some());
     assert!(
         open.cipher_meta_doc().is_none(),
@@ -1075,7 +1057,7 @@ async fn rotation_refuses_a_real_cipher_pointer_added_only_after_founding() {
     // Leave the role, physical document and grants intact; only the founding
     // descriptor omits the pointer. The current directory will look complete.
     let mut source = None;
-    let reference = found_drawer(
+    let drawer = found_drawer(
         &hive,
         reserved,
         &owner,
@@ -1091,11 +1073,9 @@ async fn rotation_refuses_a_real_cipher_pointer_added_only_after_founding() {
     )
     .await
     .unwrap()
-    .reference;
-    let mut open = OpenDrawer::open(&hive, owner, reference.clone())
-        .await
-        .unwrap();
-    let (_, manager) = invitee(&hive, who[1], reference.drawer).await;
+    .drawer;
+    let mut open = OpenDrawer::open(&hive, owner).await.unwrap();
+    let (_, manager) = invitee(&hive, who[1], drawer).await;
     open.add_member_manager(manager).await.unwrap();
     let original = source.unwrap();
     let mut changed = open.descriptor().clone();
@@ -1111,16 +1091,14 @@ async fn rotation_refuses_a_real_cipher_pointer_added_only_after_founding() {
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_standing() {
     let (hive, who) = people(2).await;
-    let (reference, owner, mut stale) = drawer(&hive, who[0]).await;
-    let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (drawer, owner, mut stale) = founded_by(&hive, who[0]).await;
+    let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
     stale.add_member_manager(manager_group).await.unwrap();
     let managers = stale.role_node(RoleKind::MemberManagers).unwrap();
     let manager_meta = stale.role_node(RoleKind::ManagerMeta).unwrap();
 
     // A newer build adds a role administered by the current generation of MemberManagers.
-    let mut writer = OpenDrawer::open(&hive, owner, reference.clone())
-        .await
-        .unwrap();
+    let mut writer = OpenDrawer::open(&hive, owner).await.unwrap();
     let reserved = hive.reserve_group();
     let mut batch = MembershipBatch::new();
     batch.found_group(
@@ -1137,9 +1115,7 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
     let mut plan = Plan::new(&hive);
     plan.memberships(owner.steward, batch);
     writer.commit_rewriting(plan, before.clone()).await.unwrap();
-    let mut current = OpenDrawer::open(&hive, owner, reference.clone())
-        .await
-        .unwrap();
+    let mut current = OpenDrawer::open(&hive, owner).await.unwrap();
     assert_eq!(current.descriptor(), &before);
     assert_eq!(
         power(&hive, &manager, future_node).await,
@@ -1160,7 +1136,7 @@ async fn rotation_refuses_unknown_roles_without_changing_the_descriptor_or_stand
         }))
     ));
 
-    let reopened = OpenDrawer::open(&hive, owner, reference).await.unwrap();
+    let reopened = OpenDrawer::open(&hive, owner).await.unwrap();
     assert_eq!(reopened.descriptor(), &before);
     assert_eq!(
         power(&hive, &manager, manager_meta).await,
@@ -1177,12 +1153,12 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
     use big_cabinet_core::anchoring::MemberRole;
 
     let (hive, who) = people(2).await;
-    let (reference, _, open) = drawer(&hive, who[0]).await;
-    let (alice, group) = invitee(&hive, who[1], reference.drawer).await;
+    let (drawer, _, open) = founded_by(&hive, who[0]).await;
+    let (alice, group) = invitee(&hive, who[1], drawer).await;
     // both seats at once, as the two separate grants leave somebody
     open.add_member(group, Level::Edit).await.unwrap();
     open.add_curator(group).await.unwrap();
-    let as_alice = OpenDrawer::open(&hive, alice, reference).await.unwrap();
+    let as_alice = OpenDrawer::open(&hive, alice).await.unwrap();
     assert!(as_alice.is_curator().await.unwrap());
     let seats = async || {
         let mut seats = Vec::new();
@@ -1275,10 +1251,10 @@ async fn link_test_shard(
 #[tokio::test(flavor = "multi_thread")]
 async fn chained_roster_shards_verify_deduplicate_diamonds_and_rotate_all_shards() {
     let (hive, who) = people(4).await;
-    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-    let (_manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (old_curator, old_curator_group) = invitee(&hive, who[2], reference.drawer).await;
-    let (new_curator, new_curator_group) = invitee(&hive, who[3], reference.drawer).await;
+    let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
+    let (_manager, manager_group) = invitee(&hive, who[1], drawer).await;
+    let (old_curator, old_curator_group) = invitee(&hive, who[2], drawer).await;
+    let (new_curator, new_curator_group) = invitee(&hive, who[3], drawer).await;
     open.add_member_manager(manager_group).await.unwrap();
     open.add_curator(old_curator_group).await.unwrap();
     open.add_curator(new_curator_group).await.unwrap();
@@ -1333,8 +1309,8 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
     // 1. Cycle: root -> a -> root
     {
         let (hive, who) = people(2).await;
-        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-        let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+        let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
+        let (_, manager_group) = invitee(&hive, who[1], drawer).await;
         open.add_member_manager(manager_group).await.unwrap();
         let root = open.verified_roster_source().await.unwrap();
         let root_id = crate::hive::doc_id(root);
@@ -1356,8 +1332,8 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
     // 2. Extra permanent editor root on a linked shard
     {
         let (hive, who) = people(2).await;
-        let (reference, owner, open) = drawer(&hive, who[0]).await;
-        let (_, extra) = invitee(&hive, who[1], reference.drawer).await;
+        let (drawer, owner, open) = founded_by(&hive, who[0]).await;
+        let (_, extra) = invitee(&hive, who[1], drawer).await;
         let root = open.verified_roster_source().await.unwrap();
         let (bad_id, _) = found_test_shard(&hive, owner, &open, Some(extra)).await;
         link_test_shard(&hive, owner.device, root, &bad_id).await;
@@ -1372,7 +1348,7 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
     // 3. Reserved doc collision (pointing a shard link at cipher_meta)
     {
         let (hive, who) = people(1).await;
-        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let (_, owner, open) = founded_by(&hive, who[0]).await;
         let root = open.verified_roster_source().await.unwrap();
         let cipher_meta = open.cipher_meta_doc().unwrap().clone();
         link_test_shard(&hive, owner.device, root, &cipher_meta).await;
@@ -1387,7 +1363,7 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
     // 4. Hop limit exceeded (MAX_ROSTER_SHARD_DEPTH + 1)
     {
         let (hive, who) = people(1).await;
-        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let (_, owner, open) = founded_by(&hive, who[0]).await;
         let mut prev = open.verified_roster_source().await.unwrap();
         for _ in 0..=super::directory::MAX_ROSTER_SHARD_DEPTH {
             let (next_id, next_doc) = found_test_shard(&hive, owner, &open, None).await;
@@ -1405,7 +1381,7 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
     // 5. Missing/unfounded linked shard returns Absent
     {
         let (hive, who) = people(1).await;
-        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let (_, owner, open) = founded_by(&hive, who[0]).await;
         let root = open.verified_roster_source().await.unwrap();
         let missing = crate::hive::doc_id(hive.reserve_doc().id());
         link_test_shard(&hive, owner.device, root, &missing).await;
@@ -1422,7 +1398,7 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
         use big_cabinet_core::datum::DatumMember;
 
         let (hive, who) = people(1).await;
-        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let (_, owner, open) = founded_by(&hive, who[0]).await;
         let root = open.verified_roster_source().await.unwrap();
         let unlinked = crate::hive::doc_id(hive.reserve_doc().id());
         let handle = hive.get_doc(&root, OpenOptions::default()).await.unwrap();
@@ -1464,9 +1440,9 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
     let (hive, who) = people(3).await;
-    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-    let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
-    let (_, stranger_group) = invitee(&hive, who[2], reference.drawer).await;
+    let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
+    let (_, manager_group) = invitee(&hive, who[1], drawer).await;
+    let (_, stranger_group) = invitee(&hive, who[2], drawer).await;
     open.add_member_manager(manager_group).await.unwrap();
     let main_inv = crate::hive::document_id(
         open.descriptor()
@@ -1497,19 +1473,15 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
     // 1. Links role rotates with MemberManagers so a removed manager loses Admin over Links.
     {
         let (hive, who) = people(3).await;
-        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-        let (parent, _, parent_open) = drawer(&hive, who[2]).await;
-        let (manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+        let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
+        let (_, _, parent_open) = founded_by(&hive, who[2]).await;
+        let (manager, manager_group) = invitee(&hive, who[1], drawer).await;
         open.add_member_manager(manager_group).await.unwrap();
         open.add_links_role().await.unwrap();
         let old_links = open.role_node(RoleKind::Links).unwrap();
         // The parent takes this drawer through its Links, as adding a child drawer grants it.
         let mut batch = MembershipBatch::new();
-        batch.add(
-            identifier(parent.drawer.node()),
-            group(old_links),
-            Power::Read,
-        );
+        batch.add(parent_open.node(), group(old_links), Power::Read);
         let mut plan = Plan::<_, Infallible>::new(&hive);
         plan.memberships(owner.device, batch);
         hive.write_docs(plan).await.unwrap();
@@ -1523,11 +1495,8 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         let new_links = open.role_node(RoleKind::Links).unwrap();
         assert_ne!(new_links, old_links);
         assert_eq!(
-            hive.standing(
-                identifier(reference.drawer.node()),
-                &[identifier(old_links), identifier(new_links)],
-            )
-            .await,
+            hive.standing(open.node(), &[identifier(old_links), identifier(new_links)],)
+                .await,
             [None, Some(Power::Edit)],
             "old Links loses Edit on drawer and new Links gains Edit"
         );
@@ -1537,7 +1506,7 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
             "removed manager holds no standing on new Links"
         );
         assert_eq!(
-            hive.standing(identifier(new_links), &[identifier(parent.drawer.node())],)
+            hive.standing(identifier(new_links), &[parent_open.node()])
                 .await,
             [Some(Power::Read)],
             "existing parent inclusion survives Links rotation"
@@ -1549,9 +1518,9 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
     // 2. Extra non-root Edit on ClearMeta or ManagerMeta refuses rotation before submitting a plan.
     for target_role in [RoleKind::ClearMeta, RoleKind::ManagerMeta] {
         let (hive, who) = people(3).await;
-        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
-        let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
-        let (_, stranger_group) = invitee(&hive, who[2], reference.drawer).await;
+        let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
+        let (_, manager_group) = invitee(&hive, who[1], drawer).await;
+        let (_, stranger_group) = invitee(&hive, who[2], drawer).await;
         open.add_member_manager(manager_group).await.unwrap();
         let role_id = group(open.role_node(target_role.clone()).unwrap());
         let mut batch = MembershipBatch::new();

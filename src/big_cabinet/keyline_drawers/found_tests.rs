@@ -38,7 +38,7 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
         .into_inner()
         .unwrap()
         .expect("the content was asked for");
-    assert_eq!(descriptor.drawer_id(), founded.reference.drawer);
+    assert_eq!(descriptor.drawer, founded.node);
     assert!(descriptor.realm_default);
     let roles: BTreeMap<_, _> = founded.roles.iter().cloned().collect();
     assert_eq!(roles.len(), RoleKind::FOUNDING.len());
@@ -52,7 +52,7 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     let me = identifier(founder.group);
     let drawer = identifier(descriptor.drawer);
     let doc = |id: &DocId| Identifier::from_bytes(id.to_bytes32().unwrap()).unwrap();
-    let descriptor_doc = doc(&founded.reference.descriptor);
+    let descriptor_doc = doc(&founded.drawer.doc());
     assert_ne!(drawer, descriptor_doc, "content has its own group");
 
     // each role holds its portfolio over the Drawer node
@@ -225,11 +225,12 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
         );
     }
 
-    // the descriptor is found from the drawer id alone
+    // the certificates alone lead from the node to the descriptor, and back
     assert_eq!(
-        descriptor_by_edge(&hive, founded.reference.drawer).await,
-        Some(founded.reference.descriptor.clone())
+        descriptor_by_edge(&hive, drawer).await,
+        Some(founded.drawer)
     );
+    assert_eq!(drawer_node(&hive, founded.drawer).await, Some(drawer));
     hive.shutdown().await;
 }
 
@@ -253,7 +254,7 @@ async fn only_an_owner_names_the_descriptor() {
     )
     .await
     .expect("the drawer is founded");
-    let node = identifier(founded.reference.drawer.node());
+    let node = identifier(founded.node);
     let (_, members) = founded
         .roles
         .iter()
@@ -270,7 +271,7 @@ async fn only_an_owner_names_the_descriptor() {
     sign(owner.steward, admit).await;
 
     // The reader picks a key that sorts before the descriptor's, so taking the first edge finds it.
-    let descriptor = founded.reference.descriptor.clone();
+    let descriptor = founded.drawer.doc();
     let fake = loop {
         let fake = hive.reserve_doc();
         if Identifier::from(fake.id()).to_bytes() < descriptor.to_bytes32().unwrap() {
@@ -291,9 +292,6 @@ async fn only_an_owner_names_the_descriptor() {
         .filter(|power| **power == Power::Relay);
     assert!(relayed.count() > 2, "the reader's edge is live");
 
-    assert_eq!(
-        descriptor_by_edge(&hive, founded.reference.drawer).await,
-        Some(descriptor)
-    );
+    assert_eq!(descriptor_by_edge(&hive, node).await, Some(founded.drawer));
     hive.shutdown().await;
 }

@@ -1,5 +1,5 @@
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 
 use super::*;
 use crate::keyline_drawers::descriptor_doc;
@@ -8,12 +8,11 @@ use crate::keyline_drawers::found::Reserved;
 use crate::keyline_drawers::found::found_drawer;
 use crate::keyline_drawers::test_hive::people;
 
-fn admission(drawer: &DrawerRef, manager: Realm, bid: Realm) -> InviteAdmission {
+fn admission(drawer: DrawerId, manager: Realm, bid: Realm) -> InviteAdmission {
     InviteAdmission {
-        invite_drawer: drawer.drawer.node(),
-        invite_realm: bid.group,
-        invite_realm_descriptor: drawer.descriptor.clone(),
-        bid_doc: drawer.descriptor.clone(),
+        invite_drawer: drawer,
+        invite_realm: DrawerId::new(bid.group.0),
+        bid_doc: drawer.doc(),
         offered_group: bid.group,
         profile_doc: None,
         device_card: String::new(),
@@ -43,17 +42,13 @@ async fn stale_admission_does_not_grant_membership_or_write_a_decision() {
     )
     .await
     .unwrap();
-    let open = OpenDrawer::open(&hive, owner, founded.reference.clone())
-        .await
-        .unwrap();
+    let open = OpenDrawer::open(&hive, owner).await.unwrap();
     let manager = persons[1].invitee(&hive, owner.drawer).await;
     open.add_member_manager(Identifier::from_bytes(manager.group.0).unwrap())
         .await
         .unwrap();
-    let as_manager = OpenDrawer::open(&hive, manager, founded.reference.clone())
-        .await
-        .unwrap();
-    let make_admission = |bid| admission(&founded.reference, manager, bid);
+    let as_manager = OpenDrawer::open(&hive, manager).await.unwrap();
+    let make_admission = |bid| admission(founded.drawer, manager, bid);
     let first = make_admission(persons[2].invitee(&hive, owner.drawer).await);
     let second = make_admission(persons[3].invitee(&hive, owner.drawer).await);
     let first_group = Identifier::from_bytes(first.offered_group.0).unwrap();

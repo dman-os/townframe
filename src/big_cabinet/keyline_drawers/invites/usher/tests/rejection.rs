@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::InviteAction;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
@@ -22,14 +22,14 @@ use crate::keyline_drawers::invites::tests::until;
 use crate::keyline_drawers::realm::UnboundRealm;
 use crate::keyline_drawers::signed;
 
-async fn issue(manager: &Site) -> (DrawerRef, IssuedInvite) {
+async fn issue(manager: &Site) -> (DrawerId, IssuedInvite) {
     let drawers = &manager.drawers;
     let target = drawers.create(DocKind::everything(), false).await.unwrap();
     let issued = drawers
         .issue_invite(IssueInvite {
             host: None,
             capability: None,
-            drawer: target.drawer,
+            drawer: target,
             grant_role: KnownInviteGrantRole::MemberRead,
             notice: InviteNotice::default(),
             expires_at: None,
@@ -74,18 +74,18 @@ async fn rejecting_a_bid_releases_its_cached_usher_interests_without_an_authorit
     let (target, issued) = issue(&manager).await;
     let bid = submit(&bidder, &issued).await;
     until("the manager can review the bid", || async {
-        let listed = drawers.list_invites(target.drawer).await.unwrap();
+        let listed = drawers.list_invites(target).await.unwrap();
         !listed.invites[0].pending_bids.is_empty()
     })
     .await;
     let mut watches = InviteWatches::default();
     let before = drawers.metadata_interests(&mut watches).await.unwrap();
-    let usher = watches.ushers[&bid.invite_drawer.node()].usher;
+    let usher = watches.ushers[&bid.invite_drawer].usher;
     assert!(before.contains(&(usher, bid.bid_doc)));
     assert_eq!(before.iter().filter(|(who, _)| *who == usher).count(), 2);
     drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::RejectBid {
                 invite_drawer: bid.invite_drawer,
                 invite_realm: bid.invite_realm,
@@ -117,13 +117,13 @@ async fn admission_keeps_only_the_bound_bid_and_refills_the_pending_window() {
     let a = submit(&alice, &invite).await;
     let b = submit(&bob, &invite).await;
     until("both bids reached the manager", || async {
-        let listed = drawers.list_invites(target.drawer).await.unwrap();
+        let listed = drawers.list_invites(target).await.unwrap();
         listed.invites[0].pending_bids.len() == 2
     })
     .await;
     let project = async |watches: &mut InviteWatches| {
         let wanted = drawers.project_metadata(watches, 1).await.unwrap();
-        let usher = watches.ushers[&invite.invite_drawer.node()].usher;
+        let usher = watches.ushers[&invite.invite_drawer].usher;
         wanted
             .into_iter()
             .filter_map(|(who, doc)| (who == usher).then_some(doc))
@@ -140,7 +140,7 @@ async fn admission_keeps_only_the_bound_bid_and_refills_the_pending_window() {
     assert!(initial.contains(&selected.bid_doc));
     drawers
         .manage_invite(
-            target.drawer,
+            target,
             InviteAction::AdmitBid {
                 invite_drawer: invite.invite_drawer,
                 invite_realm: selected.invite_realm,
@@ -158,7 +158,7 @@ async fn admission_keeps_only_the_bound_bid_and_refills_the_pending_window() {
     assert_eq!(delivered.intersection(&initial).count(), 1);
     assert_eq!(project(&mut InviteWatches::default()).await, delivered);
 
-    let open = drawers.get(target).await.unwrap();
+    let open = drawers.open_drawer(target).await.unwrap();
     let meta = open.manager_meta_doc();
     let by = open.acting().device;
     let hive = &manager.test.hive;
@@ -173,7 +173,7 @@ async fn admission_keeps_only_the_bound_bid_and_refills_the_pending_window() {
     .unwrap();
     // A signed pointer and even usher Read are insufficient: the descriptor
     // isn't rooted as the admitted bid in this attempt.
-    approval.bid_doc = approval.invite_realm_descriptor.clone();
+    approval.bid_doc = approval.invite_realm.doc();
     signed::edit(
         hive,
         by,

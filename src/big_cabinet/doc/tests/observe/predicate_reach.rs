@@ -186,7 +186,7 @@ impl Fixture {
         self.node
             .datum_set
             .state_entry(
-                DrawerId::new(GroupKey(drawer.to_bytes32().unwrap())),
+                DrawerId::new(drawer.to_bytes32().unwrap()),
                 doc,
                 RosterEntry {
                     listed,
