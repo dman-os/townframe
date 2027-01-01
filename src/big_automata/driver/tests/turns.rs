@@ -60,20 +60,24 @@ struct TakesTheTurn {
 impl PeerCursors for TakesTheTurn {
     async fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
     ) -> Res<Vec<Option<PeerCursor>>> {
-        self.turn.take(self.inner.read(peer, backend, parts)).await
+        self.turn
+            .take(self.inner.read(local, peer, backend, parts))
+            .await
     }
 
     async fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
     ) -> Res<()> {
-        self.inner.write(peer, backend, writes).await
+        self.inner.write(local, peer, backend, writes).await
     }
 }
 
@@ -86,6 +90,7 @@ async fn law_9_an_inline_cursor_read_does_not_starve_a_call_that_holds_the_turn(
     let turn = OneTurn::default();
     let (driver, driver_loop) = PeerDriver::start(
         DriverConfig::new(
+            principal(1),
             principal(LOCAL_PEER),
             crate::part_store::laws::NAMESPACE.clone(),
             "memory",

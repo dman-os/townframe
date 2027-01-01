@@ -30,3 +30,4 @@ default_features = true
 "src/big_automata_sqlite/sqlite/migrations/001_init.sql" = "c0f514cc5a672fce60f1754f51cd97c4e1828c9c2de355427fb70bddabb5c24e"
 "src/big_automata_sqlite/sqlite/migrations/002_part_incarnation.sql" = "d1a513a9c2a71d470107cfdb78fc82df1f4b1d19468c1ecfc7b8974d204057d6"
 "src/big_automata_sqlite/sqlite/migrations/003_part_generation.sql" = "e0d86b2b775f1211470daf969d62b2283e3116c1c8694075ddb758dcda8b1b53"
+"src/big_automata_sqlite/sqlite/migrations/004_cursor_local_id.sql" = "7d155740f9599b00992fc9ec7b8f3de5bab9ba0d7fbbf35a815da2a6f50abbf4"

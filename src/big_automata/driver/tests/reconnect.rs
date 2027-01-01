@@ -27,7 +27,7 @@ async fn law_6_a_new_connection_resumes_from_the_persisted_cursors() {
     let first_session = rig.peer.updates()[0].session_id;
     let persisted = rig
         .cursors
-        .get(&rig.peer_key(), "memory", &part(1))
+        .get(&rig.config.local, &rig.peer_key(), "memory", &part(1))
         .expect("the part persisted a cursor")
         .rev;
     assert!(persisted > 0);
@@ -260,7 +260,7 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
     first.synced(1).await;
     let stored = first
         .cursors
-        .get(&first.peer_key(), "memory", &part(1))
+        .get(&first.config.local, &first.peer_key(), "memory", &part(1))
         .expect("the part persisted a cursor");
     let old_generation = stored.generation;
     first.driver.disconnect();
@@ -297,13 +297,13 @@ async fn law_6_a_peer_that_lost_its_data_is_synced_again_from_zero() {
     until(|| {
         second
             .cursors
-            .get(&second.peer_key(), "memory", &part(1))
+            .get(&second.config.local, &second.peer_key(), "memory", &part(1))
             .is_some_and(|cursor| cursor.generation != old_generation)
     })
     .await;
     let stored = second
         .cursors
-        .get(&second.peer_key(), "memory", &part(1))
+        .get(&second.config.local, &second.peer_key(), "memory", &part(1))
         .expect("stored");
     assert_ne!(stored.generation, old_generation);
     assert!(stored.rev >= 1, "{}", stored.rev);

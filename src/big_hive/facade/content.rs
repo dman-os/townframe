@@ -346,6 +346,8 @@ pub(super) struct Content<D: SqliteDb> {
     clock: Clock,
     /// Each driver's entropy.
     rng: big_automata::kit::Rng,
+    /// Our own principal; scopes the peer-cursor table alongside each peer.
+    us: PeerKey,
     /// The part we pull from every peer: our own principal's.
     ours: PartKey,
     /// Names the objects of the documents the Hub routes.
@@ -402,8 +404,7 @@ impl<D: SqliteDb> Content<D> {
             Some(Session::new(PeerId::new(bytes), us))
         });
         let directory = docs.directory.clone();
-        // (The replay cursors need no scope per node: they are keyed by the part, and a node's
-        // part is its principal's.)
+        let us_key = PeerKey::new(us.as_bytes());
         let sync = HiveSync::new(
             Puller {
                 inner: Arc::new(SubductionPull::new(node, sessions, trees)),
@@ -416,7 +417,7 @@ impl<D: SqliteDb> Content<D> {
                 named: Mutex::default(),
             },
             HubReconcile(hub, us),
-            PeerKey::new(us.as_bytes()),
+            us_key.clone(),
         );
         Self {
             selection,
@@ -425,6 +426,7 @@ impl<D: SqliteDb> Content<D> {
             parts,
             clock,
             rng,
+            us: us_key,
             ours,
             directory,
             object_routes: Mutex::default(),
@@ -674,11 +676,13 @@ impl<D: SqliteDb> Drivers<D> {
     }
 
     /// A driver pulling our part from `peer` over `rpc`. At most one runs per peer: the peer's
-    /// cursors are one row per part, and two drivers would race on it.
+    /// cursors are one row per `(local, peer, backend, part)`, and two drivers for the same local
+    /// identity would race on it.
     async fn start_driver(&mut self, peer: PeerId, rpc: Arc<dyn PeerRpc>) -> PeerDriver<Rpc> {
         let content = &self.content;
         let key = PeerKey::new(peer.as_bytes());
         let mut config = DriverConfig::new(
+            content.us.clone(),
             key.clone(),
             content.parts.namespace().clone(),
             "hive",

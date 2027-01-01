@@ -128,11 +128,13 @@ fn fragmented(fragments: usize) -> Automerge {
             Ok(())
         })
         .expect("a put");
-        if doc.get_heads()[0].0[0] == 0 && found < fragments {
-            found += 1;
-        } else if found == fragments && doc.get_heads()[0].0[0] != 0 {
-            // a tail change that is itself a boundary heads a fragment, which covers the loose
-            // commits before it, and a history with no loose commit left stages none
+        if doc.get_heads()[0].0[0] == 0 {
+            // A head with more leading zeros covers the fragments before it too, so count what is
+            // left and do not add one. It also covers the loose commits, so the tail starts again:
+            // a history with no loose commit left stages none.
+            found = doc.fragments(1..).len();
+            tail = 0;
+        } else if found >= fragments {
             tail += 1;
         }
         if tail == 3 {

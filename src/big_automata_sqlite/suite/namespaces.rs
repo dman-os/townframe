@@ -247,26 +247,31 @@ fn peer_cursors_are_per_namespace() -> Res<()> {
             host.ns(&NAMESPACE).peer_cursors(),
             host.ns(&OTHER_NAMESPACE).peer_cursors(),
         );
-        let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
+        let (local, peer, part) = (PeerKey::new(&[10]), PeerKey::new(&[1]), PartKey::new(&[2]));
         let rng = super::rng();
         let at = |rev| PeerCursor {
             generation: Generation::from_random_bytes(rng.bytes()),
             rev,
         };
         let (first, second) = (at(4), at(9));
-        one.write(&peer, "main", &[(part.clone(), first)]).await?;
+        one.write(&local, &peer, "main", &[(part.clone(), first)])
+            .await?;
         assert_eq!(
-            two.read(&peer, "main", std::slice::from_ref(&part)).await?,
+            two.read(&local, &peer, "main", std::slice::from_ref(&part))
+                .await?,
             vec![None],
             "a cursor of one namespace is read in another"
         );
-        two.write(&peer, "main", &[(part.clone(), second)]).await?;
+        two.write(&local, &peer, "main", &[(part.clone(), second)])
+            .await?;
         assert_eq!(
-            one.read(&peer, "main", std::slice::from_ref(&part)).await?,
+            one.read(&local, &peer, "main", std::slice::from_ref(&part))
+                .await?,
             vec![Some(first)]
         );
         assert_eq!(
-            two.read(&peer, "main", std::slice::from_ref(&part)).await?,
+            two.read(&local, &peer, "main", std::slice::from_ref(&part))
+                .await?,
             vec![Some(second)]
         );
         Ok(())

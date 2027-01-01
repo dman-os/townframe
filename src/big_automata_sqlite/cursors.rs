@@ -33,13 +33,14 @@ impl<D: SqliteDb> SqlitePeerCursors<D> {
 impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
     async fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
     ) -> Res<Vec<Option<PeerCursor>>> {
         let reader = self.db.begin_read().await?;
         let mut found = BTreeMap::new();
-        for chunk in sql::chunk_rows(parts.to_vec(), 1, 3) {
+        for chunk in sql::chunk_rows(parts.to_vec(), 1, 4) {
             let mut query = Sql::new(
                 "SELECT part_key
                       , cursor
@@ -49,6 +50,8 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             );
             query
                 .bind(self.ns)
+                .push(" AND local_id = ")
+                .bind(local.blob())
                 .push(" AND peer = ")
                 .bind(peer.blob())
                 .push(" AND backend = ")
@@ -78,6 +81,7 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
     /// one transaction, so the last entry for a part is the one stored and the write is atomic.
     async fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
@@ -91,6 +95,7 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             .map(|(part, cursor)| {
                 (
                     self.ns,
+                    local.blob(),
                     peer.blob(),
                     backend.to_owned(),
                     part.blob(),
@@ -104,6 +109,7 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
             Sql::new(
                 "INSERT INTO big_automata_peer_cursors (
                    namespace_id
+                 , local_id
                  , peer
                  , backend
                  , part_key
@@ -112,8 +118,8 @@ impl<D: SqliteDb> PeerCursors for SqlitePeerCursors<D> {
              ) ",
             ),
             rows,
-            6,
-            " ON CONFLICT (namespace_id, peer, backend, part_key) DO UPDATE SET
+            7,
+            " ON CONFLICT (namespace_id, local_id, peer, backend, part_key) DO UPDATE SET
                   cursor = excluded.cursor
                 , generation = excluded.generation",
         )

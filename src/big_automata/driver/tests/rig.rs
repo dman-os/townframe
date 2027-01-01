@@ -535,6 +535,7 @@ impl Rig {
         scripted.follow(&local);
         let cursors = MemoryPeerCursors::default();
         let mut config = DriverConfig::new(
+            principal(1),
             principal(peer),
             crate::part_store::laws::NAMESPACE.clone(),
             "memory",

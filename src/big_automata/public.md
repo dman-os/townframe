@@ -56,6 +56,7 @@ pub fn record_line(
 ```rust
 #[derive(Debug, Clone)]
 pub struct DriverConfig {
+    pub local: PeerKey,
     pub peer: PeerKey,
     pub namespace: Namespace,
     pub backend: String,
@@ -70,6 +71,7 @@ pub struct DriverConfig {
 }
 impl DriverConfig {
     pub fn new(
+        local: PeerKey,
         peer: PeerKey,
         namespace: Namespace,
         backend: impl Into<String>,
@@ -119,12 +121,14 @@ pub struct ObjJob {
 pub trait PeerCursors {
     fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
     ) -> impl Future<Output = Res<Vec<Option<PeerCursor>>>>;
     fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
@@ -265,6 +269,7 @@ impl MemoryPeerCursors {
     pub fn written(&self) -> Vec<(PartKey, PeerCursor)>;
     pub fn get(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         part: &PartKey,

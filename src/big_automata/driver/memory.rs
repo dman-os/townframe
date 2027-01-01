@@ -31,7 +31,7 @@ use crate::sync::PeerCursor;
 
 #[derive(Default)]
 struct Table {
-    cursors: BTreeMap<(PeerKey, String, PartKey), PeerCursor>,
+    cursors: BTreeMap<(PeerKey, PeerKey, String, PartKey), PeerCursor>,
     /// Every entry ever written, in the order received.
     log: Vec<(PartKey, PeerCursor)>,
     /// While set, every read or write fails (a table the driver must not outlive).
@@ -60,12 +60,23 @@ impl MemoryPeerCursors {
     }
 
     /// The stored cursor of `part`.
-    pub fn get(&self, peer: &PeerKey, backend: &str, part: &PartKey) -> Option<PeerCursor> {
+    pub fn get(
+        &self,
+        local: &PeerKey,
+        peer: &PeerKey,
+        backend: &str,
+        part: &PartKey,
+    ) -> Option<PeerCursor> {
         self.table
             .lock()
             .expect("table lock poisoned")
             .cursors
-            .get(&(peer.clone(), backend.to_owned(), part.clone()))
+            .get(&(
+                local.clone(),
+                peer.clone(),
+                backend.to_owned(),
+                part.clone(),
+            ))
             .copied()
     }
 
@@ -79,6 +90,7 @@ impl MemoryPeerCursors {
 impl PeerCursors for MemoryPeerCursors {
     async fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
@@ -88,12 +100,13 @@ impl PeerCursors for MemoryPeerCursors {
         }
         Ok(parts
             .iter()
-            .map(|part| self.get(peer, backend, part))
+            .map(|part| self.get(local, peer, backend, part))
             .collect())
     }
 
     async fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
@@ -104,9 +117,15 @@ impl PeerCursors for MemoryPeerCursors {
         }
         for (part, cursor) in writes {
             table.log.push((part.clone(), *cursor));
-            table
-                .cursors
-                .insert((peer.clone(), backend.to_owned(), part.clone()), *cursor);
+            table.cursors.insert(
+                (
+                    local.clone(),
+                    peer.clone(),
+                    backend.to_owned(),
+                    part.clone(),
+                ),
+                *cursor,
+            );
         }
         Ok(())
     }

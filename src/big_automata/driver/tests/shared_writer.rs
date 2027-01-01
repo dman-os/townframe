@@ -77,15 +77,17 @@ struct SharedWriterCursors {
 impl PeerCursors for SharedWriterCursors {
     async fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
     ) -> Res<Vec<Option<PeerCursor>>> {
-        self.table.read(peer, backend, parts).await
+        self.table.read(local, peer, backend, parts).await
     }
 
     async fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
@@ -96,7 +98,7 @@ impl PeerCursors for SharedWriterCursors {
             .acquire()
             .await
             .expect("the lease is never closed");
-        self.table.write(peer, backend, writes).await
+        self.table.write(local, peer, backend, writes).await
     }
 }
 
@@ -113,6 +115,7 @@ async fn a_call_holding_what_the_cursor_write_needs_is_polled_while_the_loop_wai
     let (asked_tx, asked_rx) = tokio::sync::watch::channel(false);
     let (driver, driver_loop) = PeerDriver::start(
         DriverConfig::new(
+            principal(1),
             principal(LOCAL_PEER),
             crate::part_store::laws::NAMESPACE.clone(),
             "memory",

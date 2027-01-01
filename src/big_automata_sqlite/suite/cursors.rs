@@ -29,7 +29,7 @@ fn cursors_survive_reopening() -> Res<()> {
     block_on(async {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("cursors.sqlite");
-        let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
+        let (local, peer, part) = (PeerKey::new(&[10]), PeerKey::new(&[1]), PartKey::new(&[2]));
         let (old, new) = {
             let rng = big_automata::kit::Rng::os();
             (
@@ -45,7 +45,7 @@ fn cursors_survive_reopening() -> Res<()> {
         .await?
         .peer_cursors();
         cursors
-            .write(&peer, "main", &[(part.clone(), at(old, 7))])
+            .write(&local, &peer, "main", &[(part.clone(), at(old, 7))])
             .await?;
         drop(cursors);
 
@@ -57,18 +57,60 @@ fn cursors_survive_reopening() -> Res<()> {
         .peer_cursors();
         let read = async || {
             cursors
-                .read(&peer, "main", std::slice::from_ref(&part))
+                .read(&local, &peer, "main", std::slice::from_ref(&part))
                 .await
         };
         assert_eq!(read().await?, vec![Some(at(old, 7))]);
         cursors
-            .write(&peer, "main", &[(part.clone(), at(old, 3))])
+            .write(&local, &peer, "main", &[(part.clone(), at(old, 3))])
             .await?;
         assert_eq!(read().await?, vec![Some(at(old, 3))]);
         cursors
-            .write(&peer, "main", &[(part.clone(), at(new, 1))])
+            .write(&local, &peer, "main", &[(part.clone(), at(new, 1))])
             .await?;
         assert_eq!(read().await?, vec![Some(at(new, 1))]);
+        Ok(())
+    })
+}
+
+/// Two different local identities pulling the same peer, backend and part keep independent
+/// cursors.
+#[test]
+fn cursors_are_scoped_by_local_id() -> Res<()> {
+    block_on(async {
+        let cursors = super::fresh().await?.peer_cursors();
+        let (local_a, local_b) = (PeerKey::new(&[10; 32]), PeerKey::new(&[11; 32]));
+        let (peer, part) = (PeerKey::new(&[1; 32]), PartKey::new(&[2]));
+        let rng = big_automata::kit::Rng::os();
+        let at = |rev| PeerCursor {
+            generation: Generation::from_random_bytes(rng.bytes()),
+            rev,
+        };
+        let (first, second) = (at(4), at(9));
+        cursors
+            .write(&local_a, &peer, "main", &[(part.clone(), first)])
+            .await?;
+        assert_eq!(
+            cursors
+                .read(&local_b, &peer, "main", std::slice::from_ref(&part))
+                .await?,
+            vec![None]
+        );
+        cursors
+            .write(&local_b, &peer, "main", &[(part.clone(), second)])
+            .await?;
+        assert_eq!(
+            cursors
+                .read(&local_a, &peer, "main", std::slice::from_ref(&part))
+                .await?,
+            vec![Some(first)]
+        );
+        assert_eq!(
+            cursors
+                .read(&local_b, &peer, "main", std::slice::from_ref(&part))
+                .await?,
+            vec![Some(second)]
+        );
         Ok(())
     })
 }
@@ -81,13 +123,13 @@ fn cursors_share_a_database_with_the_part_store() -> Res<()> {
         let db = RUNTIME.ephemeral(MIGRATIONS)?;
         let store = super::open_on(db, &NAMESPACE).await?;
         let cursors = store.peer_cursors();
-        let (peer, part) = (PeerKey::new(&[1]), PartKey::new(&[2]));
+        let (local, peer, part) = (PeerKey::new(&[10]), PeerKey::new(&[1]), PartKey::new(&[2]));
         let cursor = PeerCursor {
             generation: Generation::from_random_bytes(big_automata::kit::Rng::os().bytes()),
             rev: 5,
         };
         cursors
-            .write(&peer, "main", &[(part.clone(), cursor)])
+            .write(&local, &peer, "main", &[(part.clone(), cursor)])
             .await?;
         let mut tx = store.begin().await?;
         big_automata::part_store::laws::stage(
@@ -98,7 +140,7 @@ fn cursors_share_a_database_with_the_part_store() -> Res<()> {
         .await?;
         tx.commit().await?;
         assert_eq!(
-            cursors.read(&peer, "main", &[part]).await?,
+            cursors.read(&local, &peer, "main", &[part]).await?,
             vec![Some(cursor)]
         );
         Ok(())

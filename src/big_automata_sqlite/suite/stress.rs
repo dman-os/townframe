@@ -534,6 +534,7 @@ impl Cluster {
         let mut pulls = BTreeMap::new();
         for from in (0..self.plan.nodes).filter(|&from| from != at) {
             let mut config = DriverConfig::new(
+                node_key(at),
                 node_key(from),
                 NAMESPACE.clone(),
                 BACKEND,
@@ -964,7 +965,7 @@ impl Cluster {
                 let parts = (0..self.plan.parts).map(part).collect::<Vec<_>>();
                 let cursors = serving
                     .cursors
-                    .read(&node_key(from), BACKEND, &parts)
+                    .read(&node_key(at), &node_key(from), BACKEND, &parts)
                     .await?;
                 assert!(
                     cursors.iter().all(Option::is_some),

@@ -350,6 +350,7 @@ pub async fn sync_once(
     let pulled_into = local.clone();
     let facts = Facts::new();
     let mut driver_config = DriverConfig::new(
+        PeerKey::new(&[1]),
         PeerKey::new(&[9]),
         crate::part_store::laws::NAMESPACE.clone(),
         "bench",

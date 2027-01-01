@@ -157,6 +157,7 @@ impl RouteActor {
         // which is how the peer's hive endpoint knows the request is for its blob parts.
         let (driver, run) = PeerDriver::start(
             DriverConfig::new(
+                PeerKey::new(&ours.to_bytes()),
                 peer.clone(),
                 big_blobs::parts::BLOBS_NAMESPACE.clone(),
                 "blobs",
