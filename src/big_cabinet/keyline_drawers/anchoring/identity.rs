@@ -225,7 +225,7 @@ impl Hosting {
             if !supplies.iter().any(|edge| {
                 edge.issuer == resource
                     && edge.subject == resource
-                    && edge.conveys == Some(Power::Edit)
+                    && edge.conveys == Some(Power::Read)
             }) || hive.agent_access_on(device, resource).await != Some(Power::Read)
             {
                 return Err(Error::Standing);

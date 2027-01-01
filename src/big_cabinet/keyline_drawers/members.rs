@@ -608,9 +608,10 @@ impl OpenDrawer {
         self.commit_rewriting(plan, next).await
     }
 
-    /// Add a named blob inventory: a doc rooted in the Meta node (like the descriptor, so the roles
-    /// that read metadata read it) and the descriptor's rewrite naming it, as one plan. Needs Admin
-    /// over Owners, since only an owner may write the descriptor. Answers the inventory's doc.
+    /// Add a named blob inventory: a doc rooted in Meta at Read (so metadata readers read it) and
+    /// Owners at Edit, with revocable Edit grants to Members (Read members attenuate to Read) and
+    /// Curators, plus the descriptor's rewrite naming it, as one plan. Needs Admin over Owners,
+    /// since only an owner may write the descriptor. Answers the inventory's doc.
     pub async fn add_inventory(
         &mut self,
         name: &str,
@@ -620,8 +621,11 @@ impl OpenDrawer {
         }
         let owners = self.administered(RoleKind::Owners).await?;
         let meta = self.role(RoleKind::Meta)?;
+        let members = self.role(RoleKind::Members)?;
+        let curators = self.role(RoleKind::Curators)?;
         let reserved = self.hive.reserve_doc();
-        let inventory = crate::hive::doc_id(reserved.id());
+        let inventory_doc = reserved.id();
+        let inventory = crate::hive::doc_id(inventory_doc);
         let mut next = self.descriptor.clone();
         next.inventories.push(InventoryEntry {
             name: name.to_owned(),
@@ -633,13 +637,18 @@ impl OpenDrawer {
             self.acting.steward,
             Founding::new()
                 .rooted(vec![
-                    (Principal::Id(identifier(meta)), Power::Edit),
+                    (Principal::Id(identifier(meta)), Power::Read),
                     (Principal::Id(identifier(owners)), Power::Edit),
                 ])
                 .reserved(&reserved)
                 .into_new_doc(),
         )
         .expect("a seeded doc is storable");
+        let mut batch = MembershipBatch::new();
+        batch
+            .add(identifier(members), inventory_doc, Power::Edit)
+            .add(identifier(curators), inventory_doc, Power::Edit);
+        plan.memberships(self.acting.steward, batch);
         self.commit_rewriting(plan, next).await?;
         Ok(inventory)
     }
@@ -835,15 +844,26 @@ impl OpenDrawer {
             .revoke(identifier(old_members), group(meta), false)
             .revoke(identifier(old_curators), drawer, false)
             .revoke(identifier(old_curators), group(meta), false);
-        // Every rotation must revoke both the old managers' direct Edit
-        // and the old generations' Read through the member-only role.
+        // Every rotation must revoke the old curators' Edit on the member-only
+        // metadata doc and the old generations' Read through the member-only role.
         batch
             .add(new_members, sensitive, Power::Read)
             .add(new_curators, sensitive, Power::Read)
             .revoke(identifier(old_members), sensitive, false)
             .revoke(identifier(old_curators), sensitive, false)
-            .add(new_managers, sensitive_meta, Power::Edit)
-            .revoke(identifier(old_managers), sensitive_meta, false);
+            .add(new_curators, sensitive_meta, Power::Edit)
+            .revoke(identifier(old_curators), sensitive_meta, false);
+        // Transfer revocable Edit grants on every named inventory so old
+        // Members and Curators generations cannot keep writing pin lists.
+        for entry in &self.descriptor.inventories {
+            let inventory =
+                crate::hive::document_id(&entry.doc).map_err(|_| DrawerError::NotADescriptor)?;
+            batch
+                .add(new_members, inventory, Power::Edit)
+                .add(new_curators, inventory, Power::Edit)
+                .revoke(identifier(old_members), inventory, false)
+                .revoke(identifier(old_curators), inventory, false);
+        }
         let mut next = self.descriptor.clone();
         for entry in &mut next.roles {
             match entry.role {

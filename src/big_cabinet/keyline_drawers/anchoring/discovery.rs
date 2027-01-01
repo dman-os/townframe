@@ -144,7 +144,7 @@ impl Scope {
             || !grants[&drawer]
                 .iter()
                 .any(|edge| edge.audience == descriptor && edge.conveys == Some(Power::Relay))
-            || !root(&grants[&descriptor], meta, Power::Edit)
+            || !root(&grants[&descriptor], meta, Power::Read)
             || !root(&grants[&shared], drawer, Power::Edit)
             || grants[&shared]
                 .iter()

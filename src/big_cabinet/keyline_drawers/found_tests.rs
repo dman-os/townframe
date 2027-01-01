@@ -103,6 +103,8 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
             (identifier(roles[&RoleKind::Curators]), Power::Read),
         ])
     );
+    // sensitive_meta is rooted in Sensitive at Read and Owners at Edit, with a revocable
+    // Curators Edit grant (no direct MemberManagers grant, and nothing for Relays).
     let sensitive_doc = descriptor
         .sensitive_meta
         .as_ref()
@@ -112,9 +114,9 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
     assert_eq!(
         doc_members[&sensitive_doc],
         BTreeMap::from([
-            (sensitive, Power::Edit),
+            (sensitive, Power::Read),
             (identifier(roles[&RoleKind::Owners]), Power::Edit),
-            (identifier(roles[&RoleKind::MemberManagers]), Power::Edit),
+            (identifier(roles[&RoleKind::Curators]), Power::Edit),
         ])
     );
 
@@ -131,31 +133,48 @@ async fn a_founded_drawer_has_its_nodes_roles_descriptor_and_discovery_edge() {
         );
     }
 
-    // the main blob inventory was founded with the drawer, named by the descriptor, and is rooted
-    // in Meta: the founder writes it and every role that reads metadata reads it
+    // the main blob inventory was founded with the drawer, named by the descriptor, rooted in
+    // Meta at Read and Owners at Edit, with revocable Edit grants to Members (Read members
+    // attenuate to Read) and Curators.
     let main = descriptor
         .inventory(MAIN_INVENTORY)
         .expect("the main inventory is named");
     let main = doc(main);
     let members = identifier(roles[&RoleKind::Members]);
-    assert_eq!(power(members, main).await, Some(Power::Read));
+    let curators = identifier(roles[&RoleKind::Curators]);
+    let relays = identifier(roles[&RoleKind::Relays]);
+    let main_members = hive.members_of(&[main], Reach::Direct).await;
+    assert_eq!(
+        main_members[&main],
+        BTreeMap::from([
+            (meta, Power::Read),
+            (identifier(roles[&RoleKind::Owners]), Power::Edit),
+            (members, Power::Edit),
+            (curators, Power::Edit),
+        ])
+    );
+    assert_eq!(power(relays, main).await, Some(Power::Read));
 
-    // Only the two stable roles are roots. An otherwise identical root grant to Curators
-    // would survive rotation, so check the issuers as well as the effective powers.
+    // Only the two stable roles are roots: Owners at Edit and Meta at Read. An otherwise
+    // identical root grant to Curators would survive rotation, so check issuers and powers.
     let source = descriptor.roster.as_ref().expect("the roster is named");
     let roster = doc(source);
     let grants = hive.delegations_about(&[roster]).await;
     assert_eq!(grants[&roster].len(), 3);
-    for (role, issuer) in [
-        (RoleKind::Meta, roster),
-        (RoleKind::Owners, roster),
-        (RoleKind::Curators, Identifier::from(founder.steward)),
+    for (role, issuer, expected_power) in [
+        (RoleKind::Meta, roster, Power::Read),
+        (RoleKind::Owners, roster, Power::Edit),
+        (
+            RoleKind::Curators,
+            Identifier::from(founder.steward),
+            Power::Edit,
+        ),
     ] {
         assert!(grants[&roster].iter().any(|edge| {
             edge.issuer == issuer
                 && edge.audience == identifier(roles[&role])
-                && edge.power == Power::Edit
-                && edge.conveys == Some(Power::Edit)
+                && edge.power == expected_power
+                && edge.conveys == Some(expected_power)
         }));
     }
     let marker = crate::keyline_drawers::invites::doc_ops::read_hydrated(&hive, source, |doc| {

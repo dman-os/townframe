@@ -330,10 +330,11 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         });
     }
     plan.memberships(by, batch);
-    // Every metadata reader sees the docs rooted in Meta; relays do not see the one in
-    // Sensitive. The steward administers Owners, not Meta or Sensitive, so Owners is also a
-    // root to let it start their histories. Manager Edit on the member list and sensitive
-    // doc and Curator Edit on the roster must be revocable: rotation cuts off the old generation.
+    // Every metadata reader sees the docs rooted in Meta at Read; relays do not see the one in
+    // Sensitive. Meta and Sensitive are pure read-audience groups so nobody holds Edit through
+    // them. The steward administers Owners, so Owners is also an Edit root to start each history.
+    // Per-document writer roles (Managers on member_list, Curators on roster/sensitive_meta,
+    // Members+Curators on inventories) are revocable grants replaced during rotation.
     for (reservation, node, history) in [
         (&descriptor_doc, meta_ref, first_history),
         (&member_list, meta_ref, founder_history),
@@ -349,7 +350,7 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             by,
             Founding::new()
                 .rooted(vec![
-                    (Principal::Founded(node), Power::Edit),
+                    (Principal::Founded(node), Power::Read),
                     (Principal::Founded(owners_ref), Power::Edit),
                 ])
                 .with_history(history)
@@ -414,12 +415,14 @@ fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
         descriptor,
         member_list,
         roster,
+        main_inventory,
         sensitive_meta_doc,
         ..
     } = reserved;
     let descriptor_doc = descriptor.id();
     let member_list = member_list.id();
     let roster = roster.id();
+    let main_inventory = main_inventory.id();
     let sensitive_meta = sensitive_meta_doc.id();
     let mut batch = MembershipBatch::new();
     let admins = |who| Roots::Explicit(vec![(Principal::Founded(who), Power::Admin)]);
@@ -467,8 +470,12 @@ fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
     batch
         .add(managers_ref, manager_meta_ref, Power::Edit)
         .add(managers_ref, member_list, Power::Edit)
-        .add(managers_ref, sensitive_meta, Power::Edit)
+        .add(curators_ref, sensitive_meta, Power::Edit)
         .add(curators_ref, roster, Power::Edit)
+        // Members holds Edit on inventories so Edit-level members can pin blobs they embed;
+        // Read-level memberships attenuate down to Read automatically.
+        .add(members_ref, main_inventory, Power::Edit)
+        .add(curators_ref, main_inventory, Power::Edit)
         .add(curators_ref, drawer_ref, Power::Edit)
         .add(members_ref, drawer_ref, Power::Edit)
         .add(members_ref, meta_ref, Power::Read)
