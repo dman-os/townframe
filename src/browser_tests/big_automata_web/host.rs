@@ -111,6 +111,7 @@ async fn run() {
     }
     let (driver, driver_loop) = PeerDriver::start(
         DriverConfig::new(
+            PeerKey::new(endpoint.id().as_bytes()),
             peer.clone(),
             NAMESPACE.clone(),
             "memory",

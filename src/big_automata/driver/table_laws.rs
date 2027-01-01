@@ -11,8 +11,9 @@
 //!    higher rev would store the old cursor again and resume from it after the next
 //!    reconnect, skipping what the peer's new log stamped below it.
 //! 4. The entries of one write apply in order, so the last entry for a part is the one stored.
-//! 5. Keys are (peer, backend, part): another peer's, backend's or part's cursors do not meet,
-//!    in either direction (a write elsewhere neither shows here nor disturbs what is here).
+//! 5. Keys are (local, peer, backend, part): another local principal's, peer's, backend's or
+//!    part's cursors do not meet, in either direction (a write elsewhere neither shows here nor
+//!    disturbs what is here).
 //! 6. A read answers in the order asked, for parts unknown and repeated included.
 //! 7. Empty reads and writes are fine and change nothing.
 
@@ -26,6 +27,8 @@ use crate::sync::PeerCursor;
 
 /// Run every law above against `table`, which must be empty.
 pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
+    let local = PeerKey::new(&[10; 32]);
+    let other_local = PeerKey::new(&[11; 32]);
     let peer = PeerKey::new(&[1; 32]);
     let other_peer = PeerKey::new(&[2; 32]);
     let parts = [PartKey::new(&[1]), PartKey::new(&[2]), PartKey::new(&[3])];
@@ -37,20 +40,24 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         )
     };
     let at = |generation, rev| PeerCursor { generation, rev };
-    let read = |peer: &PeerKey, backend: &str| {
+    let read = |local: &PeerKey, peer: &PeerKey, backend: &str| {
         let parts = parts.clone();
+        let local = local.clone();
         let peer = peer.clone();
         let backend = backend.to_owned();
-        async move { table.read(&peer, &backend, &parts).await }
+        async move { table.read(&local, &peer, &backend, &parts).await }
     };
 
     // 1
-    assert_eq!(read(&peer, "b").await?, vec![None, None, None]);
+    assert_eq!(read(&local, &peer, "b").await?, vec![None, None, None]);
     // 2
     table
-        .write(&peer, "b", &[(parts[1].clone(), at(old, 5))])
+        .write(&local, &peer, "b", &[(parts[1].clone(), at(old, 5))])
         .await?;
-    assert_eq!(read(&peer, "b").await?, vec![None, Some(at(old, 5)), None]);
+    assert_eq!(
+        read(&local, &peer, "b").await?,
+        vec![None, Some(at(old, 5)), None]
+    );
     // 3
     for (written, why) in [
         (at(old, 9), "a higher rev"),
@@ -63,13 +70,14 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         (at(old, 4), "back in the first generation, at a lower rev"),
     ] {
         table
-            .write(&peer, "b", &[(parts[1].clone(), written)])
+            .write(&local, &peer, "b", &[(parts[1].clone(), written)])
             .await?;
-        assert_eq!(read(&peer, "b").await?[1], Some(written), "{why}");
+        assert_eq!(read(&local, &peer, "b").await?[1], Some(written), "{why}");
     }
     // 4
     table
         .write(
+            &local,
             &peer,
             "b",
             &[
@@ -80,25 +88,42 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
             ],
         )
         .await?;
-    let read_back = read(&peer, "b").await?;
+    let read_back = read(&local, &peer, "b").await?;
     assert_eq!(read_back[0], Some(at(old, 2)), "in order");
     assert_eq!(read_back[2], Some(at(old, 7)), "in order");
     // 5
-    assert_eq!(read(&other_peer, "b").await?, vec![None, None, None]);
-    assert_eq!(read(&peer, "c").await?, vec![None, None, None]);
-    let stored = read(&peer, "b").await?;
-    table
-        .write(&other_peer, "b", &[(parts[0].clone(), at(new, 1))])
-        .await?;
-    table
-        .write(&peer, "c", &[(parts[0].clone(), at(old, 99))])
-        .await?;
-    assert_eq!(read(&peer, "b").await?, stored, "writes elsewhere");
     assert_eq!(
-        read(&other_peer, "b").await?,
+        read(&other_local, &peer, "b").await?,
+        vec![None, None, None]
+    );
+    assert_eq!(
+        read(&local, &other_peer, "b").await?,
+        vec![None, None, None]
+    );
+    assert_eq!(read(&local, &peer, "c").await?, vec![None, None, None]);
+    let stored = read(&local, &peer, "b").await?;
+    table
+        .write(&other_local, &peer, "b", &[(parts[0].clone(), at(new, 3))])
+        .await?;
+    table
+        .write(&local, &other_peer, "b", &[(parts[0].clone(), at(new, 1))])
+        .await?;
+    table
+        .write(&local, &peer, "c", &[(parts[0].clone(), at(old, 99))])
+        .await?;
+    assert_eq!(read(&local, &peer, "b").await?, stored, "writes elsewhere");
+    assert_eq!(
+        read(&other_local, &peer, "b").await?,
+        vec![Some(at(new, 3)), None, None]
+    );
+    assert_eq!(
+        read(&local, &other_peer, "b").await?,
         vec![Some(at(new, 1)), None, None]
     );
-    assert_eq!(read(&peer, "c").await?, vec![Some(at(old, 99)), None, None]);
+    assert_eq!(
+        read(&local, &peer, "c").await?,
+        vec![Some(at(old, 99)), None, None]
+    );
     // 6
     let asked = [
         parts[2].clone(),
@@ -108,15 +133,15 @@ pub async fn peer_cursor_table_laws<K: PeerCursors>(table: &K) -> Res<()> {
         parts[0].clone(),
     ];
     assert_eq!(
-        table.read(&peer, "b", &asked).await?,
+        table.read(&local, &peer, "b", &asked).await?,
         vec![stored[2], stored[0], None, stored[1], stored[0]]
     );
     // 7
-    table.write(&peer, "b", &[]).await?;
+    table.write(&local, &peer, "b", &[]).await?;
     assert_eq!(
-        table.read(&peer, "b", &[]).await?,
+        table.read(&local, &peer, "b", &[]).await?,
         Vec::<Option<PeerCursor>>::new()
     );
-    assert_eq!(read(&peer, "b").await?, stored, "an empty write");
+    assert_eq!(read(&local, &peer, "b").await?, stored, "an empty write");
     Ok(())
 }

@@ -871,6 +871,7 @@ async fn a_driver_syncs_a_part_between_two_nodes_over_iroh() {
     }
     let (driver, driver_loop) = PeerDriver::start(
         DriverConfig::new(
+            principal(1),
             peer.clone(),
             NAMESPACE.clone(),
             "memory",

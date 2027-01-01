@@ -61,6 +61,8 @@ use crate::sync::rpc::BigSyncRpcClient;
 /// What one driver is: whose parts it pulls, for which backend, and how hard.
 #[derive(Debug, Clone)]
 pub struct DriverConfig {
+    /// The local principal pulling; scopes its cursors alongside `peer`.
+    pub local: PeerKey,
     /// The peer pulled from; keys its cursors and its facts.
     pub peer: PeerKey,
     /// The namespace of the peer's part store this driver syncs, and the one its local store handle
@@ -92,8 +94,15 @@ pub struct DriverConfig {
 }
 
 impl DriverConfig {
-    pub fn new(peer: PeerKey, namespace: Namespace, backend: impl Into<String>, rng: Rng) -> Self {
+    pub fn new(
+        local: PeerKey,
+        peer: PeerKey,
+        namespace: Namespace,
+        backend: impl Into<String>,
+        rng: Rng,
+    ) -> Self {
         Self {
+            local,
             peer,
             namespace,
             backend: backend.into(),
@@ -401,7 +410,7 @@ where
             return vec![];
         }
         let cursors = cursors
-            .read(&config.peer, &config.backend, parts)
+            .read(&config.local, &config.peer, &config.backend, parts)
             .await
             .expect("the peer-cursor table failed a read");
         assert_eq!(cursors.len(), parts.len(), "the table answers every part");
@@ -632,7 +641,12 @@ where
         {
             let write = self
                 .cursors
-                .write(&self.config.peer, &self.config.backend, &persists)
+                .write(
+                    &self.config.local,
+                    &self.config.peer,
+                    &self.config.backend,
+                    &persists,
+                )
                 .fuse();
             futures::pin_mut!(write);
             loop {

@@ -8,6 +8,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_init.sql", sql: include_str!("migrations/001_init.sql") },
     Migration { version: 2, name: "002_part_incarnation.sql", sql: include_str!("migrations/002_part_incarnation.sql") },
     Migration { version: 3, name: "003_part_generation.sql", sql: include_str!("migrations/003_part_generation.sql") },
+    Migration { version: 4, name: "004_cursor_local_id.sql", sql: include_str!("migrations/004_cursor_local_id.sql") },
 ];
 
 pub const ACCESS_LEVEL_SQL: &str = include_str!("queries/access_level.sql");

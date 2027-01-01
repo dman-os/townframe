@@ -16,7 +16,7 @@
 //! | --- | --- |
 //! | Transport | [`BigSyncRpcClient`](crate::sync::rpc): summaries, bucket list and leaves, session update, page round, close |
 //! | Backend | `SyncBackend`: `record(job) -> Settle { Done, Fetch }`, `fetch(job)` (the cut in the port ledger) |
-//! | Peer cursors | a small table the driver owns, keyed by (peer, backend, part); not the part store |
+//! | Peer cursors | a small table the driver owns, keyed by (local, peer, backend, part); not the part store |
 //! | Clock | injected; the machine never reads time itself |
 //!
 //! # Laws
@@ -172,9 +172,9 @@ pub trait SyncBackend {
     fn fetch(&self, job: ObjJob) -> impl Future<Output = Res<()>>;
 }
 
-/// The cursor each (peer, backend, part) has been consumed to, with the generation of the peer's
-/// part it is a position in. A small table the driver owns, not the part store: its keys carry the
-/// backend.
+/// The cursor each (local, peer, backend, part) has been consumed to, with the generation of the
+/// peer's part it is a position in. A small table the driver owns, not the part store: its keys
+/// carry the local principal and the backend.
 ///
 /// An implementation applies the entries of a write in order and **the last write wins**: it
 /// does not compare revs. The driver issues a part's writes in order (law 5) and the machine
@@ -189,6 +189,7 @@ pub trait PeerCursors {
     /// written.
     fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
@@ -196,6 +197,7 @@ pub trait PeerCursors {
 
     fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],

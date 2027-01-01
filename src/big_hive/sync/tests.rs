@@ -426,6 +426,7 @@ impl Hive {
     /// must be [`dial`](Self::dial)ed to), fetching what it replays.
     async fn follow(&mut self, source: &Self) {
         let mut config = DriverConfig::new(
+            self.key.clone(),
             source.key.clone(),
             HIVE_DOCS.clone(),
             "hive",
@@ -582,7 +583,7 @@ impl Hive {
     async fn cursor(&self, source: &Self) -> Option<Rev> {
         self.parts
             .peer_cursors()
-            .read(&source.key, "hive", &[group()])
+            .read(&self.key, &source.key, "hive", &[group()])
             .await
             .unwrap()
             .remove(0)
@@ -594,7 +595,7 @@ impl Hive {
     async fn stored(&self, source: &Self) -> Option<PeerCursor> {
         self.parts
             .peer_cursors()
-            .read(&source.key, "hive", &[group()])
+            .read(&self.key, &source.key, "hive", &[group()])
             .await
             .unwrap()
             .remove(0)

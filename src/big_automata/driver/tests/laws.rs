@@ -179,22 +179,24 @@ struct SlowFirst {
 impl PeerCursors for SlowFirst {
     async fn read(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         parts: &[PartKey],
     ) -> Res<Vec<Option<PeerCursor>>> {
-        self.table.read(peer, backend, parts).await
+        self.table.read(local, peer, backend, parts).await
     }
 
     async fn write(
         &self,
+        local: &PeerKey,
         peer: &PeerKey,
         backend: &str,
         writes: &[(PartKey, PeerCursor)],
     ) -> Res<()> {
         let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         n0_future::time::sleep(Duration::from_secs(8u64.saturating_sub(call))).await;
-        self.table.write(peer, backend, writes).await
+        self.table.write(local, peer, backend, writes).await
     }
 }
 
@@ -208,6 +210,7 @@ async fn law_5_cursor_writes_land_in_order_and_never_go_back() {
     let backend = ScriptedBackend::new(local.clone(), peer.store().clone());
     peer.follow(&local);
     let config = DriverConfig::new(
+        principal(1),
         principal(LOCAL_PEER),
         crate::part_store::laws::NAMESPACE.clone(),
         "memory",
@@ -245,7 +248,7 @@ async fn law_5_cursor_writes_land_in_order_and_never_go_back() {
     }
     until(|| {
         table
-            .get(&config.peer, "memory", &part(1))
+            .get(&config.local, &config.peer, "memory", &part(1))
             .is_some_and(|cursor| cursor.rev == head)
     })
     .await;
@@ -292,6 +295,7 @@ async fn law_1_the_loop_runs_locally_over_a_backend_that_is_not_send() {
             let local = crate::part_store::laws::memory_store();
             let facts = Facts::new();
             let config = DriverConfig::new(
+                principal(1),
                 principal(LOCAL_PEER),
                 crate::part_store::laws::NAMESPACE.clone(),
                 "memory",
