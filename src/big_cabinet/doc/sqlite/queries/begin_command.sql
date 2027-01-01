@@ -4,7 +4,6 @@
 -- param: request_digest Vec<u8>
 -- param: actor_uuid String
 -- param: doc_id Option<String>
--- param: placement Option<String>
 -- param: detail_json Option<String>
 -- param: created_at i64
 INSERT INTO big_cabinet_commands
@@ -13,7 +12,6 @@ INSERT INTO big_cabinet_commands
      , request_digest
      , actor_uuid
      , doc_id
-     , placement
      , detail_json
      , state
      , heads_json
@@ -24,7 +22,6 @@ VALUES ( :command_id
        , :request_digest
        , :actor_uuid
        , :doc_id
-       , :placement
        , :detail_json
        , 'pending'
        , '[]'

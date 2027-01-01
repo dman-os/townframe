@@ -5,13 +5,6 @@
         "title"
       ],
       "properties": {
-        "docs": {
-          "items": {
-            "ref": "#ListedDoc",
-            "type": "ref"
-          },
-          "type": "array"
-        },
         "drawer": {
           "type": "string"
         },
@@ -50,8 +43,7 @@
         "drawer",
         "permitted",
         "realmDefault",
-        "system",
-        "docs"
+        "system"
       ],
       "type": "object"
     },
@@ -67,46 +59,6 @@
       },
       "required": [
         "drawers"
-      ],
-      "type": "object"
-    },
-    "EntryState": {
-      "properties": {
-        "state": {
-          "enum": [
-            "listed",
-            "delisted",
-            "lapsed"
-          ],
-          "type": "string"
-        }
-      },
-      "required": [
-        "state"
-      ],
-      "type": "object"
-    },
-    "ListedDoc": {
-      "properties": {
-        "doc": {
-          "type": "string"
-        },
-        "kind": {
-          "enum": [
-            "owned",
-            "shared"
-          ],
-          "type": "string"
-        },
-        "state": {
-          "ref": "#EntryState",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "doc",
-        "kind",
-        "state"
       ],
       "type": "object"
     },
@@ -174,7 +126,7 @@
           "name": "NotListed"
         },
         {
-          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "description": "The drawer does not support this operation.",
           "name": "OperationUnavailable"
         },
         {
@@ -192,10 +144,6 @@
         {
           "description": "The named key has no membership of the drawer that this change could move.",
           "name": "NotAMember"
-        },
-        {
-          "description": "A request named a value that is not a doc id.",
-          "name": "InvalidDoc"
         },
         {
           "description": "The link is malformed or unsupported.",

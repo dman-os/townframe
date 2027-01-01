@@ -112,18 +112,11 @@ pub trait DocRealms: Send + Sync {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> futures::future::BoxFuture<'_, Option<IndividualId>>;
 
-    /// The realm device a write of `doc` is made as: the device of a drawer that lists it (not delisted)
+    /// The realm device a write of `doc` is made as: the device of a drawer that lists it
     /// and stands at Edit over it, or `None` when no realm of this node can write the doc.
     fn for_listed<'a>(
         &'a self,
         doc: &'a DocId,
-    ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
-
-    /// The realm device of the drawer a placement names, for a doc that is being created in it and
-    /// is listed nowhere yet.
-    fn for_placement<'a>(
-        &'a self,
-        placement: &'a str,
     ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
 
     /// Sign `message` with the seed of one of the node's realm individuals.
@@ -273,14 +266,6 @@ impl Acting {
         }
     }
 
-    /// The individual that acts on a doc created in `placement`, which no drawer lists yet.
-    pub async fn for_placement(&self, placement: &str) -> IndividualId {
-        match self.bound() {
-            Some(realms) => realms.for_placement(placement).await.unwrap_or(self.node),
-            None => self.node,
-        }
-    }
-
     /// Sign `message` as `who`, a realm individual of the node.
     pub async fn sign_as(
         &self,
@@ -426,6 +411,8 @@ pub(crate) mod test_support {
         pub(crate) hive: Arc<Hive>,
         pub(crate) acting: Acting,
         pub(crate) who: IndividualId,
+        /// The node's one database: what commits with a document is written in the hive's.
+        pub(crate) db: Database,
     }
 
     impl TestHive {
@@ -449,7 +436,11 @@ pub(crate) mod test_support {
             )
             .expect("a signing key is a valid key");
             let hive = BigHive::open(
-                Arc::new(Storage { db, who, seed }),
+                Arc::new(Storage {
+                    db: db.clone(),
+                    who,
+                    seed,
+                }),
                 big_hive::Config {
                     actor_base: Some(crate::doc::actor_base()),
                     ..big_hive::Config::default()
@@ -463,6 +454,7 @@ pub(crate) mod test_support {
                 hive,
                 acting: Acting::node(who),
                 who,
+                db,
             }
         }
 

@@ -104,7 +104,7 @@ impl<C: SqliteFrontierCodec> SqliteKeyedFrontier<C> {
     ) -> SqliteKeyedFrontierTransaction<C>;
     pub async fn apply_in_context(
         &self,
-        tx: &mut Tx,
+        tx: &Tx,
         mutations: impl IntoIterator<Item = (C::Key, Option<C::Value>)>,
     ) -> KeyedFrontierResult<FrontierRevision>;
     pub fn notify_changed(&self);

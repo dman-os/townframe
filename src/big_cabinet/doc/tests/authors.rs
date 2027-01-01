@@ -155,13 +155,8 @@ async fn a_datum_written_by_a_descendant_carries_the_descendants_id_and_url() {
         )
         .await
         .unwrap();
-    node.grant(
-        &owner,
-        LedgerAccess::object(AccessRequest::Create {
-            placement: PLACEMENT,
-        }),
-    )
-    .await;
+    node.grant(&owner, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+        .await;
     let agent = node
         .authority
         .client
@@ -219,9 +214,7 @@ async fn a_datum_written_by_a_descendant_carries_the_descendants_id_and_url() {
             RequestContext::root(),
             Authorization::identity(introduced.capability_id).metadata(),
             WriteDatums {
-                drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                    big_cabinet_core::drawer::GroupKey([0; 32]),
-                ),
+                drawer: DRAWER,
                 command: None,
                 doc_id: created.doc_id.clone(),
                 mode: WriteMode::AtCurrent,

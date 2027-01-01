@@ -7,7 +7,20 @@ use std::sync::Arc;
 use automerge::ROOT;
 use automerge::ReadDoc;
 use automerge::transaction::Transactable;
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::AddEntry;
+use big_cabinet_core::drawer::Added;
+use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::ListEntries;
+use big_cabinet_core::drawer::RemoveEntry;
+use big_cabinet_core::drawer::Removed;
+use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_hive::BigHive;
 use big_hive::Config;
@@ -27,10 +40,15 @@ use super::found::Reserved;
 use super::found::found_proxy;
 use super::found::key;
 use super::host::HostError;
+use super::host::KeylineDrawers;
+use super::host::entries;
+use super::invites::NoopInviteNetwork;
 use super::invites::doc_ops::edit_hydrated;
 use super::invites::doc_ops::read_hydrated;
 use super::realm::Realm;
 use super::realm::Realms;
+use super::signed;
+use crate::authority::DomainAuthority;
 use crate::hive::Hive;
 
 /// The node id the tests' realms are kept under in their keyring.
@@ -138,6 +156,164 @@ pub(super) async fn node(people: u8) -> TestNode {
 pub(super) async fn people(people: u8) -> (Arc<Hive>, Vec<Person>) {
     let node = node(people).await;
     (node.hive, node.people)
+}
+
+impl TestNode {
+    /// This node's own drawer service, over the test's database and keyring. Nobody else is
+    /// reached through it.
+    pub async fn drawers(&self) -> Arc<KeylineDrawers> {
+        Arc::new(
+            KeylineDrawers::open(
+                &self.hive,
+                self.db.clone(),
+                index(&self.db).await,
+                Arc::clone(&self.secrets),
+                NODE,
+                Arc::new(NoopInviteNetwork),
+            )
+            .await
+            .expect("the drawer service opens"),
+        )
+    }
+}
+
+fn fresh_command() -> CommandId {
+    CommandId::try_from(Uuid7::new().to_string()).expect("a uuid is a valid command id")
+}
+
+/// Add `item` to `drawer` as the node's operator, sharing it as `share` says. It answers once the
+/// projection shows the entry, so a datum worker has to run ([`start_datum_worker`]).
+pub(crate) async fn add_entry(
+    drawers: &KeylineDrawers,
+    drawer: DrawerId,
+    item: Item,
+    share: Share,
+) -> Result<Added, HostError> {
+    entries::add_entry(
+        drawers,
+        Uuid7::new(),
+        None,
+        &DomainAuthority::Operator,
+        AddEntry {
+            command: fresh_command(),
+            drawer,
+            item,
+            share,
+        },
+    )
+    .await
+}
+
+/// Add `doc` to `drawer` and give the drawer Edit over it, signed by the node's own seat there.
+pub(super) async fn share_doc(
+    drawers: &KeylineDrawers,
+    drawer: DrawerId,
+    doc: &DocId,
+) -> Result<Added, HostError> {
+    add_entry(
+        drawers,
+        drawer,
+        Item::doc(doc.clone()),
+        Share::grant(Level::Edit, drawer),
+    )
+    .await
+}
+
+/// Remove `doc` from `drawer` as the node's operator, which needs a datum worker as
+/// [`add_entry`] does.
+pub(super) async fn remove_doc(
+    drawers: &KeylineDrawers,
+    drawer: DrawerId,
+    doc: &DocId,
+) -> Result<Removed, HostError> {
+    entries::remove_entry(
+        drawers,
+        Uuid7::new(),
+        None,
+        RemoveEntry {
+            command: fresh_command(),
+            drawer,
+            item: Item::doc(doc.clone()),
+        },
+    )
+    .await
+}
+
+/// Write `entry` for `doc` straight into `drawer`'s roster, signed by the node's own seat, and wait
+/// for its projection: how another node's write arrives, which no service here was asked for.
+pub(crate) async fn write_doc_entry(
+    drawers: &KeylineDrawers,
+    drawer: DrawerId,
+    doc: &DocId,
+    entry: &DrawerDocEntry,
+) {
+    let open = drawers.open_drawer(drawer).await.unwrap();
+    let roster = crate::hive::doc_id(open.verified_roster_source().await.unwrap());
+    write_and_project(
+        drawers.hive(),
+        drawers.datum_set(),
+        &roster,
+        open.acting().device,
+        vec![(
+            DatumKey::from_text(DrawerDocEntry::ID, doc.to_string()).unwrap(),
+            serde_json::to_value(entry).unwrap(),
+        )],
+    )
+    .await;
+}
+
+/// Wait until `index` shows roster document `source` as this hive holds it now.
+pub(super) async fn project(
+    index: &crate::index::datum_set::DatumSetStore,
+    hive: &Arc<Hive>,
+    source: &DocId,
+) {
+    let heads = read_hydrated(hive, source, |doc| Ok(doc.get_heads()))
+        .await
+        .unwrap()
+        .expect("the roster source is readable");
+    index.settled_through(hive, source, &heads).await.unwrap();
+}
+
+/// State `entries` in the roster `source` as `by`, past the checks of the service, and wait for the
+/// worker to project them.
+pub(super) async fn write_and_project(
+    hive: &Arc<Hive>,
+    index: &crate::index::datum_set::DatumSetStore,
+    source: &DocId,
+    by: IndividualId,
+    entries: Vec<(DatumKey, serde_json::Value)>,
+) {
+    signed::edit(hive, by, source, entries).await.unwrap();
+    project(index, hive, source).await;
+}
+
+/// The root roster of a drawer, once this node keeps which rosters the drawer selects.
+pub(super) async fn roster_source(drawers: &KeylineDrawers, drawer: DrawerId) -> DocId {
+    super::follow::sync_roster_docs(drawers, drawers.hive())
+        .await
+        .unwrap();
+    let open = drawers.open_drawer(drawer).await.unwrap();
+    crate::hive::doc_id(open.verified_roster_source().await.unwrap())
+}
+
+/// The roster datum that lists `target`.
+pub(super) fn doc_entry(target: &DocId) -> (DatumKey, serde_json::Value) {
+    (
+        DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap(),
+        serde_json::to_value(DrawerDocEntry::listed()).unwrap(),
+    )
+}
+
+/// Everything `drawer` lists, in one page.
+pub(super) fn whole(drawer: DrawerId) -> ListEntries {
+    ListEntries {
+        drawer,
+        after: 0,
+        limit: 0,
+        hold_ms: 0,
+        removed: false,
+    }
 }
 
 /// A person of a test: the two registered individuals that are its steward and its device in every
@@ -255,7 +431,7 @@ pub(super) async fn read_note(hive: &Arc<Hive>, doc: &DocId) -> Option<String> {
     .flatten()
 }
 
-/// The datum-set index of the node a test runs, which the listing records its moves in.
+/// The datum-set index of the node a test runs, which knows what each drawer lists.
 pub(super) async fn index(db: &Database) -> Arc<crate::index::datum_set::DatumSetStore> {
     Arc::new(
         crate::index::datum_set::DatumSetStore::new(
@@ -268,7 +444,7 @@ pub(super) async fn index(db: &Database) -> Arc<crate::index::datum_set::DatumSe
 }
 
 /// The datum-set worker over the node's hive, running until the returned token stops it. The
-/// roster projection is written by this worker, so a `listEntries` test drives it while it reads.
+/// roster projection is written by this worker, so whoever adds or removes an entry needs it.
 pub(super) async fn start_datum_worker(
     index: &Arc<crate::index::datum_set::DatumSetStore>,
     hive: &Arc<Hive>,

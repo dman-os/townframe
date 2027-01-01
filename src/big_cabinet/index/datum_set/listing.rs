@@ -1,0 +1,269 @@
+//! What each drawer lists, read from the rosters it selected.
+//!
+//! A document is in a drawer when one of the drawer's active roster documents states that it is
+//! listed and none states that it was removed. That says nothing of access: a reader that needs the
+//! document's content asks the hive for its standing as well.
+//!
+//! A change of either is recorded in the frontier under [`LISTING_TAG`], in the transaction that
+//! commits it, so that whoever polls a drawer re-reads the documents that moved. Those who keep
+//! something per document take the same changes from [`DatumSetStore::subscribe_moves`].
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::node::DrawerId;
+use sqlite_rs::Sql;
+use sqlite_rs::SqlError;
+use sqlite_rs::Tx;
+use tokio::sync::broadcast;
+use tokio::sync::watch;
+use utils_rs::prelude::Res;
+
+use super::DatumMembership;
+use super::DatumRoute;
+use super::DatumSetStore;
+use super::LISTING_MOVED;
+use super::queries;
+
+/// How many batches a receiver of [`DatumSetStore::subscribe_moves`] may fall behind before it is
+/// told to read everything again.
+const MOVES_BACKLOG: usize = 256;
+
+#[derive(Clone)]
+pub(super) struct Signals {
+    changes: Arc<watch::Sender<u64>>,
+    moves: broadcast::Sender<Arc<[DocId]>>,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self {
+            changes: Arc::new(watch::channel(0).0),
+            moves: broadcast::channel(MOVES_BACKLOG).0,
+        }
+    }
+}
+
+fn docs(ids: Vec<String>) -> Res<BTreeSet<DocId>> {
+    ids.into_iter().map(|id| Ok(id.parse()?)).collect()
+}
+
+impl DatumSetStore {
+    /// Every document `drawer` lists now.
+    pub async fn listed(&self, drawer: DrawerId) -> Res<BTreeSet<DocId>> {
+        docs(queries::listed_docs(&self.sql, drawer.node().0.to_vec()).await?)
+    }
+
+    /// The subset of `among` that `drawer` lists now.
+    pub async fn listed_among(
+        &self,
+        drawer: DrawerId,
+        among: &BTreeSet<DocId>,
+    ) -> Res<BTreeSet<DocId>> {
+        docs(
+            queries::listed_among(
+                &self.sql,
+                serde_json::to_string(among)?,
+                drawer.node().0.to_vec(),
+            )
+            .await?,
+        )
+    }
+
+    /// The drawers that list `doc` now.
+    pub async fn drawers_listing(&self, doc: &DocId) -> Res<Vec<DrawerId>> {
+        Ok(queries::drawers_listing(&self.sql, doc.to_string())
+            .await?
+            .into_iter()
+            .map(|drawer| {
+                DrawerId::new(GroupKey(
+                    drawer.try_into().expect("a stored drawer is 32 bytes"),
+                ))
+            })
+            .collect())
+    }
+
+    /// The subset of `docs` that one of `drawers` lists, removed or listed once.
+    pub(crate) async fn known_in(
+        &self,
+        drawers: &[DocId],
+        among: &BTreeSet<DocId>,
+    ) -> Res<BTreeSet<DocId>> {
+        if drawers.is_empty() || among.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        // SQLite has no blobs in JSON: the drawers travel as `hex()` writes them.
+        let drawers: Vec<String> = drawers
+            .iter()
+            .map(|drawer| data_encoding::HEXUPPER.encode(drawer.as_bytes()))
+            .collect();
+        docs(
+            queries::known_among(
+                &self.sql,
+                serde_json::to_string(among)?,
+                serde_json::to_string(&drawers)?,
+            )
+            .await?,
+        )
+    }
+
+    /// A signal that advances whenever what some drawer lists, who reads it, or which drawers this
+    /// node follows may have changed. It is a hint to read again, never a record of what changed.
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.listing.changes.subscribe()
+    }
+
+    /// The documents each commit moved, and a batch that names none when a drawer starts or stops
+    /// being followed. A receiver that lags is told so and has to read everything: what it missed
+    /// is not named again.
+    pub fn subscribe_moves(&self) -> broadcast::Receiver<Arc<[DocId]>> {
+        self.listing.moves.subscribe()
+    }
+
+    /// Records in the frontier, in the transaction that changes it, that `docs` joined or left a
+    /// drawer or that their readers changed. One route per document under [`LISTING_MOVED`], so its
+    /// history stays one row however often it moves. Call [`Self::listing_committed`] with the same
+    /// documents after the commit.
+    pub(super) async fn listing_moved(
+        &self,
+        tx: &Tx,
+        docs: impl IntoIterator<Item = DocId>,
+    ) -> Res<()> {
+        let datum_key: DatumKey = LISTING_MOVED
+            .parse()
+            .expect("the listing key is well formed");
+        self.frontier
+            .apply_in_context(
+                tx,
+                docs.into_iter().map(|doc_id| {
+                    (
+                        DatumRoute {
+                            doc_id,
+                            datum_key: datum_key.clone(),
+                        },
+                        Some(DatumMembership::Present {
+                            doc_heads: Vec::new(),
+                            datum_heads: Vec::new(),
+                            clock: 0,
+                        }),
+                    )
+                }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Wakes everyone who follows the listing once a transaction that moved `docs` committed.
+    pub(crate) fn listing_committed(&self, docs: Vec<DocId>) {
+        if docs.is_empty() {
+            return;
+        }
+        self.frontier.notify_changed();
+        self.announce(docs.into());
+    }
+
+    /// Tells everyone who follows the listing that the node started or stopped following a drawer,
+    /// or that its roles changed: no document moved, and the drawers have to be read again.
+    pub(crate) fn drawers_moved(&self) {
+        self.announce(Arc::from([]));
+    }
+
+    fn announce(&self, docs: Arc<[DocId]>) {
+        self.listing.changes.send_modify(|changes| *changes += 1);
+        // Nobody is owed a move: with no receiver there is nobody to tell.
+        drop(self.listing.moves.send(docs));
+    }
+
+    /// Records that the entries of `source` moved `docs`, if a drawer selects that roster. One that
+    /// none selects lists nothing yet, and its entries move when it is selected
+    /// ([`Self::replace_roster_docs`]).
+    pub(super) async fn roster_moved(
+        &self,
+        tx: &Tx,
+        source: &str,
+        docs: Vec<DocId>,
+    ) -> Res<Vec<DocId>> {
+        if docs.is_empty()
+            || queries::drawers_with_roster_doc(tx, source.to_owned())
+                .await?
+                .is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        self.listing_moved(tx, docs.iter().cloned()).await?;
+        Ok(docs)
+    }
+
+    /// Project the entry that lists `document` in `roster`, in the transaction that founds the
+    /// document, so that whoever is told of it finds it in its drawer. The worker states the same
+    /// when it settles the roster.
+    pub(crate) async fn created(
+        &self,
+        tx: &Tx,
+        roster: &DocId,
+        document: &DocId,
+    ) -> Result<(), SqlError> {
+        queries::put_roster_entry(
+            tx,
+            roster.to_string(),
+            DrawerDocEntry::ID.to_owned(),
+            document.to_string(),
+            1,
+            0,
+        )
+        .await?;
+        self.listing_moved(tx, [document.clone()])
+            .await
+            .map_err(|error| SqlError::Unexpected(format!("{error:#}")))
+    }
+
+    /// Makes `drawer` read one roster of its own that states `entry` for `document`, the way the
+    /// worker projects one, for a test that has no roster document to write.
+    #[cfg(test)]
+    pub(crate) async fn state_entry(
+        &self,
+        drawer: DrawerId,
+        document: &DocId,
+        entry: super::RosterEntry,
+    ) {
+        let roster = DocId::new(drawer.node().0);
+        self.replace_roster_docs(drawer, std::slice::from_ref(&roster))
+            .await
+            .unwrap();
+        let tx = self.sql.begin_write().await.unwrap();
+        queries::put_roster_entry(
+            &tx,
+            roster.to_string(),
+            DrawerDocEntry::ID.to_owned(),
+            document.to_string(),
+            i64::from(entry.listed),
+            i64::from(entry.removed),
+        )
+        .await
+        .unwrap();
+        self.listing_moved(&tx, [document.clone()]).await.unwrap();
+        tx.commit().await.unwrap();
+        self.listing_committed(vec![document.clone()]);
+    }
+}
+
+/// `InDrawer`: the candidate is a document the drawer lists, by the rule of this module.
+/// `transitive` and `at_least` have nothing to bound yet: the caller's standing in the drawer is
+/// proved when the poll is authorized, and what it reaches of the drawer is filtered then.
+pub(super) fn push_in_drawer(query: &mut Sql, doc: &str, drawer_id: &DocId) {
+    query
+        .push(
+            "EXISTS (SELECT 1 FROM big_cabinet_roster_entries AS entry JOIN big_cabinet_drawer_roster_docs AS roster ON roster.source = entry.source WHERE entry.target = ",
+        )
+        .push(doc)
+        .push(" AND entry.datum_tag = ")
+        .bind(DrawerDocEntry::ID.to_owned())
+        .push(" AND roster.active = 1 AND roster.drawer = ")
+        .bind(drawer_id.as_bytes().to_vec())
+        .push(" GROUP BY entry.target HAVING MAX(entry.listed) = 1 AND MAX(entry.removed) = 0)");
+}

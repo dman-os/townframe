@@ -15,12 +15,13 @@ use super::Error;
 use super::Phase;
 use super::Store;
 use crate::hive::document_id;
+use crate::keyline_drawers::followed::sqlite;
 use crate::keyline_drawers::found;
 use crate::keyline_drawers::host::Admission;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
+use crate::keyline_drawers::host::repository;
 use crate::keyline_drawers::invites::doc_ops;
-use crate::keyline_drawers::listing::sqlite;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::realm::Realm;
@@ -184,28 +185,36 @@ impl Hosting {
         .map_err(Error::Identity)
     }
 
-    /// Only take this drawer's listed entries, not everything reachable with Relay.
-    /// The main inventory must be a direct metadata root, not just a readable ID.
+    /// Only take what this drawer lists and conveys to its relays, not everything reachable with
+    /// Relay. The main inventory must be a direct metadata root, not just a readable ID. The rosters
+    /// are part of the history, and are read to know what else is.
     pub async fn history(
         &self,
         row: &Enrollment,
         device: Identifier,
         service: &DocId,
     ) -> Result<(std::collections::BTreeSet<[u8; 32]>, DocId), Error> {
-        use big_cabinet_core::drawer::node::DrawerDescriptor;
         use big_cabinet_core::drawer::node::MAIN_INVENTORY;
         let hive = self.drawers.hive();
         let reference = &row.request.reference;
-        let descriptor = doc_ops::read_hydrated(hive, &reference.descriptor, |doc| {
-            doc_ops::read_datum::<DrawerDescriptor>(doc, "main")
-        })
-        .await
-        .map_err(Box::new)?
-        .flatten()
-        .ok_or(Error::Standing)?;
-        if descriptor.drawer != reference.drawer.node() {
-            return Err(Error::Standing);
-        }
+        let slot = sqlite::anchor_realm(&self.store.db, reference.drawer.node().0.to_vec())
+            .await?
+            .filter(|slot| slot.realm == row.realm)
+            .ok_or(Error::Conflict)?;
+        let realm = realm_of(
+            &reference.drawer.node().0,
+            &slot.proxy.ok_or(Error::Standing)?,
+            &slot.steward.expect("a founded proxy has its steward"),
+            &slot.device.expect("a founded proxy has its device"),
+        );
+        let open = match OpenDrawer::open(hive, realm, reference.clone()).await {
+            Ok(open) => open,
+            Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor) => {
+                return Err(Error::Standing);
+            }
+            Err(err) => return Err(Error::Host(Box::new(err.into()))),
+        };
+        let descriptor = open.descriptor();
         let main = descriptor.inventory(MAIN_INVENTORY).ok_or(Error::Terms)?;
         let mut documents = std::collections::BTreeSet::new();
         for doc in [
@@ -231,20 +240,42 @@ impl Hosting {
                 return Err(Error::Standing);
             }
         }
-        for subject in self
-            .drawers
-            .listing()
-            .hosted_documents(&descriptor)
+        let rosters = match open.verified_roster_chain().await {
+            Ok(chain) => chain,
+            Err(DrawerError::NotADescriptor) => return Err(Error::Terms),
+            // Not all of it has arrived. A part of the rosters would be a part of the history.
+            Err(DrawerError::Absent | DrawerError::Unreadable) => return Err(Error::Standing),
+            Err(err) => return Err(Error::Host(Box::new(err.into()))),
+        };
+        documents.extend(rosters.iter().map(|roster| roster.to_bytes()));
+        let rosters: Vec<DocId> = rosters.into_iter().map(crate::hive::doc_id).collect();
+        let index = self.drawers.datum_set();
+        index
+            .replace_roster_docs(reference.drawer, &rosters)
             .await
-            .ok_or(Error::Terms)?
-        {
-            if hive.agent_access_on(device, subject).await != Some(Power::Relay) {
-                return Err(Error::Standing);
+            .map_err(repository)
+            .map_err(Box::new)?;
+        let listed = index
+            .listed(reference.drawer)
+            .await
+            .map_err(repository)
+            .map_err(Box::new)?;
+        for doc in listed {
+            // A name in a roster need not be a document's.
+            let Ok(document) = document_id(&doc) else {
+                continue;
+            };
+            match hive.agent_access_on(device, document.into()).await {
+                // Return the verified read scope even over quota. The runtime
+                // compares its cardinality with each agreement before constructing
+                // a pull budget, including after restart without any cached scope.
+                Some(Power::Relay) => {
+                    documents.insert(document.to_bytes());
+                }
+                // Listed without being shared: nobody can serve it from here.
+                None => {}
+                Some(_) => return Err(Error::Standing),
             }
-            // Return the verified read scope even over quota. The runtime
-            // compares its cardinality with each agreement before constructing
-            // a pull budget, including after restart without any cached scope.
-            documents.insert(subject.to_bytes());
         }
         Ok((documents, main.clone()))
     }

@@ -105,7 +105,8 @@ pub struct ReconstructedClaim {
     pub introduction: SignatureIntroduction,
     pub signature: DatumSignature,
     pub actor_public_key: MultibaseKey,
-    /// The binding's actor URL and attribution certificate as they stood at the introduction.
+    /// The binding's actor URL, and the certificate it had from the node the change was written as,
+    /// as they stood at the introduction.
     pub actor_url: Option<String>,
     pub certificate: Option<Bytes>,
     pub claim: DatumClaim,
@@ -368,7 +369,8 @@ impl Reconstruction<'_> {
         })?; // INSTR
         let (actor_public_key, actor_url, certificate) =
             super::gate::instr(super::gate::ACTOR_BINDING, || {
-                self.actor_binding(signature.actor_uuid, &resulting_heads)
+                let issuer = super::gate::node_key(&automerge_actor);
+                self.actor_binding(signature.actor_uuid, issuer.as_ref(), &resulting_heads)
             })?; // INSTR
         let aliases = super::gate::instr(super::gate::ALIASES, || self.aliases(&resulting_heads))?; // INSTR
         let (claim, native) = if let Some(witness) = &signature.inherited {
@@ -479,7 +481,7 @@ impl Reconstruction<'_> {
                 Err(error) => return Err(error),
             };
             let (actor_public_key, _, _) =
-                match self.actor_binding(signature.actor_uuid, &resulting_heads) {
+                match self.actor_binding(signature.actor_uuid, None, &resulting_heads) {
                     Ok(binding) => binding,
                     Err(error) if !error.pending() => continue,
                     Err(error) => return Err(error),
@@ -705,12 +707,17 @@ impl Reconstruction<'_> {
         }
     }
 
+    /// The key and URL `actor_uuid` is bound to at `heads`, and the certificate `issuer` gave that
+    /// binding. Concurrent introductions leave several copies of it that agree on the key and URL and
+    /// may hold the certificates of different issuers, so all of them are read.
     fn actor_binding(
         &mut self,
         actor_uuid: Uuid7,
+        issuer: Option<&MultibaseKey>,
         heads: &[ChangeHash],
     ) -> Result<(MultibaseKey, Option<String>, Option<Bytes>), ClaimHistoryError> {
-        let mut binding: Option<(MultibaseKey, Option<String>, Option<Bytes>)> = None;
+        let mut binding: Option<(MultibaseKey, Option<String>)> = None;
+        let mut certificate: Option<Bytes> = None;
         for dmeta in self.dmeta_maps(heads)? {
             for actors in self.maps(&dmeta, "actors", heads)? {
                 for actor in self.maps(&actors, &actor_uuid.to_string(), heads)? {
@@ -725,8 +732,21 @@ impl Reconstruction<'_> {
                             return Err(ClaimHistoryError::MalformedWitness("actor URL"));
                         }
                     };
-                    let certificate = self.bytes(&actor, "delegation", heads)?;
-                    let candidate = (key, url, certificate);
+                    if let Some(issuer) = issuer {
+                        let issuer = issuer.to_string();
+                        for issued in self.maps(&actor, "delegations", heads)? {
+                            let Some(held) = self.bytes(&issued, &issuer, heads)? else {
+                                continue;
+                            };
+                            if certificate.as_ref().is_some_and(|known| *known != held) {
+                                return Err(ClaimHistoryError::MalformedWitness(
+                                    "two certificates from one issuer",
+                                ));
+                            }
+                            certificate = Some(held);
+                        }
+                    }
+                    let candidate = (key, url);
                     if binding
                         .as_ref()
                         .is_some_and(|binding| binding != &candidate)
@@ -739,7 +759,8 @@ impl Reconstruction<'_> {
         }
         // The binding a signature names is read at the change that introduced it, which no later
         // change can alter: a signature whose actor is unbound there never becomes verifiable.
-        binding.ok_or(ClaimHistoryError::MalformedWitness("unbound actor"))
+        let (key, url) = binding.ok_or(ClaimHistoryError::MalformedWitness("unbound actor"))?;
+        Ok((key, url, certificate))
     }
 
     /// The document `uuid` is bound to in `docUuids` at `heads`.

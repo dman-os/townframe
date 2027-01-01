@@ -25,6 +25,10 @@ fn schema() -> DmetaSchema {
     .unwrap()
 }
 
+fn issuer(byte: u8) -> MultibaseKey {
+    MultibaseKey::try_from([byte; 32].as_slice()).unwrap()
+}
+
 fn fixture() -> Dmeta {
     let mut dmeta = Dmeta::new(jiff::Timestamp::from_millisecond(0).unwrap());
     let actor = Uuid7::new();
@@ -35,7 +39,7 @@ fn fixture() -> Dmeta {
             created_at: Vec::new(),
             pubkey: MultibaseKey::try_from([1; 32].as_slice()).unwrap(),
             actor_url: "actor:alice".to_owned(),
-            delegation: Some(Bytes::from(vec![2, 3])),
+            delegations: BTreeMap::from([(issuer(1), Bytes::from(vec![2, 3]))]),
         },
     );
     dmeta
@@ -336,7 +340,7 @@ fn concurrent_actor_introductions_keep_every_created_at() {
     assert!(actor.created_at.contains(&second));
     assert_eq!(actor.pubkey, left.actors[&uuid].pubkey);
     assert_eq!(actor.actor_url, left.actors[&uuid].actor_url);
-    assert_eq!(actor.delegation, left.actors[&uuid].delegation);
+    assert_eq!(actor.delegations, left.actors[&uuid].delegations);
     write_atomic(doc.transaction(), &schema, &observed, &as_alice)
         .unwrap()
         .commit();
@@ -344,6 +348,70 @@ fn concurrent_actor_introductions_keep_every_created_at() {
     assert_eq!(created_at.len(), 2);
     assert!(created_at.contains(&first));
     assert!(created_at.contains(&second));
+}
+
+/// A node writes one document as the device of each drawer it reaches it through, and each device
+/// issues the actor's certificate itself.
+#[test]
+fn an_actor_keeps_one_certificate_from_each_issuer() {
+    let schema = schema();
+    let initial = fixture();
+    let uuid = *initial.actors.keys().next().unwrap();
+    let issued_by = |byte: u8, certificate: Vec<u8>| {
+        let mut dmeta = initial.clone();
+        let actor = dmeta.actors.get_mut(&uuid).unwrap();
+        actor.delegations = BTreeMap::from([(issuer(byte), Bytes::from(certificate))]);
+        dmeta
+    };
+    let save = |doc: &mut Automerge, dmeta: &Dmeta| -> Result<(), StorageError> {
+        write_atomic(doc.transaction(), &schema, dmeta, &named(dmeta))?.commit();
+        Ok(())
+    };
+    let held = |doc: &Automerge| {
+        let actor = read(doc, &schema).actors.remove(&uuid).unwrap();
+        Vec::from_iter(actor.delegations)
+    };
+    let certificates = |bytes: &[u8]| {
+        Vec::from_iter(
+            bytes
+                .iter()
+                .map(|byte| (issuer(*byte), Bytes::from(vec![*byte]))),
+        )
+    };
+
+    // Two nodes introduce the actor at once, each with the certificate its own device issued.
+    let mut base = initial.clone();
+    base.actors = BTreeMap::from([(Uuid7::new(), initial.actors[&uuid].clone())]);
+    let mut doc = Automerge::new();
+    doc.set_actor(ActorId::from([1u8; 32]));
+    write(&mut doc, &schema, &base);
+    let mut peer = doc.fork();
+    peer.set_actor(ActorId::from([2u8; 32]));
+    save(&mut doc, &issued_by(5, vec![5])).unwrap();
+    save(&mut peer, &issued_by(6, vec![6])).unwrap();
+    doc.merge(&mut peer).unwrap();
+    assert_eq!(held(&doc), certificates(&[5, 6]));
+
+    // A third one is added beside them, and none is written twice whichever copy holds it.
+    save(&mut doc, &issued_by(7, vec![7])).unwrap();
+    assert_eq!(held(&doc), certificates(&[5, 6, 7]));
+    let heads = doc.get_heads();
+    for byte in 5..8 {
+        save(&mut doc, &issued_by(byte, vec![byte])).unwrap();
+        assert_eq!(doc.get_heads(), heads, "issuer {byte}");
+        let other = save(&mut doc, &issued_by(byte, vec![0])).unwrap_err();
+        assert!(
+            matches!(
+                other,
+                StorageError::ReboundBinding {
+                    index: "actors",
+                    ..
+                }
+            ),
+            "{other:?}"
+        );
+    }
+    assert_eq!(held(&doc), certificates(&[5, 6, 7]));
 }
 
 #[test]
@@ -382,7 +450,7 @@ fn concurrent_replacements_keep_both_signatures_intact_at_supplied_heads() {
             created_at: Vec::new(),
             pubkey: MultibaseKey::try_from([4; 32].as_slice()).unwrap(),
             actor_url: "actor:bob".to_owned(),
-            delegation: None,
+            delegations: Default::default(),
         },
     );
     right

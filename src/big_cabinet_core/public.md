@@ -7,11 +7,9 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidDoc, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, InvalidRequest, Failed
+// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, InvalidRequest, Failed
 procedure org.example.daybook.drawers.addEntry(AddEntry) -> Added; // unstable
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
-procedure org.example.daybook.drawers.changeLinks(ChangeLinks) -> (); // unstable
-procedure org.example.daybook.drawers.changeListing(ChangeListing) -> (); // unstable
 procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
 procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
@@ -33,7 +31,6 @@ procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> O
 query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
-procedure org.example.daybook.drawers.putDoc(PutDoc) -> AddedDoc; // unstable
 procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
 
 // Errors: Denied, Capacity, Conflict, Terms, Unavailable
@@ -93,11 +90,6 @@ struct Added {
     share?: Option<String>,
 }
 
-struct AddedDoc {
-    doc: String,
-    kind: "owned" | "shared",
-}
-
 struct AddedInventory {
     doc: String,
 }
@@ -115,11 +107,10 @@ struct AttenuateCapability {
 
 struct BranchDoc {
     at: At,
-    capability: String,
     command: String,
     docId: String,
+    drawer: String,
     path: String,
-    placement: String,
     stealth?: bool,
 }
 
@@ -133,22 +124,6 @@ struct Capability {
 
 struct CapabilityChange {
     status: "live" | "retracted",
-}
-
-struct ChangeLinks {
-    capability: String,
-    change: "enableManagedLinks" | "include" | "cut",
-    drawer: String,
-    level?: "read" | "edit",
-    mode?: LinkMode,
-    parent?: String,
-}
-
-struct ChangeListing {
-    capability: String,
-    change: "delist" | "dismissLapsed",
-    doc?: String,
-    drawer: String,
 }
 
 struct ChangeMembers {
@@ -184,10 +159,9 @@ struct CompleteAnchoring {
 type ContentRole = "memberRead" | "memberEdit" | "curator";
 
 struct CreateDoc {
-    capability: String,
     command: String,
     datums: unknown,
-    placement: String,
+    drawer: String,
 }
 
 struct CreateDrawer {
@@ -319,7 +293,6 @@ struct DrawerRef {
 }
 
 struct DrawerView {
-    docs: Vec<ListedDoc>,
     drawer: String,
     level?: "read" | "edit",
     permitted: Permitted,
@@ -345,10 +318,6 @@ struct EntryPage {
     changes: Vec<org.example.daybook.drawer.entries.putChange | org.example.daybook.drawer.entries.goneChange | unknown>,
     complete: bool,
     through: u64,
-}
-
-struct EntryState {
-    state: "listed" | "delisted" | "lapsed",
 }
 
 struct FetchProfile {
@@ -448,19 +417,11 @@ struct Limits {
     objects: u32,
 }
 
-type LinkMode = "personal" | "managed";
-
 struct ListDatums {
     at: At,
     capability: String,
     docId: String,
     withAuthors?: bool,
-}
-
-struct ListedDoc {
-    doc: String,
-    kind: "owned" | "shared",
-    state: EntryState,
 }
 
 struct ManageInvite {
@@ -609,12 +570,6 @@ struct PresentedAs {
 }
 
 type ProfileFetch = "notPresented" | "held" | "invalid" | "noRoute" | "timedOut" | "unreachable";
-
-struct PutDoc {
-    capability: String,
-    doc: String,
-    drawer: String,
-}
 
 struct QueriedDatumRef {
     originDatumKey: String,
@@ -1064,7 +1019,7 @@ struct TextDatum {
 struct ActorMetadata {
     actorUrl: String,
     createdAt?: Vec<String>, // each format date-time
-    delegation?: Option<{ $bytes: String }>, // $bytes contentEncoding base64; x-automerge bytes; x-automerge "bytes"
+    delegations?: Map<String, { $bytes: String }>, // each $bytes contentEncoding base64; each x-automerge bytes
     pubkey: MultibaseKey,
 }
 
@@ -1867,7 +1822,7 @@ pub struct ActorMetadata {
     pub created_at: Vec<Timestamp>,
     pub pubkey: MultibaseKey,
     pub actor_url: String,
-    pub delegation: Option<Bytes>,
+    pub delegations: BTreeMap<MultibaseKey, Bytes>,
     pub extra: crate::datum::Extra,
 }
 
@@ -2321,13 +2276,12 @@ pub enum At {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchDoc {
-    pub capability: CapId,
     pub command: CommandId,
+    pub drawer: DrawerId,
     pub doc_id: DocId,
     pub at: At,
     pub path: String,
     pub stealth: bool,
-    pub placement: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -2342,9 +2296,8 @@ impl<'de> Deserialize<'de> for CommandId;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateDoc {
-    pub capability: CapId,
     pub command: CommandId,
-    pub placement: String,
+    pub drawer: DrawerId,
     pub datums: BTreeMap<DatumKey, Json>,
 }
 
@@ -2454,7 +2407,7 @@ pub struct DocAvailability {
 pub struct DocScope {
     pub read: BTreeMap<DocId, DatumKinds>,
     pub write: BTreeMap<DocId, DatumKinds>,
-    pub create: BTreeSet<String>,
+    pub create: BTreeSet<DrawerId>,
     pub drawers: BTreeMap<DocId, DrawerReach>,
     pub drawer_steward: bool,
 }
@@ -3303,7 +3256,7 @@ impl DrawerDescriptor {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DrawerId(_);
 impl DrawerId {
-    pub fn new(node: GroupKey) -> Self;
+    pub const fn new(node: GroupKey) -> Self;
     pub fn node(&self) -> GroupKey;
 }
 #[cfg(feature = "schemars")]
@@ -3412,20 +3365,6 @@ pub struct AddedInventory {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeLinks {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    pub change: LinkChange,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeListing {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    pub change: ListingChange,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeMembers {
     pub capability: CapId,
     pub drawer: DrawerId,
@@ -3514,7 +3453,6 @@ pub enum DrawersError {
     UnknownDrawer(DrawerId),
     InvalidKey(PrincipalKey),
     NotAMember(PrincipalKey),
-    InvalidDoc(DocId),
     InvalidInviteLink,
     InviteNotFound,
     InviteClosed,
@@ -3544,19 +3482,6 @@ pub struct InventoryMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LinkChange {
-    EnableManagedLinks,
-    Include { parent: DrawerId, level: MemberLevel, mode: LinkMode },
-    Cut { parent: DrawerId, mode: LinkMode },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LinkMode {
-    Personal,
-    Managed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListDrawers {
     pub capability: Option<CapId>,
 }
@@ -3565,12 +3490,6 @@ pub struct ListDrawers {
 pub struct ListMembers {
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ListingChange {
-    Delist { doc: DocId },
-    DismissLapsed { doc: DocId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3633,12 +3552,6 @@ pub struct PreparedAdmission {
 }
 
 pub type PrincipalKey = GroupKey;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PutDoc {
-    pub capability: CapId,
-    pub request: AddDoc,
-}
 ```
 
 ## big_cabinet_core::drawer::service::invites
@@ -3860,18 +3773,6 @@ pub enum ProfileFetch {
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AddDoc {
-    pub drawer: DrawerId,
-    pub doc: DocId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AddedDoc {
-    pub doc: DocId,
-    pub kind: EntryKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerView {
     pub drawer: DrawerId,
     pub title: Option<String>,
@@ -3879,27 +3780,12 @@ pub struct DrawerView {
     pub permitted: Permitted,
     pub realm_default: bool,
     pub system: bool,
-    pub docs: Vec<ListedDoc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryKind {
     Owned,
     Shared,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EntryState {
-    Listed,
-    Delisted,
-    Lapsed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListedDoc {
-    pub doc: DocId,
-    pub kind: EntryKind,
-    pub state: EntryState,
 }
 
 #[derive(

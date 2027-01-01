@@ -54,7 +54,7 @@ default_features = true
 
 [migrations]
 "src/big_cabinet/doc/sqlite/migrations/002_drawer_commands.sql" = "3b9cade64ca4ab614ac2b11cfbab0fdb94f41acbd26ccd1695b7b2e066798942"
-"src/big_cabinet/doc/sqlite/migrations/003_entry_commands.sql" = "78f9d76992482b3defef0b785cf822421de8064e3a45262f8fc90b258d846bbb"
+"src/big_cabinet/doc/sqlite/migrations/003_entry_commands.sql" = "c2b3431aec2163a619b82032ec7eb0ee8f90e169dd7297a46a43ff2b2d7723f1"
 "src/big_cabinet/authority/sqlite/migrations/001_authority.sql" = "dc3aaf9edd46b7ad210d66982e7ab07e6e8e3f3e6c8b66a91420a2ea82c0ceaa"
 "src/big_cabinet/doc/sqlite/migrations/001_commands.sql" = "aaa1c0302ac480daef3055e0200cfddfc868cfeff4d509233bca021060b702db"
 "src/big_cabinet/grants/sqlite/migrations/001_grants.sql" = "edb7fc250a18bc27e1acaf04f61cefe73a5077ab9fc4baa9f09ae74adeb58380"
@@ -67,6 +67,7 @@ default_features = true
 "src/big_cabinet/index/datum_set/sqlite/migrations/004_roster_entries.sql" = "d68075e5b4ec6e7e8d4767e02c22f47a9e5205923ecc45da1589232aa0eb9021"
 "src/big_cabinet/index/datum_set/sqlite/migrations/005_roster_shards.sql" = "fc918e833a9d38c82e8e9e62c3ef917a8adc5c682d9835a6f6102edb0be83178"
 "src/big_cabinet/index/datum_set/sqlite/migrations/006_drawer_roster_docs.sql" = "cec53af75514f131b7baf594df7b643727c978ccb4736f1f68ce3a1f7eef2494"
+"src/big_cabinet/index/datum_set/sqlite/migrations/007_listing.sql" = "2a3484e22ff93563ef2aa1e37f19dcf7b97177ef41669eb02c934d5427b2fa69"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/003_entry_doc_id.sql" = "50c5cd02f4bbf1976193fd47790a9798b3cc90f700fa48e226efe09c796a4483"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/004_realms.sql" = "39dea8686731abc63f5a8f9b2125d5fb6220921893e809b9c43da62ea5b66c01"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/005_drop_known.sql" = "df549c1585005907e378f5375f21c82368298548d119d793644d63005923161b"
@@ -84,6 +85,7 @@ default_features = true
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/017_system_drawer.sql" = "19fef771841cf5100ecbeb2d1a8634cb2028fa99c266de46793ec5d54aed2fbf"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/018_follow_generation.sql" = "d85762620d68360481d496946b9de2fbbc3725089dc2ab804beac4eda8bda96a"
 "src/big_cabinet/keyline_drawers/listing/sqlite/migrations/019_local_foundings.sql" = "217321e58e8578d86d15f606030ba7787a0cd189e014bc3d3be873d7bac1f452"
+"src/big_cabinet/keyline_drawers/listing/sqlite/migrations/020_followed.sql" = "9200db6784c0a040bcb26345ad4c558d019d2654dba573eb84005edf4b043d42"
 
 [[exemptions]]
 code = "ERROR_INLINE_SQL"

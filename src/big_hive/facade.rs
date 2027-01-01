@@ -547,13 +547,21 @@ impl<E: Embedder> Keyring for Keys<E> {
             let db = self.embedder.db();
             let store = SqliteKeyhiveStore::<Ref, E::Db>::new(db.clone(), who, keks);
             let reader = db.begin_read().await.expect("a read begins");
-            let held = store
-                .session(&reader)
-                .load_prekey_ops(who)
+            let session = store.session(&reader);
+            let listed = session
+                .registered_individuals()
                 .await
-                .expect("the prekey operations load");
+                .expect("the registered individuals load")
+                .contains(&who);
+            // The secrets, not the prekey operations: those are public, and a peer that knows `who`
+            // (another device of theirs, or whoever granted them something) sends them here.
+            let pairs = session.load_key_pairs().await.expect("the key pairs load");
             <E::Db>::end_read(reader).await.expect("a read ends");
-            if held.is_empty() {
+            if listed {
+                return Ok(());
+            }
+            // An unregistration drops the row that lists it and leaves its keys, which are used again.
+            let fresh = if pairs.is_empty() {
                 // generating writes nothing to the store it is given: it announces to its
                 // listener (here nobody), and `identity` is what the caller keeps
                 let fresh = Keyhive::<
@@ -577,10 +585,14 @@ impl<E: Embedder> Keyring for Keys<E> {
                 .await
                 .expect("a keyhive generates");
                 assert_eq!(fresh.id(), who, "the keyhive is the individual's");
-                let identity = fresh.identity().await;
-                let tx = db.begin_write().await.expect("a write begins");
-                {
-                    let session = store.session(&tx);
+                Some(fresh.identity().await)
+            } else {
+                None
+            };
+            let tx = db.begin_write().await.expect("a write begins");
+            {
+                let session = store.session(&tx);
+                if let Some(identity) = fresh {
                     session
                         .put_key_pairs(&identity.key_pairs.into_iter().collect::<Vec<_>>())
                         .await
@@ -589,13 +601,13 @@ impl<E: Embedder> Keyring for Keys<E> {
                         .append_prekey_ops(who, &identity.prekey_ops)
                         .await
                         .expect("the prekey operations are kept");
-                    session
-                        .register_individual()
-                        .await
-                        .expect("the individual is registered");
                 }
-                <E::Db>::commit(tx).await.expect("the individual commits");
+                session
+                    .register_individual()
+                    .await
+                    .expect("the individual is registered");
             }
+            <E::Db>::commit(tx).await.expect("the individual commits");
             Ok(())
         }
         .boxed()
@@ -1566,8 +1578,10 @@ impl<D: SqliteDb> BigHive<D> {
     /// A document is readable while some registered individual reads it, so registering one that
     /// Keyline already lists as a member (a grant to its key that arrived before the embedder
     /// registered it) makes the documents it stands over readable with no epoch move: the Hub is
-    /// asked to read those again. A new key stands over nothing, so making one costs the same
-    /// however many documents the hive holds.
+    /// asked to read those again. It opens what was sealed for it only with the secrets its prekeys
+    /// were made with, so an individual whose card another device gave out is
+    /// [imported](Self::register_imported_individual) with them instead. A new key stands over
+    /// nothing, so making one costs the same however many documents the hive holds.
     pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
         self.keyring.register(who).await?;
         // the registry comes first: a grant that lands after the documents are listed is reported

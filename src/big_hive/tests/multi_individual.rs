@@ -587,6 +587,62 @@ pub(super) async fn read(
         .expect("reads")
 }
 
+/// Its keys outlive the unregistration, so registering it again makes none, and still has to list it.
+#[tokio::test]
+async fn an_individual_registered_again_after_it_was_forgotten_is_listed_in_the_database() {
+    let embedder = super::hub_keyhive::TestEmbedder::new().await;
+    let hive = Acting::open(&embedder, 5).await;
+    let me = hive.me;
+    let listed = async || {
+        keyhive_sqlite::SqliteKeyhiveStore::<crate::keyhive_driver::Ref, _>::registered_individuals(
+            &embedder.database(),
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(listed().await, [me]);
+    hive.unregister_individual(me).await;
+    assert_eq!(listed().await, []);
+    hive.register_individual(me).await.unwrap();
+    assert_eq!(listed().await, [me]);
+    hive.shutdown().await;
+}
+
+/// The hive holds the prekeys of anybody whose card it took, and they are no keys of its own: an
+/// individual it knew only by its card still gets some when it is registered.
+#[tokio::test]
+async fn an_individual_known_by_its_card_is_registered_with_keys_of_its_own() {
+    let elsewhere = Acting::open(&super::hub_keyhive::TestEmbedder::new().await, 6).await;
+    let embedder = super::hub_keyhive::TestEmbedder::new().await;
+    let hive = Acting::open(&embedder, 5).await;
+    let card = elsewhere.local_keyhive_contact_card().await;
+    hive.receive_keyhive_contact_card(&card).await.unwrap();
+
+    let who = embedder.individual(6);
+    assert_eq!(who, elsewhere.me);
+    hive.register_individual(who).await.unwrap();
+    let db = embedder.database();
+    let store = keyhive_sqlite::SqliteKeyhiveStore::<crate::keyhive_driver::Ref, _>::new(
+        db.clone(),
+        who,
+        crate::Embedder::keks(&*embedder, who).await.unwrap(),
+    );
+    let tx = db.begin_read().await.unwrap();
+    assert!(
+        !store
+            .session(&tx)
+            .load_key_pairs()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    <sqlite_rs::Database as sqlite_rs::SqliteDb>::end_read(tx)
+        .await
+        .unwrap();
+    hive.shutdown().await;
+    elsewhere.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_hive_lists_its_individuals_and_which_of_them_hold_standing_over_documents() {
     let (hive, who) = hive_of(&[1, 2, 3]).await;
@@ -895,8 +951,9 @@ async fn an_interest_in_an_absent_document_is_met_by_its_arrival_through_a_sibli
 /// X pulls a document and is then revoked, so the hive holds a document no registered individual
 /// stands over ([`ReadError::Unreadable`](crate::ReadError::Unreadable)); Y, which A granted
 /// before the revocation and which the embedder has not yet registered with the hive, is then
-/// registered, and the document is readable. Fails closed until then: the readers are a function
-/// of the registry, which is why registering re-reads the documents the key stands over.
+/// registered, with the prekeys A granted it by, and the document is readable. Fails closed until
+/// then: the readers are a function of the registry, which is why registering re-reads the
+/// documents the key stands over.
 #[tokio::test]
 async fn an_individual_registered_after_its_grant_makes_the_document_readable() {
     use super::hub_keyhive::TestEmbedder;
@@ -906,8 +963,10 @@ async fn an_individual_registered_after_its_grant_makes_the_document_readable() 
         async |seeds: &[u8]| Host::open_on(TestEmbedder::new().await, seeds, Node::config()).await;
     let (ha, hp, hy) = (host(&[1]).await, host(&[2]).await, host(&[3]).await);
     let (a, x) = (ha.seat(0), hp.seat(0));
-    // Y is the embedder's (a host of its own gives A its card), and not yet this hive's
+    // Y is the embedder's (a host of its own made its keys and gives A its card), and not yet this
+    // hive's
     let y = hp.embedder().individual(3);
+    let keys = hy.hive().export_prekey_bundle(y).await.unwrap();
     introduce(&a, &x).await;
     introduce(&a, &hy.seat(0)).await;
     let doc = a.create_doc().await.expect("A founds a document");
@@ -942,7 +1001,7 @@ async fn an_individual_registered_after_its_grant_makes_the_document_readable() 
 
     // registering Y makes it readable
     hp.hive()
-        .register_individual(y)
+        .register_imported_individual(&keys, false)
         .await
         .expect("the embedder holds Y's seed");
     until("the document reads once Y is registered", async || {

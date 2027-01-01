@@ -319,9 +319,6 @@ impl DocsService {
         }
         if !predicate_drawers(&params.predicate).is_empty() {
             namespaces.insert(DatumTag::new(LISTING_TAG).expect("the listing tag is well formed"));
-            // The listing is driven by whoever reads it: a poll that asks about a drawer brings it up to
-            // date, so the moves it has not judged yet are in the frontier before the reader opens.
-            self.access.catch_up().await.map_err(access_error)?;
         }
         let mut reader = if all {
             store.open_all(params.after).await
@@ -397,16 +394,16 @@ impl DocsService {
     ///
     /// A page carries two kinds of fact. A *row* fact is a selected datum entry of a document:
     /// if that document matches, the row is delivered as one `datum` event. A *predicate* fact
-    /// decides membership: a listing move (a drawer the predicate names listed, delisted or lapsed
-    /// the document, which has no datum of its own to say so; [`DatumSetStore::listing_moved`]) or a row
-    /// whose tag the predicate names. The server keeps no state between polls and cannot know
+    /// decides membership: a listing move (a drawer the predicate names listed or removed the
+    /// document, or its readers changed; neither is a datum of the document itself) or a row whose tag
+    /// the predicate names. The server keeps no state between polls and cannot know
     /// whether the caller already held a document, so a document touched by a predicate fact is
     /// a move-in when it matches: every selected row of it is delivered, stamped with this
     /// page's revision even when the rows are older. When it no longer matches it is a
-    /// move-out, one `leave`, which a scoped caller is told of for a document a drawer it holds
-    /// lists or listed even though it no longer reaches it (a delisted document is out of the
-    /// drawer's reach, and the caller still has to hear that it left). A document whose only changes
-    /// are non-predicate rows and that does not match produces nothing.
+    /// move-out, one `leave`. A listing move of a document that a scoped caller does not reach is
+    /// also a `leave`, whether the drawer removed it or still lists it and stopped sharing it: what
+    /// the caller held of it is gone either way. A document whose only changes are non-predicate rows
+    /// and that does not match produces nothing.
     async fn page_events(
         &self,
         store: &DatumSetStore,
@@ -423,9 +420,6 @@ impl DocsService {
             return Ok(events);
         }
         let drawers = self.named_drawers(predicate, authority);
-        if !drawers.is_empty() {
-            self.access.catch_up().await.map_err(access_error)?;
-        }
         let predicate_tags = predicate.tags();
         let sole_doc = predicate.sole_doc();
         // The selected rows this page changed, per document.
@@ -467,7 +461,7 @@ impl DocsService {
         }
         // Only the moves in a drawer the predicate names (and the caller holds) can change membership.
         let named = store
-            .listed_in(&drawers, &listing_moved)
+            .known_in(&drawers, &listing_moved)
             .await
             .map_err(repository)?;
         moved.extend(named.iter().cloned());
@@ -499,15 +493,13 @@ impl DocsService {
         // One batched read of the move-in documents' current selected rows.
         let mut current = Self::selected_datums(store, &move_ins, selection).await?;
         for doc_id in &candidates {
-            let left_a_drawer = named.contains(doc_id) && !matching.contains(doc_id);
-            if !left_a_drawer
-                && kinds
-                    .as_ref()
-                    .is_some_and(|kinds| !kinds.contains_key(doc_id))
-            {
+            let reached = kinds
+                .as_ref()
+                .is_none_or(|kinds| kinds.contains_key(doc_id));
+            if !reached && !named.contains(doc_id) {
                 continue;
             }
-            if moved.contains(doc_id) && !matching.contains(doc_id) {
+            if moved.contains(doc_id) && !(reached && matching.contains(doc_id)) {
                 events.push(DatumEvent::Leave {
                     revision,
                     doc_id: doc_id.clone(),

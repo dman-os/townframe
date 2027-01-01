@@ -217,8 +217,7 @@ impl SharedDoc<'_> {
     ) -> Result<DocId, FetchError> {
         let hive = drawers.hive();
         let want = async |doc: &DocId| {
-            let document =
-                crate::hive::document_id(doc).map_err(|_| HostError::NotADoc(doc.clone()))?;
+            let document = crate::hive::document_id(doc).map_err(HostError::from)?;
             hive.interest(reader, Subject::Document(document))
                 .await
                 .map_err(|_| HostError::from(InviteHostError::Failed("hive is draining".into())))

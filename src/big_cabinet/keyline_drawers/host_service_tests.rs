@@ -4,7 +4,12 @@ use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::Rights;
 use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::Can;
+use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeText;
@@ -18,7 +23,6 @@ use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::service::MintHostCapability;
-use big_cabinet_core::drawer::service::PutDoc;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Permitted;
@@ -36,6 +40,8 @@ use super::boot_host;
 use crate::keyline_drawers::invites::NoopInviteNetwork;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::node;
+use crate::keyline_drawers::test_hive::start_datum_worker;
+use crate::keyline_drawers::test_hive::whole;
 
 /// Direct and IRPC clients receive the enum, not just its Display text. Do not put
 /// implementation diagnostics or even fragments of a malformed link in that enum.
@@ -196,25 +202,12 @@ async fn assert_unknown_drawer(
         .call_with(
             RequestContext::root(),
             auth.metadata(),
-            PutDoc {
-                capability: handle,
-                request: big_cabinet_core::drawer::views::AddDoc { drawer, doc },
-            },
+            list_doc("add-to-unknown", drawer, doc),
         )
         .await;
     let entries = service
         .client
-        .call_with(
-            RequestContext::root(),
-            auth.metadata(),
-            super::ListEntries {
-                drawer,
-                after: 0,
-                limit: 0,
-                hold_ms: 0,
-                removed: false,
-            },
-        )
+        .call_with(RequestContext::root(), auth.metadata(), whole(drawer))
         .await;
     assert!(
         matches!(describe, Err(ClientError::Method(DrawersError::UnknownDrawer(d))) if d == drawer),
@@ -231,7 +224,9 @@ async fn assert_unknown_drawer(
     assert_eq!(hive.certificate_version().await, before);
 }
 
-async fn assert_add_after_delist(
+/// A document the drawer has no access to is shared into it, taken out and put back, all through
+/// `handle`, whose scope is this drawer and nothing else.
+async fn assert_scoped_add_remove_and_add_back(
     service: &super::Drawers,
     handle: big_cabinet_core::authority::CapId,
     drawer: DrawerId,
@@ -240,63 +235,64 @@ async fn assert_add_after_delist(
     let client = &service.client;
     let auth = Authorization::identity(handle);
     let call = RequestContext::root;
-    let put = async || {
+    let item = Item::doc(doc);
+    let add = async |command| {
         client
             .call_with(
                 call(),
                 auth.metadata(),
-                PutDoc {
-                    capability: handle,
-                    request: big_cabinet_core::drawer::views::AddDoc {
-                        drawer,
-                        doc: doc.clone(),
-                    },
+                super::AddEntry {
+                    command: CommandId::try_from(String::from(command)).unwrap(),
+                    drawer,
+                    item: item.clone(),
+                    share: Share::grant(Level::Edit, drawer),
                 },
             )
             .await
             .unwrap()
     };
-    let visible = async || {
-        let views = client
-            .call_with(
-                call(),
-                auth.metadata(),
-                ListDrawers {
-                    capability: Some(handle),
-                },
-            )
+    let listed = async || {
+        client
+            .call_with(call(), auth.metadata(), whole(drawer))
             .await
-            .unwrap();
-        let view = views
-            .drawers
-            .iter()
-            .find(|view| view.drawer == drawer)
-            .unwrap();
-        view.docs
-            .iter()
-            .find(|entry| entry.doc == doc)
-            .map(|entry| entry.kind)
+            .unwrap()
+            .changes
     };
-    let added = put().await;
-    assert_eq!(added.doc, doc);
-    assert_eq!(added.kind, EntryKind::Shared);
-    assert_eq!(visible().await, Some(EntryKind::Shared));
-    client
+    assert_eq!(listed().await, []);
+    let added = add("scoped-add").await;
+    assert_eq!(added.entry.item, item);
+    assert_eq!(
+        (added.entry.origin, added.entry.you_can),
+        (EntryKind::Shared, Can::Edit)
+    );
+    assert_eq!(listed().await, [Change::put(added.entry.clone())]);
+    let removed = client
         .call_with(
             call(),
             auth.metadata(),
-            super::ChangeListing {
-                capability: handle,
+            super::RemoveEntry {
+                command: CommandId::try_from("scoped-remove".to_owned()).unwrap(),
                 drawer,
-                change: super::ListingChange::Delist { doc: doc.clone() },
+                item: item.clone(),
             },
         )
         .await
         .unwrap();
-    assert_eq!(visible().await, None);
-    // The same request, without a special capability, verb or roster cursor.
-    assert_eq!(put().await, added);
-    assert_eq!(visible().await, Some(EntryKind::Shared));
+    assert_eq!(removed.drawer_still_has, Can::Edit);
+    assert_eq!(listed().await, []);
+    // The same request under a new command, without a special capability, verb or roster cursor.
+    assert_eq!(add("scoped-add-back").await, added);
+    assert_eq!(listed().await, [Change::put(added.entry)]);
+}
+
+/// List `doc` in `drawer` without giving anyone access to it.
+fn list_doc(command: &str, drawer: DrawerId, doc: big_cabinet_core::DocId) -> super::AddEntry {
+    super::AddEntry {
+        command: CommandId::try_from(command.to_owned()).unwrap(),
+        drawer,
+        item: Item::doc(doc),
+        share: Share::none(),
+    }
 }
 
 async fn create_and_retry(
@@ -580,7 +576,8 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     let stranger = DrawerId::new(big_cabinet_core::drawer::GroupKey([5; 32]));
     let reaches_stranger = mint(vec![stranger], false).await;
     assert_unknown_drawer(&service, &hive, reaches_stranger, stranger, doc.clone()).await;
-    assert_add_after_delist(&service, handle, default.drawer, doc.clone()).await;
+    let (worker, _tasks) = start_datum_worker(service.drawers.datum_set(), &hive).await;
+    assert_scoped_add_remove_and_add_back(&service, handle, default.drawer, doc.clone()).await;
 
     let denied = client
         .call_with(
@@ -664,13 +661,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         .call_with(
             call(),
             as_reader.metadata(),
-            PutDoc {
-                capability: reader,
-                request: big_cabinet_core::drawer::views::AddDoc {
-                    drawer: default.drawer,
-                    doc: doc.clone(),
-                },
-            },
+            list_doc("add-as-reader", default.drawer, doc),
         )
         .await;
     assert!(
@@ -693,6 +684,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
         "{members:?}"
     );
 
+    worker.stop().await;
     drop(service);
     stop.stop().await;
     authority_stop.stop().await;
@@ -905,13 +897,7 @@ async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
         .call_with(
             call(),
             Authorization::identity(empty).metadata(),
-            super::ListEntries {
-                drawer: drawer.drawer,
-                after: 0,
-                limit: 0,
-                hold_ms: 0,
-                removed: false,
-            },
+            whole(drawer.drawer),
         )
         .await;
     assert!(
@@ -942,13 +928,7 @@ async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
         .call_with(
             call(),
             Authorization::identity(reader).metadata(),
-            super::ListEntries {
-                drawer: drawer.drawer,
-                after: 0,
-                limit: 0,
-                hold_ms: 0,
-                removed: false,
-            },
+            whole(drawer.drawer),
         )
         .await
         .unwrap();

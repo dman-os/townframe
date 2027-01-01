@@ -25,11 +25,9 @@ use big_cabinet_core::profile::ProfileAttestation;
 use big_cabinet_core::profile::attestation_message;
 use big_cabinet_core::profile::attestation_subject;
 use big_hive::PrekeyBundle;
-use big_hive::Principal;
 use jiff::Timestamp;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
 
 use super::dialer::Contact;
 use super::host::HostError;
@@ -46,7 +44,6 @@ use super::members::OpenDrawer;
 use super::realm::RealmError;
 use super::realm::invites::OwnProfile;
 use super::titles::DrawerText;
-use crate::hive::Founding;
 
 #[cfg(test)]
 #[path = "own_profile_tests.rs"]
@@ -183,20 +180,12 @@ impl KeylineDrawers {
             })),
             extra: Default::default(),
         };
-        let drawer = Identifier::from_bytes(open.reference().drawer.node().0)
-            .expect("a founded drawer is a key");
         // The first name is founded with the profile, so nobody can fetch one without the other.
         let mut history = stage_datum("main", &profile).map_err(failed)?;
         let mut tx = history.transaction();
         text.write(&mut tx).map_err(failed)?;
         tx.commit();
-        let document = Founding::new()
-            .rooted(vec![(Principal::Id(drawer), Power::Edit)])
-            .with_history(history)
-            .reserved(&reservation)
-            .found(hive, device)
-            .await?;
-        open.attest(document).await?;
+        self.found_in(&open, &reservation, history).await?;
 
         let ticket = DocTicket {
             drawer: open.reference().drawer,

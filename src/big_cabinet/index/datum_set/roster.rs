@@ -61,23 +61,26 @@ pub(super) fn value(key: &DatumKey, raw: &Value) -> Option<RosterValue> {
     }
 }
 
+/// Store what one slot of `source` states. Answers the document whose place in the listing this
+/// changed: a roster is written through when a document is created, and settling that same entry
+/// later is no news.
 pub(super) async fn write(
     db: &impl crate::sqlite_rs_alias::Executor,
     source: &str,
     key: &DatumKey,
     projected: Option<RosterValue>,
-) -> Res<()> {
+) -> Res<Option<DocId>> {
     let tag = key.tag().as_str();
     debug_assert!(TAGS.contains(&tag));
     let Ok(slot) = std::str::from_utf8(key.slot_bytes()) else {
-        return Ok(());
+        return Ok(None);
     };
     let Ok(target) = slot.parse::<DocId>() else {
-        return Ok(());
+        return Ok(None);
     };
     // A second spelling must never overwrite (or delete) the canonical slot.
     if target.to_string() != slot {
-        return Ok(());
+        return Ok(None);
     }
     if tag == DrawerRosterShard::ID {
         match projected {
@@ -89,9 +92,9 @@ pub(super) async fn write(
             }
             Some(RosterValue::Entry(_)) => {}
         }
-        return Ok(());
+        return Ok(None);
     }
-    match projected {
+    let written = match projected {
         Some(RosterValue::Entry(entry)) => {
             queries::put_roster_entry(
                 db,
@@ -101,15 +104,15 @@ pub(super) async fn write(
                 i64::from(entry.listed),
                 i64::from(entry.removed),
             )
-            .await?;
+            .await?
         }
         None => {
-            queries::delete_roster_entry(db, source.to_owned(), tag.to_owned(), slot.to_owned())
-                .await?;
+            queries::retract_roster_entry(db, source.to_owned(), tag.to_owned(), slot.to_owned())
+                .await?
         }
-        Some(RosterValue::Shard) => {}
-    }
-    Ok(())
+        Some(RosterValue::Shard) => return Ok(None),
+    };
+    Ok((written.rows_affected != 0 && tag == DrawerDocEntry::ID).then_some(target))
 }
 
 /// Select `source` as a roster document of `drawer`, in the transaction that founds the drawer.
@@ -178,7 +181,8 @@ impl DatumSetStore {
     }
 
     /// Replace `drawer`'s persisted roster source set when it changed. Returns `true` when rows
-    /// were updated, so unchanged wakes do not write or notify.
+    /// were updated, so unchanged wakes do not write or notify. What a source that came or went
+    /// states moves with it.
     pub(crate) async fn replace_roster_docs(
         &self,
         drawer: DrawerId,
@@ -194,11 +198,23 @@ impl DatumSetStore {
             tx.commit().await?;
             return Ok(false);
         }
+        let changed: Vec<&String> = current
+            .iter()
+            .filter(|source| !next.contains(source))
+            .chain(next.iter().filter(|source| !current.contains(source)))
+            .collect();
+        let moved = queries::roster_targets(&tx, serde_json::to_string(&changed)?)
+            .await?
+            .into_iter()
+            .map(|target| Ok(target.parse()?))
+            .collect::<Res<Vec<DocId>>>()?;
         queries::clear_drawer_roster_docs(&tx, key.clone()).await?;
         for source in next {
             queries::put_drawer_roster_doc(&tx, key.clone(), source).await?;
         }
+        self.listing_moved(&tx, moved.iter().cloned()).await?;
         tx.commit().await?;
+        self.listing_committed(moved);
         Ok(true)
     }
 }

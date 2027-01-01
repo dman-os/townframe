@@ -63,7 +63,7 @@
           "name": "NotListed"
         },
         {
-          "description": "The drawer does not support this operation, for example before managed links are enabled.",
+          "description": "The drawer does not support this operation.",
           "name": "OperationUnavailable"
         },
         {
@@ -81,10 +81,6 @@
         {
           "description": "The named key has no membership of the drawer that this change could move.",
           "name": "NotAMember"
-        },
-        {
-          "description": "A request named a value that is not a doc id.",
-          "name": "InvalidDoc"
         },
         {
           "description": "The link is malformed or unsupported.",

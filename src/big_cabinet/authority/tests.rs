@@ -290,7 +290,7 @@ async fn an_opened_actor_carries_a_verifiable_attribution_certificate() {
         created_at: Vec::new(),
         pubkey: actor.actor.public_key.clone(),
         actor_url: actor.actor.url.clone(),
-        delegation: Some(actor.actor.certificate.clone()),
+        delegations: Default::default(),
     };
     Attribution::verify(
         &actor.actor.certificate,

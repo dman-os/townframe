@@ -402,8 +402,10 @@ pub type AccessFuture<'a, T> = Pin<
 pub enum AccessRequest<'a> {
     Read(&'a DocId),
     Write(&'a DocId),
-    Create { placement: &'a str },
+    Create(DrawerId),
 }
+
+pub struct Creation { /* private fields */ }
 
 pub trait DocAccess: Send + Sync + 'static {
     fn prove<'a>(
@@ -418,24 +420,17 @@ pub trait DocAccess: Send + Sync + 'static {
         holder: Holder,
         request: AccessRequest<'a>,
     ) -> AccessFuture<'a, bool>;
-    fn owned_founder<'a>(
-        &'a self,
-        _drawer: &'a DocId,
-    ) -> AccessFuture<
-        'a,
-        Option<keyhive_core::principal::individual::id::IndividualId>,
-    > { .. }
-    fn place<'a>(
+    fn creation<'a>(
         &'a self,
         context: &'a RequestContext,
         actor: Option<Uuid7>,
+        drawer: DrawerId,
         document: &'a DocId,
-        placement: &'a str,
-    ) -> AccessFuture<'a, ()>;
+    ) -> AccessFuture<'a, Option<Creation>>;
     fn writes_in<'a>(
         &'a self,
         _doc: &'a DocId,
-        _drawer: big_cabinet_core::drawer::node::DrawerId,
+        _drawer: DrawerId,
     ) -> AccessFuture<'a, bool> { .. }
     fn readable_in_drawer<'a>(
         &'a self,
@@ -451,7 +446,6 @@ pub trait DocAccess: Send + Sync + 'static {
         _documents: Option<&'a BTreeSet<DocId>>,
         _needed: big_cabinet_core::drawer::DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, big_cabinet_core::drawer::DrawerAccess>> { .. }
-    fn catch_up<'a>(&'a self) -> AccessFuture<'a, ()> { .. }
     fn subscribe_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> { .. }
 }
 
@@ -529,7 +523,6 @@ impl Acting {
         drawer: big_cabinet_core::drawer::node::DrawerId,
     ) -> IndividualId;
     pub async fn for_listed(&self, doc: &DocId) -> Option<IndividualId>;
-    pub async fn for_placement(&self, placement: &str) -> IndividualId;
     pub async fn sign_as(
         &self,
         who: IndividualId,
@@ -555,10 +548,6 @@ pub trait DocRealms: Send + Sync {
     fn for_listed<'a>(
         &'a self,
         doc: &'a DocId,
-    ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
-    fn for_placement<'a>(
-        &'a self,
-        placement: &'a str,
     ) -> futures::future::BoxFuture<'a, Option<IndividualId>>;
     fn sign<'a>(
         &'a self,
@@ -728,6 +717,15 @@ impl DatumSetStore {
         docs: &BTreeSet<DocId>,
     ) -> Res<BTreeSet<DocId>>;
     pub async fn run(&self, hive: Arc<Hive>, concurrency: NonZeroUsize) -> Res<()>;
+    pub async fn listed(&self, drawer: DrawerId) -> Res<BTreeSet<DocId>>;
+    pub async fn listed_among(
+        &self,
+        drawer: DrawerId,
+        among: &BTreeSet<DocId>,
+    ) -> Res<BTreeSet<DocId>>;
+    pub async fn drawers_listing(&self, doc: &DocId) -> Res<Vec<DrawerId>>;
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64>;
+    pub fn subscribe_moves(&self) -> broadcast::Receiver<Arc<[DocId]>>;
     pub async fn roster_entries(
         &self,
         source: &DocId,
@@ -1029,20 +1027,17 @@ pub struct Admission {
 pub enum HostError {
     Commands(big_cabinet_core::doc::DocsError),
     Storage(sqlite_rs::SqlError),
-    Listing(ListingError),
     Drawer(DrawerError),
     Realm(RealmError),
     Found(FoundError<String>),
     Entry(big_cabinet_core::drawer::EntryError),
     Invite(InviteHostError),
-    Doc(big_hive::CreateError),
     Proxy(
         big_hive::coordinator::PlanError<
             std::convert::Infallible,
             std::convert::Infallible,
         >,
     ),
-    NotADoc(DocId),
     NotListed(DocId),
     NoRealm(DrawerId),
     NoSensitiveRoot(DrawerId),
@@ -1084,7 +1079,7 @@ impl KeylineDrawers {
         &self,
         reference: DrawerRef,
     ) -> Result<Admission, HostError>;
-    pub fn listing(&self) -> &Listing;
+    pub fn datum_set(&self) -> &Arc<DatumSetStore>;
     pub async fn realm_entries(&self) -> Result<Vec<RealmEntry>, HostError>;
     pub async fn inventory_drawer(
         &self,
@@ -1102,12 +1097,6 @@ impl KeylineDrawers {
     pub async fn list_drawers(&self) -> Result<Vec<DrawerView>, HostError>;
     pub async fn held_drawers(&self) -> Result<Vec<DrawerRef>, HostError>;
     pub async fn dismiss(&self, drawer: DrawerId) -> Result<(), HostError>;
-    pub async fn dismiss_entry(
-        &self,
-        drawer: DrawerId,
-        doc: &DocId,
-    ) -> Result<(), HostError>;
-    pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError>;
     pub async fn list_entries(
         &self,
         caller: &DomainAuthority<HostScope>,
@@ -1261,60 +1250,6 @@ pub struct NoopInviteNetwork;
 impl InviteNetwork for NoopInviteNetwork;
 ```
 
-## big_cabinet::keyline_drawers::listing
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub doc: DocId,
-    pub kind: EntryKind,
-    pub state: EntryState,
-    pub signer: Identifier,
-}
-
-pub struct Listing { /* private fields */ }
-impl Listing {
-    pub fn datum_set(&self) -> &Arc<DatumSetStore>;
-    pub async fn open(
-        hive: &Arc<Hive>,
-        db: Database,
-        index: Arc<DatumSetStore>,
-    ) -> Result<Self, ListingError>;
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64>;
-    pub fn subscribe_moves(&self) -> tokio::sync::broadcast::Receiver<Arc<[DocId]>>;
-    pub async fn drawers_listing(
-        &self,
-        doc: &DocId,
-    ) -> Result<Vec<DrawerId>, ListingError>;
-    pub async fn inventory_drawer(
-        &self,
-        doc: &DocId,
-    ) -> Result<Option<DrawerId>, ListingError>;
-    pub async fn track(&self, open: &OpenDrawer) -> Result<(), ListingError>;
-    pub async fn resync(&self, drawer: DrawerId) -> Result<(), ListingError>;
-    pub async fn step(&self) -> Result<bool, ListingError>;
-    pub async fn catch_up(&self) -> Result<(), ListingError>;
-    pub async fn entries(&self, drawer: DrawerId) -> Result<Vec<Entry>, ListingError>;
-    pub async fn standing(
-        &self,
-        who: Identifier,
-        drawer: DrawerId,
-    ) -> Result<Option<Standing>, ListingError>;
-    pub async fn dismiss(
-        &self,
-        drawer: DrawerId,
-        doc: &DocId,
-    ) -> Result<(), ListingError>;
-    pub async fn is_tracked(&self, drawer: DrawerId) -> Result<bool, ListingError>;
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ListingError {
-    Storage(sqlite_rs::SqlError),
-    Index(String),
-}
-```
-
 ## big_cabinet::keyline_drawers::members
 
 ```rust
@@ -1373,24 +1308,12 @@ impl OpenDrawer {
         who: Identifier,
         level: Level,
     ) -> Result<(), DrawerError>;
-    pub async fn include(
-        &self,
-        parent: DrawerId,
-        level: Level,
-        through_links: bool,
-    ) -> Result<(), DrawerError>;
-    pub async fn cut(
-        &self,
-        parent: DrawerId,
-        through_links: bool,
-    ) -> Result<(), DrawerError>;
     pub async fn add_links_role(&mut self) -> Result<(), DrawerError>;
     pub async fn add_inventory(
         &mut self,
         name: &str,
     ) -> Result<big_cabinet_core::DocId, DrawerError>;
     pub async fn is_curator(&self) -> Result<bool, DrawerError>;
-    pub async fn delist(&self, doc: DocumentId) -> Result<(), DrawerError>;
     pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError>;
     pub async fn list_members(
         &self,
@@ -1411,7 +1334,7 @@ impl Placement {
     pub fn drawers(&self) -> &Arc<KeylineDrawers>;
     pub async fn create_doc(&self, title: &str) -> Result<DocId, HostError>;
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError>;
-    pub async fn listed(&self) -> Result<BTreeSet<DocId>, ListingError>;
+    pub async fn listed(&self) -> Result<BTreeSet<DocId>, HostError>;
 }
 ```
 

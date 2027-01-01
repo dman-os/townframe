@@ -297,10 +297,28 @@ pub(super) async fn prepare_as<E: Send + 'static>(
         return Ok(None);
     }
     let draft = Draft::new(device, writer, values, remove)?;
-    prepare_draft(hive, device, doc_id, move |doc| {
+    let prepared = prepare_draft(hive, device, doc_id, move |doc| {
         draft.against(doc).map(Some)
     })
-    .await
+    .await?;
+    Ok(prepared.map(Prepared::if_unmoved))
+}
+
+/// State a datum about something that does not exist yet. Nobody else can be writing it, so this
+/// edit does not refuse a document that moved since: creations in one drawer don't wait for each
+/// other.
+pub(super) async fn prepare_new<E: Send + 'static>(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    doc_id: &DocId,
+    key: DatumKey,
+    value: Value,
+) -> Result<(DocHandle, DocEdit<(), E>), String> {
+    let draft = Draft::new(by, by, vec![(key, value)], BTreeSet::new())?;
+    let prepared = prepare_draft(hive, by, doc_id, move |doc| draft.against(doc).map(Some))
+        .await?
+        .expect("a datum about something new is not there yet");
+    Ok((prepared.handle, prepared.edit))
 }
 
 /// Edit one datum as a function of its accepted value (`None` when it has none), or leave it as it
@@ -313,7 +331,7 @@ pub(super) async fn prepare_update<E: Send + 'static>(
     key: DatumKey,
     update: impl FnOnce(Option<Value>) -> Result<Option<Value>, String> + Send + 'static,
 ) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
-    prepare_draft(hive, by, doc_id, move |doc| {
+    let prepared = prepare_draft(hive, by, doc_id, move |doc| {
         let Some(value) = update(accepted_value(doc, &key)?)? else {
             return Ok(None);
         };
@@ -321,7 +339,8 @@ pub(super) async fn prepare_update<E: Send + 'static>(
             .against(doc)
             .map(Some)
     })
-    .await
+    .await?;
+    Ok(prepared.map(Prepared::if_unmoved))
 }
 
 /// The accepted value of one datum of a document this node holds.
@@ -371,12 +390,26 @@ fn accepted_value(doc: &Automerge, key: &DatumKey) -> Result<Option<Value>, Stri
     .map_err(error)
 }
 
+/// A signed edit, made at the heads it was read and signed at.
+struct Prepared<E> {
+    handle: DocHandle,
+    heads: Vec<ChangeHash>,
+    edit: DocEdit<(), E>,
+}
+
+impl<E: Send + 'static> Prepared<E> {
+    /// Refuse the plan when the document moved since.
+    fn if_unmoved(self) -> (DocHandle, DocEdit<(), E>) {
+        (self.handle, self.edit.if_heads(self.heads))
+    }
+}
+
 async fn prepare_draft<E: Send + 'static>(
     hive: &Arc<Hive>,
     device: IndividualId,
     doc_id: &DocId,
     draft: impl FnOnce(&Automerge) -> Result<Option<Draft>, String> + Send + 'static,
-) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
+) -> Result<Option<Prepared<E>>, String> {
     let handle = held(hive, doc_id).await?;
     let draft = handle.read(draft).await.map_err(|e| format!("{e:?}"))??;
     let Some(draft) = draft.filter(|draft| !draft.set.is_empty() || !draft.remove.is_empty())
@@ -401,7 +434,10 @@ async fn prepare_draft<E: Send + 'static>(
         Ok(())
     })
     .at(heads.clone())
-    .if_heads(heads)
     .refuse_absent();
-    Ok(Some((handle, edit)))
+    Ok(Some(Prepared {
+        handle,
+        heads,
+        edit,
+    }))
 }

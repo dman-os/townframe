@@ -177,37 +177,45 @@ impl Dmeta {
         Ok(dmeta)
     }
 
-    /// Hydrate dmeta, including actor creation timestamps held by non-winning concurrent maps.
-    /// Ordinary map hydration selects one actor binding; `createdAt` is instead a union across every
-    /// copy because each independent introduction contributed one timestamp to that binding.
+    /// Hydrate dmeta, including the actor creation timestamps and certificates held by non-winning
+    /// concurrent maps. Ordinary map hydration selects one actor binding; `createdAt` and
+    /// `delegations` are instead unions across every copy, because each independent introduction
+    /// contributed one timestamp and one issuer's certificate to that binding.
     pub fn hydrate<D: ReadDoc>(
         doc: &D,
         object: &ObjId,
         prop: autosurgeon::Prop<'_>,
         schema: &CompiledSchema,
     ) -> Result<Self, StorageError> {
-        let mut json = hydrate_value(doc, object, prop.clone(), schema)?;
-        for (uuid, timestamps) in actor_created_at(doc, object, prop.clone())? {
-            let Some(created_at) = json
-                .get_mut("actors")
-                .and_then(|actors| actors.get_mut(&uuid))
-                .and_then(|actor| actor.get_mut("createdAt"))
-                .and_then(Value::as_array_mut)
-            else {
-                continue;
-            };
-            *created_at = timestamps
+        let json = hydrate_value(doc, object, prop.clone(), schema)?;
+        let mut dmeta: Dmeta = serde_json::from_value(json)?;
+        let copies = maps(doc, object, native_prop(&prop))?;
+        for (uuid, actor) in &mut dmeta.actors {
+            let bindings = actor_copies(doc, &copies, *uuid)?;
+            actor.created_at = created_at(doc, &bindings)?
                 .into_iter()
                 .map(|millis| {
-                    Value::String(
-                        jiff::Timestamp::from_millisecond(millis)
-                            .expect("a timestamp that a document holds is in range")
-                            .to_string(),
-                    )
+                    jiff::Timestamp::from_millisecond(millis)
+                        .expect("a timestamp that a document holds is in range")
                 })
                 .collect();
+            for binding in &bindings {
+                for issued in maps(doc, binding, "delegations".into())? {
+                    for certificate in doc.map_range(&issued, ..) {
+                        if let automerge::ValueRef::Scalar(automerge::ScalarValueRef::Bytes(
+                            bytes,
+                        )) = certificate.value
+                        {
+                            let issuer = serde_json::from_value(certificate.key.as_ref().into())?;
+                            actor
+                                .delegations
+                                .entry(issuer)
+                                .or_insert_with(|| bytes.to_vec().into());
+                        }
+                    }
+                }
+            }
         }
-        let mut dmeta: Dmeta = serde_json::from_value(json)?;
         // The winning copy of a datum's entry shows only its own aliases; the rest are unioned in.
         for (key, metadata) in &mut dmeta.datums {
             metadata.uuids = datum_aliases(doc, object, native_prop(&prop), &key.to_string())?
@@ -226,7 +234,8 @@ impl Dmeta {
     /// actor, the `docUuid`, and the named datums' aliases). A binding is immutable, so one already
     /// stored is checked against this dmeta's and never rewritten, and one this dmeta adds must not
     /// collide with what any concurrent copy of the index holds. The rest of the stored dmeta is
-    /// untouched, so it cannot be removed or rebound by a write that did not name it.
+    /// untouched, so it cannot be removed or rebound by a write that did not name it. An actor that
+    /// is bound already gains only the certificates of issuers it had none from.
     ///
     /// A named datum's competing signature set is replaced outright. The typed value only sees the
     /// winning copy of a conflicted container, but a concurrent first write of a slot's metadata
@@ -300,6 +309,9 @@ impl Dmeta {
             let new_actor = !bound(&*tx, &copies, &actors, "actors", write.actor, |held, id| {
                 actor_matches(&*tx, held, id, actor)
             })?;
+            if !new_actor {
+                certify(&mut *tx, &copies, &actors, write.actor, actor)?;
+            }
             let datums = ensure_object(&mut *tx, &map, "datums".into(), ObjType::Map)?;
             let mut entries = Vec::with_capacity(write.datums.len());
             for datum_key in write.datums {
@@ -377,61 +389,28 @@ fn native_prop(prop: &autosurgeon::Prop<'_>) -> automerge::Prop {
     }
 }
 
-fn actor_created_at<D: ReadDoc>(
-    doc: &D,
-    object: &ObjId,
-    prop: autosurgeon::Prop<'_>,
-) -> Result<BTreeMap<String, BTreeSet<i64>>, StorageError> {
-    let native = native_prop(&prop);
-    let mut created_at = BTreeMap::new();
-    for (value, map) in doc.get_all(object, native.clone())? {
-        if value != automerge::Value::Object(ObjType::Map) {
-            return Err(StorageError::UnexpectedStorage {
-                object: object.clone(),
-                prop: native,
-                expected: ObjType::Map,
-            });
-        }
-        for (value, actors) in doc.get_all(&map, "actors")? {
-            if value != automerge::Value::Object(ObjType::Map) {
+/// Every timestamp the copies `bindings` of one actor's binding hold.
+fn created_at<D: ReadDoc>(doc: &D, bindings: &[ObjId]) -> Result<BTreeSet<i64>, StorageError> {
+    let mut timestamps = BTreeSet::new();
+    for actor in bindings {
+        for (value, list) in doc.get_all(actor, "createdAt")? {
+            if value != automerge::Value::Object(ObjType::List) {
                 return Err(StorageError::UnexpectedStorage {
-                    object: map.clone(),
-                    prop: "actors".into(),
-                    expected: ObjType::Map,
+                    object: actor.clone(),
+                    prop: "createdAt".into(),
+                    expected: ObjType::List,
                 });
             }
-            for binding in doc.map_range(&actors, ..) {
-                let uuid = binding.key.to_string();
-                let timestamps = created_at.entry(uuid.clone()).or_insert_with(BTreeSet::new);
-                for (value, actor) in doc.get_all(&actors, binding.key.as_ref())? {
-                    if value != automerge::Value::Object(ObjType::Map) {
-                        return Err(StorageError::UnexpectedStorage {
-                            object: actors.clone(),
-                            prop: binding.key.as_ref().into(),
-                            expected: ObjType::Map,
-                        });
-                    }
-                    for (value, list) in doc.get_all(&actor, "createdAt")? {
-                        if value != automerge::Value::Object(ObjType::List) {
-                            return Err(StorageError::UnexpectedStorage {
-                                object: actor.clone(),
-                                prop: "createdAt".into(),
-                                expected: ObjType::List,
-                            });
-                        }
-                        for index in 0..doc.length(&list) {
-                            for (value, _) in doc.get_all(&list, index)? {
-                                if let Some(ScalarValue::Timestamp(millis)) = value.as_scalar() {
-                                    timestamps.insert(*millis);
-                                }
-                            }
-                        }
+            for index in 0..doc.length(&list) {
+                for (value, _) in doc.get_all(&list, index)? {
+                    if let Some(ScalarValue::Timestamp(millis)) = value.as_scalar() {
+                        timestamps.insert(*millis);
                     }
                 }
             }
         }
     }
-    Ok(created_at)
+    Ok(timestamps)
 }
 
 /// The aliases bound to the datum at `key`: the union of `uuids` across every copy of dmeta at
@@ -512,12 +491,12 @@ fn ensure_object(
 
 /// Every copy of the map at `object`/`prop`: concurrent creations of one container leave several,
 /// and a binding written into one is visible through whichever wins.
-fn maps(
-    tx: &Transaction<'_>,
+fn maps<D: ReadDoc>(
+    doc: &D,
     object: &ObjId,
     prop: automerge::Prop,
 ) -> Result<Vec<ObjId>, StorageError> {
-    tx.get_all(object, prop.clone())?
+    doc.get_all(object, prop.clone())?
         .into_iter()
         .map(|(value, id)| match value {
             automerge::Value::Object(ObjType::Map) => Ok(id),
@@ -574,8 +553,9 @@ fn bind_string(
     Ok(())
 }
 
-/// Whether a stored actor binding is `actor`'s: its key, URL and certificate. `createdAt` is display
-/// metadata every concurrent introduction contributes to, not part of the binding.
+/// Whether a stored actor binding is `actor`'s: its key and URL, and no other certificate from an
+/// issuer that `actor` names. `createdAt` is display metadata every concurrent introduction
+/// contributes to, not part of the binding.
 fn actor_matches(
     tx: &Transaction<'_>,
     held: &automerge::Value<'_>,
@@ -586,38 +566,77 @@ fn actor_matches(
         return Ok(false);
     }
     let fields = [
-        (
-            "pubkey",
-            Some(ScalarValue::Str(actor.pubkey.to_string().into())),
-        ),
-        (
-            "actorUrl",
-            Some(ScalarValue::Str(actor.actor_url.as_str().into())),
-        ),
-        (
-            "delegation",
-            actor
-                .delegation
-                .as_ref()
-                .map(|delegation| ScalarValue::Bytes(delegation.as_slice().to_vec())),
-        ),
+        ("pubkey", actor.pubkey.to_string()),
+        ("actorUrl", actor.actor_url.clone()),
     ];
     for (key, expected) in fields {
         let held = tx.get_all(id, key)?;
-        let matched = match expected {
-            None => held.is_empty(),
-            Some(expected) => {
-                !held.is_empty()
-                    && held
-                        .iter()
-                        .all(|(value, _)| value.as_scalar() == Some(&expected))
-            }
-        };
-        if !matched {
+        if held.is_empty()
+            || held
+                .iter()
+                .any(|(value, _)| value.as_str() != Some(&expected))
+        {
             return Ok(false);
         }
     }
+    for issued in maps(tx, id, "delegations".into())? {
+        for (issuer, certificate) in &actor.delegations {
+            let held = tx.get_all(&issued, issuer.to_string())?;
+            if held
+                .iter()
+                .any(|(value, _)| value.as_bytes() != Some(certificate.as_slice()))
+            {
+                return Ok(false);
+            }
+        }
+    }
     Ok(true)
+}
+
+/// Every copy of the binding of `uuid`, in every concurrent copy of dmeta.
+fn actor_copies<D: ReadDoc>(
+    doc: &D,
+    copies: &[ObjId],
+    uuid: Uuid7,
+) -> Result<Vec<ObjId>, StorageError> {
+    let uuid = uuid.to_string();
+    let mut bindings = Vec::new();
+    for copy in copies {
+        for actors in maps(doc, copy, "actors".into())? {
+            bindings.extend(maps(doc, &actors, uuid.as_str().into())?);
+        }
+    }
+    Ok(bindings)
+}
+
+/// Add to the bound actor `uuid` those certificates of `actor` that no copy of its binding holds.
+/// A verifier reads every copy, so one that only a losing copy holds stays where it is.
+fn certify(
+    tx: &mut Transaction<'_>,
+    copies: &[ObjId],
+    actors: &ObjId,
+    uuid: Uuid7,
+    actor: &ActorMetadata,
+) -> Result<(), StorageError> {
+    let mut held = BTreeSet::new();
+    for binding in actor_copies(&*tx, copies, uuid)? {
+        for issued in maps(&*tx, &binding, "delegations".into())? {
+            held.extend(tx.keys(&issued));
+        }
+    }
+    for (issuer, certificate) in &actor.delegations {
+        let issuer = issuer.to_string();
+        if !held.contains(&issuer) {
+            let binding = ensure_object(tx, actors, uuid.to_string().into(), ObjType::Map)?;
+            let issued = ensure_object(tx, &binding, "delegations".into(), ObjType::Map)?;
+            tx.put(
+                &issued,
+                issuer,
+                ScalarValue::Bytes(certificate.as_slice().to_vec()),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn reconcile_set(

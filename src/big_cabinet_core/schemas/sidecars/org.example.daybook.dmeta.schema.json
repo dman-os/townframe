@@ -8,29 +8,30 @@
         },
         "createdAt": {
           "default": [],
-          "description": "Every timestamp at which a concurrent write first introduced this binding. These are\nunsigned display metadata: neither the earliest value nor the set's size establishes which\nbinding is authoritative. The UUID, key, URL, and certificate are the binding.",
+          "description": "Every timestamp at which a concurrent write first introduced this binding. These are\nunsigned display metadata: neither the earliest value nor the set's size establishes which\nbinding is authoritative. The UUID, key and URL are the binding.",
           "items": {
             "format": "date-time",
             "type": "string"
           },
           "type": "array"
         },
-        "delegation": {
-          "additionalProperties": false,
-          "properties": {
-            "$bytes": {
-              "contentEncoding": "base64",
-              "type": "string"
-            }
+        "delegations": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "$bytes": {
+                "contentEncoding": "base64",
+                "type": "string"
+              }
+            },
+            "required": [
+              "$bytes"
+            ],
+            "type": "object",
+            "x-automerge": "bytes"
           },
-          "required": [
-            "$bytes"
-          ],
-          "type": [
-            "object",
-            "null"
-          ],
-          "x-automerge": "bytes"
+          "description": "The certificates that vouch for this binding, by who issued each. A node writes a document\nas the device of the drawer it reaches it through, and that device issues the certificate, so\nan actor that edits one document through two drawers has two. A signature is checked against\nthe one from whoever wrote the change that introduced it. A certificate never changes: the\nsame issuer always signs the same binding to the same bytes.",
+          "type": "object"
         },
         "pubkey": {
           "$ref": "#/$defs/MultibaseKey"

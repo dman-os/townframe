@@ -45,11 +45,9 @@ use big_cabinet_core::invite::drawer_invite_commitment;
 use big_cabinet_core::invite::encode_b64url;
 use big_cabinet_core::profile::IdentityScope;
 use big_hive::PrekeyBundle;
-use big_hive::Principal;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
 use rand08::RngCore;
 
 use super::descriptor_doc;
@@ -68,7 +66,6 @@ use super::realm::BidOutcome;
 use super::realm::Realm;
 use super::shared_reader::FetchError;
 use super::shared_reader::SharedDoc;
-use crate::hive::Founding;
 
 pub(super) mod doc_ops;
 use self::doc_ops::edit_hydrated;
@@ -413,19 +410,9 @@ impl KeylineDrawers {
         };
         let history = document::bulletin(&invite_datum, usher_node, host.as_ref(), &collection)
             .map_err(failed)?;
-        let invite_document = Founding::new()
-            .rooted(vec![(
-                Principal::Id(
-                    Identifier::from_bytes(reference.drawer.node().0)
-                        .expect("invite drawer key is valid"),
-                ),
-                Power::Edit,
-            )])
-            .with_history(history)
-            .found(self.hive(), owner_device)
+        let invite_doc = self
+            .found_in(&invite_open, &self.hive().reserve_doc(), history)
             .await?;
-        invite_open.attest(invite_document).await?;
-        let invite_doc = crate::hive::doc_id(invite_document);
 
         let node_card = self
             .publish_temporary(&invite_open, host.as_ref(), &local, expires_at)
@@ -659,19 +646,8 @@ impl KeylineDrawers {
         .map_err(failed)?;
         // Before the bid exists, so that nobody can answer one that is not on record.
         self.realms().record_submission(&unbound, &notice).await?;
-        let bid_document = Founding::new()
-            .rooted(vec![(
-                Principal::Id(
-                    Identifier::from_bytes(reference.drawer.node().0)
-                        .expect("bid drawer key is valid"),
-                ),
-                Power::Edit,
-            )])
-            .with_history(bid_history)
-            .reserved(&bid_doc_reservation)
-            .found(self.hive(), bid_device)
+        self.found_in(&bid_open, &bid_doc_reservation, bid_history)
             .await?;
-        bid_open.attest(bid_document).await?;
         if let Some(host) = routes.hosts.first() {
             let expires = expires_at.expect("validated hosted invite");
             self.host_temporary(bid_founder, reference, host, expires)
@@ -680,7 +656,7 @@ impl KeylineDrawers {
 
         // Submission is an owed demand (ADR 083 §5, ADR 085 §3): the follow driver dials the
         // invite usher under this bid realm device, retrying the same bid from the persisted
-        // attempt instead of minting another. Wake it now that the bid document is attested.
+        // attempt instead of minting another. Wake it now that the bid document exists.
         self.dialer_wake.notify_one();
 
         Ok(SubmittedInviteBid {

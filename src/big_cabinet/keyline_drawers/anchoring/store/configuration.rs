@@ -4,7 +4,6 @@ use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerRef;
-use big_hive::Principal;
 use big_hive::Reach;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -12,8 +11,6 @@ use keyline::power::Power;
 
 use super::Error;
 use super::Store;
-use crate::hive::Founding;
-use crate::hive::doc_id;
 use crate::hive::document_id;
 use crate::keyline_drawers::descriptor_doc;
 use crate::keyline_drawers::found::NewDrawer;
@@ -57,22 +54,18 @@ impl Locator {
             descriptor_doc::stage,
         )
         .await?;
-        // Same owned root and curator attestation as KeylineDrawers::create_owned,
-        // but the private realm never enters the public drawer listing.
+        // The private drawer lists its document like any other, but the realm is not one of the
+        // node's drawers, so nobody who lists or polls those is told of it.
         let open = OpenDrawer::open(hive, realm, founded.reference.clone()).await?;
-        let drawer =
-            Identifier::from_bytes(realm.drawer.node().0).expect("a founded drawer is a key");
-        let document = Founding::new()
-            .rooted(vec![(Principal::Id(drawer), Power::Edit)])
-            .found(hive, realm.device)
+        let document = drawers
+            .found_in(&open, &hive.reserve_doc(), crate::hive::seeded_history())
             .await?;
-        open.attest(document).await?;
         Ok(Self {
             reference: founded.reference,
             group: realm.group,
             steward: GroupKey(realm.steward.to_bytes()),
             device: GroupKey(realm.device.to_bytes()),
-            document: doc_id(document),
+            document,
         })
     }
 

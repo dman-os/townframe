@@ -30,7 +30,7 @@ fn fixture() -> (Attribution, ActorMetadata, SigningKey) {
         created_at: Vec::new(),
         pubkey,
         actor_url: attribution.actor_url.clone(),
-        delegation: None,
+        delegations: Default::default(),
     };
     (attribution, actor, signer)
 }
@@ -249,7 +249,7 @@ fn rejects_tampering_and_invalid_output_signatures() {
 }
 
 #[test]
-fn checks_issuer_and_each_binding_component_without_consulting_delegation() {
+fn checks_issuer_and_each_binding_component_without_consulting_delegations() {
     let (attribution, mut actor, signer) = fixture();
     let certificate = signed(&attribution, &signer);
     let other_uuid = uuid::Uuid::parse_str("017f22e2-79b0-7cc3-98c4-dc0c0c073990")
@@ -278,14 +278,14 @@ fn checks_issuer_and_each_binding_component_without_consulting_delegation() {
             created_at: Vec::new(),
             pubkey,
             actor_url: url,
-            delegation: None,
+            delegations: Default::default(),
         };
         assert_eq!(
             Attribution::verify(&certificate, &attribution.issuer, uuid, &other),
             Err(AttributionError::WrongBinding)
         );
     }
-    actor.delegation = Some(vec![0xff].into());
+    actor.delegations = [(attribution.issuer.clone(), vec![0xff].into())].into();
     let copied_certificate = certificate.clone();
     assert_eq!(
         verify(&copied_certificate, &attribution, &actor),
@@ -534,7 +534,7 @@ fn attribution_cannot_redelegate_issuer_trust() {
     actor.pubkey = actor_key.clone();
     let certificate = signed(&attribution, &signer);
     let copied_actor = ActorMetadata {
-        delegation: Some(certificate.clone()),
+        delegations: [(attribution.issuer.clone(), certificate.clone())].into(),
         ..actor
     };
     assert_eq!(

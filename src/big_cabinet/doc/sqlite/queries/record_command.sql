@@ -4,16 +4,16 @@
 -- param: request_digest Vec<u8>
 -- param: actor_uuid String
 -- param: doc_id String
--- param: detail_json String
+-- param: detail_json Option<String>
+-- param: state String
 -- param: heads_json String
--- param: done_at i64
+-- param: at i64
 INSERT INTO big_cabinet_commands
      ( command_id
      , kind
      , request_digest
      , actor_uuid
      , doc_id
-     , placement
      , detail_json
      , state
      , heads_json
@@ -25,11 +25,10 @@ VALUES ( :command_id
        , :request_digest
        , :actor_uuid
        , :doc_id
-       , NULL
        , :detail_json
-       , 'done'
+       , :state
        , :heads_json
-       , :done_at
-       , :done_at
+       , :at
+       , CASE WHEN :state = 'done' THEN :at END
        )
 ON CONFLICT (command_id) DO NOTHING;

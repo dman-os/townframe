@@ -20,6 +20,7 @@ use big_cabinet_core::datum::Universe;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::ResourceLimit;
 use big_cabinet_core::doc::ObservedDatum;
+use big_cabinet_core::drawer::GroupKey;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -41,6 +42,7 @@ mod branches;
 mod capabilities;
 mod commands;
 mod gate;
+mod in_drawer;
 mod list_costs;
 mod model;
 mod observe;
@@ -52,7 +54,8 @@ mod writes;
 
 const NOTE: &str = "org.example.note";
 const TEXT_NOTE: &str = "org.example.textNote";
-const PLACEMENT: &str = "drawer test";
+/// The drawer a request names. This policy has no drawers, so any id will do.
+const DRAWER: DrawerId = DrawerId::new(GroupKey([0; 32]));
 
 fn note(text: &str) -> Value {
     json!({"$type": NOTE, "value": text})
@@ -112,6 +115,26 @@ fn schemas() -> Arc<SchemaRepo> {
     )
 }
 
+/// The datum-set worker over `hive`, running until the returned token stops it.
+fn run_datum_worker(store: &Arc<DatumSetStore>, hive: &Arc<crate::hive::Hive>) -> StopToken {
+    let (stop, tasks) = StopToken::new();
+    let (store, hive, owner) = (Arc::clone(store), Arc::clone(hive), tasks.clone());
+    tasks
+        .spawn(async move {
+            store
+                .run_until(
+                    hive,
+                    std::num::NonZeroUsize::new(4).unwrap(),
+                    owner.cancelled(),
+                    &mut None,
+                )
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    stop
+}
+
 struct Node {
     authority: Authority,
     authority_stop: Option<StopToken>,
@@ -160,37 +183,15 @@ impl Node {
             .open_namespace(Uuid7::new())
             .await
             .unwrap();
-        let sql = sqlite_rs::test_support::db(&[]).unwrap().clone();
+        let hive = TestHive::open_with_seed(authority.service.node_seed()).await;
+        let sql = hive.db.clone();
         let access = Arc::new(
             LedgerAccess::open(sql.clone(), authority.client.clone(), docs_namespace)
                 .await
                 .unwrap(),
         );
-        let hive = TestHive::open_with_seed(authority.service.node_seed()).await;
-        let datum_set = Arc::new(
-            DatumSetStore::new(sqlite_rs::test_support::db(&[]).unwrap().clone(), schemas())
-                .await
-                .unwrap(),
-        );
-        let (datum_stop, datum_tasks) = StopToken::new();
-        {
-            let store = Arc::clone(&datum_set);
-            let hive = Arc::clone(&hive.hive);
-            let owner = datum_tasks.clone();
-            datum_tasks
-                .spawn(async move {
-                    store
-                        .run_until(
-                            hive,
-                            std::num::NonZeroUsize::new(4).unwrap(),
-                            owner.cancelled(),
-                            &mut None,
-                        )
-                        .await
-                        .unwrap();
-                })
-                .unwrap();
-        }
+        let datum_set = Arc::new(DatumSetStore::new(sql.clone(), schemas()).await.unwrap());
+        let datum_stop = run_datum_worker(&datum_set, &hive.hive);
         let mut node = Self {
             authority,
             authority_stop: Some(authority_stop),
@@ -293,7 +294,7 @@ impl Node {
         &self.docs.as_ref().unwrap().client
     }
 
-    /// A fresh actor allowed to create documents in [`PLACEMENT`].
+    /// A fresh actor allowed to create documents in [`DRAWER`].
     async fn writer(&self, path: &str) -> OpenedActor {
         let actor = self
             .authority
@@ -308,13 +309,8 @@ impl Node {
             )
             .await
             .unwrap();
-        self.grant(
-            &actor,
-            LedgerAccess::object(AccessRequest::Create {
-                placement: PLACEMENT,
-            }),
-        )
-        .await;
+        self.grant(&actor, LedgerAccess::object(AccessRequest::Create(DRAWER)))
+            .await;
         actor
     }
 
@@ -357,20 +353,22 @@ impl Node {
     ) -> Result<WriteReceipt, DocsError> {
         op(self
             .client()
-            .call(
+            .call_with(
                 RequestContext::root(),
+                Authorization::identity(
+                    self.capability(
+                        actor,
+                        DocScope {
+                            create: BTreeSet::from([DRAWER]),
+                            ..DocScope::default()
+                        },
+                    )
+                    .await?,
+                )
+                .metadata(),
                 CreateDoc {
-                    capability: self
-                        .capability(
-                            actor,
-                            DocScope {
-                                create: BTreeSet::from([PLACEMENT.into()]),
-                                ..DocScope::default()
-                            },
-                        )
-                        .await?,
                     command: CommandId::try_from(command.to_owned()).unwrap(),
-                    placement: PLACEMENT.into(),
+                    drawer: DRAWER,
                     datums: datums.into_iter().collect(),
                 },
             )
@@ -404,9 +402,7 @@ impl Node {
                 )
                 .metadata(),
                 WriteDatums {
-                    drawer: big_cabinet_core::drawer::node::DrawerId::new(
-                        big_cabinet_core::drawer::GroupKey([0; 32]),
-                    ),
+                    drawer: DRAWER,
                     command: None,
                     doc_id: document.clone(),
                     mode,

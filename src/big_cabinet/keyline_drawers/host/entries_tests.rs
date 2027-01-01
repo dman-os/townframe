@@ -13,10 +13,12 @@ use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Entry;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::CreateDrawer;
@@ -28,6 +30,7 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
+use keyhive_crypto::identifier::Identifier;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 
@@ -62,8 +65,7 @@ fn refusal<T: std::fmt::Debug>(reply: Result<T, ClientError<DrawersError>>) -> D
 impl Fixture {
     async fn boot() -> Self {
         let host = boot_test_host().await;
-        let (worker, _) =
-            start_datum_worker(host.service.drawers.listing().datum_set(), &host.hive).await;
+        let (worker, _) = start_datum_worker(host.service.drawers.datum_set(), &host.hive).await;
         let operator = Authorization::identity(host.authority.root);
         let drawer = host
             .service
@@ -135,7 +137,7 @@ impl Fixture {
         Authorization::identity(minted.capability_id)
     }
 
-    /// A document owned by `drawer`.
+    /// A document owned by `drawer`, which lists it from its founding on.
     async fn doc_of(&self, drawer: DrawerId) -> DocId {
         self.host
             .service
@@ -245,12 +247,51 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_whose_rosters_were_not_read_yet_shows_what_is_written_to_it() {
+    let fx = Fixture::boot().await;
+    let foreign = fx.doc_of(fx.other).await;
+    // How a drawer that has just admitted this node stands until the follower gets to it.
+    let forget = async || {
+        fx.host
+            .service
+            .drawers
+            .datum_set()
+            .replace_roster_docs(fx.drawer, &[])
+            .await
+            .unwrap();
+        assert_eq!(fx.listed(fx.drawer).await, []);
+    };
+    forget().await;
+    let created = fx.doc_of(fx.drawer).await;
+    let docs = async || -> BTreeSet<DocId> {
+        let entries = fx.listed(fx.drawer).await;
+        entries
+            .into_iter()
+            .map(|entry| match entry.item {
+                Item::Doc(item) => item.doc,
+                other => panic!("not a document: {other:?}"),
+            })
+            .collect()
+    };
+    let default = docs().await;
+    assert!(default.contains(&created));
+    forget().await;
+    let item = Item::doc(foreign.clone());
+    fx.add(&fx.operator, "add", fx.drawer, &item, Share::none())
+        .await
+        .unwrap();
+    assert_eq!(docs().await, &default | &BTreeSet::from([foreign]));
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_write_shows_in_the_next_listing_and_replays_its_receipt() {
     let fx = Fixture::boot().await;
     let operator = &fx.operator;
     let item = Item::doc(fx.doc_of(fx.drawer).await);
-    assert_eq!(fx.listed(fx.drawer).await, []);
+    let founded = fx.listed(fx.drawer).await;
 
+    // Adding what is already listed changes nothing, and still leaves its receipt.
     let added = fx
         .add(operator, "add", fx.drawer, &item, Share::none())
         .await
@@ -260,6 +301,7 @@ async fn each_write_shows_in_the_next_listing_and_replays_its_receipt() {
         (added.entry.origin, added.entry.you_can),
         (EntryKind::Owned, Can::Edit)
     );
+    assert_eq!(founded, std::slice::from_ref(&added.entry));
     assert_eq!(
         fx.listed(fx.drawer).await,
         std::slice::from_ref(&added.entry)
@@ -310,7 +352,7 @@ async fn each_write_shows_in_the_next_listing_and_replays_its_receipt() {
 async fn a_refused_write_leaves_the_listing_alone() {
     let fx = Fixture::boot().await;
     let operator = &fx.operator;
-    let item = Item::doc(fx.doc_of(fx.drawer).await);
+    let item = Item::doc(fx.doc_of(fx.other).await);
 
     // An id that made a drawer, and an id that added to another drawer.
     fx.add(operator, "add-to-other", fx.other, &item, Share::none())
@@ -438,6 +480,40 @@ async fn a_drawer_is_added_with_access_from_itself() {
     fx.stop().await;
 }
 
+/// A drawer with managed links takes its parents through them, so that its managers can cut one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_with_managed_links_is_added_through_them() {
+    let fx = Fixture::boot().await;
+    let mut child = fx.host.service.drawers.open_drawer(fx.other).await.unwrap();
+    child.add_links_role().await.unwrap();
+    let node = |key: GroupKey| Identifier::from_bytes(key.0).unwrap();
+    let links = node(child.role_node(RoleKind::Links).unwrap());
+    let added = fx
+        .add(
+            &fx.operator,
+            "child",
+            fx.drawer,
+            &Item::drawer(fx.other),
+            Share::grant(Level::Read, fx.other),
+        )
+        .await
+        .unwrap();
+    assert_eq!(added.entry.you_can, Can::Read);
+    let parent = node(fx.drawer.node());
+    let hive = &fx.host.hive;
+    let edges = hive
+        .delegations_about(&[links, node(fx.other.node())])
+        .await;
+    let to_parent = |subject: Identifier| {
+        let edges = edges[&subject].iter();
+        edges.filter(|edge| edge.audience == parent).count()
+    };
+    assert_eq!(to_parent(links), 1);
+    assert_eq!(to_parent(node(fx.other.node())), 0);
+    drop(child);
+    fx.stop().await;
+}
+
 /// The node's identity in `from` may reach more than the caller's handle does, so the handle has to
 /// cover that drawer too, at the level it gives away.
 #[tokio::test(flavor = "multi_thread")]
@@ -532,12 +608,9 @@ async fn racing_adds_and_removals_all_land() {
     let fx = Fixture::boot().await;
     let operator = &fx.operator;
     let contested = Item::doc(fx.doc_of(fx.drawer).await);
-    fx.add(operator, "first", fx.drawer, &contested, Share::none())
-        .await
-        .unwrap();
     let mut others = Vec::new();
     for _ in 0..4 {
-        others.push(Item::doc(fx.doc_of(fx.drawer).await));
+        others.push(Item::doc(fx.doc_of(fx.other).await));
     }
 
     let adds = futures::future::join_all(others.iter().enumerate().map(|(n, item)| {

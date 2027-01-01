@@ -39,7 +39,7 @@ use secret_utils_rs::SecretStore;
 use secret_utils_rs::SecretsError;
 use sqlite_rs::Database;
 
-use super::listing::sqlite;
+use super::followed::sqlite;
 use crate::hive::Hive;
 
 pub(super) mod invites;

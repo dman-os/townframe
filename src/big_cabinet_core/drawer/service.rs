@@ -1,5 +1,5 @@
 //! The drawer service: creating drawers, the realm's default
-//! drawer, the drawers an individual stands in, putting docs in, and changing who is in a drawer.
+//! drawer, the drawers an individual stands in, what a drawer lists, and changing who is in it.
 //!
 //! The service resolves the acting individual from the call's capability and origin. A [`HostScope`]
 //! limits which drawers a capability can reach; it cannot grant access the individual lacks.
@@ -26,8 +26,6 @@ pub use super::entries::ShareId;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
-use super::views::AddDoc;
-use super::views::AddedDoc;
 use super::views::DrawerView;
 use super::views::MemberLevel;
 use crate::authority::CapId;
@@ -78,8 +76,8 @@ pub type PrincipalKey = GroupKey;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostScope {
     /// The drawers the handle may name in a request, each at the level it may act at: `Read` lists
-    /// and opens it, `Write` also puts docs in it and knows or dismisses it, `Admin` also changes its
-    /// members, links and listing. The handle cannot grant rights the caller lacks.
+    /// and opens it, `Write` also changes what it lists and knows or dismisses it, `Admin` also changes
+    /// its members and inventories. The handle cannot grant rights the caller lacks.
     pub drawers: BTreeMap<DrawerId, DrawerAccess>,
     /// Whether it may create drawers and resolve the default drawer (which creates on first use).
     pub create: bool,
@@ -118,7 +116,7 @@ pub enum DrawersError {
     CommandInFlight { command: crate::doc::CommandId },
     #[error("the drawer does not list {doc}")]
     NotListed { doc: DocId },
-    /// The drawer does not support this operation, for example before managed links are enabled.
+    /// The drawer does not support this operation.
     #[error("this operation is not available for this drawer")]
     OperationUnavailable,
     /// The drawer holds this node's own documents, so nobody else is let into it
@@ -134,9 +132,6 @@ pub enum DrawersError {
     /// The named key has no membership of the drawer that this change could move.
     #[error("{0} is neither a member nor a curator of this drawer")]
     NotAMember(PrincipalKey),
-    /// A request named a value that is not a doc id.
-    #[error("{0} is not a doc id")]
-    InvalidDoc(DocId),
     /// The link is malformed or unsupported.
     #[error("invalid invite link")]
     InvalidInviteLink,
@@ -395,17 +390,6 @@ pub struct DismissDrawer {
     pub drawer: DrawerId,
 }
 
-/// Add an existing document, including one previously delisted. A concurrent delisting
-/// not yet seen by this node still applies.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PutDoc {
-    pub capability: CapId,
-    #[serde(flatten)]
-    pub request: AddDoc,
-}
-
 /// A change of membership, subject to the caller's current rights in the drawer.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,8 +416,8 @@ pub enum MemberChange {
     /// Move someone who is already in the drawer to another of these roles, in one step: nobody
     /// ever sees them with both roles or with neither. Requires a member manager or owner.
     ///
-    /// A curator who becomes a member keeps nothing listed by their word alone: documents the
-    /// drawer owns stay listed, and those they shared from elsewhere lapse from the listing.
+    /// What a curator who becomes a member had listed stays listed. A document only their own access
+    /// conveyed is no longer readable to the others.
     SetRole {
         who: PrincipalKey,
         role: ContentRole,
@@ -468,75 +452,6 @@ pub struct ChangeMembers {
     pub drawer: DrawerId,
     #[serde(flatten)]
     pub change: MemberChange,
-}
-
-/// Who can cut a link between drawers.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum LinkMode {
-    /// The person who made the link.
-    Personal,
-    /// The drawer's managers can also cut the link.
-    Managed,
-}
-
-/// A change of how drawers include each other (ADR 073 section 6).
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "change",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum LinkChange {
-    /// Allow links that the drawer's managers can cut.
-    EnableManagedLinks,
-    /// Include `parent` in this drawer at `level`, using the caller's access here.
-    Include {
-        parent: DrawerId,
-        level: MemberLevel,
-        mode: LinkMode,
-    },
-    Cut {
-        parent: DrawerId,
-        mode: LinkMode,
-    },
-}
-
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeLinks {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    #[serde(flatten)]
-    pub change: LinkChange,
-}
-
-/// A curator's act on the listing.
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "change",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum ListingChange {
-    /// Hide a doc from the listing. Members still reach it.
-    Delist { doc: DocId },
-    /// Stop showing a lapsed entry the user has seen.
-    DismissLapsed { doc: DocId },
-}
-
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeListing {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    #[serde(flatten)]
-    pub change: ListingChange,
 }
 
 /// Change what a drawer is called and how it is described. Requires an owner.
@@ -590,10 +505,7 @@ method_core::methods! {
     RemoveEntry => Removed, procedure, "removeEntry";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
-    PutDoc => AddedDoc, procedure, "putDoc";
     ChangeMembers => (), procedure, "changeMembers";
-    ChangeLinks => (), procedure, "changeLinks";
-    ChangeListing => (), procedure, "changeListing";
     ChangeText => (), procedure, "changeText";
     AddInventory => AddedInventory, procedure, "addInventory";
 }
@@ -612,10 +524,7 @@ declare_service_protocol! {
             RemoveEntry(RemoveEntry),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
-            PutDoc(PutDoc),
             ChangeMembers(ChangeMembers),
-            ChangeLinks(ChangeLinks),
-            ChangeListing(ChangeListing),
             ChangeText(ChangeText),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
@@ -638,7 +547,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::drawer::views::ListedDoc;
 
     fn drawer() -> DrawerId {
         DrawerId::new(GroupKey([1; 32]))
@@ -695,68 +603,12 @@ mod tests {
     }
 
     #[test]
-    fn link_changes_distinguish_personal_and_managed_links() {
-        let parent = DrawerId::new(GroupKey([5; 32]));
-        let enable = json!({"change": "enableManagedLinks"});
-        let change: LinkChange = serde_json::from_value(enable.clone()).unwrap();
-        assert_eq!(serde_json::to_value(change).unwrap(), enable);
-        for mode in ["personal", "managed"] {
-            for wire in [
-                json!({"change": "include", "parent": parent, "level": "read", "mode": mode}),
-                json!({"change": "cut", "parent": parent, "mode": mode}),
-            ] {
-                let change: LinkChange = serde_json::from_value(wire.clone()).unwrap();
-                assert_eq!(serde_json::to_value(change).unwrap(), wire);
-            }
-        }
-        for old in [
-            json!({"change": "addLinksRole"}),
-            json!({"change": "cut", "parent": parent, "throughLinks": true}),
-        ] {
-            assert!(serde_json::from_value::<LinkChange>(old).is_err());
-        }
-    }
-
-    #[test]
-    fn put_doc_adds_without_a_separate_listing_verb() {
-        let mut wire = json!({
-            "capability": CapId::from_bytes([3; 16]),
-            "drawer": drawer(),
-            "doc": DocId::new([4; 32]),
-        });
-        let put: PutDoc = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(put).unwrap(), wire);
-        for change in ["delist", "dismissLapsed"] {
-            wire["change"] = json!(change);
-            let request: ChangeListing = serde_json::from_value(wire.clone()).unwrap();
-            assert_eq!(serde_json::to_value(request).unwrap(), wire);
-        }
-        for change in ["attest", "add", "relist", "reverse"] {
-            wire["change"] = json!(change);
-            assert!(
-                serde_json::from_value::<ChangeListing>(wire.clone()).is_err(),
-                "{wire}"
-            );
-        }
-    }
-
-    #[test]
     fn lapsed_drawer_round_trips_without_a_position() {
         let wire = json!({
             "drawer": drawer(), "standing": "lapsed", "realmDefault": false, "system": false,
-            "permitted": { "edit": false, "publish": false, "grant": [], "remove": [] },
-            "docs": []
+            "permitted": { "edit": false, "publish": false, "grant": [], "remove": [] }
         });
         let view: DrawerView = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(serde_json::to_value(view).unwrap(), wire);
-    }
-
-    #[test]
-    fn lapsed_doc_round_trips_without_a_position() {
-        let wire = json!({
-            "doc": DocId::new([4; 32]), "kind": "shared", "state": { "state": "lapsed" }
-        });
-        let entry: ListedDoc = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(entry).unwrap(), wire);
     }
 }

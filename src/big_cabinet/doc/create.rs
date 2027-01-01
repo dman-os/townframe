@@ -1,18 +1,90 @@
-//! CreateDoc: create a document, place it, and settle its command row.
+//! CreateDoc: found a document in a drawer.
+
+use std::sync::Arc;
 
 use big_cabinet_core::dmeta::Attribution;
 use big_cabinet_core::dmeta::MultibaseKey;
+use big_hive::DocReservation;
+use big_hive::Principal;
+use big_hive::coordinator::PlanError;
+use big_hive::document::Rejected;
 use keyhive_core::principal::individual::id::IndividualId;
-use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use sqlite_rs::SqlError;
 
-use super::commands::Detail;
+use super::access::Creation;
+use super::commands;
 use super::commands::Kind;
+use super::commands::Record;
 use super::commands::State;
 use super::pipeline::Plan;
 use super::pipeline::digest;
 use super::*;
 use crate::hive::Founding;
+use crate::hive::Hive;
+
+/// Found the reserved document with its whole first history, its entry in the drawer it is created
+/// in, and its command's receipt, in one plan: a crash leaves all of them or none. `false` when the
+/// command id was taken in the meantime, which writes nothing; the caller answers from the row that
+/// took it.
+pub(crate) async fn found(
+    hive: &Arc<Hive>,
+    individual: IndividualId,
+    creation: Option<Creation>,
+    reservation: &DocReservation,
+    history: Automerge,
+    done: Option<Record>,
+) -> Result<bool, DocsError> {
+    let document = crate::hive::doc_id(reservation.id());
+    let mut plan = big_hive::Plan::<_, SqlError>::new(hive);
+    let mut founding = Founding::new().with_history(history).reserved(reservation);
+    let mut listed = None;
+    if let Some(creation) = creation {
+        founding = founding.rooted(vec![(Principal::Id(creation.root), Power::Edit)]);
+        plan.edit(&creation.handle, creation.individual, creation.listing);
+        listed = Some((creation.index, creation.roster));
+    }
+    plan.found(individual, founding.into_new_doc())
+        .map_err(|error| match error {
+            big_hive::CreateError::Unstorable => DocsError::ResourceRefused {
+                reason: error.to_string(),
+            },
+            big_hive::CreateError::Refused => DocsError::Denied,
+            big_hive::CreateError::Draining => repository(error),
+        })?;
+    let rows = Arc::new((done, listed.clone(), document.clone()));
+    plan.with_rows(move |tx| {
+        let rows = Arc::clone(&rows);
+        Box::pin(async move {
+            let (done, listed, document) = &*rows;
+            if let Some(done) = done {
+                commands::record(tx, done).await?;
+            }
+            if let Some((index, roster)) = listed {
+                index.created(tx, roster, document).await?;
+            }
+            Ok(())
+        })
+    });
+    match hive.write_docs(plan).await {
+        Ok(_) => {}
+        Err(PlanError::Rows(SqlError::NoRows)) => return Ok(false),
+        // The seat lost the drawer after it was asked for.
+        Err(
+            PlanError::Denied { .. }
+            | PlanError::Founding { .. }
+            | PlanError::Refused {
+                why: Rejected::Denied | Rejected::Unreadable,
+                ..
+            },
+        ) => return Err(DocsError::Denied),
+        Err(error) => return Err(repository(format!("{error:?}"))),
+    }
+    if let Some((index, _)) = listed {
+        index.listing_committed(vec![document]);
+    }
+    Ok(true)
+}
 
 impl DocsService {
     async fn create(
@@ -22,44 +94,25 @@ impl DocsService {
         params: CreateDoc,
     ) -> Result<WriteReceipt, DocsError> {
         let instr_start = web_time::Instant::now(); // INSTR
-        let caller = self
-            .invocation(context, metadata, params.capability)
-            .await?;
+        let caller = self.datum_invocation(context, metadata).await?;
         let actor = &caller.signer;
         self.authorize(
             context,
             &caller.authority,
-            AccessRequest::Create {
-                placement: &params.placement,
-            },
+            AccessRequest::Create(params.drawer),
         )
         .await?;
-        let kinds = Self::create_kinds(&caller.authority, &params.placement);
+        let kinds = Self::create_kinds(&caller.authority, params.drawer);
         if params.datums.keys().any(|key| !kinds.allows(key)) {
             return Err(DocsError::Denied);
         }
-        // A scoped handle authorizes the placement but cannot prove current curation.
-        // Check it before replay, schema validation, or any reservation.
-        let owned = if let Some(drawer) = crate::drawer::owned_drawer(&params.placement) {
-            let device = self
-                .access
-                .owned_founder(&drawer)
-                .await
-                .map_err(access_error)?
-                .ok_or(DocsError::Denied)?;
-            let root = Identifier::from_bytes(drawer.to_bytes32().expect("authorized drawer id"))
-                .map_err(|_| DocsError::InvalidDocId { doc_id: drawer })?;
-            Some((device, root))
-        } else {
-            None
-        };
         let instr_authorized = instr_start.elapsed(); // INSTR
         let owner_id = caller.originating_actor;
         let request_digest = digest(&(
             "create",
             actor.actor_id,
             owner_id,
-            &params.placement,
+            params.drawer,
             &params.datums,
         ));
         if let Some(receipt) = self
@@ -69,39 +122,17 @@ impl DocsService {
             return Ok(receipt);
         }
         let set = self.codec.schemas(params.datums, &BTreeSet::new())?;
-        let (individual, founding) = match owned {
-            Some((device, root)) => (
-                device,
-                Founding::new().rooted(vec![(big_hive::Principal::Id(root), Power::Edit)]),
-            ),
-            None => (
-                self.acting.for_placement(&params.placement).await,
-                Founding::new(),
-            ),
-        };
-        let attributed = self.attributed(actor, individual).await?;
-        self.commands
-            .begin(
-                &params.command,
-                Kind::Create,
-                request_digest,
-                actor.actor_id,
-                None,
-                Some(&params.placement),
-                Some(&Detail::Create { owner_id }),
-            )
-            .await?;
-        // The document's identity is known before it exists, because its claims name it. Nothing
-        // is durable about the reservation: the founding below commits the document with all of
-        // its content in one transaction, or nothing, so a crash before it leaves a command row
-        // whose document the hive does not hold, which boot recovery discards.
+        // The document's identity is known before it exists, because its claims and its entry in
+        // the drawer name it. A reservation is not durable.
         let reservation = self.hive.reserve_doc();
         let doc_id = crate::hive::doc_id(reservation.id());
-        self.commands.set_document(&params.command, &doc_id).await?;
+        let (individual, creation) = self
+            .creation(context, owner_id, params.drawer, &doc_id)
+            .await?;
         let mut plan = Plan {
             document: doc_id.clone(),
             doc_uuid: Uuid7::new(),
-            actor: attributed,
+            actor: self.attributed(actor, individual).await?,
             individual,
             set,
             remove: BTreeSet::new(),
@@ -109,38 +140,57 @@ impl DocsService {
             predecessors: BTreeMap::new(),
             aliases: BTreeMap::new(),
         };
-        let initial = match self
+        let initial = self
             .initial_content(context, caller.via, individual, &mut plan, Automerge::new())
-            .await
-        {
-            Ok(initial) => initial,
-            Err(error) => {
-                self.commands.discard(&params.command).await?;
-                return Err(error);
-            }
-        };
+            .await?;
         let instr_staged = instr_start.elapsed(); // INSTR
         let heads = sorted(initial.get_heads());
-        self.found(
-            founding.with_history(initial).reserved(&reservation),
+        let done = Record {
+            command: params.command.clone(),
+            kind: Kind::Create,
+            digest: request_digest,
+            actor: actor.actor_id,
+            document: doc_id.clone(),
+            detail: None,
+            state: State::Done,
+            heads: heads.clone(),
+        };
+        let founded = found(
+            &self.hive,
             individual,
+            creation,
+            &reservation,
+            initial,
+            Some(done),
         )
         .await?;
-        let instr_committed = instr_start.elapsed(); // INSTR
-        self.commands
-            .advance(&params.command, State::Committed, &heads)
-            .await?;
-        self.settle_create(
-            context,
-            &params.command,
-            owner_id,
-            &doc_id,
-            &params.placement,
-            &heads,
-        )
-        .await?;
-        tracing::debug!(target: "instr", ?instr_authorized, ?instr_staged, ?instr_committed, total = ?instr_start.elapsed(), "INSTR create timing"); // INSTR
-        Ok(WriteReceipt { doc_id, heads })
+        tracing::debug!(target: "instr", ?instr_authorized, ?instr_staged, total = ?instr_start.elapsed(), "INSTR create timing"); // INSTR
+        if founded {
+            Ok(WriteReceipt { doc_id, heads })
+        } else {
+            self.replayed(&params.command, request_digest, actor.actor_id)
+                .await
+        }
+    }
+
+    /// Who founds `document` in `drawer`, and how the drawer comes to own and list it.
+    pub(super) async fn creation(
+        &self,
+        context: &RequestContext,
+        actor: Option<Uuid7>,
+        drawer: DrawerId,
+        document: &DocId,
+    ) -> Result<(IndividualId, Option<Creation>), DocsError> {
+        let creation = self
+            .access
+            .creation(context, actor, drawer, document)
+            .await
+            .map_err(access_error)?;
+        let individual = match &creation {
+            Some(creation) => creation.individual,
+            None => self.acting.for_drawer(drawer).await,
+        };
+        Ok((individual, creation))
     }
 
     /// `actor` as it is attributed when it writes as `individual`. The gate requires an attribution
@@ -184,44 +234,6 @@ impl DocsService {
             certificate,
             ..actor.clone()
         })
-    }
-
-    /// The realm device signs the whole initial history, preserving the Automerge actors.
-    /// It need not itself be the root: an owned document has only the Drawer node as root.
-    pub(super) async fn found(
-        &self,
-        founding: Founding<'_>,
-        individual: IndividualId,
-    ) -> Result<(), DocsError> {
-        founding
-            .found(&self.hive, individual)
-            .await
-            .map(drop)
-            .map_err(|error| match error {
-                big_hive::CreateError::Refused => DocsError::Denied,
-                big_hive::CreateError::Unstorable => DocsError::ResourceRefused {
-                    reason: error.to_string(),
-                },
-                big_hive::CreateError::Draining => repository(error),
-            })
-    }
-
-    /// Persisted identity and content are acknowledged only once the policy has placed the
-    /// document; a crash in between replays the placement from the committed row.
-    pub(super) async fn settle_create(
-        &self,
-        context: &RequestContext,
-        command: &CommandId,
-        actor: Option<Uuid7>,
-        document: &DocId,
-        placement: &str,
-        heads: &[ChangeHash],
-    ) -> Result<(), DocsError> {
-        self.access
-            .place(context, actor, document, placement)
-            .await
-            .map_err(access_error)?;
-        self.commands.advance(command, State::Done, heads).await
     }
 
     /// Stage, sign and commit a plan's change on top of `doc`, a document the hive does not hold yet:

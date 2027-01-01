@@ -346,7 +346,7 @@ fn attribution(claim: &ReconstructedClaim) -> Status {
     };
     let (Some(actor_url), Some(certificate)) = (&claim.actor_url, &claim.certificate) else {
         return Status::Invalid(
-            "the actor has no attribution certificate or URL at introduction".into(),
+            "the actor has no URL or no attribution certificate from the change's node".into(),
         );
     };
     let actor = ActorMetadata {
@@ -354,7 +354,7 @@ fn attribution(claim: &ReconstructedClaim) -> Status {
         created_at: Vec::new(),
         pubkey: claim.actor_public_key.clone(),
         actor_url: actor_url.clone(),
-        delegation: Some(certificate.clone()),
+        delegations: Default::default(),
     };
     match instr(ATTRIBUTION, || {
         Attribution::verify(certificate, &issuer, claim.claim.actor_uuid, &actor)
@@ -389,7 +389,7 @@ pub(crate) fn doc_actor(node: &[u8], document: &DocId) -> ActorId {
 
 /// The node key a change was authored under ([`doc_actor`]). A write at historical heads makes
 /// Automerge derive a concurrency actor, which still ends in the same base actor's bytes.
-fn node_key(actor: &ActorId) -> Option<MultibaseKey> {
+pub(super) fn node_key(actor: &ActorId) -> Option<MultibaseKey> {
     let bytes = actor.to_bytes();
     let base = match bytes.strip_prefix(CONCURRENCY_MAGIC.as_slice()) {
         None => bytes,

@@ -472,16 +472,20 @@ enum Op {
 
 #[derive(Clone)]
 enum Request {
-    Create(OpenedActor, CreateDoc),
+    Create(OpenedActor, CapId, CreateDoc),
     Write(OpenedActor, CapId, WriteDatums),
 }
 
 impl Request {
     async fn call(&self, node: &Node) -> Result<WriteReceipt, DocsError> {
         match self {
-            Self::Create(_, request) => op(node
+            Self::Create(_, capability, request) => op(node
                 .client()
-                .call(RequestContext::root(), request.clone())
+                .call_with(
+                    RequestContext::root(),
+                    Authorization::identity(*capability).metadata(),
+                    request.clone(),
+                )
                 .await),
             Self::Write(_, capability, request) => op(node
                 .client()
@@ -496,11 +500,11 @@ impl Request {
 
     async fn reacquire(&mut self, node: &Node) {
         let (actor, capability, scope) = match self {
-            Self::Create(actor, request) => (
+            Self::Create(actor, capability, request) => (
                 actor,
-                &mut request.capability,
+                capability,
                 DocScope {
-                    create: BTreeSet::from([request.placement.clone()]),
+                    create: BTreeSet::from([request.drawer]),
                     ..DocScope::default()
                 },
             ),
@@ -542,19 +546,18 @@ async fn run(
         .collect();
     let create = Request::Create(
         owner.clone(),
+        node.capability(
+            owner,
+            DocScope {
+                create: BTreeSet::from([DRAWER]),
+                ..DocScope::default()
+            },
+        )
+        .await
+        .unwrap(),
         CreateDoc {
-            capability: node
-                .capability(
-                    owner,
-                    DocScope {
-                        create: BTreeSet::from([PLACEMENT.into()]),
-                        ..DocScope::default()
-                    },
-                )
-                .await
-                .unwrap(),
             command: format!("{case}/create").try_into().unwrap(),
-            placement: PLACEMENT.into(),
+            drawer: DRAWER,
             datums: initial.clone(),
         },
     );

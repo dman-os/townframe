@@ -17,31 +17,14 @@ use super::Phase;
 use super::Store;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
-use crate::keyline_drawers::invites::NoopInviteNetwork;
 use crate::keyline_drawers::placement::Placement;
 use crate::keyline_drawers::realm::RealmError;
 use crate::keyline_drawers::test_hive;
-use crate::keyline_drawers::test_hive::TestNode;
-
-async fn open(node: &TestNode) -> Arc<KeylineDrawers> {
-    Arc::new(
-        KeylineDrawers::open(
-            &node.hive,
-            node.db.clone(),
-            test_hive::index(&node.db).await,
-            Arc::clone(&node.secrets),
-            test_hive::NODE,
-            Arc::new(NoopInviteNetwork),
-        )
-        .await
-        .unwrap(),
-    )
-}
 
 #[tokio::test]
 async fn listing_agreements_does_not_found_the_private_drawer() {
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let store = Store::for_drawers(&drawers);
     assert!(store.records().await.unwrap().is_empty());
     assert!(drawers.anchoring_configuration.get().is_none());
@@ -126,12 +109,12 @@ async fn offered(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_after_publication_before_activation_reuses_the_document_without_completion() {
-    use crate::keyline_drawers::listing::sqlite;
+    use crate::keyline_drawers::followed::sqlite;
     use crate::keyline_drawers::members::OpenDrawer;
     use crate::keyline_drawers::realm::realm_of;
 
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let reference = drawers.default_drawer().await.unwrap();
     let (store, id, record) = offered(&drawers, &reference).await;
     let now = || Timestamp::now().as_millisecond();
@@ -168,7 +151,7 @@ async fn replay_after_publication_before_activation_reuses_the_document_without_
     .unwrap();
     drop((drawer, store, drawers));
 
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let store = Store::for_drawers(&drawers);
     let replay = store.live(now()).await.unwrap();
     assert_eq!(replay, [reserved]);
@@ -198,7 +181,7 @@ async fn replay_after_publication_before_activation_reuses_the_document_without_
 async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one() {
     use keyline::power::Power;
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let reference = drawers.default_drawer().await.unwrap();
     let (store, id, offered) = offered(&drawers, &reference).await;
     let proxy = Identifier::from_bytes(offered.member.unwrap().0).unwrap();
@@ -248,7 +231,7 @@ async fn an_incomplete_member_directory_cannot_bootstrap_a_relay_seat() {
     use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
 
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let reference = drawers.default_drawer().await.unwrap();
     let (store, id, pending) = offered(&drawers, &reference).await;
     let proxy = Identifier::from_bytes(pending.member.unwrap().0).unwrap();
@@ -279,7 +262,7 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
     use keyhive_core::contact_card::ContactCard;
 
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let reference = drawers.default_drawer().await.unwrap();
     let (store, id, pending) = offered(&drawers, &reference).await;
     let routes = vec![DnodeAddress::iroh("host").unwrap()];
@@ -302,7 +285,7 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
 #[tokio::test(flavor = "multi_thread")]
 async fn requester_accepts_withdrawal_after_activation_but_not_a_delayed_activation() {
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let reference = drawers.default_drawer().await.unwrap();
     let (store, id, pending) = offered(&drawers, &reference).await;
     let read = async || {
@@ -380,10 +363,15 @@ async fn a_non_owner_can_complete_with_a_standing_proxy_even_after_reservation_l
 
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
+    use big_cabinet_core::drawer::node::DrawerDescriptor;
     use big_hive::Reach;
     use keyline::power::Power;
+
+    use crate::keyline_drawers::invites::doc_ops;
+    use crate::keyline_drawers::signed;
+
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let a = Store::for_drawers(&drawers);
     let b = Store::for_drawers(&drawers);
     let (first, second) = tokio::join!(a.document(), b.document());
@@ -403,15 +391,26 @@ async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
         .unwrap()
         .audience;
     assert!(grants[&subject].iter().all(|edge| edge.audience == root));
-    assert!(
-        grants[&subject]
-            .iter()
-            .any(|edge| edge.power == Power::Relay)
-    );
     let drawer = GroupKey(root.to_bytes()).into();
     let descriptor = crate::keyline_drawers::found::descriptor_by_edge(&node.hive, drawer)
         .await
         .unwrap();
+    // The private drawer's own roster lists the document, and none of the node's drawers does:
+    // `realm_entries` above has no private drawer.
+    let roster = doc_ops::read_hydrated(&node.hive, &descriptor, |doc| {
+        doc_ops::read_datum::<DrawerDescriptor>(doc, "main")
+    })
+    .await
+    .unwrap()
+    .flatten()
+    .unwrap()
+    .roster
+    .unwrap();
+    let (key, listed) = test_hive::doc_entry(&doc);
+    let stated = signed::read_value(&node.hive, &roster, key).await.unwrap();
+    assert_eq!(stated, Some(listed));
+    let listing = drawers.datum_set().drawers_listing(&doc).await.unwrap();
+    assert_eq!(listing, [drawer]);
     let descriptor = Identifier::from(crate::hive::document_id(&descriptor).unwrap());
     let members = node
         .hive
@@ -434,7 +433,7 @@ async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
         .await
         .unwrap();
     drop((a, b, drawers));
-    let reopened = Store::for_drawers(&open(&node).await);
+    let reopened = Store::for_drawers(&node.drawers().await);
     assert!(matches!(reopened.document().await, Err(Error::Standing)));
     drop(reopened);
     node.hive.shutdown().await;
@@ -443,7 +442,7 @@ async fn empty_bootstrap_is_private_unserved_and_shared_by_store_handles() {
 #[tokio::test(flavor = "multi_thread")]
 async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy() {
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let default = drawers.default_drawer().await.unwrap();
     let store = Store::for_drawers(&drawers);
     let req = request(1);
@@ -459,10 +458,11 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     let document = store.document().await.unwrap();
     assert!(
         !drawers
-            .listing()
-            .is_listed(default.drawer, &document)
+            .datum_set()
+            .listed(default.drawer)
             .await
             .unwrap()
+            .contains(&document)
     );
     let mut record = store
         .get(row.id, caller, Side::Host)
@@ -488,7 +488,7 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
     drop(store);
     drop(drawers);
 
-    let store = Store::for_drawers(&open(&node).await);
+    let store = Store::for_drawers(&node.drawers().await);
     assert_eq!(store.document().await.unwrap(), document);
     assert_eq!(
         store.get(row.id, caller, Side::Requester).await.unwrap(),
@@ -527,7 +527,7 @@ async fn private_records_survive_reopen_and_cannot_be_replaced_by_a_shared_copy(
 async fn an_unsigned_withdrawal_cannot_release_capacity_or_change_status() {
     use crate::keyline_drawers::invites::doc_ops;
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let store = Store::for_drawers(&drawers);
     let row = store.reserve([1; 32], &request(1), 1).await.unwrap();
     let doc = store.document().await.unwrap();
@@ -561,7 +561,7 @@ async fn an_unsigned_withdrawal_cannot_release_capacity_or_change_status() {
 #[tokio::test(flavor = "multi_thread")]
 async fn strangers_can_reuse_an_id_but_not_anothers_binding_or_authority() {
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let store = Store::for_drawers(&drawers);
     let mut hosting = super::Hosting::new(drawers);
     let req = request(1);
@@ -645,7 +645,7 @@ async fn concurrent_handles_cannot_spend_the_last_global_bytes_twice() {
         },
     };
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let a = Store::for_drawers(&drawers);
     let b = Store::for_drawers(&drawers);
     let mut hosting = super::Hosting::new(drawers);
@@ -702,7 +702,7 @@ async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() 
         },
     };
     let node = test_hive::node(1).await;
-    let store = Store::for_drawers(&open(&node).await);
+    let store = Store::for_drawers(&node.drawers().await);
     let mut req = request(1);
     req.expires_at_ms = i64::MAX;
     assert!(matches!(
@@ -766,7 +766,7 @@ async fn terms_slots_and_rate_are_bounded_even_across_callers_and_withdrawals() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_is_not_asked_to_keep_the_nodes_own_drawer() {
     let node = test_hive::node(1).await;
-    let drawers = open(&node).await;
+    let drawers = node.drawers().await;
     let placement = Placement::system(Arc::clone(&drawers)).await.unwrap();
     let system = placement.reference().clone();
     let device = drawers.realm(system.drawer).await.unwrap().device;

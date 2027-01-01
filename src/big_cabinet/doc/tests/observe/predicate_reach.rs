@@ -11,11 +11,13 @@ use big_cabinet_core::drawer::DrawerAccess;
 
 use super::*;
 use crate::authority::Holder;
+use crate::doc::access::Creation;
+use crate::index::datum_set::RosterEntry;
 
-/// The node's own document policy, over drawers whose listings the test holds.
+/// The node's own document policy, over drawers of which the test holds what a caller reaches.
 struct DrawerPolicy {
     inner: Arc<LedgerAccess>,
-    listed: Mutex<BTreeMap<DocId, BTreeSet<DocId>>>,
+    reached: Mutex<BTreeMap<DocId, BTreeSet<DocId>>>,
 }
 
 impl DocAccess for DrawerPolicy {
@@ -25,7 +27,7 @@ impl DocAccess for DrawerPolicy {
         holder: Holder,
         scope: &'a DocScope,
     ) -> AccessFuture<'a, Vec<CapId>> {
-        let known = self.listed.lock().unwrap();
+        let known = self.reached.lock().unwrap();
         assert!(
             scope
                 .drawers
@@ -59,14 +61,14 @@ impl DocAccess for DrawerPolicy {
         self.inner.check(context, holder, request)
     }
 
-    fn place<'a>(
+    fn creation<'a>(
         &'a self,
         context: &'a RequestContext,
         actor: Option<Uuid7>,
+        drawer: DrawerId,
         document: &'a DocId,
-        placement: &'a str,
-    ) -> AccessFuture<'a, ()> {
-        self.inner.place(context, actor, document, placement)
+    ) -> AccessFuture<'a, Option<Creation>> {
+        self.inner.creation(context, actor, drawer, document)
     }
 
     fn readable_in_drawer<'a>(
@@ -75,7 +77,7 @@ impl DocAccess for DrawerPolicy {
         _holder: Holder,
         drawer_id: &'a DocId,
     ) -> AccessFuture<'a, Option<BTreeSet<DocId>>> {
-        let docs = self.listed.lock().unwrap().get(drawer_id).cloned();
+        let docs = self.reached.lock().unwrap().get(drawer_id).cloned();
         Box::pin(async move { Ok(docs) })
     }
 
@@ -87,7 +89,7 @@ impl DocAccess for DrawerPolicy {
         documents: Option<&'a BTreeSet<DocId>>,
         _needed: DrawerAccess,
     ) -> AccessFuture<'a, BTreeMap<DocId, DrawerAccess>> {
-        let listed = self.listed.lock().unwrap();
+        let listed = self.reached.lock().unwrap();
         let mut reached: BTreeMap<DocId, DrawerAccess> = BTreeMap::new();
         for (drawer, access) in drawers {
             for doc in listed.get(drawer).into_iter().flatten() {
@@ -118,13 +120,7 @@ struct Fixture {
 
 impl Fixture {
     async fn boot() -> Self {
-        use crate::keyline_drawers::listing::sqlite as listing;
         let mut node = Node::boot().await;
-        node.datum_set
-            .sql()
-            .apply_migrations(listing::MIGRATION_TABLE, listing::MIGRATIONS)
-            .await
-            .unwrap();
         let alice = node.writer("alice").await;
         let mut docs = Vec::new();
         for (command, private) in [("with", true), ("without", false), ("other", false)] {
@@ -147,7 +143,7 @@ impl Fixture {
         node.crash_docs().await;
         let policy = Arc::new(DrawerPolicy {
             inner: Arc::clone(&node.access),
-            listed: Mutex::new(listed.clone()),
+            reached: Mutex::new(listed.clone()),
         });
         node.start_with(Arc::<DrawerPolicy>::clone(&policy), None)
             .await
@@ -164,7 +160,7 @@ impl Fixture {
         };
         for (drawer, docs) in &listed {
             for doc in docs {
-                fixture.set_listing(drawer, doc, "listed").await;
+                fixture.set_listing(drawer, doc, true).await;
             }
         }
 
@@ -185,25 +181,25 @@ impl Fixture {
         fixture
     }
 
-    async fn set_listing(&self, drawer: &DocId, doc: &DocId, state: &str) {
-        let store = &self.node.datum_set;
-        let sql = store.sql();
-        crate::keyline_drawers::listing::sqlite::put_entry(
-            sql,
-            drawer.as_bytes().to_vec(),
-            doc.as_bytes().to_vec(),
-            doc.to_string(),
-            "owned".to_owned(),
-            state.to_owned(),
-            vec![0; 32],
-            None,
-        )
-        .await
-        .unwrap();
-        let mut tx = sql.begin_write().await.unwrap();
-        store.listing_moved(&mut tx, [doc.clone()]).await.unwrap();
-        tx.commit().await.unwrap();
-        store.listing_committed();
+    /// States in `drawer`'s roster that `doc` is listed, or that it was removed.
+    async fn set_listing(&self, drawer: &DocId, doc: &DocId, listed: bool) {
+        self.node
+            .datum_set
+            .state_entry(
+                DrawerId::new(GroupKey(drawer.to_bytes32().unwrap())),
+                doc,
+                RosterEntry {
+                    listed,
+                    removed: !listed,
+                },
+            )
+            .await;
+    }
+
+    /// Stops sharing `doc` with the caller through `drawer`, whatever the drawer lists.
+    fn stop_sharing(&self, drawer: &DocId, doc: &DocId) {
+        let mut reached = self.policy.reached.lock().unwrap();
+        assert!(reached.get_mut(drawer).unwrap().remove(doc));
     }
 
     async fn scoped(&self, scope: DocScope) -> CapId {
@@ -432,52 +428,67 @@ async fn a_drawer_scope_decides_only_on_its_own_drawer_and_kinds() {
     }
 
     let mut poll = fixture.poll(notes, in_drawer(a, read));
-    let mut replayed = BTreeSet::new();
+    let shared = BTreeSet::from([
+        fixture.with_private.clone(),
+        fixture.without_private.clone(),
+    ]);
+    assert_eq!(replayed(&mut poll, shared.len()).await, shared);
+
+    let gone = &fixture.without_private;
+    fixture.stop_sharing(a, gone);
+    fixture.set_listing(a, gone, false).await;
+    wait_for_leave(&mut poll, gone).await;
+    drop(poll);
+    fixture.node.stop().await;
+}
+
+/// The drawer still lists the document, so it still matches; but the caller lost it, and has to be
+/// told to let go of what it holds.
+#[tokio::test]
+async fn a_listed_document_that_the_caller_no_longer_reaches_leaves() {
+    let fixture = Fixture::boot().await;
+    let a = &fixture.drawer_a;
+    let notes = fixture.drawers([(a, only(note_tag()))]).await;
+    let mut poll = fixture.poll(notes, in_drawer(a, DrawerAccess::Read));
+    replayed(&mut poll, 2).await;
+
+    let lost = &fixture.without_private;
+    fixture.stop_sharing(a, lost);
+    fixture.set_listing(a, lost, true).await;
+    wait_for_leave(&mut poll, lost).await;
+    drop(poll);
+    fixture.node.stop().await;
+}
+
+/// The documents of which `poll` delivers a present datum until it caught up with at least `count`
+/// of them.
+async fn replayed(poll: &mut Poller, count: usize) -> BTreeSet<DocId> {
+    let mut seen = BTreeSet::new();
     let mut caught_up = false;
-    while !caught_up || replayed.len() < 2 {
+    while !caught_up || seen.len() < count {
         let page = poll.page(5_000).await.unwrap();
-        for event in page.events {
-            if let DatumEvent::Datum {
+        seen.extend(page.events.into_iter().filter_map(|event| match event {
+            DatumEvent::Datum {
                 doc_id,
                 datum: ObservedDatum::Present { .. },
                 ..
-            } = event
-            {
-                replayed.insert(doc_id);
-            }
-        }
+            } => Some(doc_id),
+            _ => None,
+        }));
         caught_up |= page.caught_up;
     }
-    assert_eq!(
-        replayed,
-        BTreeSet::from([
-            fixture.with_private.clone(),
-            fixture.without_private.clone()
-        ])
-    );
+    seen
+}
 
-    let gone = &fixture.without_private;
-    fixture
-        .policy
-        .listed
-        .lock()
+async fn wait_for_leave(poll: &mut Poller, gone: &DocId) {
+    while !poll
+        .page(5_000)
+        .await
         .unwrap()
-        .get_mut(a)
-        .unwrap()
-        .remove(gone);
-    fixture.set_listing(a, gone, "delisted").await;
-    loop {
-        let page = poll.page(5_000).await.unwrap();
-        if page
-            .events
-            .iter()
-            .any(|event| matches!(event, DatumEvent::Leave { doc_id, .. } if doc_id == gone))
-        {
-            break;
-        }
-    }
-    drop(poll);
-    fixture.node.stop().await;
+        .events
+        .iter()
+        .any(|event| matches!(event, DatumEvent::Leave { doc_id, .. } if doc_id == gone))
+    {}
 }
 
 /// Grants do not add up: a kind readable through one of them does not let a predicate decide on

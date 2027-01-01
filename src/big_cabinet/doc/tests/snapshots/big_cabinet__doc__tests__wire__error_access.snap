@@ -3,5 +3,5 @@ source: src/big_cabinet/doc/tests/wire.rs
 expression: error
 ---
 {
-  "Access": "placement denied"
+  "Access": "not a curator of the drawer"
 }

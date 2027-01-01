@@ -553,9 +553,13 @@ async fn signed_outside(
             .unwrap();
         tx.put(&binding, "actorUrl", signer.actor.url.as_str())
             .unwrap();
+        let issued = tx
+            .put_object(&binding, "delegations", ObjType::Map)
+            .unwrap();
+        let issuer = crate::doc::gate::node_key(&node_actor).unwrap().to_string();
         tx.put(
-            &binding,
-            "delegation",
+            &issued,
+            issuer.as_str(),
             signer.actor.certificate.as_slice().to_vec(),
         )
         .unwrap();
@@ -623,7 +627,7 @@ async fn signed_outside(
         };
         match damage {
             Damage::None => {}
-            Damage::MissingCertificate => tx.delete(&binding, "delegation").unwrap(),
+            Damage::MissingCertificate => tx.delete(&issued, issuer.as_str()).unwrap(),
             Damage::MissingUrl => tx.delete(&binding, "actorUrl").unwrap(),
             Damage::MissingActor => tx
                 .delete(&actors, signer.actor.actor_id.to_string())
@@ -636,9 +640,9 @@ async fn signed_outside(
             Damage::BadMessage => tx
                 .put(carried.as_ref().unwrap(), "message", vec![0_u8])
                 .unwrap(),
-            Damage::BadCertificate => tx.put(&binding, "delegation", vec![0xff_u8]).unwrap(),
+            Damage::BadCertificate => tx.put(&issued, issuer.as_str(), vec![0xff_u8]).unwrap(),
             Damage::UnsupportedCertificate => {
-                tx.put(&binding, "delegation", vec![0xf6_u8]).unwrap()
+                tx.put(&issued, issuer.as_str(), vec![0xf6_u8]).unwrap()
             }
             Damage::WrongUrl => tx
                 .put(&binding, "actorUrl", "dtxt:actor:wrong/bob")
@@ -778,7 +782,7 @@ utils_rs::table_tests! {
 
 malformed_evidence! {
     absent_certificate: (Damage::MissingCertificate, "attribution certificate"),
-    absent_actor_url: (Damage::MissingUrl, "attribution certificate or URL"),
+    absent_actor_url: (Damage::MissingUrl, "no URL or no attribution certificate"),
     absent_actor_binding: (Damage::MissingActor, "unbound actor"),
     absent_datum_alias: (Damage::MissingAlias, "datum UUID alias"),
     unknown_entry_format: (Damage::UnknownFormat, "signature entry"),

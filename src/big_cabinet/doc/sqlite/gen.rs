@@ -10,15 +10,10 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 3, name: "003_entry_commands.sql", sql: include_str!("migrations/003_entry_commands.sql") },
 ];
 
-pub const ADVANCE_COMMAND_SQL: &str = include_str!("queries/advance_command.sql");
-pub async fn advance_command(db: &impl crate::sqlite_rs_alias::Executor, state: String, heads_json: String, done_at: i64, command_id: String, from_first: String, from_last: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(ADVANCE_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(heads_json), crate::sqlite_rs_alias::IntoValue::into_value(done_at), crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(from_first), crate::sqlite_rs_alias::IntoValue::into_value(from_last)]).await
-}
-
 pub const BEGIN_COMMAND_SQL: &str = include_str!("queries/begin_command.sql");
 #[allow(clippy::too_many_arguments)]
-pub async fn begin_command(db: &impl crate::sqlite_rs_alias::Executor, command_id: String, kind: String, request_digest: Vec<u8>, actor_uuid: String, doc_id: Option<String>, placement: Option<String>, detail_json: Option<String>, created_at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(BEGIN_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(request_digest), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(placement), crate::sqlite_rs_alias::IntoValue::into_value(detail_json), crate::sqlite_rs_alias::IntoValue::into_value(created_at)]).await
+pub async fn begin_command(db: &impl crate::sqlite_rs_alias::Executor, command_id: String, kind: String, request_digest: Vec<u8>, actor_uuid: String, doc_id: Option<String>, detail_json: Option<String>, created_at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(BEGIN_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(request_digest), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(detail_json), crate::sqlite_rs_alias::IntoValue::into_value(created_at)]).await
 }
 
 pub const COMMAND_DONE_AT_SQL: &str = include_str!("queries/command_done_at.sql");
@@ -32,6 +27,11 @@ pub async fn discard_command(db: &impl crate::sqlite_rs_alias::Executor, command
     db.execute(DISCARD_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id)]).await
 }
 
+pub const FINISH_COMMAND_SQL: &str = include_str!("queries/finish_command.sql");
+pub async fn finish_command(db: &impl crate::sqlite_rs_alias::Executor, heads_json: String, done_at: i64, command_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(FINISH_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(heads_json), crate::sqlite_rs_alias::IntoValue::into_value(done_at), crate::sqlite_rs_alias::IntoValue::into_value(command_id)]).await
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GetCommandRow {
     pub command_id: String,
@@ -39,15 +39,14 @@ pub struct GetCommandRow {
     pub request_digest: Vec<u8>,
     pub actor_uuid: String,
     pub doc_id: Option<String>,
-    pub placement: Option<String>,
     pub detail_json: Option<String>,
     pub state: String,
     pub heads_json: String,
 }
 impl crate::sqlite_rs_alias::FromRow for GetCommandRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(9)?;
-        Ok(GetCommandRow { command_id: row.get::<String>("command_id")?, kind: row.get::<String>("kind")?, request_digest: row.get::<Vec<u8>>("request_digest")?, actor_uuid: row.get::<String>("actor_uuid")?, doc_id: row.get::<Option<String>>("doc_id")?, placement: row.get::<Option<String>>("placement")?, detail_json: row.get::<Option<String>>("detail_json")?, state: row.get::<String>("state")?, heads_json: row.get::<String>("heads_json")? })
+        row.require_width(8)?;
+        Ok(GetCommandRow { command_id: row.get::<String>("command_id")?, kind: row.get::<String>("kind")?, request_digest: row.get::<Vec<u8>>("request_digest")?, actor_uuid: row.get::<String>("actor_uuid")?, doc_id: row.get::<Option<String>>("doc_id")?, detail_json: row.get::<Option<String>>("detail_json")?, state: row.get::<String>("state")?, heads_json: row.get::<String>("heads_json")? })
     }
 }
 
@@ -64,18 +63,13 @@ pub async fn purge_done_commands(db: &impl crate::sqlite_rs_alias::Executor, cut
 
 pub const RECORD_COMMAND_SQL: &str = include_str!("queries/record_command.sql");
 #[allow(clippy::too_many_arguments)]
-pub async fn record_command(db: &impl crate::sqlite_rs_alias::Executor, command_id: String, kind: String, request_digest: Vec<u8>, actor_uuid: String, doc_id: String, detail_json: String, heads_json: String, done_at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(RECORD_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(request_digest), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(detail_json), crate::sqlite_rs_alias::IntoValue::into_value(heads_json), crate::sqlite_rs_alias::IntoValue::into_value(done_at)]).await
+pub async fn record_command(db: &impl crate::sqlite_rs_alias::Executor, command_id: String, kind: String, request_digest: Vec<u8>, actor_uuid: String, doc_id: String, detail_json: Option<String>, state: String, heads_json: String, at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RECORD_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(request_digest), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(detail_json), crate::sqlite_rs_alias::IntoValue::into_value(state), crate::sqlite_rs_alias::IntoValue::into_value(heads_json), crate::sqlite_rs_alias::IntoValue::into_value(at)]).await
 }
 
 pub const SET_COMMAND_CREATED_AT_SQL: &str = include_str!("queries/set_command_created_at.sql");
 pub async fn set_command_created_at(db: &impl crate::sqlite_rs_alias::Executor, created_at: i64, command_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(SET_COMMAND_CREATED_AT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(created_at), crate::sqlite_rs_alias::IntoValue::into_value(command_id)]).await
-}
-
-pub const SET_COMMAND_DOCUMENT_SQL: &str = include_str!("queries/set_command_document.sql");
-pub async fn set_command_document(db: &impl crate::sqlite_rs_alias::Executor, doc_id: String, command_id: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(SET_COMMAND_DOCUMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(command_id)]).await
 }
 
 pub const SET_COMMAND_TIMESTAMPS_SQL: &str = include_str!("queries/set_command_timestamps.sql");
@@ -86,5 +80,5 @@ pub async fn set_command_timestamps(db: &impl crate::sqlite_rs_alias::Executor, 
 pub const UNRESOLVED_COMMANDS_SQL: &str = include_str!("queries/unresolved_commands.sql");
 pub async fn unresolved_commands(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawers: i64) -> SqlResult<Vec<crate::doc::sqlite::GetCommandRow>> {
     let set = db.query(UNRESOLVED_COMMANDS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawers)]).await?;
-    set.all_with(|row| Ok(crate::doc::sqlite::GetCommandRow { command_id: row.get::<String>("command_id")?, kind: row.get::<String>("kind")?, request_digest: row.get::<Vec<u8>>("request_digest")?, actor_uuid: row.get::<String>("actor_uuid")?, doc_id: row.get::<Option<String>>("doc_id")?, placement: row.get::<Option<String>>("placement")?, detail_json: row.get::<Option<String>>("detail_json")?, state: row.get::<String>("state")?, heads_json: row.get::<String>("heads_json")? }))
+    set.all_with(|row| Ok(crate::doc::sqlite::GetCommandRow { command_id: row.get::<String>("command_id")?, kind: row.get::<String>("kind")?, request_digest: row.get::<Vec<u8>>("request_digest")?, actor_uuid: row.get::<String>("actor_uuid")?, doc_id: row.get::<Option<String>>("doc_id")?, detail_json: row.get::<Option<String>>("detail_json")?, state: row.get::<String>("state")?, heads_json: row.get::<String>("heads_json")? }))
 }

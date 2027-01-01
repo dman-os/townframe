@@ -434,7 +434,8 @@ impl DrawerReach {
 pub struct DocScope {
     pub read: BTreeMap<DocId, DatumKinds>,
     pub write: BTreeMap<DocId, DatumKinds>,
-    pub create: BTreeSet<String>,
+    /// The drawers documents may be created in, with every datum kind.
+    pub create: BTreeSet<DrawerId>,
     pub drawers: BTreeMap<DocId, DrawerReach>,
     /// UNSTABLE: reach every current and future drawer at its actual standing, up to Admin, with
     /// every datum kind. Drawer roots remain read-only. This is a capability wildcard, not a
@@ -490,14 +491,12 @@ pub struct MintDocCapability {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDoc {
-    pub capability: CapId,
     /// Deduplicates retries of this create on this node only. Another node given the same id
     /// creates its own, different document.
     pub command: CommandId,
-    /// `drawer <id>` shares the new document with the drawer; `owned <id>` creates a
-    /// drawer-owned document and requires a curator. Both use the drawer id written
-    /// as a [`DocId`], not the descriptor document's id.
-    pub placement: String,
+    /// The drawer the document is created in. The drawer owns it and lists it, which takes a
+    /// curator.
+    pub drawer: DrawerId,
     pub datums: BTreeMap<DatumKey, Json>,
 }
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -521,15 +520,15 @@ pub struct WriteDatums {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchDoc {
-    pub capability: CapId,
     pub command: CommandId,
+    /// The drawer the branch is created in, as for [`CreateDoc::drawer`].
+    pub drawer: DrawerId,
     pub doc_id: DocId,
     pub at: At,
     pub path: String,
+    /// Leave the branch out of the origin's own list of branches.
     #[serde(default)]
     pub stealth: bool,
-    /// Only shared placement (`drawer <id>`) is supported for a branch.
-    pub placement: String,
 }
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

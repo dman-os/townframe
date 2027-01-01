@@ -132,7 +132,7 @@ impl<C: SqliteFrontierCodec> SqliteKeyedFrontier<C> {
     /// durable state machine must commit as one unit.
     pub async fn apply_in_context(
         &self,
-        tx: &mut Tx,
+        tx: &Tx,
         mutations: impl IntoIterator<Item = (C::Key, Option<C::Value>)>,
     ) -> KeyedFrontierResult<FrontierRevision> {
         let mutations: Vec<_> = mutations.into_iter().collect();

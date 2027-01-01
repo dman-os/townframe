@@ -16,8 +16,6 @@ authority.resolveAuthority output.capability
 authority.resolveAuthority output.capability.capabilityId
 authority.resolveAuthority request.capability
 authority.retractCapability request.capability
-docs.branchDoc request.capability
-docs.createDoc request.capability
 docs.getDocAvailability request.capability
 docs.inspectDatumClaims request.capability
 docs.listDatums request.capability
@@ -30,8 +28,6 @@ docs.pollDatums request.capability
 docs.queryDatumRefs request.capability
 docs.unsafeInspectDatum request.capability
 drawers.addInventory request.capability
-drawers.changeLinks request.capability
-drawers.changeListing request.capability
 drawers.changeMembers request.capability
 drawers.changeText request.capability
 drawers.createDrawer request.capability
@@ -70,4 +66,3 @@ drawers.profiles.describeProfile request.capability
 drawers.profiles.fetchProfile request.capability
 drawers.profiles.fetchProfile request.proxy
 drawers.profiles.presentProfile request.capability
-drawers.putDoc request.capability
