@@ -39,6 +39,7 @@ use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::ListEntries;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::RemoveEntry;
+use big_cabinet_core::drawer::service::RemoveMember;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::invite::KnownInviteGrantRole;
@@ -1172,7 +1173,26 @@ async fn access_is_explained_by_its_grants() {
     let given = added.share.unwrap();
     let here = access(operator, fx.drawer, &item).await.unwrap();
     let elsewhere = grant(GrantedTo::Elsewhere, None, Can::Read, Some(&given));
-    assert_eq!(here.grants, [to_member, elsewhere]);
+    assert_eq!(here.grants, [to_member.clone(), elsewhere.clone()]);
+
+    // Removing the member takes back membership, not what was shared with them directly:
+    // describeAccess still shows that grant so it can be withdrawn via unshare.
+    fx.host
+        .service
+        .client
+        .call_with(
+            RequestContext::root(),
+            operator.metadata(),
+            RemoveMember {
+                command: command("remove-member"),
+                drawer: fx.drawer,
+                member: MemberId(member),
+            },
+        )
+        .await
+        .unwrap();
+    let after_removal = access(operator, fx.drawer, &item).await.unwrap();
+    assert_eq!(after_removal.grants, [to_member, elsewhere]);
     let there = access(operator, fx.other, &item).await.unwrap();
     assert_eq!(there.drawer_has, Can::Read);
     assert_eq!(there.entry.origin, EntryKind::Shared);
