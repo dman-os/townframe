@@ -358,7 +358,32 @@ pub struct DrawerMetadata {
     pub system: bool,
     /// Whether the drawer supports links that its managers can cut.
     pub managed_links: bool,
+    pub docs: DrawerDocs,
     pub inventories: Vec<InventoryMetadata>,
+}
+
+/// The documents a drawer keeps about itself, to read and write like any other. None of them is one
+/// of its entries. A grant over the drawer reads the descriptor and nothing else here: to write it,
+/// or to open another, a grant has to name the document. An id here does not say that the drawer's
+/// seat may open it.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerDocs {
+    /// The drawer's roles and pointers, and what it says of itself in the clear. Owners write it,
+    /// and relays read it. Its id is the drawer's.
+    pub descriptor: DocId,
+    /// Titles, descriptions and settings that no relay reads. Curators write it. `None` unless the
+    /// drawer was founded with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher_meta: Option<DocId>,
+    /// The first roster document, which links the others. Curators write it. `None` as above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster: Option<DocId>,
+    /// Which document each member controls. Member managers write it, and members read it.
+    pub member_docs: DocId,
+    /// Invites and the decisions on them. Only owners and member managers read it.
+    pub manager_meta: DocId,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -498,6 +523,13 @@ mod tests {
             "realmDefault": true,
             "system": false,
             "managedLinks": false,
+            "docs": {
+                "descriptor": drawer().doc(),
+                "cipherMeta": DocId::new([2; 32]),
+                "roster": DocId::new([3; 32]),
+                "memberDocs": DocId::new([4; 32]),
+                "managerMeta": DocId::new([6; 32]),
+            },
             "inventories": [{ "name": "main", "doc": DocId::new([5; 32]) }],
         });
         let output: <DescribeDrawer as method_core::Method>::Output =

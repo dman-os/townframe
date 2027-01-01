@@ -242,6 +242,14 @@ struct DocScope {
     write: unknown,
 }
 
+struct DrawerDocs {
+    cipherMeta?: Option<String>,
+    descriptor: String,
+    managerMeta: String,
+    memberDocs: String,
+    roster?: Option<String>,
+}
+
 struct DrawerHandle {
     drawer: String,
 }
@@ -259,6 +267,7 @@ struct DrawerMembers {
 struct DrawerMetadata {
     accepts: Vec<"owned" | "shared" | "reshared" | "included" | String>,
     description?: Option<String>,
+    docs: DrawerDocs,
     drawer: String,
     inventories: Vec<InventoryMetadata>,
     managedLinks: bool,
@@ -3425,6 +3434,15 @@ pub struct DismissDrawer {
     pub drawer: DrawerId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawerDocs {
+    pub descriptor: DocId,
+    pub cipher_meta: Option<DocId>,
+    pub roster: Option<DocId>,
+    pub member_docs: DocId,
+    pub manager_meta: DocId,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DrawerHandle {
     pub drawer: DrawerId,
@@ -3446,6 +3464,7 @@ pub struct DrawerMetadata {
     pub realm_default: bool,
     pub system: bool,
     pub managed_links: bool,
+    pub docs: DrawerDocs,
     pub inventories: Vec<InventoryMetadata>,
 }
 

@@ -1,5 +1,34 @@
 {
   "defs": {
+    "DrawerDocs": {
+      "nullable": [
+        "cipherMeta",
+        "roster"
+      ],
+      "properties": {
+        "cipherMeta": {
+          "type": "string"
+        },
+        "descriptor": {
+          "type": "string"
+        },
+        "managerMeta": {
+          "type": "string"
+        },
+        "memberDocs": {
+          "type": "string"
+        },
+        "roster": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "descriptor",
+        "memberDocs",
+        "managerMeta"
+      ],
+      "type": "object"
+    },
     "DrawerMetadata": {
       "nullable": [
         "description",
@@ -20,6 +49,10 @@
         },
         "description": {
           "type": "string"
+        },
+        "docs": {
+          "ref": "#DrawerDocs",
+          "type": "ref"
         },
         "drawer": {
           "type": "string"
@@ -50,6 +83,7 @@
         "realmDefault",
         "system",
         "managedLinks",
+        "docs",
         "inventories"
       ],
       "type": "object"

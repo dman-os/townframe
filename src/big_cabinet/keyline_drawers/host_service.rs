@@ -26,6 +26,7 @@ use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeAccess;
 use big_cabinet_core::drawer::service::DescribeDrawer;
 use big_cabinet_core::drawer::service::DismissDrawer;
+use big_cabinet_core::drawer::service::DrawerDocs;
 use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawerInvites;
 use big_cabinet_core::drawer::service::DrawerMembers;
@@ -469,6 +470,13 @@ impl DrawersService {
             realm_default: descriptor.realm_default,
             system,
             managed_links: descriptor.role(&RoleKind::Links).is_some(),
+            docs: DrawerDocs {
+                descriptor: params.drawer.doc(),
+                cipher_meta: open.cipher_meta_doc().cloned(),
+                roster: open.roster_doc().cloned(),
+                member_docs: open.member_list_doc().clone(),
+                manager_meta: open.manager_meta_doc().clone(),
+            },
             inventories: descriptor
                 .inventories
                 .iter()
