@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::authority::Authorization;
 use big_cabinet_core::authority::OpenActor;
 use big_cabinet_core::authority::OpenedActor;
 use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::At;
 use big_cabinet_core::doc::DatumKinds;
@@ -33,7 +35,6 @@ use crate::doc::DocsRepo;
 use crate::hive::Acting;
 use crate::keyline_drawers::access::KeylineAccess;
 use crate::keyline_drawers::access::editor_fixture;
-use crate::keyline_drawers::invites::doc_ops::stage_datum;
 use crate::keyline_drawers::test_hive::SQLITE;
 use crate::keyline_drawers::test_hive::node;
 
@@ -371,30 +372,4 @@ async fn each_audiences_title_is_written_alone_and_the_cipher_one_is_preferred()
     assert_eq!(drawers.drawer_text(drawer).await.unwrap(), mixed);
     drop(drawers);
     test.hive.shutdown().await;
-}
-
-#[test]
-fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
-    let markdown = TextDatum {
-        mime: "text/markdown".into(),
-        value: "*Quotes*".into(),
-        extra: [("language".to_owned(), "en".into())].into_iter().collect(),
-    };
-    let mut doc = stage_datum(DESCRIPTION, &markdown).unwrap();
-    let mut tx = doc.transaction();
-    let (_, datums) = tx.get(automerge::ROOT, "datums").unwrap().unwrap();
-    tx.put(&datums, key(TITLE).to_string(), 7).unwrap();
-    assert_eq!(DrawerText::read(&tx), text(None, Some("*Quotes*")));
-
-    let change = text(Some("Kitchen"), Some("*Plans*"));
-    change.clone().write(&mut tx).unwrap();
-    tx.commit();
-    assert_eq!(DrawerText::read(&doc), change);
-    assert_eq!(
-        read_datum::<TextDatum>(&doc, DESCRIPTION).unwrap().unwrap(),
-        TextDatum {
-            value: "*Plans*".into(),
-            ..markdown
-        }
-    );
 }

@@ -930,13 +930,6 @@ pub fn write(
 ## big_cabinet::keyline_drawers::doc_ticket
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileReading {
-    pub status: VerificationStatus,
-    pub display_name: Option<String>,
-}
-impl From<Unread> for ProfileReading;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     Held,
@@ -1060,21 +1053,19 @@ impl KeylineDrawers {
         ticket: DocTicket,
         nodes: Vec<NodeTicket>,
     ) -> Result<DocId, HostError>;
-    pub async fn read_member_doc_ticket(
+    pub async fn follow_member_doc_ticket(
         &self,
         drawer: DrawerId,
         member: GroupKey,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<Result<ProfileReading, Unread>, HostError>;
-    pub async fn read_profile_ticket(
+    ) -> Result<Result<DocId, Unread>, HostError>;
+    pub async fn follow_doc_ticket(
         &self,
         holder: &DocId,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<Result<ProfileReading, Unread>, HostError>;
+    ) -> Result<Result<DocId, Unread>, HostError>;
     pub async fn follow_admitted(&self) -> Result<(), HostError>;
     pub async fn open(
         hive: &Arc<Hive>,
@@ -1157,11 +1148,6 @@ impl KeylineDrawers {
         drawer: DrawerId,
         action: InviteAction,
     ) -> Result<(), HostError>;
-    pub async fn own_profile(&self) -> Result<Option<service::OwnProfile>, HostError>;
-    pub async fn change_own_profile(
-        &self,
-        change: DrawerText,
-    ) -> Result<service::OwnProfile, HostError>;
     pub async fn drawer_text(&self, drawer: DrawerId) -> Result<DrawerText, HostError>;
 }
 impl crate::hive::DocRealms for KeylineDrawers;

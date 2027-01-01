@@ -25,6 +25,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 18, name: "018_follow_generation.sql", sql: include_str!("migrations/018_follow_generation.sql") },
     Migration { version: 19, name: "019_local_foundings.sql", sql: include_str!("migrations/019_local_foundings.sql") },
     Migration { version: 20, name: "020_followed.sql", sql: include_str!("migrations/020_followed.sql") },
+    Migration { version: 21, name: "021_drop_own_profile.sql", sql: include_str!("migrations/021_drop_own_profile.sql") },
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,11 +115,6 @@ pub async fn default_realms(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> 
 pub const DELETE_INVITE_INDIVIDUAL_SQL: &str = include_str!("queries/delete_invite_individual.sql");
 pub async fn delete_invite_individual(db: &impl crate::sqlite_rs_alias::Executor, individual: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(DELETE_INVITE_INDIVIDUAL_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(individual)]).await
-}
-
-pub const DELETE_OWN_PROFILE_SQL: &str = include_str!("queries/delete_own_profile.sql");
-pub async fn delete_own_profile(db: &impl crate::sqlite_rs_alias::Executor) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(DELETE_OWN_PROFILE_SQL, &[]).await
 }
 
 pub const DELETE_REALM_SQL: &str = include_str!("queries/delete_realm.sql");
@@ -266,25 +262,6 @@ pub async fn nodes_of(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: V
     set.all()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct OwnProfileRow {
-    pub person: Vec<u8>,
-    pub drawer: Vec<u8>,
-    pub doc: Vec<u8>,
-}
-impl crate::sqlite_rs_alias::FromRow for OwnProfileRow {
-    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(3)?;
-        Ok(OwnProfileRow { person: row.get::<Vec<u8>>("person")?, drawer: row.get::<Vec<u8>>("drawer")?, doc: row.get::<Vec<u8>>("doc")? })
-    }
-}
-
-pub const OWN_PROFILE_SQL: &str = include_str!("queries/own_profile.sql");
-pub async fn own_profile(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Option<OwnProfileRow>> {
-    let set = db.query(OWN_PROFILE_SQL, &[]).await?;
-    set.optional()
-}
-
 pub const PUT_INVENTORY_SQL: &str = include_str!("queries/put_inventory.sql");
 pub async fn put_inventory(db: &impl crate::sqlite_rs_alias::Executor, doc: Vec<u8>, drawer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_INVENTORY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(doc), crate::sqlite_rs_alias::IntoValue::into_value(drawer)]).await
@@ -303,11 +280,6 @@ pub async fn put_invite_individual(db: &impl crate::sqlite_rs_alias::Executor, i
 pub const PUT_NODE_SQL: &str = include_str!("queries/put_node.sql");
 pub async fn put_node(db: &impl crate::sqlite_rs_alias::Executor, drawer: Vec<u8>, role: String, node: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_NODE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(role), crate::sqlite_rs_alias::IntoValue::into_value(node)]).await
-}
-
-pub const PUT_OWN_PROFILE_SQL: &str = include_str!("queries/put_own_profile.sql");
-pub async fn put_own_profile(db: &impl crate::sqlite_rs_alias::Executor, person: Vec<u8>, drawer: Vec<u8>, doc: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(PUT_OWN_PROFILE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(person), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(doc)]).await
 }
 
 pub const PUT_REALM_SQL: &str = include_str!("queries/put_realm.sql");

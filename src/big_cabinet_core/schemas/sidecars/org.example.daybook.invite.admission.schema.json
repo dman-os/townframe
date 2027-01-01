@@ -24,13 +24,6 @@
         "deviceCard": {
           "type": "string"
         },
-        "displayName": {
-          "description": "Retain the name so a rejected bid remains readable after its bid drawer expires.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "inviteDrawer": {
           "type": "string"
         },

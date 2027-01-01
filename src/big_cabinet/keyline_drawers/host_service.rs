@@ -21,13 +21,10 @@ use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::AddedInventory;
-use big_cabinet_core::drawer::service::ChangeProfile;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeAccess;
 use big_cabinet_core::drawer::service::DescribeDrawer;
-use big_cabinet_core::drawer::service::DescribeProfile;
-use big_cabinet_core::drawer::service::DescribedProfile;
 use big_cabinet_core::drawer::service::DismissDrawer;
 use big_cabinet_core::drawer::service::DrawerHandle;
 use big_cabinet_core::drawer::service::DrawerInvites;
@@ -53,7 +50,6 @@ use big_cabinet_core::drawer::service::ManageInvite;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
-use big_cabinet_core::drawer::service::OwnProfile;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::RemoveMember;
 use big_cabinet_core::drawer::service::Removed;
@@ -821,9 +817,6 @@ impl DrawersService {
     ) -> Result<SubmittedInviteBid, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
-        if params.present_profile {
-            caller.speaks_for_the_person()?;
-        }
         self.drawers
             .submit_invite_bid(params)
             .await
@@ -844,40 +837,6 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, None))?;
         Ok(SubmittedBids { bids })
-    }
-
-    async fn describe_profile(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: DescribeProfile,
-    ) -> Result<DescribedProfile, DrawersError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.speaks_for_the_person()?;
-        let profile = self
-            .drawers
-            .own_profile()
-            .await
-            .map_err(|error| host_error(error, None))?;
-        Ok(DescribedProfile { profile })
-    }
-
-    async fn change_profile(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: ChangeProfile,
-    ) -> Result<OwnProfile, DrawersError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.speaks_for_the_person()?;
-        let change = DrawerText {
-            title: params.display_name,
-            description: params.description,
-        };
-        self.drawers
-            .change_own_profile(change)
-            .await
-            .map_err(|error| host_error(error, None))
     }
 }
 
@@ -921,8 +880,6 @@ handle! {
     OpenInvite => OpenedInvite, open_invite;
     SubmitInviteBid => SubmittedInviteBid, submit_invite_bid;
     ListSubmittedBids => SubmittedBids, list_submitted_bids;
-    DescribeProfile => DescribedProfile, describe_profile;
-    ChangeProfile => OwnProfile, change_profile;
 }
 
 service_utils_rs::bind_service_protocol! {
@@ -950,9 +907,7 @@ service_utils_rs::bind_service_protocol! {
             ManageInvite(ManageInvite),
             OpenInvite(OpenInvite),
             SubmitInviteBid(SubmitInviteBid),
-            ListSubmittedBids(ListSubmittedBids),
-            DescribeProfile(DescribeProfile),
-            ChangeProfile(ChangeProfile)
+            ListSubmittedBids(ListSubmittedBids)
         }
         stream {}
     }

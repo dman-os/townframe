@@ -8,10 +8,8 @@ use std::sync::Arc;
 use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
-use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::invite::InviteAdmission;
@@ -22,7 +20,6 @@ use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::invite::drawer_invite_commitment;
-use big_cabinet_core::profile::Profile;
 use big_hive::Known;
 use big_hive::PrekeyBundle;
 use jiff::Timestamp;
@@ -39,7 +36,6 @@ use super::document::contact;
 use super::document::resolve;
 use crate::doc::gate::Gate;
 use crate::doc::gate::Verdict;
-use crate::keyline_drawers::doc_ticket::MAX_VIA;
 use crate::keyline_drawers::follow::InviteWatches;
 use crate::keyline_drawers::follow::UnboundWatch;
 use crate::keyline_drawers::follow::UsherWatch;
@@ -62,27 +58,15 @@ pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostErr
         .map_err(|e| InviteHostError::Failed(format!("bundle decode: {e}")))
 }
 
-/// Resolve all references against the same snapshot as the bid. A missing optional
-/// reference is fine; a present but unresolvable reference invalidates the offer.
+/// Resolve all references against the same snapshot as the bid. Any optional profile/identity
+/// datums on the bid document are left uninterpreted for the caller.
 pub(super) struct ResolvedBid {
     pub offered_group: GroupKey,
     pub member_doc: DocId,
     pub member_doc_proof: Vec<String>,
     pub device_card: String,
     pub proof: Vec<String>,
-    pub profile: OfferedProfile,
-    pub identity: Option<Identity>,
     pub expires_at: Option<Timestamp>,
-}
-
-/// The profile a bid comes with.
-pub(super) enum OfferedProfile {
-    /// The bidder's own word, copied into the bid. Boxed: a stated profile is much larger than a
-    /// ticket slot, and the enum is carried by value in every resolved bid.
-    Stated(Box<Profile>),
-    /// A document elsewhere: the bid holds its ticket at this slot. The ticket and its nodes are
-    /// validated at discovery; the reviewer reads them from the bid document itself.
-    Ticket { slot: String },
 }
 
 impl ResolvedBid {
@@ -102,42 +86,12 @@ impl ResolvedBid {
         // Validate the peer's contact before offering it for review. Only the card,
         // not its temporary delivery routes, belongs in a decision.
         contact(&node)?;
-        let profile = match bid.profile {
-            Some(reference) if reference.key().tag().as_str() == DocTicket::ID => {
-                let ticket = resolve::<DocTicket>(doc, &reference)?;
-                if ticket.via.len() > MAX_VIA {
-                    return Err("oversized ticket".into());
-                }
-                for node in &ticket.via {
-                    resolve::<NodeTicket>(doc, node)?;
-                }
-                OfferedProfile::Ticket {
-                    slot: String::from_utf8_lossy(reference.key().slot_bytes()).into_owned(),
-                }
-            }
-            Some(reference) => {
-                OfferedProfile::Stated(Box::new(resolve::<Profile>(doc, &reference)?))
-            }
-            // Every admitted proxy gets an editable profile, even an anonymous bidder.
-            None => OfferedProfile::Stated(Box::new(Profile {
-                display_name: None,
-                attestation: None,
-                extra: Default::default(),
-            })),
-        };
-        let identity = bid
-            .identity
-            .as_ref()
-            .map(|r| resolve::<Identity>(doc, r))
-            .transpose()?;
         Ok(Some(Self {
             offered_group: bid.offered_group,
             member_doc: bid.member_doc,
             member_doc_proof: bid.member_doc_proof,
             device_card: node.contact_card,
             proof: bid.proof,
-            profile,
-            identity,
             // A bidder can shorten its term but cannot extend the manager's deadline.
             expires_at: invite_expiry.into_iter().chain(bid.expires_at).min(),
         }))
@@ -876,35 +830,25 @@ mod tests {
         tx.commit();
         let anonymous = ResolvedBid::read(&doc, Some(late)).unwrap().unwrap();
         assert_eq!(anonymous.device_card, node.contact_card);
-        assert!(
-            matches!(&anonymous.profile, OfferedProfile::Stated(profile) if profile.display_name.is_none())
-        );
-        assert_eq!(anonymous.identity, None);
         assert_eq!(anonymous.expires_at, Some(early));
         assert!(anonymous.expired());
 
-        bid.profile = Some(reference::<Profile>("selected"));
-        bid.identity = Some(reference::<Identity>("selected"));
+        // Optional profile/identity references are ignored by Cabinet's bid resolver even when
+        // they point at missing or unrelated datums.
+        bid.profile = Some(big_cabinet_core::DatumReference::new(
+            big_cabinet_core::ReferenceDocId::SelfDoc,
+            DatumKey::from_text("org.example.daybook.profile", "selected").unwrap(),
+        ));
+        bid.identity = Some(big_cabinet_core::DatumReference::new(
+            big_cabinet_core::ReferenceDocId::SelfDoc,
+            DatumKey::from_text("org.example.daybook.identity", "selected").unwrap(),
+        ));
         bid.expires_at = Some(late);
-        let profile: Profile = serde_json::from_value(serde_json::json!({
-            "displayName": "Alice", "future": true
-        }))
-        .unwrap();
-        let identity: Identity = serde_json::from_value(serde_json::json!({
-            "method": {"$type": "org.example.daybook.identity.did", "did": "did:plc:alice", "proof": "sig"},
-            "alsoKnownAs": ["at://alice.example"]
-        })).unwrap();
         let mut tx = doc.transaction();
         write_datum(&mut tx, "main", &bid).unwrap();
-        write_datum(&mut tx, "selected", &profile).unwrap();
-        tx.commit();
-        assert!(ResolvedBid::read(&doc, None).is_err());
-        let mut tx = doc.transaction();
-        write_datum(&mut tx, "selected", &identity).unwrap();
         tx.commit();
         let resolved = ResolvedBid::read(&doc, Some(early)).unwrap().unwrap();
-        assert!(matches!(resolved.profile, OfferedProfile::Stated(stated) if *stated == profile));
-        assert_eq!(resolved.identity, Some(identity));
+        assert_eq!(resolved.device_card, node.contact_card);
         assert_eq!(resolved.expires_at, Some(early));
     }
 }

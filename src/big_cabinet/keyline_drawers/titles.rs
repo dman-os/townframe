@@ -13,12 +13,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use automerge::ReadDoc;
-use automerge::transaction::Transactable;
-use automerge::transaction::Transaction;
 use big_automata_rpc_core::Rev;
-use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::text::DESCRIPTION;
 use big_cabinet_core::text::TITLE;
@@ -31,7 +27,6 @@ use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::invites::doc_ops::read_datum;
 use super::invites::doc_ops::read_hydrated;
-use super::invites::doc_ops::write_datum;
 
 #[cfg(test)]
 #[path = "titles_tests.rs"]
@@ -86,38 +81,6 @@ impl Texts {
     }
 }
 
-/// Make `slot` read `value`, or remove it if `value` is empty.
-fn write_text(tx: &mut Transaction<'_>, slot: &str, value: String) -> Result<(), String> {
-    let held = read_datum::<TextDatum>(tx, slot);
-    // A text that doesn't decode has no media type to keep, and storing over it could be refused
-    // for its shape, so it goes first.
-    if (value.is_empty() || held.is_err())
-        && let Some((_, datums)) = tx
-            .get(automerge::ROOT, "datums")
-            .map_err(|error| error.to_string())?
-    {
-        let key = DatumKey::from_text(TextDatum::ID, slot)
-            .expect("a text slot is well formed")
-            .to_string();
-        if tx
-            .get(&datums, key.as_str())
-            .map_err(|error| error.to_string())?
-            .is_some()
-        {
-            tx.delete(&datums, key.as_str())
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    if value.is_empty() {
-        return Ok(());
-    }
-    let text = match held {
-        Ok(Some(held)) => TextDatum { value, ..held },
-        Ok(None) | Err(_) => TextDatum::plain(value),
-    };
-    write_datum(tx, slot, &text)
-}
-
 impl DrawerText {
     /// The texts that name `doc` itself. A malformed one is somebody's bad write and reads as none.
     pub(super) fn read(doc: &impl ReadDoc) -> Self {
@@ -132,17 +95,6 @@ impl DrawerText {
             title: text(TITLE),
             description: text(DESCRIPTION),
         }
-    }
-
-    /// Change the texts of the document `tx` edits: `None` leaves one as it is, and an empty one
-    /// removes it.
-    pub(super) fn write(self, tx: &mut Transaction<'_>) -> Result<(), String> {
-        for (slot, value) in [(TITLE, self.title), (DESCRIPTION, self.description)] {
-            if let Some(value) = value {
-                write_text(tx, slot, value)?;
-            }
-        }
-        Ok(())
     }
 }
 

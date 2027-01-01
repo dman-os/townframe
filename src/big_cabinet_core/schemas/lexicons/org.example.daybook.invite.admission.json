@@ -4,7 +4,6 @@
       "nullable": [
         "decidedAt",
         "decidedBy",
-        "displayName",
         "profileDoc"
       ],
       "properties": {
@@ -19,9 +18,6 @@
           "type": "string"
         },
         "deviceCard": {
-          "type": "string"
-        },
-        "displayName": {
           "type": "string"
         },
         "inviteDrawer": {

@@ -1,19 +1,13 @@
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumReference;
 use big_cabinet_core::ReferenceDocId;
-use big_cabinet_core::anchoring::Did;
-use big_cabinet_core::anchoring::Identity;
-use big_cabinet_core::anchoring::IdentityMethod;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::PrekeyBundleAccess;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::invite::encode_b64url;
-use big_cabinet_core::profile::DidKey;
-use big_cabinet_core::profile::DidKeyAttestation;
-use big_cabinet_core::profile::IdentityScope;
-use big_cabinet_core::profile::ProfileAttestation;
-use big_cabinet_core::profile::attestation_message;
-use big_cabinet_core::profile::attestation_subject;
+use big_cabinet_core::text::TITLE;
+use big_cabinet_core::text::TextDatum;
 use big_hive::MembershipBatch;
-use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use rand08::rngs::OsRng;
 use serde_json::json;
@@ -21,6 +15,9 @@ use serde_json::json;
 use super::*;
 use crate::hive::Founding;
 use crate::keyline_drawers::invites::InviteNetwork;
+use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
+use crate::keyline_drawers::invites::doc_ops::read_datum;
+use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::invites::doc_ops::write_datum;
 use crate::keyline_drawers::invites::document::node;
 use crate::keyline_drawers::invites::document::reference;
@@ -30,53 +27,7 @@ use crate::keyline_drawers::invites::tests::Site;
 use crate::keyline_drawers::invites::tests::until;
 use crate::keyline_drawers::members::OpenDrawer;
 
-const SCOPE: IdentityScope = IdentityScope::Bid {
-    target_commitment: [7; 32],
-    offered_group: GroupKey([9; 32]),
-};
-
-struct Person(SigningKey);
-
-impl Person {
-    fn new(seed: u8) -> Self {
-        Self(SigningKey::from_bytes(&[seed; 32]))
-    }
-
-    fn did(&self) -> DidKey {
-        DidKey::new(self.0.verifying_key().to_bytes()).unwrap()
-    }
-
-    fn sign(&self, message: &[u8]) -> String {
-        encode_b64url(&self.0.sign(message).to_bytes())
-    }
-
-    fn profile(&self, doc: &DocId) -> Profile {
-        Profile {
-            display_name: Some("Alice".into()),
-            attestation: Some(ProfileAttestation::DidKey(DidKeyAttestation {
-                did: self.did().to_string(),
-                subject: attestation_subject(doc),
-                signature: self.sign(&attestation_message(&self.did(), doc)),
-                extra: Default::default(),
-            })),
-            extra: Default::default(),
-        }
-    }
-
-    fn identity(&self, scope: IdentityScope) -> Identity {
-        Identity {
-            method: IdentityMethod::Did(Did {
-                did: self.did().to_string(),
-                proof: Some(self.sign(&scope.message(&self.did()))),
-                extra: Default::default(),
-            }),
-            also_known_as: vec![],
-            extra: Default::default(),
-        }
-    }
-}
-
-/// A profile in its own read-only drawer, served by the site that founded it.
+/// A shared document in its own read-only drawer, served by the site that founded it.
 struct Shared {
     open: OpenDrawer,
     doc: DocId,
@@ -84,11 +35,7 @@ struct Shared {
 }
 
 impl Shared {
-    async fn found(
-        site: &Site,
-        reader: &PrekeyBundle,
-        content: impl FnOnce(&DocId) -> Profile,
-    ) -> Self {
+    async fn found(site: &Site, reader: &PrekeyBundle, initial_title: &str) -> Self {
         let hive = &site.test.hive;
         let realms = site.drawers.realms();
         let steward = realms.mint_invite_individual(hive, false).await.unwrap();
@@ -101,12 +48,7 @@ impl Shared {
         let reservation = hive.reserve_doc();
         let mut history = Automerge::new();
         let mut tx = history.transaction();
-        write_datum(
-            &mut tx,
-            "main",
-            &content(&crate::hive::doc_id(reservation.id())),
-        )
-        .unwrap();
+        write_datum(&mut tx, TITLE, &TextDatum::plain(initial_title)).unwrap();
         tx.commit();
         let doc = site
             .drawers
@@ -126,7 +68,7 @@ impl Shared {
                 bundle: encode_b64url(reader.to_bytes().as_slice()),
                 extra: Default::default(),
             }),
-            via: vec![reference::<NodeTicket>("profile-0")],
+            via: vec![reference::<NodeTicket>("target-0")],
             extra: Default::default(),
         }
     }
@@ -136,30 +78,16 @@ fn holder(ticket: &DocTicket, node: &NodeTicket) -> Automerge {
     let mut doc = Automerge::new();
     let mut tx = doc.transaction();
     write_datum(&mut tx, "main", ticket).unwrap();
-    write_datum(&mut tx, "profile-0", node).unwrap();
+    write_datum(&mut tx, "target-0", node).unwrap();
     tx.commit();
     doc
 }
 
-/// Put `ticket` in a new document of `site` and read the profile through it.
-async fn read(
-    site: &Site,
-    ticket: &DocTicket,
-    node: &NodeTicket,
-    identity: Option<&Identity>,
-) -> Result<ProfileReading, Unread> {
+/// Put `ticket` in a new document of `site` and follow it.
+async fn follow(site: &Site, ticket: &DocTicket, node: &NodeTicket) -> Result<DocId, Unread> {
     let held = hold(site, ticket, node).await;
     site.drawers
-        .read_profile_ticket_within(
-            &held,
-            "main",
-            identity.map(|identity| ProxyClaim {
-                identity,
-                scope: SCOPE,
-            }),
-            Reach::Fetch,
-            Duration::from_secs(20),
-        )
+        .follow_doc_ticket_within(&held, "main", Reach::Fetch, Duration::from_secs(20))
         .await
         .unwrap()
 }
@@ -171,6 +99,17 @@ async fn hold(site: &Site, ticket: &DocTicket, node: &NodeTicket) -> DocId {
         .await
         .unwrap();
     crate::hive::doc_id(document)
+}
+
+async fn read_title(site: &Site, doc: &DocId) -> Option<String> {
+    read_hydrated(&site.test.hive, doc, |doc| {
+        Ok(read_datum::<TextDatum>(doc, TITLE)
+            .unwrap()
+            .map(|text| text.value))
+    })
+    .await
+    .unwrap()
+    .flatten()
 }
 
 /// Whether `site` serves `reader`: only an individual that is served can dial.
@@ -194,47 +133,42 @@ async fn assert_put_away(site: &Site, reader: &PrekeyBundle, node: &NodeTicket) 
     let kept = kept
         .iter()
         .find(|kept| kept.individual == reader.individual_id())
-        .expect("the reader's keys stay, or the profile could not be read again");
+        .expect("the reader's keys stay, or the document could not be read again");
     assert!(kept.frozen && !kept.served, "a restart must not serve it");
 }
 
-fn reading(status: VerificationStatus) -> Result<ProfileReading, Unread> {
-    Ok(ProfileReading {
-        status,
-        display_name: (status != VerificationStatus::Invalid).then(|| "Alice".into()),
-    })
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() {
+async fn a_node_follows_a_ticket_and_stops_serving_its_reader() {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
     let carol = Site::boot(2, &mesh).await;
-    let person = Person::new(1);
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    let shared = Shared::found(&alice, &reader, |doc| person.profile(doc)).await;
+    let shared = Shared::found(&alice, &reader, "Alice").await;
     let ticket = shared.ticket(&reader);
-    let proven = person.identity(SCOPE);
 
     // Two reads at once are the same individual, so neither may stop the other's session.
     let (first, second) = tokio::join!(
-        read(&bob, &ticket, &shared.node, Some(&proven)),
-        read(&bob, &ticket, &shared.node, None),
+        follow(&bob, &ticket, &shared.node),
+        follow(&bob, &ticket, &shared.node),
     );
-    assert_eq!(first, reading(VerificationStatus::Verified));
-    assert_eq!(second, reading(VerificationStatus::ProfileOnly));
+    assert_eq!(first, Ok(shared.doc.clone()));
+    assert_eq!(second, Ok(shared.doc.clone()));
+    assert_eq!(
+        read_title(&bob, &shared.doc).await.as_deref(),
+        Some("Alice")
+    );
     assert_put_away(&bob, &reader, &shared.node).await;
 
-    // With its node gone the profile is still readable where it is held, and unavailable where not.
+    // With its node gone the document is still readable where it is held, and unavailable where not.
     let device = shared.open.acting().device;
     alice.endpoint.unserve(device).await;
     assert_eq!(
-        read(&bob, &ticket, &shared.node, Some(&proven)).await,
-        reading(VerificationStatus::Verified)
+        follow(&bob, &ticket, &shared.node).await,
+        Ok(shared.doc.clone())
     );
     assert_eq!(
-        read(&carol, &ticket, &shared.node, Some(&proven)).await,
+        follow(&carol, &ticket, &shared.node).await,
         Err(Unread::Unreachable)
     );
     // One that names nobody can never be fetched, and that is told apart.
@@ -243,14 +177,14 @@ async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() 
         ..ticket.clone()
     };
     assert_eq!(
-        read(&carol, &nowhere, &shared.node, Some(&proven)).await,
+        follow(&carol, &nowhere, &shared.node).await,
         Err(Unread::NoRoute)
     );
     alice.endpoint.serve(device).await;
     assert_put_away(&carol, &reader, &shared.node).await;
     assert_eq!(
-        read(&carol, &ticket, &shared.node, Some(&proven)).await,
-        reading(VerificationStatus::Verified)
+        follow(&carol, &ticket, &shared.node).await,
+        Ok(shared.doc.clone())
     );
     assert_put_away(&carol, &reader, &shared.node).await;
 
@@ -263,12 +197,12 @@ async fn a_node_reads_a_profile_through_a_ticket_and_stops_serving_its_reader() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
+async fn a_follow_that_times_out_or_is_cancelled_stops_serving_its_reader() {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    let shared = Shared::found(&alice, &reader, |doc| Person::new(1).profile(doc)).await;
+    let shared = Shared::found(&alice, &reader, "Alice").await;
     // The node answers, and never has this drawer.
     let stuck = DocTicket {
         drawer: DrawerId::of(&crate::hive::doc_id(alice.test.hive.reserve_doc().id())).unwrap(),
@@ -278,20 +212,14 @@ async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
 
     let timed_out = bob
         .drawers
-        .read_profile_ticket_within(
-            &held,
-            "main",
-            None,
-            Reach::Fetch,
-            Duration::from_millis(500),
-        )
+        .follow_doc_ticket_within(&held, "main", Reach::Fetch, Duration::from_millis(500))
         .await
         .unwrap();
     assert_eq!(timed_out, Err(Unread::TimedOut));
     assert_put_away(&bob, &reader, &shared.node).await;
 
     tokio::select! {
-        read = bob.drawers.read_profile_ticket(&held, "main", None, Reach::Fetch) => panic!("{read:?}"),
+        read = bob.drawers.follow_doc_ticket(&held, "main", Reach::Fetch) => panic!("{read:?}"),
         () = until("the reader is served", || serves(&bob, &reader, &shared.node)) => (),
     }
     until("the reader of a cancelled read is stopped", || async {
@@ -306,41 +234,25 @@ async fn a_read_that_times_out_or_is_cancelled_stops_serving_its_reader() {
     mesh.shutdown().await;
 }
 
-/// The attacks of the ADR's section 8 that a ticket can carry.
+/// Rooting and reader-standing checks still guard a neutral ticket before the caller reads datums.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
+async fn a_hostile_ticket_does_not_reach_other_documents() {
     let mesh = Mesh::start();
     let mallory = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
-    let (alice, forger) = (Person::new(1), Person::new(2));
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    // Mallory's node serves a real profile of Alice's, as an anchor would.
-    let real = Shared::found(&mallory, &reader, |doc| alice.profile(doc)).await;
-    let genuine = alice.identity(SCOPE);
-
-    // Alice's DID and ticket, presented for a proxy she did not sign for.
+    let real = Shared::found(&mallory, &reader, "Alice").await;
+    let copy = Shared::found(&mallory, &reader, "Mallory").await;
     let ticket = real.ticket(&reader);
-    let elsewhere = IdentityScope::Bid {
-        target_commitment: [7; 32],
-        offered_group: GroupKey([8; 32]),
-    };
-    let mut borrowed = forger.identity(SCOPE);
-    let IdentityMethod::Did(did) = &mut borrowed.method else {
-        unreachable!()
-    };
-    did.did = alice.did().to_string();
-    for stolen in [alice.identity(elsewhere), forger.identity(SCOPE), borrowed] {
-        assert_eq!(
-            read(&bob, &ticket, &real.node, Some(&stolen)).await,
-            reading(VerificationStatus::Invalid)
-        );
-    }
 
-    // Alice's profile datum copied into a document of Mallory's.
-    let copy = Shared::found(&mallory, &reader, |_| alice.profile(&real.doc)).await;
+    // Bob legitimately holds both documents before the swapped ticket pairs them together.
     assert_eq!(
-        read(&bob, &copy.ticket(&reader), &copy.node, Some(&genuine)).await,
-        reading(VerificationStatus::Invalid)
+        follow(&bob, &ticket, &real.node).await,
+        Ok(real.doc.clone())
+    );
+    assert_eq!(
+        follow(&bob, &copy.ticket(&reader), &copy.node).await,
+        Ok(copy.doc.clone())
     );
 
     // Alice's document under another drawer, which holds nothing on it.
@@ -349,7 +261,7 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
         ..ticket.clone()
     };
     assert_eq!(
-        read(&bob, &swapped, &real.node, Some(&genuine)).await,
+        follow(&bob, &swapped, &real.node).await,
         Err(Unread::Invalid)
     );
 
@@ -367,19 +279,19 @@ async fn a_hostile_ticket_does_not_borrow_a_profile_or_reach_other_documents() {
         ..copy.ticket(&reader)
     };
     assert_eq!(
-        read(&bob, &unrooted, &copy.node, Some(&genuine)).await,
+        follow(&bob, &unrooted, &copy.node).await,
         Err(Unread::Invalid)
     );
 
-    // A profile Bob holds in a drawer of his own, named by a ticket whose reader cannot read it.
+    // A document Bob holds in a drawer of his own, named by a ticket whose reader cannot read it.
     let bobs_reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    let private = Shared::found(&bob, &bobs_reader, |doc| alice.profile(doc)).await;
+    let private = Shared::found(&bob, &bobs_reader, "Private").await;
     assert_eq!(
-        read(&bob, &private.ticket(&bobs_reader), &private.node, None).await,
-        reading(VerificationStatus::ProfileOnly)
+        follow(&bob, &private.ticket(&bobs_reader), &private.node).await,
+        Ok(private.doc.clone())
     );
     assert_eq!(
-        read(&bob, &private.ticket(&reader), &real.node, None).await,
+        follow(&bob, &private.ticket(&reader), &real.node).await,
         Err(Unread::Invalid)
     );
     assert_put_away(&bob, &reader, &real.node).await;
@@ -408,7 +320,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
             bundle: encode_b64url(reader.to_bytes().as_slice()),
             extra: Default::default(),
         }),
-        via: vec![reference::<NodeTicket>("profile-0")],
+        via: vec![reference::<NodeTicket>("target-0")],
         extra: Default::default(),
     };
     let refusal = |ticket: &DocTicket, node: &NodeTicket| {
@@ -435,7 +347,7 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
     // The same slot in a concrete document, which Bob may well hold.
     let foreign = DatumReference::new(
         ReferenceDocId::Concrete(key(3)),
-        DatumKey::from_text(NodeTicket::ID, "profile-0").unwrap(),
+        DatumKey::from_text(NodeTicket::ID, "target-0").unwrap(),
     );
     let local = "expected a local org.example.daybook.nodeTicket reference";
     let oversized = "oversized ticket";
@@ -496,30 +408,16 @@ fn a_ticket_is_bounded_and_names_only_nodes_of_its_own_document() {
     );
 }
 
-#[test]
-fn a_profile_documents_title_names_its_owner_before_the_profile_does() {
-    let profile = Person::new(1).profile(&DocId::new([7; 32]));
-    let mut doc = Automerge::new();
-    assert_eq!(display_name(&doc, &profile).as_deref(), Some("Alice"));
-    for (title, named) in [("Alice Liddell", "Alice Liddell"), ("", "Alice")] {
-        let mut tx = doc.transaction();
-        write_datum(&mut tx, TITLE, &TextDatum::plain(title)).unwrap();
-        tx.commit();
-        assert_eq!(display_name(&doc, &profile).as_deref(), Some(named));
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn stale_and_refresh_pull_updated_profile_content() {
+async fn stale_and_refresh_pull_updated_document_content() {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
-    let person = Person::new(1);
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    let shared = Shared::found(&alice, &reader, |doc| person.profile(doc)).await;
+    let shared = Shared::found(&alice, &reader, "Alice").await;
     let ticket = shared.ticket(&reader);
     let held = hold(&bob, &ticket, &shared.node).await;
-    let profile_doc = crate::hive::document_id(&shared.doc).unwrap();
+    let target_doc = crate::hive::document_id(&shared.doc).unwrap();
     let serving_peer: Identifier =
         keyhive_core::contact_card::ContactCard::from_bytes(&contact(&shared.node).unwrap().card)
             .unwrap()
@@ -529,14 +427,15 @@ async fn stale_and_refresh_pull_updated_profile_content() {
     // Initial fetch reads "Alice".
     let initial = bob
         .drawers
-        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .follow_doc_ticket_within(&held, "main", Reach::Fetch, Duration::from_secs(20))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(initial.display_name.as_deref(), Some("Alice"));
+    assert_eq!(initial, shared.doc);
+    assert_eq!(read_title(&bob, &initial).await.as_deref(), Some("Alice"));
 
-    // Alice updates her profile title to "Alice v2".
-    crate::keyline_drawers::invites::doc_ops::edit_hydrated(
+    // Alice updates the document title to "Alice v2".
+    edit_hydrated(
         &alice.test.hive,
         &shared.doc,
         shared.open.acting().device,
@@ -548,36 +447,39 @@ async fn stale_and_refresh_pull_updated_profile_content() {
     // Plain Reach::Fetch while clean stays on the held copy.
     let cached = bob
         .drawers
-        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .follow_doc_ticket_within(&held, "main", Reach::Fetch, Duration::from_secs(20))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cached.display_name.as_deref(), Some("Alice"));
+    assert_eq!(read_title(&bob, &cached).await.as_deref(), Some("Alice"));
 
     // Marking the document stale makes Reach::Fetch pull the update and clear stale.
-    bob.test.hive.mark_doc_stale(&profile_doc).await;
+    bob.test.hive.mark_doc_stale(&target_doc).await;
     assert_eq!(
         bob.test
             .hive
-            .doc_freshness(&profile_doc)
+            .doc_freshness(&target_doc)
             .await
             .map(|f| f.stale),
         Some(true)
     );
     let refreshed = bob
         .drawers
-        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .follow_doc_ticket_within(&held, "main", Reach::Fetch, Duration::from_secs(20))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(refreshed.display_name.as_deref(), Some("Alice v2"));
-    let freshness = bob.test.hive.doc_freshness(&profile_doc).await.unwrap();
+    assert_eq!(
+        read_title(&bob, &refreshed).await.as_deref(),
+        Some("Alice v2")
+    );
+    let freshness = bob.test.hive.doc_freshness(&target_doc).await.unwrap();
     assert!(!freshness.stale);
     assert_eq!(freshness.source_peer, Some(serving_peer));
     assert_put_away(&bob, &reader, &shared.node).await;
 
     // Alice updates again; explicit Reach::Refresh pulls even without a staleness mark.
-    crate::keyline_drawers::invites::doc_ops::edit_hydrated(
+    edit_hydrated(
         &alice.test.hive,
         &shared.doc,
         shared.open.acting().device,
@@ -587,11 +489,11 @@ async fn stale_and_refresh_pull_updated_profile_content() {
     .unwrap();
     let forced = bob
         .drawers
-        .read_profile_ticket_within(&held, "main", None, Reach::Refresh, Duration::from_secs(20))
+        .follow_doc_ticket_within(&held, "main", Reach::Refresh, Duration::from_secs(20))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(forced.display_name.as_deref(), Some("Alice v3"));
+    assert_eq!(read_title(&bob, &forced).await.as_deref(), Some("Alice v3"));
     assert_put_away(&bob, &reader, &shared.node).await;
 
     drop(shared.open);
@@ -604,9 +506,8 @@ async fn member_doc_ticket_round_trips_through_verified_member_doc() {
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
     let bob = Site::boot(1, &mesh).await;
-    let person = Person::new(2);
     let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
-    let shared = Shared::found(&alice, &reader, |doc| person.profile(doc)).await;
+    let shared = Shared::found(&alice, &reader, "Alice").await;
     let ticket = shared.ticket(&reader);
 
     let drawer = alice
@@ -632,19 +533,18 @@ async fn member_doc_ticket_round_trips_through_verified_member_doc() {
     );
     let got = alice
         .drawers
-        .read_member_doc_ticket_within(
+        .follow_member_doc_ticket_within(
             drawer,
             founder,
             "profile",
-            None,
             Reach::Fetch,
             Duration::from_secs(20),
         )
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(got.display_name.as_deref(), Some("Alice"));
-    assert_eq!(got.status, VerificationStatus::ProfileOnly);
+    assert_eq!(got, shared.doc);
+    assert_eq!(read_title(&alice, &got).await.as_deref(), Some("Alice"));
 
     drop(shared.open);
     bob.shutdown().await;

@@ -5,9 +5,19 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
 {
   "defs": {
     "DocAvailability": {
+      "nullable": [
+        "contentSource",
+        "lastFullSyncAtMs"
+      ],
       "properties": {
+        "contentSource": {
+          "type": "string"
+        },
         "docId": {
           "type": "string"
+        },
+        "lastFullSyncAtMs": {
+          "type": "integer"
         },
         "localUsability": {
           "enum": [
@@ -18,6 +28,9 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
           ],
           "type": "string"
         },
+        "stale": {
+          "type": "boolean"
+        },
         "syncDemand": {
           "type": "boolean"
         }
@@ -25,7 +38,8 @@ expression: "lexicon_of::<big_cabinet_core::doc::ObserveDocAvailability>()"
       "required": [
         "docId",
         "localUsability",
-        "syncDemand"
+        "syncDemand",
+        "stale"
       ],
       "type": "object"
     },

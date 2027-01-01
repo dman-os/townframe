@@ -6,7 +6,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::DrawersError;
-use crate::anchoring::Identity;
 use crate::anchoring::NodeTicket;
 use crate::authority::CapId;
 use crate::dmeta::DocId;
@@ -19,7 +18,6 @@ use crate::invite::InviteKind;
 use crate::invite::InviteNotice;
 use crate::invite::InviteRecordStatus;
 use crate::invite::KnownInviteGrantRole;
-use crate::profile::VerificationStatus;
 
 /// Issue a shareable invite link for `drawer` that its managers can review and close.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -56,20 +54,12 @@ pub struct IssuedInvite {
 
 /// Summary of an undecided incoming bid read through an invite's usher (`U_ind`).
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteBidView {
     pub invite_realm: DrawerId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    /// How far `display_name` is proven to be the bidder's, or `unavailable` if the profile it
-    /// presents is not held here: `fetchProfile` brings it. `notPresented` if the bid gives neither
-    /// a profile nor a name, and `invalid` comes with no name.
-    pub verification: VerificationStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<Identity>,
 }
 
 /// Summary of an admission decision, omitting custody keys.
@@ -83,8 +73,6 @@ pub struct InviteAdmissionView {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_doc: Option<DocId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
     pub status: InviteAdmissionStatus,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,21 +187,12 @@ pub struct InvitePreview {
 /// Mint a per-invitee bid drawer and fresh unbound target proxy `G''`, publish an `InviteBid` to
 /// the invite's usher, and watch for commitment-verified admission.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitInviteBid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
     pub invite_link: String,
-    /// Present this node's own profile, which must exist, and sign that the bid's proxy is its
-    /// person's. The managers can then prove the name. `displayName` and `identity` are for a bid
-    /// without it, and are refused beside it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub present_profile: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<Identity>,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

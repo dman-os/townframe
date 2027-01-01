@@ -549,9 +549,6 @@ pub struct InviteAdmission {
     pub profile_doc: Option<DocId>,
     pub device_card: String,
     pub proof: Vec<String>,
-    /// Retain the name so a rejected bid remains readable after its bid drawer expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
     pub status: InviteAdmissionStatus,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
