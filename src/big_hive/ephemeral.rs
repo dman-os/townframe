@@ -227,6 +227,17 @@ impl WallClock {
                 .as_secs()
         })
     }
+
+    /// Seconds since the Unix epoch.
+    pub fn secs(&self) -> u64 {
+        (self.0)()
+    }
+
+    /// Milliseconds since the Unix epoch, derived from [`Self::secs`] so wasm builds stay on
+    /// `web_time`.
+    pub fn now_ms(&self) -> i64 {
+        i64::try_from(self.secs().saturating_mul(1000)).unwrap_or(i64::MAX)
+    }
 }
 
 impl std::fmt::Debug for WallClock {

@@ -59,6 +59,11 @@ use crate::hub::RoundFailure;
 use crate::hub::Settled;
 use crate::sync::SyncDocFailure;
 
+mod freshness;
+pub use freshness::DocFreshness;
+pub(super) use freshness::record_doc_source;
+pub(super) use freshness::record_last_full_sync;
+
 /// What a sync of a document learned once the Document settled. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncDocReceipt {

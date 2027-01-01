@@ -941,6 +941,7 @@ impl From<Unread> for ProfileReading;
 pub enum Reach {
     Held,
     Fetch,
+    Refresh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1051,6 +1052,22 @@ pub enum HostError {
 
 pub struct KeylineDrawers { /* private fields */ }
 impl KeylineDrawers {
+    pub async fn write_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        ticket: DocTicket,
+        nodes: Vec<NodeTicket>,
+    ) -> Result<DocId, HostError>;
+    pub async fn read_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
+    ) -> Result<Result<ProfileReading, Unread>, HostError>;
     pub async fn read_profile_ticket(
         &self,
         holder: &DocId,

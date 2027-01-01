@@ -11,6 +11,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 4, name: "004_fragment_covers.sql", sql: include_str!("migrations/004_fragment_covers.sql") },
     Migration { version: 5, name: "005_declared.sql", sql: include_str!("migrations/005_declared.sql") },
     Migration { version: 6, name: "006_frozen_individuals.sql", sql: include_str!("migrations/006_frozen_individuals.sql") },
+    Migration { version: 7, name: "007_freshness.sql", sql: include_str!("migrations/007_freshness.sql") },
 ];
 
 pub const AUTOMATA_META_REV_SQL: &str = include_str!("queries/automata_meta_rev.sql");
@@ -223,6 +224,24 @@ pub async fn delete_fragments(db: &impl crate::sqlite_rs_alias::Executor, tree_i
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DocFreshnessRow {
+    pub source_peer: Option<Vec<u8>>,
+    pub stale: bool,
+}
+impl crate::sqlite_rs_alias::FromRow for DocFreshnessRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(DocFreshnessRow { source_peer: row.get::<Option<Vec<u8>>>("source_peer")?, stale: row.get::<bool>("stale")? })
+    }
+}
+
+pub const DOC_FRESHNESS_SQL: &str = include_str!("queries/doc_freshness.sql");
+pub async fn doc_freshness(db: &impl crate::sqlite_rs_alias::QueryExecutor, tree_id: Vec<u8>) -> SqlResult<Option<DocFreshnessRow>> {
+    let set = db.query(DOC_FRESHNESS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await?;
+    set.optional()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DocumentsRow {
     pub doc_id: i64,
     pub keyhive_doc: Vec<u8>,
@@ -379,6 +398,12 @@ pub async fn keyline_certificate_count(db: &impl crate::sqlite_rs_alias::QueryEx
     set.one()
 }
 
+pub const LAST_FULL_SYNC_SQL: &str = include_str!("queries/last_full_sync.sql");
+pub async fn last_full_sync(db: &impl crate::sqlite_rs_alias::QueryExecutor, peer: Vec<u8>, local_id: Vec<u8>) -> SqlResult<Option<i64>> {
+    let set = db.query(LAST_FULL_SYNC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(peer), crate::sqlite_rs_alias::IntoValue::into_value(local_id)]).await?;
+    set.optional()
+}
+
 pub const LATEST_REV_SQL: &str = include_str!("queries/latest_rev.sql");
 pub async fn latest_rev(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<i64> {
     let set = db.query(LATEST_REV_SQL, &[]).await?;
@@ -395,6 +420,11 @@ pub const LIVE_TREE_IDS_SQL: &str = include_str!("queries/live_tree_ids.sql");
 pub async fn live_tree_ids(db: &impl crate::sqlite_rs_alias::QueryExecutor) -> SqlResult<Vec<Vec<u8>>> {
     let set = db.query(LIVE_TREE_IDS_SQL, &[]).await?;
     set.all()
+}
+
+pub const MARK_DOC_STALE_SQL: &str = include_str!("queries/mark_doc_stale.sql");
+pub async fn mark_doc_stale(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(MARK_DOC_STALE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id)]).await
 }
 
 pub const MEMBER_MARKER_LIVE_KEYS_SQL: &str = include_str!("queries/member_marker_live_keys.sql");
@@ -448,6 +478,16 @@ pub async fn pending_obj_keys(db: &impl crate::sqlite_rs_alias::QueryExecutor, n
 pub const PROMOTE_FRAGMENT_SQL: &str = include_str!("queries/promote_fragment.sql");
 pub async fn promote_fragment(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec<u8>, fragment_head: Vec<u8>, digest: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PROMOTE_FRAGMENT_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(fragment_head), crate::sqlite_rs_alias::IntoValue::into_value(digest)]).await
+}
+
+pub const RECORD_DOC_SOURCE_SQL: &str = include_str!("queries/record_doc_source.sql");
+pub async fn record_doc_source(db: &impl crate::sqlite_rs_alias::Executor, tree_id: Vec<u8>, source_peer: Vec<u8>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RECORD_DOC_SOURCE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(tree_id), crate::sqlite_rs_alias::IntoValue::into_value(source_peer)]).await
+}
+
+pub const RECORD_LAST_FULL_SYNC_SQL: &str = include_str!("queries/record_last_full_sync.sql");
+pub async fn record_last_full_sync(db: &impl crate::sqlite_rs_alias::Executor, peer: Vec<u8>, local_id: Vec<u8>, synced_at_ms: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RECORD_LAST_FULL_SYNC_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(peer), crate::sqlite_rs_alias::IntoValue::into_value(local_id), crate::sqlite_rs_alias::IntoValue::into_value(synced_at_ms)]).await
 }
 
 pub const REGISTER_DOCUMENT_SQL: &str = include_str!("queries/register_document.sql");

@@ -32,6 +32,7 @@ pub use facade::Connection;
 pub use facade::CreateError;
 pub use facade::Disconnected;
 pub use facade::DocEdit;
+pub use facade::DocFreshness;
 pub use facade::DocHeadState;
 pub use facade::DocReservation;
 pub use facade::Edited;
@@ -941,6 +942,8 @@ pub struct WallClock(_);
 impl WallClock {
     pub fn new(seconds: impl Fn() -> u64 + Send + Sync + 'static) -> Self;
     pub fn system() -> Self;
+    pub fn secs(&self) -> u64;
+    pub fn now_ms(&self) -> i64;
 }
 impl Clock for WallClock;
 impl std::fmt::Debug for WallClock;
@@ -1419,6 +1422,13 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         peer: Identifier,
     ) -> Result<(), SyncKeyhiveError>;
+    pub async fn doc_freshness(&self, document_id: &DocumentId) -> Option<DocFreshness>;
+    pub async fn mark_doc_stale(&self, document_id: &DocumentId);
+    pub async fn last_full_sync(
+        &self,
+        by: IndividualId,
+        peer: Identifier,
+    ) -> Option<i64>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1472,6 +1482,12 @@ impl<R: Send + 'static> DocEdit<R, Infallible> {
             &mut Transaction<'_>,
         ) -> Result<R, AutomergeError> + Send + 'static,
     ) -> Self;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DocFreshness {
+    pub source_peer: Option<Identifier>,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

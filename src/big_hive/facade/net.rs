@@ -1262,6 +1262,7 @@ impl<D: SqliteDb> Peers<D> {
         tasks.spawn(listener, manager);
         tasks.route(router);
         let content = Content::start(
+            db.clone(),
             parts.clone(),
             clock,
             rng.clone(),
@@ -2123,8 +2124,23 @@ async fn node_pump<D: SqliteDb>(
                 Event::Notified(session) => node.peers.notified(&node.hub, session),
             },
             _ = selection.budget_changed().fuse() => node.drivers.budget_changed().await,
-            // a part's sync fact moved: whoever waits on a subject looks again
-            _ = facts.next().fuse() => node.hub.peering(Peering::NetworkMoved),
+            // a part's sync fact moved: persist full-sync progress and let waiters look again
+            event = facts.next().fuse() => {
+                if event.fact == big_automata::driver::Fact::Synced
+                    && let Ok(peer) = <[u8; 32]>::try_from(event.peer.as_bytes())
+                {
+                    let local_id = *node.peers.us.as_bytes();
+                    let now_ms = node.peers.wall.now_ms();
+                    super::sync::record_last_full_sync(
+                        &node.peers.content.db,
+                        peer,
+                        local_id,
+                        now_ms,
+                    )
+                    .await;
+                }
+                node.hub.peering(Peering::NetworkMoved);
+            }
             command = commands.recv().fuse() => match command.expect("the node outlives the pump") {
                 Command::Select { peer, id, docs, done } => {
                     let applied = node.drivers.select(peer, id, docs).await;

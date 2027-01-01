@@ -171,11 +171,37 @@ impl SharedDoc<'_> {
         )
     }
 
-    /// Bring the document and its drawer's descriptor into this hive, dialing only if either is
-    /// missing. The reader's keys stay in the keyring, so both stay readable; its session does not
-    /// outlive this call.
+    /// Whether either the target document or its drawer descriptor has been marked stale.
+    pub(super) async fn is_stale(&self, hive: &Arc<Hive>) -> bool {
+        let Ok(doc) = crate::hive::document_id(self.doc) else {
+            return false;
+        };
+        let Ok(descriptor) = crate::hive::document_id(&self.drawer.doc()) else {
+            return false;
+        };
+        hive.doc_freshness(&doc).await.is_some_and(|f| f.stale)
+            || hive
+                .doc_freshness(&descriptor)
+                .await
+                .is_some_and(|f| f.stale)
+    }
+
+    /// Bring the document and its drawer's descriptor into this hive, dialing if either is missing
+    /// or marked stale. The reader's keys stay in the keyring, so both stay readable; its session
+    /// does not outlive this call.
     pub(super) async fn fetch(&self, drawers: &KeylineDrawers) -> Result<Fetched, FetchError> {
-        if let Some(held) = self.held(drawers.hive()).await? {
+        self.fetch_with(drawers, false).await
+    }
+
+    /// Like [`Self::fetch`], and when `refresh` is true pulls from a serving node even if both
+    /// documents are already held and not marked stale.
+    pub(super) async fn fetch_with(
+        &self,
+        drawers: &KeylineDrawers,
+        refresh: bool,
+    ) -> Result<Fetched, FetchError> {
+        let need_refresh = refresh || self.is_stale(drawers.hive()).await;
+        if !need_refresh && let Some(held) = self.held(drawers.hive()).await? {
             return Ok(held);
         }
         // Never recorded as served, and no longer so if it was: a node that stops in the middle of
@@ -199,9 +225,72 @@ impl SharedDoc<'_> {
                 .map(|observer| (Arc::clone(observer), reader, turn)),
         );
         drawers.serve_individual(reader).await;
-        let arrived = n0_future::time::timeout(self.wait, self.arrival(drawers, reader)).await;
+        let arrived = if need_refresh {
+            n0_future::time::timeout(self.wait, self.refresh_arrival(drawers, reader)).await
+        } else {
+            n0_future::time::timeout(self.wait, self.arrival(drawers, reader)).await
+        };
         served.stop().await;
         arrived.map_err(|_| FetchError::TimedOut)?
+    }
+
+    /// Pull both the drawer descriptor and the target document directly from a serving peer using
+    /// `sync_doc_with_peer`, clearing their staleness marks and recording the source peer.
+    async fn refresh_arrival(
+        &self,
+        drawers: &KeylineDrawers,
+        reader: IndividualId,
+    ) -> Result<Fetched, FetchError> {
+        let hive = drawers.hive();
+        let doc = crate::hive::document_id(self.doc).map_err(HostError::from)?;
+        let descriptor = crate::hive::document_id(&self.drawer.doc()).map_err(HostError::from)?;
+        let _doc_interest = hive
+            .interest(reader, Subject::Document(doc))
+            .await
+            .map_err(|_| HostError::from(InviteHostError::Failed("hive is draining".into())))?;
+        let _desc_interest = hive
+            .interest(reader, Subject::Document(descriptor))
+            .await
+            .map_err(|_| HostError::from(InviteHostError::Failed("hive is draining".into())))?;
+        let mut pause = PAUSE;
+        loop {
+            let contact = self.dial(drawers, reader).await?;
+            let peer: Identifier = ContactCard::from_bytes(&contact.card)
+                .map_err(|error| FetchError::Unreachable(format!("node card: {error}")))?
+                .id()
+                .into();
+            let synced = async {
+                hive.sync_keyhive_with_peer(reader, peer)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                hive.sync_doc_with_peer(reader, descriptor, peer)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                hive.sync_doc_with_peer(reader, doc, peer)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>(())
+            }
+            .await;
+            if let Ok(()) = synced
+                && let Some(held) = self.held(hive).await?
+            {
+                return Ok(held);
+            }
+            if let Err(error) = synced {
+                tracing::debug!(%reader, %peer, %error, "refresh pull retrying");
+            }
+            let local = GroupKey(Identifier::from(reader).to_bytes());
+            let wait = pause.mul_f64(rand::random());
+            tokio::select! {
+                () = n0_future::time::sleep(wait) => {}
+                () = drawers.invite_net().session_ended(local, &contact.card) => {
+                    tracing::debug!(%reader, ?wait, "put out before refresh finished");
+                    n0_future::time::sleep(wait).await;
+                }
+            }
+            pause = (pause * 2).min(MAX_PAUSE);
+        }
     }
 
     /// Wait until everything [`Self::held`] asks for has arrived.

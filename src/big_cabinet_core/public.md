@@ -238,8 +238,11 @@ struct DismissDrawer {
 }
 
 struct DocAvailability {
+    contentSource?: Option<String>,
     docId: String,
+    lastFullSyncAtMs?: Option<i64>,
     localUsability: "notObserved" | "noLocalContent" | "pendingMaterialization" | "usable",
+    stale: bool,
     syncDemand: bool,
 }
 
@@ -2406,6 +2409,9 @@ pub struct DocAvailability {
     pub doc_id: DocId,
     pub local_usability: LocalDocUsability,
     pub sync_demand: bool,
+    pub stale: bool,
+    pub content_source: Option<String>,
+    pub last_full_sync_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

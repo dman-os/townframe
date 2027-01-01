@@ -66,6 +66,24 @@ impl DocsService {
         }
     }
 
+    async fn freshness(
+        hive: &Hive,
+        by: IndividualId,
+        document: DocumentId,
+    ) -> (bool, Option<String>, Option<i64>) {
+        let Some(freshness) = hive.doc_freshness(&document).await else {
+            return (false, None, None);
+        };
+        let (content_source, last_full_sync_at_ms) = match freshness.source_peer {
+            Some(peer) => (
+                Some(big_cabinet_core::drawer::GroupKey(peer.to_bytes()).to_string()),
+                hive.last_full_sync(by, peer).await,
+            ),
+            None => (None, None),
+        };
+        (freshness.stale, content_source, last_full_sync_at_ms)
+    }
+
     async fn availability(
         &self,
         context: &RequestContext,
@@ -88,6 +106,8 @@ impl DocsService {
             .await
             .ok_or(DocsError::Denied)?;
         let local_usability = Self::local_usability(&self.hive, by, document).await;
+        let (stale, content_source, last_full_sync_at_ms) =
+            Self::freshness(&self.hive, by, document).await;
         authorize_availability(
             &self.capabilities,
             self.access.as_ref(),
@@ -105,6 +125,9 @@ impl DocsService {
                 .contains(&Subject::Document(document)),
             doc_id: params.doc_id,
             local_usability,
+            stale,
+            content_source,
+            last_full_sync_at_ms,
         })
     }
 
@@ -289,10 +312,15 @@ impl AvailabilityObserver {
                         return Ok(());
                     };
                     self.authorize().await?;
+                    let (stale, content_source, last_full_sync_at_ms) =
+                        DocsService::freshness(hive, by, document).await;
                     let snapshot = DocAvailability {
                         doc_id: doc_id.clone(),
                         local_usability: DocsService::local_usability(hive, by, document).await,
                         sync_demand: demand.borrow().contains(&Subject::Document(document)),
+                        stale,
+                        content_source,
+                        last_full_sync_at_ms,
                     };
                     if previous.as_ref() != Some(&snapshot) {
                         previous = Some(snapshot.clone());

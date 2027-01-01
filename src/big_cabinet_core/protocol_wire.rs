@@ -203,6 +203,9 @@ fn doc_availability_wire() {
                 doc_id: doc_id.clone(),
                 local_usability,
                 sync_demand,
+                stale: false,
+                content_source: None,
+                last_full_sync_at_ms: None,
             };
             wire(
                 &response,
@@ -210,6 +213,9 @@ fn doc_availability_wire() {
                     "docId": doc_id,
                     "localUsability": tag,
                     "syncDemand": sync_demand,
+                    "stale": false,
+                    "contentSource": null,
+                    "lastFullSyncAtMs": null,
                 }),
             );
         }

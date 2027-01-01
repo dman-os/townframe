@@ -283,6 +283,9 @@ async fn passive_query_neither_creates_workers_nor_acquires_demand() {
                 doc_id: doc_id.clone(),
                 local_usability: LocalDocUsability::NotObserved,
                 sync_demand: false,
+                stale: false,
+                content_source: None,
+                last_full_sync_at_ms: None,
             })
         );
         assert!(!node.holds(&doc_id).await);
@@ -295,6 +298,9 @@ async fn passive_query_neither_creates_workers_nor_acquires_demand() {
             doc_id,
             local_usability: LocalDocUsability::NoLocalContent,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         })
     );
     drop(interest);
@@ -345,6 +351,9 @@ async fn denied_queries_disclose_neither_known_nor_unknown_documents() {
             doc_id: known.clone(),
             local_usability: LocalDocUsability::Usable,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         })
     );
     node.retract(capability).await;
@@ -411,6 +420,9 @@ async fn scoped_stream_acquires_demand_and_reports_materialization_through_bindi
             doc_id: doc_id.clone(),
             local_usability: LocalDocUsability::NoLocalContent,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         }
     );
     node.hive
@@ -436,6 +448,9 @@ async fn scoped_stream_acquires_demand_and_reports_materialization_through_bindi
             doc_id,
             local_usability: LocalDocUsability::Usable,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         }
     );
     drop(events);
@@ -556,6 +571,9 @@ async fn quiet_retraction_ends_a_stream_without_repository_changes() {
             doc_id,
             local_usability: LocalDocUsability::NoLocalContent,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         }
     );
     node.retract(capability).await;
@@ -597,6 +615,9 @@ async fn scoped_drawer_membership_loss_ends_availability_quietly() {
             doc_id,
             local_usability: LocalDocUsability::NoLocalContent,
             sync_demand: true,
+            stale: false,
+            content_source: None,
+            last_full_sync_at_ms: None,
         }
     );
     node.access.set_drawer(drawer_id, BTreeSet::new());
@@ -618,6 +639,9 @@ async fn stream_context_cancellation_and_service_stop_are_quiet() {
         doc_id: doc_id.clone(),
         local_usability: LocalDocUsability::NoLocalContent,
         sync_demand: true,
+        stale: false,
+        content_source: None,
+        last_full_sync_at_ms: None,
     };
     let params = ObserveDocAvailability { capability, doc_id };
     let context = RequestContext::root();
@@ -765,4 +789,37 @@ async fn handler_honors_context_cancellation_and_service_stop() {
     drop(node.docs);
     node.hive.shutdown().await;
     node.authority_stop.stop().await;
+}
+
+#[tokio::test]
+async fn freshness_fields_surface_in_get_doc_availability() {
+    let node = Node::boot().await;
+    let doc_id = node.create(Node::unvalidated_content()).await;
+    let document = crate::hive::document_id(&doc_id).unwrap();
+    let capability = node
+        .capability(DocScope {
+            read: DocScope::read_all([doc_id.clone()]),
+            ..DocScope::default()
+        })
+        .await;
+    node.hive.hive.mark_doc_stale(&document).await;
+    let availability = node
+        .query(GetDocAvailability {
+            capability,
+            doc_id: doc_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        availability,
+        DocAvailability {
+            doc_id,
+            local_usability: LocalDocUsability::Usable,
+            sync_demand: false,
+            stale: true,
+            content_source: None,
+            last_full_sync_at_ms: None,
+        }
+    );
+    node.stop().await;
 }

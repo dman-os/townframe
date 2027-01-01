@@ -508,3 +508,145 @@ fn a_profile_documents_title_names_its_owner_before_the_profile_does() {
         assert_eq!(display_name(&doc, &profile).as_deref(), Some(named));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_and_refresh_pull_updated_profile_content() {
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let person = Person::new(1);
+    let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
+    let shared = Shared::found(&alice, &reader, |doc| person.profile(doc)).await;
+    let ticket = shared.ticket(&reader);
+    let held = hold(&bob, &ticket, &shared.node).await;
+    let profile_doc = crate::hive::document_id(&shared.doc).unwrap();
+    let serving_peer: Identifier =
+        keyhive_core::contact_card::ContactCard::from_bytes(&contact(&shared.node).unwrap().card)
+            .unwrap()
+            .id()
+            .into();
+
+    // Initial fetch reads "Alice".
+    let initial = bob
+        .drawers
+        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(initial.display_name.as_deref(), Some("Alice"));
+
+    // Alice updates her profile title to "Alice v2".
+    crate::keyline_drawers::invites::doc_ops::edit_hydrated(
+        &alice.test.hive,
+        &shared.doc,
+        shared.open.acting().device,
+        |tx| write_datum(tx, TITLE, &TextDatum::plain("Alice v2")),
+    )
+    .await
+    .unwrap();
+
+    // Plain Reach::Fetch while clean stays on the held copy.
+    let cached = bob
+        .drawers
+        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.display_name.as_deref(), Some("Alice"));
+
+    // Marking the document stale makes Reach::Fetch pull the update and clear stale.
+    bob.test.hive.mark_doc_stale(&profile_doc).await;
+    assert_eq!(
+        bob.test
+            .hive
+            .doc_freshness(&profile_doc)
+            .await
+            .map(|f| f.stale),
+        Some(true)
+    );
+    let refreshed = bob
+        .drawers
+        .read_profile_ticket_within(&held, "main", None, Reach::Fetch, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refreshed.display_name.as_deref(), Some("Alice v2"));
+    let freshness = bob.test.hive.doc_freshness(&profile_doc).await.unwrap();
+    assert!(!freshness.stale);
+    assert_eq!(freshness.source_peer, Some(serving_peer));
+    assert_put_away(&bob, &reader, &shared.node).await;
+
+    // Alice updates again; explicit Reach::Refresh pulls even without a staleness mark.
+    crate::keyline_drawers::invites::doc_ops::edit_hydrated(
+        &alice.test.hive,
+        &shared.doc,
+        shared.open.acting().device,
+        |tx| write_datum(tx, TITLE, &TextDatum::plain("Alice v3")),
+    )
+    .await
+    .unwrap();
+    let forced = bob
+        .drawers
+        .read_profile_ticket_within(&held, "main", None, Reach::Refresh, Duration::from_secs(20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(forced.display_name.as_deref(), Some("Alice v3"));
+    assert_put_away(&bob, &reader, &shared.node).await;
+
+    drop(shared.open);
+    bob.shutdown().await;
+    alice.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_doc_ticket_round_trips_through_verified_member_doc() {
+    let mesh = Mesh::start();
+    let alice = Site::boot(0, &mesh).await;
+    let bob = Site::boot(1, &mesh).await;
+    let person = Person::new(2);
+    let reader = PrekeyBundle::mint_single_prekey(&mut OsRng);
+    let shared = Shared::found(&alice, &reader, |doc| person.profile(doc)).await;
+    let ticket = shared.ticket(&reader);
+
+    let drawer = alice
+        .drawers
+        .create(big_cabinet_core::drawer::node::DocKind::everything(), false)
+        .await
+        .unwrap();
+    let founder = alice.drawers.realm(drawer).await.unwrap().group;
+
+    // Founder writes its own docTicket into its verified member doc.
+    let member_doc = alice
+        .drawers
+        .write_member_doc_ticket(drawer, founder, "profile", ticket, vec![shared.node])
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .drawers
+            .resolve_member_doc(drawer, founder)
+            .await
+            .unwrap(),
+        Some(member_doc)
+    );
+    let got = alice
+        .drawers
+        .read_member_doc_ticket_within(
+            drawer,
+            founder,
+            "profile",
+            None,
+            Reach::Fetch,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.display_name.as_deref(), Some("Alice"));
+    assert_eq!(got.status, VerificationStatus::ProfileOnly);
+
+    drop(shared.open);
+    bob.shutdown().await;
+    alice.shutdown().await;
+}

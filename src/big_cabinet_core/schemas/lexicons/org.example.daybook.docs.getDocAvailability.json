@@ -1,9 +1,19 @@
 {
   "defs": {
     "DocAvailability": {
+      "nullable": [
+        "contentSource",
+        "lastFullSyncAtMs"
+      ],
       "properties": {
+        "contentSource": {
+          "type": "string"
+        },
         "docId": {
           "type": "string"
+        },
+        "lastFullSyncAtMs": {
+          "type": "integer"
         },
         "localUsability": {
           "enum": [
@@ -14,6 +24,9 @@
           ],
           "type": "string"
         },
+        "stale": {
+          "type": "boolean"
+        },
         "syncDemand": {
           "type": "boolean"
         }
@@ -21,7 +34,8 @@
       "required": [
         "docId",
         "localUsability",
-        "syncDemand"
+        "syncDemand",
+        "stale"
       ],
       "type": "object"
     },
