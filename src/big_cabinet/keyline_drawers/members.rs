@@ -290,6 +290,13 @@ impl OpenDrawer {
             .member_metadata(&self.descriptor, &self.drawer().doc())
     }
 
+    /// The first roster document, only if the original binding still holds. Whoever follows it has
+    /// to verify its roots as well.
+    pub(super) fn roster_doc(&self) -> Option<&big_cabinet_core::DocId> {
+        let founded = self.founding.roster.as_ref()?;
+        (self.descriptor.roster.as_ref() == Some(founded)).then_some(founded)
+    }
+
     pub fn role_node(&self, role: RoleKind) -> Result<GroupKey, DrawerError> {
         self.role(role)
     }

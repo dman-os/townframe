@@ -1230,8 +1230,8 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
             .map(|view| (view.drawer, view.title))
             .collect::<Vec<_>>()
     };
-    let described = async || {
-        let metadata = client
+    let metadata = async || {
+        client
             .call_with(
                 RequestContext::root(),
                 operator.metadata(),
@@ -1241,7 +1241,10 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let described = async || {
+        let metadata = metadata().await;
         (metadata.title, metadata.description)
     };
 
@@ -1304,6 +1307,26 @@ async fn owners_title_a_drawer_and_only_those_who_may_read_it_see_that() {
     );
     change(&[(DESCRIPTION, None)]).await;
     assert_eq!(described().await, (Some("Old kitchen".into()), None));
+
+    // The documents it names are the drawer's own, and a caller edits them by their ids alone.
+    let named = metadata().await.docs;
+    let open = service.drawers.open_drawer(titled.drawer).await.unwrap();
+    let directory = open.descriptor();
+    assert_eq!(named.descriptor, descriptor);
+    assert_eq!(named.cipher_meta, directory.cipher_meta);
+    assert_eq!(named.roster, directory.roster);
+    assert!(named.roster.is_some());
+    assert_eq!(named.member_docs, directory.member_list);
+    assert_eq!(named.manager_meta, directory.manager_meta);
+    drop(open);
+    docs.write(
+        titled.drawer,
+        named.cipher_meta.as_ref().unwrap(),
+        &[(TITLE, Some("Members' kitchen"))],
+    )
+    .await
+    .unwrap();
+    assert_eq!(described().await.0, Some("Members' kitchen".into()));
 
     docs.stop().await;
     drop(service);
