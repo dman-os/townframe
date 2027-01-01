@@ -751,3 +751,129 @@ fn concurrent_entry_removals_merge_and_preserve_unseen_keys_in_gate() {
     assert!(after.is_listed());
     assert_eq!(after.removals, BTreeMap::from([("rem-c".into(), t3)]));
 }
+
+#[test]
+fn distinct_slots_and_removal_only_edits_reuse_actor_uuid_per_device_and_writer() {
+    use ed25519_dalek::Signer;
+    use ed25519_dalek::SigningKey;
+
+    let source = DocId::new([95; 32]);
+    let apply = |doc: &mut Automerge,
+                 device_seed: u8,
+                 writer_seed: u8,
+                 set: Vec<(DatumKey, Value)>,
+                 remove: BTreeSet<DatumKey>|
+     -> Uuid7 {
+        let device_key = SigningKey::from_bytes(&[device_seed; 32]);
+        let writer_key = SigningKey::from_bytes(&[writer_seed; 32]);
+        let device_id = IndividualId::try_from(device_key.verifying_key()).unwrap();
+        let writer_id = IndividualId::try_from(writer_key.verifying_key()).unwrap();
+        let sign = |key: &SigningKey, bytes: &[u8]| {
+            SignatureBytes::try_from(key.sign(bytes).to_bytes().as_slice()).unwrap()
+        };
+        doc.set_actor(doc_actor(&writer_id.to_bytes(), &source));
+        let draft = Draft::new(device_id, writer_id, set, remove)
+            .unwrap()
+            .against(doc)
+            .unwrap();
+        assert!(
+            !draft.set.is_empty() || !draft.remove.is_empty(),
+            "expected a non-empty draft"
+        );
+        let attribution = Attribution {
+            issuer: draft.issuer,
+            actor_uuid: draft.actor.unwrap_or_default(),
+            pubkey: draft.public_key,
+            actor_url: draft.url,
+        };
+        let certificate = attribution
+            .certificate(sign(&writer_key, &attribution.signing_bytes().unwrap()))
+            .unwrap();
+        let actor = Actor {
+            certificate,
+            actor_id: attribution.actor_uuid,
+            public_key: attribution.pubkey,
+            url: attribution.actor_url,
+            parent_actor_id: None,
+        };
+        let mut plan = Plan::change_datums(
+            source.clone(),
+            writer_id,
+            actor,
+            draft.set,
+            draft.remove,
+            draft.predecessors,
+        );
+        let mut tx = doc.transaction();
+        let claims = CODEC.stage(&mut tx, &mut plan, None).unwrap();
+        tx.rollback();
+        let signed = claims
+            .iter()
+            .map(|(k, c)| (k.clone(), sign(&device_key, &c.signing_bytes().unwrap())))
+            .collect();
+        let mut tx = doc.transaction();
+        CODEC
+            .stage(&mut tx, &mut plan, Some((&claims, &signed)))
+            .unwrap();
+        tx.commit();
+        attribution.actor_uuid
+    };
+
+    let mut doc = Automerge::new();
+    let slot_a = value("a", "first");
+    let u1 = apply(&mut doc, 1, 10, vec![slot_a.clone()], BTreeSet::new());
+    let u2 = apply(&mut doc, 1, 10, vec![value("b", "second")], BTreeSet::new());
+    assert_eq!(
+        u2, u1,
+        "editing a distinct slot by the same (device, writer) reuses actor_uuid"
+    );
+    let u3 = apply(&mut doc, 1, 10, vec![], BTreeSet::from([slot_a.0.clone()]));
+    assert_eq!(
+        u3, u1,
+        "removal-only edit by the same (device, writer) reuses actor_uuid"
+    );
+    let u_dev = apply(
+        &mut doc,
+        2,
+        10,
+        vec![value("c", "other-device")],
+        BTreeSet::new(),
+    );
+    assert_ne!(u_dev, u1, "different device gets its own actor_uuid");
+    let u_wri = apply(
+        &mut doc,
+        1,
+        20,
+        vec![value("d", "other-writer")],
+        BTreeSet::new(),
+    );
+    assert_ne!(u_wri, u1, "different writer gets its own actor_uuid");
+    assert_ne!(u_wri, u_dev);
+
+    let (_, datums) = doc.get(automerge::ROOT, "datums").unwrap().unwrap();
+    let (_, dmeta) = doc.get(&datums, DMETA_KEY).unwrap().unwrap();
+    let (_, actors) = doc.get(&dmeta, "actors").unwrap().unwrap();
+    let actor_ids: BTreeSet<String> = doc.keys(&actors).collect();
+    assert_eq!(
+        actor_ids,
+        BTreeSet::from([u1.to_string(), u_dev.to_string(), u_wri.to_string()])
+    );
+
+    let heads = doc.get_heads();
+    for (key, expected) in [
+        (slot_a.0, u1),
+        (value("b", "second").0, u1),
+        (value("c", "other-device").0, u_dev),
+        (value("d", "other-writer").0, u_wri),
+    ] {
+        let claims =
+            reconstruct_current_claims(&doc, &key, &heads, HistoryBudget::default()).unwrap();
+        let [entry] = claims.as_slice() else {
+            panic!("expected one current signature for {key}");
+        };
+        let ClaimHistoryResult::Accepted(claim) = &entry.result else {
+            panic!("{entry:?}");
+        };
+        assert_eq!(claim.signature.actor_uuid, expected, "slot {key}");
+    }
+}
