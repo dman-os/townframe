@@ -1464,6 +1464,74 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn roster_shard_links_ignore_empty_false_and_follow_true_or_absent() {
+    use std::collections::BTreeSet;
+
+    use big_cabinet_core::drawer::DrawerRosterShard;
+
+    let (hive, who) = people(1).await;
+    let (_, owner, open) = founded_by(&hive, who[0]).await;
+    let root = open.verified_roster_source().await.unwrap();
+    let root_id = crate::hive::doc_id(root);
+
+    let (false_id, _false_doc) = found_test_shard(&hive, owner, &open, None).await;
+    let (true_id, true_doc) = found_test_shard(&hive, owner, &open, None).await;
+    let (empty_obj_id, empty_obj_doc) = found_test_shard(&hive, owner, &open, None).await;
+    let key = |target: &big_cabinet_core::DocId| {
+        DatumKey::from_text(DrawerRosterShard::ID, target.to_string())
+            .expect("a valid shard link slot")
+    };
+
+    signed::edit(
+        &hive,
+        owner.device,
+        &root_id,
+        vec![
+            (key(&false_id), serde_json::json!({"empty": false})),
+            (key(&true_id), serde_json::json!({"empty": true})),
+            (key(&empty_obj_id), serde_json::json!({})),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let expected = BTreeSet::from([root, true_doc, empty_obj_doc]);
+    assert_eq!(
+        BTreeSet::from_iter(open.verified_roster_chain().await.unwrap()),
+        expected,
+        "verified_roster_chain ignores empty: false and follows empty: true and {{}}"
+    );
+    assert_eq!(
+        BTreeSet::from_iter(open.linked_rosters().await.unwrap()),
+        expected,
+        "linked_rosters ignores empty: false and follows empty: true and {{}}"
+    );
+
+    // Retracting a previously live link with `empty: false` drops it from both views.
+    signed::edit(
+        &hive,
+        owner.device,
+        &root_id,
+        vec![(key(&true_id), serde_json::json!({"empty": false}))],
+    )
+    .await
+    .unwrap();
+
+    let retracted = BTreeSet::from([root, empty_obj_doc]);
+    assert_eq!(
+        BTreeSet::from_iter(open.verified_roster_chain().await.unwrap()),
+        retracted
+    );
+    assert_eq!(
+        BTreeSet::from_iter(open.linked_rosters().await.unwrap()),
+        retracted
+    );
+
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
     let (hive, who) = people(3).await;
     let (drawer, owner, mut open) = founded_by(&hive, who[0]).await;
