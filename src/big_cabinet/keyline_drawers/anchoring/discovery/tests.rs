@@ -250,3 +250,110 @@ async fn cross_document_address_must_be_the_same_proxys_exclusive_publication() 
     drop((owner, reader, relay));
     hive.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_member_refills_a_cap_refused_anchor() {
+    use crate::index::Indexes;
+    use crate::keyline_drawers::invites::NoopInviteNetwork;
+    use crate::schema::SchemaRepo;
+
+    let test = test_hive::node(2).await;
+    let hive = test.hive;
+    let (indexes, stop_index) = Indexes::boot(
+        Arc::clone(&hive),
+        Arc::new(SchemaRepo::open([]).unwrap()),
+        test.db.clone(),
+        std::num::NonZeroUsize::new(2).unwrap(),
+    )
+    .await
+    .unwrap();
+    let drawers = Arc::new(
+        KeylineDrawers::open(
+            &hive,
+            test.db,
+            Arc::clone(&indexes.datum_set),
+            test.secrets,
+            test_hive::NODE,
+            Arc::new(NoopInviteNetwork),
+        )
+        .await
+        .unwrap(),
+    );
+    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+    let mut owner = drawers.open_drawer(drawer).await.unwrap();
+    let first_realm = test.people[0].invitee(&hive, drawer).await;
+    let second_realm = test.people[1].invitee(&hive, drawer).await;
+    let first_proxy = Identifier::from_bytes(first_realm.group.0).unwrap();
+    let second_proxy = Identifier::from_bytes(second_realm.group.0).unwrap();
+    owner.add_relay(first_proxy).await.unwrap();
+    owner.add_relay(second_proxy).await.unwrap();
+    let first = OpenDrawer::open(&hive, first_realm).await.unwrap();
+    let second = OpenDrawer::open(&hive, second_realm).await.unwrap();
+    let expires = Timestamp::from_second(4_000_000_000).unwrap();
+    // Fill the remaining supply slots from `first` (the founder's member document already holds 1).
+    let mut first_subjects = Vec::with_capacity(31);
+    for i in 0..31 {
+        let doc = announce(&first, None, vec![format!("dnode:iroh:first-{i}")], expires)
+            .await
+            .unwrap();
+        first_subjects.push(big_hive::Subject::Document(document_id(&doc).unwrap()));
+    }
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let discovery = tokio::spawn(discover(Arc::clone(&drawers), async {
+        stopped.await.unwrap()
+    }));
+    // Let discovery establish all 32 leases (founder member doc + 31 from `first`).
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let held = hive.interests(owner.acting().device);
+            if first_subjects.iter().all(|s| held.borrow().contains(s)) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("first relay fills all remaining anchor slots");
+
+    // Announce one more from `second`; it must be refused by the 32-slot cap.
+    let overflow = announce(
+        &second,
+        None,
+        vec!["dnode:iroh:second-overflow".into()],
+        expires,
+    )
+    .await
+    .unwrap();
+    let overflow_subject = big_hive::Subject::Document(document_id(&overflow).unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        !hive
+            .interests(owner.acting().device)
+            .borrow()
+            .contains(&overflow_subject),
+        "overflow anchor must stay unleased while all 32 slots are occupied"
+    );
+
+    // Removing `first` frees slots and must re-enumerate so `second`'s anchor gets leased.
+    owner.remove(first_proxy, None).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if hive
+                .interests(owner.acting().device)
+                .borrow()
+                .contains(&overflow_subject)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("overflow anchor is leased after removing a member frees slots");
+
+    stop.send(()).unwrap();
+    discovery.await.unwrap().unwrap();
+    stop_index.stop().await;
+    drop((indexes, drawers, owner, first, second));
+    hive.shutdown().await;
+}
