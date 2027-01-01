@@ -260,16 +260,15 @@ impl Hosting {
             let Ok(document) = document_id(&doc) else {
                 continue;
             };
-            match hive.agent_access_on(device, document.into()).await {
-                // Return the verified read scope even over quota. The runtime
-                // compares its cardinality with each agreement before constructing
-                // a pull budget, including after restart without any cached scope.
-                Some(Power::Relay) => {
-                    documents.insert(document.to_bytes());
-                }
-                // Listed without being shared: nobody can serve it from here.
-                None => {}
-                Some(_) => return Err(Error::Standing),
+            // Without a grant nobody can serve it from here. One this relay could read is not carried
+            // either, and must not take the rest of the drawer with it: any curator can list one, and
+            // any editor of a document can share it with a relay.
+            //
+            // Return the verified read scope even over quota. The runtime compares its cardinality
+            // with each agreement before constructing a pull budget, including after restart without
+            // any cached scope.
+            if hive.agent_access_on(device, document.into()).await == Some(Power::Relay) {
+                documents.insert(document.to_bytes());
             }
         }
         Ok((documents, main.clone()))

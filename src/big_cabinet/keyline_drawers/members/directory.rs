@@ -531,6 +531,39 @@ impl OpenDrawer {
         Ok(chain)
     }
 
+    /// The roster documents to fetch: the root, and every shard a roster that arrived links whose
+    /// grants verify. Unlike [`Self::verified_roster_chain`] this asks for one that has not arrived
+    /// instead of failing on it, and what is wrong with one link does not keep the others from coming.
+    pub(in crate::keyline_drawers) async fn linked_rosters(
+        &self,
+    ) -> Result<Vec<DocumentId>, DrawerError> {
+        let root = self.verified_roster_source().await?;
+        let clear_meta = self.directory_role(RoleKind::ClearMeta)?;
+        let owners = self.directory_role(RoleKind::Owners)?;
+        let curators = self.directory_role(RoleKind::Curators)?;
+        let mut linked = vec![root];
+        let mut level = 0..1;
+        for _ in 0..MAX_ROSTER_SHARD_DEPTH {
+            for at in level.clone() {
+                let links = match self.read_shard_links(&linked[at]).await {
+                    Ok(links) => links,
+                    Err(DrawerError::Draining) => return Err(DrawerError::Draining),
+                    Err(_) => continue,
+                };
+                for link in links {
+                    let shard = self.verify_roster_shard(&link, owners, clear_meta, curators);
+                    if let Ok(shard) = shard.await
+                        && !linked.contains(&shard)
+                    {
+                        linked.push(shard);
+                    }
+                }
+            }
+            level = level.end..linked.len();
+        }
+        Ok(linked)
+    }
+
     async fn read_shard_links(&self, shard: &DocumentId) -> Result<Vec<DocId>, DrawerError> {
         let Some(head_state) = self.hive.doc_head_state(shard).await else {
             return Err(DrawerError::Absent);

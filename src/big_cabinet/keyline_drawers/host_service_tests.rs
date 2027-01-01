@@ -194,6 +194,7 @@ async fn assert_unknown_drawer(
 /// `handle`, whose scope is this drawer and nothing else.
 async fn assert_scoped_add_remove_and_add_back(
     service: &super::Drawers,
+    operator: &Authorization,
     handle: big_cabinet_core::authority::CapId,
     drawer: DrawerId,
     doc: big_cabinet_core::DocId,
@@ -202,7 +203,7 @@ async fn assert_scoped_add_remove_and_add_back(
     let auth = Authorization::identity(handle);
     let call = RequestContext::root;
     let item = Item::doc(doc);
-    let add = async |command| {
+    let add = async |auth: &Authorization, command| {
         client
             .call_with(
                 call(),
@@ -215,7 +216,6 @@ async fn assert_scoped_add_remove_and_add_back(
                 },
             )
             .await
-            .unwrap()
     };
     let listed = async || {
         client
@@ -225,7 +225,13 @@ async fn assert_scoped_add_remove_and_add_back(
             .changes
     };
     assert_eq!(listed().await, []);
-    let added = add("scoped-add").await;
+    // The seat can edit the document, and the handle doesn't reach it through any drawer it names.
+    let denied = add(&auth, "scoped-add").await;
+    assert!(
+        matches!(denied, Err(ClientError::Method(DrawersError::Denied))),
+        "{denied:?}"
+    );
+    let added = add(operator, "operator-add").await.unwrap();
     assert_eq!(added.entry.item, item);
     assert_eq!(
         (added.entry.origin, added.entry.you_can),
@@ -247,7 +253,7 @@ async fn assert_scoped_add_remove_and_add_back(
     assert_eq!(removed.drawer_still_has, Can::Edit);
     assert_eq!(listed().await, []);
     // The same request under a new command, without a special capability, verb or roster cursor.
-    assert_eq!(add("scoped-add-back").await, added);
+    assert_eq!(add(&auth, "scoped-add-back").await.unwrap(), added);
     assert_eq!(listed().await, [Change::put(added.entry)]);
 }
 
@@ -547,7 +553,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     let reaches_stranger = mint(vec![stranger], false).await;
     assert_unknown_drawer(&service, &hive, reaches_stranger, stranger, doc.clone()).await;
     let (worker, _tasks) = start_datum_worker(service.drawers.datum_set(), &hive).await;
-    assert_scoped_add_remove_and_add_back(&service, handle, default.drawer, doc.clone()).await;
+    assert_scoped_add_remove_and_add_back(&service, &operator, handle, default.drawer, doc.clone()).await;
 
     let denied = client
         .call_with(

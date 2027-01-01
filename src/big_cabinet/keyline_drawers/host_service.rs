@@ -597,6 +597,7 @@ impl DrawersService {
             &self.drawers,
             caller.actor,
             caller.origin,
+            &caller.authority,
             params,
         )
         .await

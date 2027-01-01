@@ -103,15 +103,22 @@ Drawer ──relay──▶ Descriptor   (reverse edge: discovery, section 5)
 
 ### 3. The listing replaces the Automerge roster
 
-**Migration, 30 December:** The graph still decides the listing below. New drawers also reserve a separate
-Automerge roster, not yet a second listing source. The founding descriptor names it; a later deletion is not
-equivalent to a drawer founded without one. The descriptor and the roster have Meta and Owners Edit roots.
-Only the roster also has a revocable Curators Edit grant, replaced in the guarded rotation batch. Relays can
-read that roster through Meta, not the sensitive document. Neither a mutable marker nor a bare pointer is
-sufficient evidence to follow a source or transfer Edit. See the [migration gates](../superpowers/plans/2026-12-30-automerge-rosters.md)
-for why concurrent delistings and their reversals should stop depending on the signer's current standing.
+**Superseded, 31 December.** Automerge rosters decide what a drawer lists, and the rest of this section is history:
+no Delisted role is founded any more, and nothing is read from attestations.
 
-The roster is derived from the graph by **the current standing of the signer**:
+- The descriptor names the root roster, which can link shards. Each has Meta (Read) and Owners (Edit) roots and one
+  revocable Curators Edit grant, which the guarded rotation batch replaces. A pointer or a link is followed only once
+  those grants verify, and Edit is never transferred on the strength of a pointer alone.
+- An entry is listed if some roster states it and none states a removal. An add only clears the removals it has seen,
+  so a removal made at the same time wins.
+- What a curator listed stays listed after they lose the seat. The signer's standing counts when they write, not when
+  the roster is read.
+- Listing gives nobody access. What a seat may do with an entry is the seat's standing over the document.
+
+Relays read the rosters through Meta, and not the sensitive document. The reasons are in the
+[plan](../superpowers/plans/2026-12-30-automerge-rosters.md).
+
+The roster was derived from the graph by **the current standing of the signer**:
 
 - **Entries** = docs supplied into Shared by a signer who currently stands in Curators, plus owned docs (rooted in the
   Drawer node) attested by a current curator, minus docs with a live de-listing (a delegation to Delisted) signed by a
@@ -195,7 +202,7 @@ columns, with M members, D docs, `dev` devices per person:
 | Keyring compromised | new realm proxy group, re-admitted by others in each drawer | per drawer | | per doc |
 | Owner compromised | the drawer is finished | | | new drawer (section 10) |
 
-**Never rotates:** the Drawer node, Owners, Shared, Meta, Sensitive, Delisted, owned docs' root edges, the docs.
+**Never rotates:** the Drawer node, Owners, Shared, Meta, Sensitive, the rosters, owned docs' root edges, the docs.
 **Rotates:** Members, Curators, MemberManagers, Relays, Links.
 
 **Scale.** Reach rows grow with M × D per role generation and are never deleted (Keyline's "reach only grows"), which a

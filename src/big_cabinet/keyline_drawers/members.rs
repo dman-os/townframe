@@ -669,6 +669,24 @@ impl OpenDrawer {
     /// Rotation is refused if this build does not understand every role: an unhandled role may
     /// need its grants rewired to cut off the old generation or preserve the survivors' access.
     pub async fn rotate(&mut self, removed: Identifier) -> Result<(), DrawerError> {
+        loop {
+            let version = self.hive.certificate_version().await;
+            match self.rotate_at(removed, version).await {
+                // Read again what the plan would have copied: somebody may just have been removed.
+                Err(DrawerError::Plan(PlanError::Membership { .. }))
+                    if self.hive.certificate_version().await != version => {}
+                rotated => return rotated,
+            }
+        }
+    }
+
+    /// [`Self::rotate`], provided no certificate arrives after `version`. The new generation is a copy
+    /// of who is in the old one, and a copy of somebody whose removal it missed would let them back in.
+    async fn rotate_at(
+        &mut self,
+        removed: Identifier,
+        version: keyline::contract::Version,
+    ) -> Result<(), DrawerError> {
         let owners = self.administered(RoleKind::Owners).await?;
         // Keep this exhaustive so adding a role requires deciding how rotation handles it.
         for entry in &self.descriptor.roles {
@@ -801,6 +819,7 @@ impl OpenDrawer {
                 .revoke(identifier(old_members), inventory, false)
                 .revoke(identifier(old_curators), inventory, false);
         }
+        batch.annotate_at(version, |_| Box::pin(async { Some(vec![]) }));
         let mut next = self.descriptor.clone();
         for entry in &mut next.roles {
             match entry.role {
@@ -842,4 +861,4 @@ fn copy_non_admin(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -1193,7 +1193,7 @@ async fn a_curator_becomes_a_member_and_back_in_one_step() {
     hive.shutdown().await;
 }
 
-async fn found_test_shard(
+pub(in crate::keyline_drawers) async fn found_test_shard(
     hive: &Arc<Hive>,
     owner: Realm,
     open: &OpenDrawer,
@@ -1229,7 +1229,7 @@ async fn found_test_shard(
     (id, doc)
 }
 
-async fn link_test_shard(
+pub(in crate::keyline_drawers) async fn link_test_shard(
     hive: &Arc<Hive>,
     writer: IndividualId,
     from: DocumentId,
@@ -1389,6 +1389,10 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
             open.verified_roster_chain().await,
             Err(DrawerError::Absent)
         ));
+        // The ones there are to fetch are still asked for.
+        let (there, shard) = found_test_shard(&hive, owner, &open, None).await;
+        link_test_shard(&hive, owner.device, root, &there).await;
+        assert_eq!(open.linked_rosters().await.unwrap(), [root, shard]);
         drop(open);
         hive.shutdown().await;
     }
@@ -1541,4 +1545,35 @@ async fn rotating_managers_rotates_links_and_rejects_extra_meta_or_manager_meta_
         drop(open);
         hive.shutdown().await;
     }
+}
+
+/// The new generation copies who is in the old one, so a removal that lands while the copy is made must
+/// refuse it rather than be undone by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_during_a_rotation_is_not_undone() {
+    let (hive, who) = people(4).await;
+    let (drawer, _, mut open) = founded_by(&hive, who[0]).await;
+    let (_, manager) = invitee(&hive, who[1], drawer).await;
+    let (leaves, leaver) = invitee(&hive, who[2], drawer).await;
+    let (stays, stayer) = invitee(&hive, who[3], drawer).await;
+    open.add_member_manager(manager).await.unwrap();
+    open.add_member(leaver, Level::Edit).await.unwrap();
+    open.add_member(stayer, Level::Edit).await.unwrap();
+
+    let read = hive.certificate_version().await;
+    open.remove_member(leaver).await.unwrap();
+    let members = open.role_node(RoleKind::Members).unwrap();
+    assert!(matches!(
+        open.rotate_at(manager, read).await,
+        Err(DrawerError::Plan(PlanError::Membership { .. }))
+    ));
+    assert_eq!(open.role_node(RoleKind::Members).unwrap(), members);
+
+    open.rotate(manager).await.unwrap();
+    assert_ne!(open.role_node(RoleKind::Members).unwrap(), members);
+    let node = open.descriptor().drawer;
+    assert_eq!(power(&hive, &leaves, node).await, None);
+    assert_eq!(power(&hive, &stays, node).await, Some(Power::Edit));
+    drop(open);
+    hive.shutdown().await;
 }

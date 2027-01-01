@@ -23,6 +23,7 @@ use big_cabinet_core::drawer::ShareDoc;
 use big_cabinet_core::drawer::ShareId;
 use big_cabinet_core::drawer::Unshare;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::InventoryEntry;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::Added;
@@ -36,11 +37,18 @@ use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
+use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
+use sqlite_rs::SqlError;
 
+use super::listing_edits;
+use super::projected;
+use super::roster_sources;
+use super::target;
+use crate::keyline_drawers::descriptor_doc;
 use crate::keyline_drawers::host_service::tests::TestHost;
 use crate::keyline_drawers::host_service::tests::boot_test_host;
 use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
@@ -618,6 +626,176 @@ async fn a_scoped_handle_cannot_share_out_of_a_drawer_it_does_not_reach() {
         .await
         .unwrap();
     assert_eq!(read.entry.you_can, Can::Read);
+    fx.stop().await;
+}
+
+/// Whoever holds a handle on a drawer gets what its seat holds on what it lists, so a handle can't list
+/// something it does not already reach that far.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_handle_adds_only_what_it_reaches_already() {
+    let fx = Fixture::boot().await;
+    let drawers = &fx.host.service.drawers;
+    let device = drawers.realm(fx.drawer).await.unwrap().device;
+    let unlisted = fx.host.hive.create_doc(device, big_hive::NewDoc::default());
+    let unlisted = Item::doc(crate::hive::doc_id(unlisted.await.unwrap()));
+    let elsewhere = Item::doc(fx.doc_of(fx.other).await);
+
+    let one = fx.scoped([(fx.drawer, DrawerAccess::Write)]).await;
+    let both = [
+        (fx.drawer, DrawerAccess::Write),
+        (fx.other, DrawerAccess::Read),
+    ];
+    let both = fx.scoped(both).await;
+    for (id, auth, item) in [
+        ("unlisted", &one, &unlisted),
+        ("unlisted anywhere", &both, &unlisted),
+        ("elsewhere", &one, &elsewhere),
+    ] {
+        let denied = fx.add(auth, id, fx.drawer, item, Share::none()).await;
+        assert_eq!(refusal(denied), DrawersError::Denied, "{id}");
+    }
+    assert_eq!(fx.listed(fx.drawer).await, []);
+
+    let read = fx.add(&both, "read", fx.drawer, &elsewhere, Share::none());
+    assert_eq!(read.await.unwrap().entry.you_can, Can::None);
+    // What was taken out can be put back by whoever may change the list.
+    fx.add(&fx.operator, "add", fx.drawer, &unlisted, Share::none())
+        .await
+        .unwrap();
+    fx.remove(&one, "remove", fx.drawer, &unlisted)
+        .await
+        .unwrap();
+    let back = fx.add(&one, "back", fx.drawer, &unlisted, Share::none());
+    assert_eq!(back.await.unwrap().entry.you_can, Can::Edit);
+    fx.stop().await;
+}
+
+/// The seat reads and edits what a drawer keeps about itself by its office. Listing or sharing one
+/// would hand that to whoever may use the drawer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawers_own_documents_are_not_its_entries() {
+    let fx = Fixture::boot().await;
+    let drawers = &fx.host.service.drawers;
+    let member = fx.reader().await;
+    let open = drawers.open_drawer(fx.drawer).await.unwrap();
+    let about = open.descriptor();
+    let mut own = vec![
+        fx.drawer.doc(),
+        about.manager_meta.clone(),
+        about.member_list.clone(),
+        about.inventories[0].doc.clone(),
+    ];
+    own.extend(about.roster.clone());
+    own.extend(about.cipher_meta.clone());
+    let curators = open.role_node(RoleKind::Curators).unwrap();
+    let group = DocId::new(curators.0);
+    for (n, doc) in own.iter().chain([&group]).enumerate() {
+        let item = Item::doc(doc.clone());
+        for share in [Share::none(), Share::grant(Level::Read, fx.drawer)] {
+            let id = format!("add {n} {share:?}").replace(' ', "-");
+            let id = &id[..id.len().min(60)];
+            let reply = fx.add(&fx.operator, id, fx.drawer, &item, share).await;
+            assert_eq!(refusal(reply), DrawersError::InvalidRequest, "{n}");
+        }
+        let taken = Share::grant(Level::Read, fx.drawer);
+        let id = format!("take {n}");
+        let reply = fx.add(&fx.operator, &id, fx.other, &item, taken).await;
+        assert_eq!(refusal(reply), DrawersError::InvalidRequest, "{n}");
+        let id = format!("share {n}");
+        let reply = fx.share_doc(&fx.operator, &id, doc, member, Level::Read);
+        assert_eq!(refusal(reply.await), DrawersError::InvalidRequest, "{n}");
+    }
+    assert_eq!(fx.listed(fx.drawer).await, []);
+
+    // Another curator's node may write one in all the same.
+    let device = open.acting().device;
+    let sources = roster_sources(&open).await.unwrap();
+    for doc in &own {
+        let key = target(&Item::doc(doc.clone())).unwrap().key;
+        let edits = listing_edits(drawers, device, &sources, &key).await;
+        let mut plan = big_hive::Plan::<_, SqlError>::new(&fx.host.hive);
+        for (handle, edit) in edits.unwrap() {
+            plan.edit(&handle, device, edit);
+        }
+        fx.host.hive.write_docs(plan).await.unwrap();
+    }
+    projected(drawers, &open).await.unwrap();
+    let listed = fx.listed(fx.drawer).await;
+    assert_eq!(listed.len(), own.len());
+    assert!(listed.iter().all(|entry| entry.you_can == Can::None));
+    let reached = drawers.reached(fx.drawer, DrawerAccess::Write, None);
+    assert_eq!(reached.await.unwrap(), []);
+    // Being listed doesn't make one something to give away, and it can be taken out.
+    let manager_meta = Item::doc(about.manager_meta.clone());
+    let taken = Share::grant(Level::Edit, fx.drawer);
+    let reply = fx.add(&fx.operator, "taken", fx.other, &manager_meta, taken);
+    assert_eq!(refusal(reply.await), DrawersError::InvalidRequest);
+    fx.remove(&fx.operator, "out", fx.drawer, &manager_meta)
+        .await
+        .unwrap();
+    assert_eq!(fx.listed(fx.drawer).await.len(), own.len() - 1);
+    drop(open);
+    fx.stop().await;
+}
+
+/// A seat signs more edges than shares, and an id is only text.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_share_can_be_withdrawn_by_its_id() {
+    let fx = Fixture::boot().await;
+    let open = fx.host.service.drawers.open_drawer(fx.drawer).await;
+    let open = open.unwrap();
+    let device = open.acting().device;
+    let role = |role| open.role_node(role).unwrap();
+    let doc = fx.host.hive.create_doc(device, big_hive::NewDoc::default());
+    let doc = crate::hive::doc_id(doc.await.unwrap());
+    let group = fx.host.people[0].invitee(&fx.host.hive, fx.drawer).await.group;
+    let mut batch = big_hive::MembershipBatch::new();
+    let curators = GroupId::from(node(role(RoleKind::Curators)));
+    batch.add(node(group), curators, Power::Read);
+    open.commit(device, batch).await.unwrap();
+    for (audience, kind, subject) in [
+        (group, "drawer", role(RoleKind::Curators)),
+        (role(RoleKind::Curators), "drawer", role(RoleKind::Members)),
+        (role(RoleKind::Shared), "doc", GroupKey(doc.to_bytes32().unwrap())),
+    ] {
+        let id = format!("{}:{audience}:{kind}:{subject}", fx.drawer);
+        let share = ShareId::try_from(id).unwrap();
+        let reply = fx.unshare(&fx.operator, "role", &share).await;
+        assert_eq!(refusal(reply), DrawersError::UnknownShare { share });
+    }
+    drop(open);
+    fx.stop().await;
+}
+
+/// A descriptor can name any document as an inventory of its drawer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_descriptor_does_not_take_another_drawers_inventory() {
+    let fx = Fixture::boot().await;
+    let drawers = &fx.host.service.drawers;
+    let owner = drawers.open_drawer(fx.drawer).await.unwrap();
+    let inventory = owner.descriptor().inventories[0].clone();
+    let other = drawers.open_drawer(fx.other).await.unwrap();
+    let mut claims = other.descriptor().clone();
+    let own = claims.inventories[0].doc.clone();
+    claims.inventories.push(InventoryEntry {
+        name: "claimed".into(),
+        ..inventory.clone()
+    });
+    let steward = other.acting().steward;
+    edit_hydrated(&fx.host.hive, &fx.other.doc(), steward, move |tx| {
+        descriptor_doc::write(tx, &claims)
+    })
+    .await
+    .unwrap();
+    drop(other);
+    let other = drawers.open_drawer(fx.other).await.unwrap();
+    assert_eq!(other.descriptor().inventories.len(), 2);
+    drawers.track(&other).await.unwrap();
+    for (doc, drawer) in [(inventory.doc, fx.drawer), (own, fx.other)] {
+        let kept = drawers.inventory_drawer(&doc).await.unwrap();
+        assert_eq!(kept, Some(drawer));
+    }
+    drop((owner, other));
     fx.stop().await;
 }
 

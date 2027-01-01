@@ -94,9 +94,9 @@ impl Work {
             {
                 keys.extend(members.keys().map(|id| id.to_bytes()));
             }
-            // Shared and Delisted are rooted *in* the drawer. Watch incoming
-            // supplies too, including hidden documents whose reversal restores
-            // a listing but which are absent from the current selection.
+            // Shared is rooted *in* the drawer. Watch incoming supplies too: a grant
+            // into it can let the relay carry a document that was listed before it
+            // was shared, and so is absent from the current selection.
             if let Ok(drawer) = Identifier::from_bytes(root) {
                 keys.extend(
                     hive.supplies_into(drawer)

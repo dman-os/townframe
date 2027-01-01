@@ -44,6 +44,7 @@ use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_hive::DocEdit;
 use big_hive::DocReservation;
+use big_hive::Known;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Resource;
@@ -73,6 +74,10 @@ use crate::doc::commands::Kind;
 use crate::doc::commands::Record;
 use crate::doc::commands::State;
 use crate::hive::DocHandle;
+use crate::index::datum_set::RosterEntry;
+use crate::keyline_drawers::access::access_at;
+use crate::keyline_drawers::found::descriptor_by_edge;
+use crate::keyline_drawers::found::founded_under;
 use crate::keyline_drawers::invites::doc_ops::read_hydrated;
 use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
@@ -227,7 +232,8 @@ impl KeylineDrawers {
 
     /// `items` as entries of the drawer. `youCan` is what this node's own seat in this drawer may do,
     /// cut to what the caller's grant covers: a stronger seat in another drawer is not used silently.
-    /// It may do nothing with a child drawer whose certificates have not reached this node.
+    /// It may do nothing with a child drawer whose certificates have not reached this node, or with a
+    /// document this drawer keeps about itself.
     async fn entries_of(
         &self,
         open: &OpenDrawer,
@@ -237,13 +243,13 @@ impl KeylineDrawers {
         let drawer = open.drawer();
         let node = open.node();
         let seat = Identifier::from(open.acting().device);
-        let most = match caller {
-            DomainAuthority::Scoped(scope) if !scope.drawer_steward => scope
+        let most = narrowed(caller).map_or(Can::Edit, |scope| {
+            scope
                 .drawers
                 .get(&drawer)
-                .map_or(Can::None, |access| can_of_access(*access)),
-            _ => Can::Edit,
-        };
+                .map_or(Can::None, |access| can_of_access(*access))
+        });
+        let owners = self.owners_of(drawer).await?;
         let mut nodes = Vec::with_capacity(items.len());
         for item in &items {
             nodes.push(self.node_of_item(item).await?);
@@ -260,17 +266,15 @@ impl KeylineDrawers {
             .into_iter()
             .zip(nodes)
             .map(|(item, target)| {
-                let power = target.and_then(|target| held[&target]);
+                let edges = target.map_or(&[][..], |target| &about[&target]);
+                let own = owners.is_some_and(|owners| founded_under(edges, owners));
+                let power = target.filter(|_| !own).and_then(|target| held[&target]);
                 // Rooted in this drawer when it was created, so the drawer owns it.
-                let owned = target
-                    .and_then(|target| about.get(&target))
-                    .is_some_and(|edges| {
-                        edges.iter().any(|edge| {
-                            edge.issuer == edge.subject
-                                && edge.audience == node
-                                && edge.conveys >= Some(Power::Edit)
-                        })
-                    });
+                let owned = edges.iter().any(|edge| {
+                    edge.issuer == edge.subject
+                        && edge.audience == node
+                        && edge.conveys >= Some(Power::Edit)
+                });
                 Entry {
                     item,
                     you_can: can_of_power(power).min(most),
@@ -325,6 +329,180 @@ fn target(item: &Item) -> Result<Target, EntryError> {
         key: DatumKey::from_text(tag, doc.to_string()).map_err(|_| EntryError::Invalid)?,
         doc,
     })
+}
+
+fn access_of(level: Level) -> DrawerAccess {
+    match level {
+        Level::Read => DrawerAccess::Read,
+        Level::Edit => DrawerAccess::Write,
+    }
+}
+
+/// The scope of a caller that may only use the drawers its handle names. Anybody else speaks for the
+/// whole node, and no drawer bounds them.
+fn narrowed(caller: &DomainAuthority<HostScope>) -> Option<&HostScope> {
+    match caller {
+        DomainAuthority::Scoped(scope) if !scope.drawer_steward => Some(scope),
+        _ => None,
+    }
+}
+
+/// What this node's seats would do for a caller goes past what the caller may do. These say no
+/// before a seat signs anything.
+impl KeylineDrawers {
+    /// Refuse a name that is not a document's, and a document `drawer` keeps about itself. Giving a
+    /// drawer's own documents away, or listing them for everyone who holds a handle on it, would
+    /// hand out the seat's own office there.
+    async fn require_content(
+        &self,
+        drawer: DrawerId,
+        doc: DocumentId,
+        known: &[Option<Known>],
+    ) -> Result<(), HostError> {
+        if !known.contains(&self.hive.known_as(doc.into()).await) {
+            return Err(EntryError::Invalid.into());
+        }
+        let owners = self.owners_of(drawer).await?;
+        let node = Identifier::from(doc);
+        let about = self.hive.delegations_about(&[node]).await;
+        if owners.is_some_and(|owners| founded_under(&about[&node], owners)) {
+            return Err(EntryError::Invalid.into());
+        }
+        Ok(())
+    }
+
+    /// What `scope` lets its holder do with `doc` through `drawer`, which has to list it. A handle
+    /// that may change what the drawer lists also covers what was taken out, to add it back.
+    async fn scope_over(
+        &self,
+        scope: &HostScope,
+        drawer: DrawerId,
+        doc: &DocId,
+    ) -> Result<Option<DrawerAccess>, HostError> {
+        let Some(access) = scope.drawers.get(&drawer).copied() else {
+            return Ok(None);
+        };
+        let key = target(&Item::doc(doc.clone()))?.key;
+        let state = self.index.listing_state(drawer, &key).await;
+        let stated = state.map_err(repository)?.is_some_and(|state| {
+            if state.removed {
+                access >= DrawerAccess::Write
+            } else {
+                state.listed
+            }
+        });
+        let Some(realm) = self.realms.get(drawer).await?.filter(|_| stated) else {
+            return Ok(None);
+        };
+        let node = crate::hive::document_id(doc)?.into();
+        let power = self.hive.standing(node, &[realm.device.into()]).await[0];
+        Ok(access_at(power).map(|held| held.min(access)))
+    }
+
+    /// Refuse `caller` an `add` it could use to reach more than it does. Everybody whose handle names
+    /// the drawer gets what its seat holds on the item, this caller too.
+    async fn require_may_add(
+        &self,
+        caller: &DomainAuthority<HostScope>,
+        open: &OpenDrawer,
+        params: &AddEntry,
+    ) -> Result<(), HostError> {
+        let drawer = open.drawer();
+        let share = match &params.share {
+            Share::None(_) => None,
+            Share::Grant(share) => Some(share),
+            Share::Unknown(_) => return Err(EntryError::Invalid.into()),
+        };
+        let doc = match &params.item {
+            Item::Doc(item) => &item.doc,
+            Item::Drawer(child) => {
+                let (Some(share), Some(_)) = (share, narrowed(caller)) else {
+                    return Ok(());
+                };
+                let key = target(&params.item)?.key;
+                let state = self.index.listing_state(share.from, &key).await;
+                let listed = |state: RosterEntry| state.listed && !state.removed;
+                return if child.drawer == share.from
+                    || state.map_err(repository)?.is_some_and(listed)
+                {
+                    Ok(())
+                } else {
+                    Err(EntryError::Denied {
+                        action: DenyAction::Share,
+                    }
+                    .into())
+                };
+            }
+            Item::Unknown(_) => return Err(EntryError::Invalid.into()),
+        };
+        let document = crate::hive::document_id(doc).map_err(|_| EntryError::Invalid)?;
+        // A document of another node may be listed before anything of it has arrived here.
+        let known = [Some(Known::Document), None];
+        self.require_content(drawer, document, &known).await?;
+        if let Some(share) = share {
+            self.require_may_share(caller, share.from, document, doc, share.level)
+                .await?;
+        }
+        let Some(scope) = narrowed(caller) else {
+            return Ok(());
+        };
+        let seat = Identifier::from(open.acting().device);
+        let power = self.hive.standing(document.into(), &[seat]).await[0];
+        let gives = access_at(power).unwrap_or(DrawerAccess::Read);
+        for named in scope.drawers.keys() {
+            if self.scope_over(scope, *named, doc).await? >= Some(gives) {
+                return Ok(());
+            }
+        }
+        Err(EntryError::Denied {
+            action: DenyAction::Curate,
+        }
+        .into())
+    }
+
+    /// Whether `made` is on something a share can be on. The seat signs other edges too, and an id is
+    /// only text.
+    async fn is_shareable(&self, seat: &OpenDrawer, made: &Made) -> Result<bool, HostError> {
+        Ok(match made.resource {
+            Resource::Doc(doc) => {
+                let document = [Some(Known::Document)];
+                match self.require_content(made.from, doc, &document).await {
+                    Ok(()) => true,
+                    Err(HostError::Entry(EntryError::Invalid)) => false,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => {
+                let links = seat.descriptor().role(&RoleKind::Links);
+                let subject = made.subject();
+                links.is_some_and(|links| links.0 == subject.to_bytes())
+                    || descriptor_by_edge(&self.hive, subject).await.is_some()
+            }
+        })
+    }
+
+    /// Refuse to give away `doc` from `from` unless it is content the caller itself has there, at
+    /// `level` or more.
+    async fn require_may_share(
+        &self,
+        caller: &DomainAuthority<HostScope>,
+        from: DrawerId,
+        document: DocumentId,
+        doc: &DocId,
+        level: Level,
+    ) -> Result<(), HostError> {
+        self.require_content(from, document, &[Some(Known::Document)])
+            .await?;
+        if let Some(scope) = narrowed(caller)
+            && self.scope_over(scope, from, doc).await? < Some(access_of(level))
+        {
+            return Err(EntryError::Denied {
+                action: DenyAction::Share,
+            }
+            .into());
+        }
+        Ok(())
+    }
 }
 
 /// Refuse a caller whose seat may not change what the drawer lists.
@@ -715,7 +893,7 @@ pub(in crate::keyline_drawers) async fn add_entry(
     params: AddEntry,
 ) -> Result<Added, HostError> {
     let command = Command {
-        id: params.command,
+        id: params.command.clone(),
         kind: Kind::AddEntry,
         actor,
         digest: crate::doc::pipeline::digest(&(
@@ -731,6 +909,7 @@ pub(in crate::keyline_drawers) async fn add_entry(
     let open = drawers.open_drawer(params.drawer).await?;
     if receipt.is_none() {
         require_curator(&open).await?;
+        drawers.require_may_add(caller, &open, &params).await?;
         let device = open.acting().device;
         let (share, grant) = match &params.share {
             Share::None(_) => (None, None),
@@ -856,6 +1035,7 @@ pub(in crate::keyline_drawers) async fn share_doc(
     drawers: &KeylineDrawers,
     actor: Uuid7,
     origin: Option<Uuid7>,
+    caller: &DomainAuthority<HostScope>,
     params: ShareDoc,
 ) -> Result<Shared, HostError> {
     let command = Command {
@@ -875,10 +1055,17 @@ pub(in crate::keyline_drawers) async fn share_doc(
     let mut receipt = command.receipt(drawers).await?;
     if receipt.is_none() {
         let seat = drawers.open_drawer(params.from).await?;
+        drawers
+            .require_may_share(caller, params.from, document, &params.doc, params.level)
+            .await?;
         let power = power_of(params.level);
         require_held(drawers, &seat, document.into(), power).await?;
         let MemberId(member) = params.with;
-        if seat.member_standing(member).await? == MemberStanding::None {
+        // A relay carries what it can't read, so nothing is shared with one.
+        if matches!(
+            seat.member_standing(member).await?,
+            MemberStanding::None | MemberStanding::Relay
+        ) {
             return Err(DrawerError::NotAMember(member).into());
         }
         let made = Made {
@@ -922,6 +1109,9 @@ pub(in crate::keyline_drawers) async fn unshare(
         return Ok(());
     }
     let seat = drawers.open_drawer(made.from).await?;
+    if !drawers.is_shareable(&seat, &made).await? {
+        return Err(HostError::UnknownShare(params.share));
+    }
     let by = seat.acting().device;
     let edges = made.edges(drawers, by).await;
     if edges.is_empty() {

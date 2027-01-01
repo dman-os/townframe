@@ -35,6 +35,7 @@ use crate::keyline_drawers::follow::follow;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::host::RealmObserver;
+use crate::keyline_drawers::signed;
 use crate::keyline_drawers::test_hive::NODE;
 use crate::keyline_drawers::test_hive::TestNode;
 use crate::keyline_drawers::test_hive::index;
@@ -774,6 +775,45 @@ async fn a_plain_member_syncs_and_reads_the_cipher_metadata() {
     mesh.shutdown().await;
 }
 
+/// A roster shard is linked by the root, so nobody asks for it by the drawer's id. A member's node has
+/// to fetch it from the link to list what only the shard states.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_fetches_the_roster_shards_and_lists_what_they_state() {
+    use crate::keyline_drawers::members::tests::found_test_shard;
+    use crate::keyline_drawers::members::tests::link_test_shard;
+    use crate::keyline_drawers::test_hive::doc_entry;
+
+    let read = Standing::Member {
+        level: MemberLevel::Read,
+    };
+    let (mesh, alice, bob, target) = admitted(KnownInviteGrantRole::MemberRead, read).await;
+    let hive = &alice.test.hive;
+    let open = alice.drawers.open_drawer(target).await.unwrap();
+    let realm = *open.acting();
+    let (shard, shard_doc) = found_test_shard(hive, realm, &open, None).await;
+    let doc = hive.create_doc(realm.device, big_hive::NewDoc::default());
+    let doc = crate::hive::doc_id(doc.await.unwrap());
+    signed::edit(hive, realm.device, &shard, vec![doc_entry(&doc)])
+        .await
+        .unwrap();
+    let root = open.verified_roster_source().await.unwrap();
+    link_test_shard(hive, realm.device, root, &shard).await;
+    drop(open);
+    let (worker, _tasks) = start_datum_worker(bob.drawers.datum_set(), &bob.test.hive).await;
+
+    until("bob lists what the shard states", || async {
+        let listed = bob.drawers.datum_set().listed(target).await.unwrap();
+        listed.contains(&doc)
+    })
+    .await;
+    let wanted = metadata_docs(&bob).await;
+    assert!(wanted.contains(&crate::hive::doc_id(shard_doc)));
+    worker.stop().await;
+    bob.shutdown().await;
+    alice.shutdown().await;
+    mesh.shutdown().await;
+}
+
 /// Admitting a bid under a `relay` invite grants the Relays role: the admitted realm stands in
 /// the drawer as `Standing::Relay`, not as a member, so it mirrors without reading.
 #[tokio::test(flavor = "multi_thread")]
@@ -889,10 +929,10 @@ async fn close_refuses_to_mark_the_record_closed_without_the_invite_descriptor()
         .await;
     assert!(close.is_err(), "closing without the descriptor must fail");
     let listed = owner.drawers.list_invites(drawer).await.unwrap();
-    assert_eq!(
-        listed.invites[0].status.known(),
-        Some(KnownInviteRecordStatus::Open)
-    );
+    assert_eq!(listed.invites.len(), 2);
+    for invite in listed.invites {
+        assert_eq!(invite.status.known(), Some(KnownInviteRecordStatus::Open));
+    }
     drop(open);
     owner.shutdown().await;
     mesh.shutdown().await;

@@ -22,8 +22,10 @@ use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 use service_utils_rs::RequestContext;
 
+use super::found::founded_under;
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::host::repository;
 use super::members::DrawerError;
 use super::members::OpenDrawer;
 use crate::authority::Holder;
@@ -112,50 +114,6 @@ impl KeylineAccess {
         }
     }
 
-    /// What this node may do with each document `drawer` lists: at most `ceiling`, and no more than
-    /// the realm device there holds over the document itself. One it can't read is left out.
-    async fn reached(
-        &self,
-        drawer: DrawerId,
-        ceiling: DrawerAccess,
-        documents: Option<&BTreeSet<DocId>>,
-    ) -> Result<Vec<(DocId, DrawerAccess)>, AccessError> {
-        let index = self.drawers.datum_set();
-        let listed = match documents {
-            Some(only) => index.listed_among(drawer, only).await,
-            None => index.listed(drawer).await,
-        }
-        .map_err(unavailable)?;
-        let device = Identifier::from(
-            self.drawers
-                .realm(drawer)
-                .await
-                .map_err(unavailable)?
-                .device,
-        );
-        // A name in a roster need not be a document's.
-        let (docs, asks): (Vec<_>, Vec<_>) = listed
-            .into_iter()
-            .filter_map(|doc| {
-                let node = doc_node(&doc).ok()?;
-                Some((doc, (device, node)))
-            })
-            .unzip();
-        let held = self.hive.standing_over(&asks).await;
-        Ok(docs
-            .into_iter()
-            .zip(held)
-            .filter_map(|(doc, power)| {
-                let level = match power? {
-                    Power::Relay => return None,
-                    Power::Read => DrawerAccess::Read,
-                    Power::Edit | Power::Admin => DrawerAccess::Write,
-                };
-                Some((doc, level.min(ceiling)))
-            })
-            .collect())
-    }
-
     /// What this node's realm in the drawer lets it do: the standing of the realm's group.
     async fn in_drawer(&self, drawer: DrawerId) -> Result<Option<DrawerAccess>, AccessError> {
         self.drawers
@@ -163,6 +121,60 @@ impl KeylineAccess {
             .await
             .map(|standing| standing.and_then(access_of))
             .map_err(unavailable)
+    }
+}
+
+/// What a drawer entry gives whoever may use the drawer, when the seat there holds `power` over it.
+pub(super) fn access_at(power: Option<Power>) -> Option<DrawerAccess> {
+    match power? {
+        Power::Relay => None,
+        Power::Read => Some(DrawerAccess::Read),
+        Power::Edit | Power::Admin => Some(DrawerAccess::Write),
+    }
+}
+
+impl KeylineDrawers {
+    /// What this node may do with each document `drawer` lists: at most `ceiling`, and no more than
+    /// the realm device there holds over the document itself. One it can't read is left out, and so
+    /// is one the drawer keeps about itself ([`founded_under`]): the seat reaches those as a member or
+    /// a manager, whatever a roster says.
+    pub(super) async fn reached(
+        &self,
+        drawer: DrawerId,
+        ceiling: DrawerAccess,
+        documents: Option<&BTreeSet<DocId>>,
+    ) -> Result<Vec<(DocId, DrawerAccess)>, HostError> {
+        let index = self.datum_set();
+        let listed = match documents {
+            Some(only) => index.listed_among(drawer, only).await,
+            None => index.listed(drawer).await,
+        }
+        .map_err(repository)?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let device = Identifier::from(self.realm(drawer).await?.device);
+        let Some(owners) = self.owners_of(drawer).await? else {
+            return Ok(Vec::new());
+        };
+        // A name in a roster need not be a document's.
+        let (docs, nodes): (Vec<_>, Vec<_>) = listed
+            .into_iter()
+            .filter_map(|doc| {
+                let node = doc_node(&doc).ok()?;
+                Some((doc, node))
+            })
+            .unzip();
+        let asks: Vec<_> = nodes.iter().map(|node| (device, *node)).collect();
+        let held = self.hive().standing_over(&asks).await;
+        let about = self.hive().delegations_about(&nodes).await;
+        Ok(docs
+            .into_iter()
+            .zip(nodes)
+            .zip(held)
+            .filter(|((_, node), _)| !founded_under(&about[node], owners))
+            .filter_map(|((doc, _), power)| Some((doc, access_at(power)?.min(ceiling))))
+            .collect())
     }
 }
 
@@ -272,8 +284,10 @@ impl DocAccess for KeylineAccess {
                 return Ok(None);
             }
             Ok(Some(
-                self.reached(drawer, DrawerAccess::Read, None)
-                    .await?
+                self.drawers
+                    .reached(drawer, DrawerAccess::Read, None)
+                    .await
+                    .map_err(unavailable)?
                     .into_iter()
                     .map(|(doc, _)| doc)
                     .collect(),
@@ -326,7 +340,12 @@ impl DocAccess for KeylineAccess {
                     // the drawer covers.
                     docs.insert(drawer_id.clone(), DrawerAccess::Read);
                 }
-                for (doc, level) in self.reached(drawer, level, documents).await? {
+                for (doc, level) in self
+                    .drawers
+                    .reached(drawer, level, documents)
+                    .await
+                    .map_err(unavailable)?
+                {
                     let best = docs.entry(doc).or_insert(level);
                     *best = (*best).max(level);
                 }

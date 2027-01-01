@@ -87,6 +87,24 @@ pub async fn listed_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListingStateRow {
+    pub listed: i64,
+    pub removed: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for ListingStateRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(ListingStateRow { listed: row.get::<i64>("listed")?, removed: row.get::<i64>("removed")? })
+    }
+}
+
+pub const LISTING_STATE_SQL: &str = include_str!("queries/listing_state.sql");
+pub async fn listing_state(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer: Vec<u8>, datum_tag: String, target: String) -> SqlResult<Option<ListingStateRow>> {
+    let set = db.query(LISTING_STATE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(datum_tag), crate::sqlite_rs_alias::IntoValue::into_value(target)]).await?;
+    set.optional()
+}
+
 pub const PUT_ACCESS_POSITION_SQL: &str = include_str!("queries/put_access_position.sql");
 pub async fn put_access_position(db: &impl crate::sqlite_rs_alias::Executor, position: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PUT_ACCESS_POSITION_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(position)]).await
