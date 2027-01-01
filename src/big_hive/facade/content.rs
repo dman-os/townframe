@@ -224,6 +224,7 @@ type SessionOf = Box<dyn Fn(&PeerKey) -> Option<Session> + Send + Sync>;
 pub(super) struct Puller<D: SqliteDb> {
     inner: Arc<SubductionPull<Node<D>, SessionOf, SedimentreeStore<D, CountLeadingZeroBytes>>>,
     selection: crate::sync::selection::Selection,
+    db: D,
 }
 
 impl<D: SqliteDb> crate::sync::Pull for Puller<D> {
@@ -232,15 +233,21 @@ impl<D: SqliteDb> crate::sync::Pull for Puller<D> {
         peer: &PeerKey,
         tree: sedimentree_core::id::SedimentreeId,
     ) -> utils_rs::prelude::Res<()> {
-        if !self.selection.restricted() {
-            return self.inner.pull(peer, tree).await;
+        let pulled = if !self.selection.restricted() {
+            self.inner.pull(peer, tree).await
+        } else {
+            let source = PeerId::new(peer.as_bytes().try_into()?);
+            let inner = Arc::clone(&self.inner);
+            let peer = peer.clone();
+            self.selection
+                .round(source, tree, async move { inner.pull(&peer, tree).await })
+                .await?
+        };
+        if pulled.is_ok() {
+            let source: [u8; 32] = peer.as_bytes().try_into()?;
+            super::sync::record_doc_source(&self.db, *tree.as_bytes(), source).await;
         }
-        let source = PeerId::new(peer.as_bytes().try_into()?);
-        let inner = Arc::clone(&self.inner);
-        let peer = peer.clone();
-        self.selection
-            .round(source, tree, async move { inner.pull(&peer, tree).await })
-            .await?
+        pulled
     }
     async fn holds(
         &self,
@@ -333,6 +340,7 @@ type ObjectRoutes = BTreeMap<[u8; 32], BTreeMap<ObjKey, BTreeSet<Subject>>>;
 /// The content path of the hive: the sync backend, and a driver per connected peer.
 pub(super) struct Content<D: SqliteDb> {
     pub(super) selection: crate::sync::selection::Selection,
+    pub(super) db: D,
     sync: SyncOf<D>,
     parts: HivePartStore<D>,
     clock: Clock,
@@ -375,6 +383,7 @@ impl<D: SqliteDb> Content<D> {
     /// Open the content path over `parts`. No peer is connected yet.
     #[expect(clippy::too_many_arguments, reason = "the pieces of one content path")]
     pub(super) fn start(
+        db: D,
         parts: HivePartStore<D>,
         clock: Clock,
         rng: big_automata::kit::Rng,
@@ -399,6 +408,7 @@ impl<D: SqliteDb> Content<D> {
             Puller {
                 inner: Arc::new(SubductionPull::new(node, sessions, trees)),
                 selection: selection.clone(),
+                db: db.clone(),
             },
             Naming {
                 docs,
@@ -410,6 +420,7 @@ impl<D: SqliteDb> Content<D> {
         );
         Self {
             selection,
+            db,
             sync,
             parts,
             clock,

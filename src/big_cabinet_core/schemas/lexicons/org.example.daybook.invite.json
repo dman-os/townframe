@@ -56,6 +56,12 @@
           "ref": "#InviteNotice",
           "type": "ref"
         },
+        "sharedGroup": {
+          "type": "string"
+        },
+        "sharedRoot": {
+          "type": "string"
+        },
         "status": {
           "knownValues": [
             "open",
@@ -76,6 +82,8 @@
         "status",
         "notice",
         "usher",
+        "sharedGroup",
+        "sharedRoot",
         "bidAt",
         "collectAt",
         "nonce",

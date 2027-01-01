@@ -52,6 +52,7 @@ pub use facade::Connection;
 pub use facade::CreateError;
 pub use facade::Disconnected;
 pub use facade::DocEdit;
+pub use facade::DocFreshness;
 pub use facade::DocHeadState;
 pub use facade::DocReservation;
 pub use facade::Edited;

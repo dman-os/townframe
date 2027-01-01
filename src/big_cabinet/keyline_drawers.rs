@@ -16,7 +16,6 @@ pub mod found;
 pub mod host;
 pub mod host_service;
 pub mod invites;
-mod member_profile;
 pub mod members;
 mod own_profile;
 pub mod placement;

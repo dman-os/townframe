@@ -1050,14 +1050,10 @@ async fn list_entries_requires_read_and_reads_a_snapshot_for_a_read_handle() {
 async fn list_members_skips_malformed_rows_and_undecodable_details() {
     use automerge::ReadDoc;
     use automerge::transaction::Transactable;
-    use big_cabinet_core::DatumKey;
-    use big_cabinet_core::DatumReference;
-    use big_cabinet_core::ReferenceDocId;
     use big_cabinet_core::anchoring::DrawerMember;
     use big_cabinet_core::anchoring::MemberRole;
     use big_cabinet_core::datum::DatumMember;
     use big_cabinet_core::drawer::GroupKey;
-    use big_cabinet_core::profile::Profile;
 
     use crate::keyline_drawers::invites::doc_ops;
 
@@ -1085,49 +1081,15 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
     let garbled = people[0].invitee(&hive, drawer.drawer).await.group;
     let undecodable_row = people[0].invitee(&hive, drawer.drawer).await.group;
 
-    let readable = doc_ops::stage_datum(
-        "main",
-        &Profile {
-            display_name: Some("Bob".into()),
-            attestation: None,
-            extra: Default::default(),
-        },
-    )
-    .unwrap();
-    let mut undecodable = automerge::AutoCommit::new();
-    let datums = undecodable
-        .put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
-        .unwrap();
-    undecodable
-        .put(&datums, format!("{}/main", Profile::ID), "not a profile")
-        .unwrap();
-    let undecodable = automerge::Automerge::load(&undecodable.save()).unwrap();
-    let mut profiles = vec![];
-    for content in [readable, undecodable] {
-        let doc = hive
-            .create_doc(
-                open.acting().steward,
-                big_hive::NewDoc {
-                    content: Some(content),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        profiles.push(DatumReference::new(
-            ReferenceDocId::Concrete(crate::hive::doc_id(doc)),
-            DatumKey::from_text(Profile::ID, "main").unwrap(),
-        ));
-    }
-    let [readable, undecodable] = profiles.try_into().unwrap();
+    let member_doc = big_cabinet_core::DocId::new([8; 32]);
     // The right length and encoding for a key, but not a point on the curve.
     let off_curve = (0..=u8::MAX)
         .map(|byte| [byte; 32])
         .find(|bytes| Identifier::from_bytes(*bytes).is_err())
         .expect("about half of all encodings are not points");
     let rows = [
-        (named.to_string(), Some(readable)),
-        (garbled.to_string(), Some(undecodable)),
+        (named.to_string(), Some(member_doc.clone())),
+        (garbled.to_string(), None),
         ("not-a-key".to_owned(), None),
         (GroupKey(off_curve).to_string(), None),
     ];
@@ -1136,11 +1098,10 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
         &open.descriptor().member_list,
         open.acting().device,
         move |tx| {
-            rows.into_iter().try_for_each(|(slot, profile)| {
+            rows.into_iter().try_for_each(|(slot, doc)| {
                 let row = DrawerMember {
                     role: MemberRole::MemberRead,
-                    profile,
-                    identity: None,
+                    doc,
                     removed_at: None,
                     extra: Default::default(),
                 };
@@ -1174,19 +1135,21 @@ async fn list_members_skips_malformed_rows_and_undecodable_details() {
         .await
         .unwrap();
     assert_eq!(roster.members.len(), 3, "{roster:?}");
-    for (proxy, has_profile, display_name) in [
-        (owner, false, None),
-        (named, true, Some("Bob")),
-        (garbled, true, None),
-    ] {
+    // The binding is opaque: Cabinet returns it without following or interpreting it.
+    for (proxy, doc) in [(named, Some(member_doc.clone())), (garbled, None)] {
         let entry = roster
             .members
             .iter()
             .find(|entry| entry.member == MemberId(proxy))
             .expect("a valid row is listed");
-        assert_eq!(entry.profile_ref.is_some(), has_profile, "{entry:?}");
-        assert_eq!(entry.display_name.as_deref(), display_name, "{entry:?}");
+        assert_eq!(entry.doc, doc, "{entry:?}");
     }
+    assert!(
+        roster
+            .members
+            .iter()
+            .any(|entry| entry.member == MemberId(owner))
+    );
 
     drop(open);
     drop(service);

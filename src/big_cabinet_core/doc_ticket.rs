@@ -17,8 +17,10 @@ use crate::drawer::node::DrawerId;
 /// `org.example.daybook.docTicket`: which document, the key to read it with, and where to dial.
 ///
 /// Whoever reads a ticket can read the document, and with [`PrekeyBundleAccess`] also holds the
-/// reader's signing key. So a drawer keeps its members' tickets in its `ManagerMeta` document, where
-/// owners and member managers alone read them, and never in the member list, which relays read too.
+/// reader's signing key. Under the 2026-12-31 interim acceptance (ADR
+/// `2026-12-30-identities-and-optional-profiles`), a participant may carry a ticket in its own
+/// member document until the published-keys reader mechanism replaces `PrekeyBundleAccess`. Never
+/// place a ticket in the member list, which relays read too.
 #[macros::datum(authority = "org.example.daybook")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

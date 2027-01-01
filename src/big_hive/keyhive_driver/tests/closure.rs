@@ -603,3 +603,373 @@ async fn a_welcome_proof_may_only_establish_its_group() {
     let (_, delegations, _) = stored(&world.db).await;
     assert!(delegations > 0, "the group's founding is kept");
 }
+
+fn is_cgka_add(event: &StaticEvent<Ref>) -> bool {
+    let StaticEvent::CgkaOperation(signed) = event else {
+        return false;
+    };
+    let op: beekem::operation::CgkaOperation = signed.encoded().decode().unwrap();
+    matches!(op.change, beekem::operation::CgkaChange::Add { .. })
+}
+
+fn delegation_of(
+    event: &StaticEvent<Ref>,
+) -> Option<(Identifier, keyline::delegation::Delegation)> {
+    match event {
+        StaticEvent::Delegated(signed) => {
+            Some((signed.issuer(), signed.encoded().decode().unwrap()))
+        }
+        _ => None,
+    }
+}
+
+/// Extract a group's establishing events from `events` (its own delegations and `owner`'s prekeys).
+fn group_proof(
+    group: Identifier,
+    owner: Identifier,
+    events: &[StaticEvent<Ref>],
+) -> Vec<StaticEvent<Ref>> {
+    events
+        .iter()
+        .filter(|event| match event {
+            StaticEvent::Delegated(_) => {
+                delegation_of(event).is_some_and(|(_, d)| d.subject == group)
+            }
+            StaticEvent::PrekeysExpanded(signed) => signed.issuer() == owner,
+            StaticEvent::PrekeyRotated(signed) => signed.issuer() == owner,
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+/// A valid doc proof with every tampered variant `establishes_doc` must reject.
+async fn doc_proof_tampered_cases(
+    founder: &super::world::Peer,
+    proxy: keyhive_core::principal::group::id::GroupId,
+    shared_id: Identifier,
+    other_group_id: Identifier,
+    proof: &[StaticEvent<Ref>],
+    proxy_proof: &[StaticEvent<Ref>],
+) -> Vec<(&'static str, Identifier, Vec<StaticEvent<Ref>>)> {
+    let proxy_id = Identifier::from(proxy);
+    let stranger = peer().await;
+    let extra = peer().await;
+    founder
+        .ingest_unsorted_static_events(introduction(&extra).await)
+        .await;
+    let over_rooted_id = founder
+        .generate_doc_with_roots(
+            vec![
+                (proxy_id, Power::Edit),
+                (shared_id, Power::Read),
+                (other_group_id, Power::Edit),
+            ],
+            nonempty::nonempty![[0; 32]],
+        )
+        .await
+        .unwrap();
+    let other_doc_id = founder
+        .generate_doc_with_roots(
+            vec![(proxy_id, Power::Edit), (shared_id, Power::Read)],
+            nonempty::nonempty![[0; 32]],
+        )
+        .await
+        .unwrap();
+    let foreign_cgka: Vec<_> = history(founder)
+        .await
+        .into_iter()
+        .filter(|event| {
+            let StaticEvent::CgkaOperation(signed) = event else {
+                return false;
+            };
+            let op: beekem::operation::CgkaOperation = signed.encoded().decode().unwrap();
+            Identifier::from(op.doc_id) == Identifier::from(other_doc_id)
+        })
+        .collect();
+    founder
+        .add_member(
+            Identifier::from(extra.id()),
+            MemberedId::GroupId(proxy),
+            Power::Edit,
+        )
+        .await
+        .unwrap();
+    founder
+        .revoke_member(
+            Identifier::from(extra.id()),
+            false,
+            MemberedId::GroupId(proxy),
+        )
+        .await
+        .unwrap();
+    let revocation = history(founder)
+        .await
+        .into_iter()
+        .find(|event| matches!(event, StaticEvent::Revoked(_)))
+        .expect("revoking extra emits a Revoked event");
+    let over_rooted = crate::keyhive_driver::filter_doc_events(
+        Identifier::from(over_rooted_id),
+        history(founder).await,
+    );
+    assert!(
+        !crate::keyhive_driver::establishes_doc(
+            Identifier::from(over_rooted_id),
+            proxy_id,
+            shared_id,
+            &over_rooted,
+        ),
+        "an extra Edit root is refused"
+    );
+    let mut with_revocation = proof.to_vec();
+    with_revocation.push(revocation);
+    vec![
+        ("wrong shared", other_group_id, proof.to_vec()),
+        ("revocation", shared_id, with_revocation),
+        (
+            "foreign delegation",
+            shared_id,
+            proof.iter().chain(proxy_proof).cloned().collect(),
+        ),
+        (
+            "foreign cgka",
+            shared_id,
+            proof.iter().chain(&foreign_cgka).cloned().collect(),
+        ),
+        (
+            "stranger prekey",
+            shared_id,
+            proof
+                .iter()
+                .cloned()
+                .chain(introduction(&stranger).await)
+                .collect(),
+        ),
+        (
+            "missing shared root",
+            shared_id,
+            proof
+                .iter()
+                .filter(|e| delegation_of(e).is_none_or(|(_, d)| d.audience != shared_id))
+                .cloned()
+                .collect(),
+        ),
+        (
+            "missing cgka add",
+            shared_id,
+            proof.iter().filter(|e| !is_cgka_add(e)).cloned().collect(),
+        ),
+        (
+            "over WELCOME_MAX_EVENTS",
+            shared_id,
+            proof
+                .iter()
+                .cycle()
+                .take(crate::keyhive_driver::WELCOME_MAX_EVENTS + 1)
+                .cloned()
+                .collect(),
+        ),
+    ]
+}
+
+/// A document welcome proof may only establish one freshly founded member document with exact
+/// `(proxy, Edit)` and `(shared, Read)` roots, its founding CGKA ops (`Add` + initial `Update`),
+/// and the prekeys of the named participants.
+#[tokio::test]
+async fn a_doc_welcome_proof_may_only_establish_its_document() {
+    let world = World::on(fresh_db().await).await;
+    let founder = peer().await;
+    world.introduce_us_to(&founder).await;
+    let proxy = founder.generate_group(vec![]).await.unwrap();
+    let shared = founder.generate_group(vec![]).await.unwrap();
+    let other_group = founder.generate_group(vec![]).await.unwrap();
+    // Match admission: the receiving manager stands over `shared`, which is why keyhive accepts
+    // the welcomed document's CGKA operations into its graph rather than leaving them pending.
+    founder
+        .add_member(
+            world.identifier(),
+            keyhive_core::principal::membered::id::MemberedId::GroupId(shared),
+            Power::Read,
+        )
+        .await
+        .unwrap();
+    let (proxy_id, shared_id, other_group_id, founder_id) = (
+        Identifier::from(proxy),
+        Identifier::from(shared),
+        Identifier::from(other_group),
+        Identifier::from(founder.id()),
+    );
+    let doc_id = founder
+        .generate_doc_with_roots(
+            vec![(proxy_id, Power::Edit), (shared_id, Power::Read)],
+            nonempty::nonempty![[0; 32]],
+        )
+        .await
+        .unwrap();
+    let doc = Identifier::from(doc_id);
+    let all = history(&founder).await;
+    let proxy_proof = group_proof(proxy_id, founder_id, &all);
+    let shared_proof = group_proof(shared_id, founder_id, &all);
+    let proof = crate::keyhive_driver::filter_doc_events(doc, all);
+
+    assert!(crate::keyhive_driver::establishes_doc(
+        doc, proxy_id, shared_id, &proof
+    ));
+    assert!(
+        proof.iter().any(is_cgka_add),
+        "filter_doc_events keeps the founding CGKA Add op"
+    );
+    assert!(
+        proof.iter().all(|event| match event {
+            StaticEvent::Delegated(_) =>
+                delegation_of(event).is_some_and(|(issuer, d)| d.subject == doc && issuer == doc),
+            StaticEvent::Revoked(_) => false,
+            _ => true,
+        }),
+        "filter_doc_events keeps only root edges of doc and drops revocations and proxy delegations"
+    );
+
+    let tampered = doc_proof_tampered_cases(
+        &founder,
+        proxy,
+        shared_id,
+        other_group_id,
+        &proof,
+        &proxy_proof,
+    )
+    .await;
+
+    let (taken, _) = driven(&world, quick(), async |handle, _| {
+        handle
+            .welcome(proxy_id, founder_id, &proxy_proof)
+            .await
+            .unwrap();
+        handle
+            .welcome(shared_id, founder_id, &shared_proof)
+            .await
+            .unwrap();
+        for (label, expected_shared, batch) in &tampered {
+            assert_eq!(
+                handle
+                    .handle
+                    .welcome_doc(handle.us, doc, proxy_id, *expected_shared, batch)
+                    .await,
+                Err(crate::keyhive_driver::MembershipError::NotAProof),
+                "tampered batch ({label}) must be refused"
+            );
+        }
+        assert!(
+            !keyhive_sqlite::SqliteKeyhiveStore::<Ref, Database>::has_cgka_ops(&world.db, doc_id)
+                .await
+                .unwrap(),
+            "refused batches must leave no CGKA ops"
+        );
+        handle
+            .handle
+            .welcome_doc(handle.us, doc, proxy_id, shared_id, &proof)
+            .await
+    })
+    .await;
+    taken.expect("the valid doc proof is welcomed");
+    assert!(
+        keyhive_sqlite::SqliteKeyhiveStore::<Ref, Database>::has_cgka_ops(&world.db, doc_id)
+            .await
+            .unwrap(),
+        "welcomed doc has CGKA ops so known_as reports Known::Document"
+    );
+    assert_eq!(
+        keyline_sqlite::effective_power(&world.db, doc, proxy_id)
+            .await
+            .unwrap(),
+        Some(Power::Edit)
+    );
+    assert_eq!(
+        keyline_sqlite::effective_power(&world.db, doc, shared_id)
+            .await
+            .unwrap(),
+        Some(Power::Read)
+    );
+    assert_eq!(
+        stored(&world.db).await.2,
+        0,
+        "welcomed doc proof leaves no pending events"
+    );
+}
+
+/// A root welcome proof may only carry a single self-signed root edge of `subject` to a distinct
+/// audience; anything else is refused without writing to Keyline.
+#[tokio::test]
+async fn a_root_welcome_proof_may_only_establish_its_subject() {
+    let world = World::on(fresh_db().await).await;
+    let founder = peer().await;
+    let drawer = founder.generate_group(vec![]).await.unwrap();
+    let shared = founder.generate_group(vec![]).await.unwrap();
+    let other = founder.generate_group(vec![]).await.unwrap();
+    let (drawer_id, shared_id, other_id, founder_id) = (
+        Identifier::from(drawer),
+        Identifier::from(shared),
+        Identifier::from(other),
+        Identifier::from(founder.id()),
+    );
+    founder
+        .add_member(
+            drawer_id,
+            keyhive_core::principal::membered::id::MemberedId::GroupId(shared),
+            Power::Edit,
+        )
+        .await
+        .unwrap();
+    let all = history(&founder).await;
+    let root = all
+        .iter()
+        .find(|e| crate::keyhive_driver::is_root_edge_of(shared_id, e))
+        .expect("shared has a self-signed root edge")
+        .clone();
+    let non_root = all
+        .iter()
+        .find(|e| {
+            delegation_of(e)
+                .is_some_and(|(issuer, d)| d.subject == shared_id && issuer != shared_id)
+        })
+        .expect("shared has a non-root delegation")
+        .clone();
+    let (valid, wrong_subject, rejected_non_root) = driven(&world, quick(), async |handle, _| {
+        let wrong = handle.handle.welcome_root(handle.us, other_id, &root).await;
+        let non = handle
+            .handle
+            .welcome_root(handle.us, shared_id, &non_root)
+            .await;
+        let ok = handle
+            .handle
+            .welcome_root(handle.us, shared_id, &root)
+            .await;
+        (ok, wrong, non)
+    })
+    .await
+    .0;
+    assert_eq!(
+        wrong_subject,
+        Err(crate::keyhive_driver::MembershipError::NotAProof)
+    );
+    assert_eq!(
+        rejected_non_root,
+        Err(crate::keyhive_driver::MembershipError::NotAProof)
+    );
+    valid.expect("valid root edge is welcomed");
+    assert!(!crate::keyhive_driver::establishes_root(
+        shared_id,
+        &[root.clone(), non_root]
+    ));
+    assert!(!crate::keyhive_driver::establishes_root(shared_id, &[]));
+    assert!(!crate::keyhive_driver::establishes_root(
+        shared_id,
+        &group_proof(shared_id, founder_id, &all),
+    ));
+    assert_eq!(stored(&world.db).await, (0, 1, 0));
+    assert_eq!(
+        keyline_sqlite::effective_power(&world.db, shared_id, founder_id)
+            .await
+            .unwrap(),
+        Some(Power::Admin)
+    );
+}

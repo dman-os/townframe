@@ -229,6 +229,7 @@ mod spawn;
 pub(crate) use spawn::NodeSpawn;
 
 mod sync;
+pub use sync::DocFreshness;
 pub use sync::SyncDocError;
 pub use sync::SyncDocReceipt;
 pub use sync::SyncKeyhiveError;

@@ -62,6 +62,7 @@ use keyline::certificate::Certificate;
 use keyline::certificate::CertificateId;
 use keyline::contract::Keyline;
 use keyline::delegation::Delegation;
+use keyline::power::Power;
 use keyline::revocation::Revocation;
 use sqlite_rs::SqliteDb;
 
@@ -72,6 +73,13 @@ use super::Operation;
 use super::fault;
 use crate::keyhive_driver::Ref;
 
+/// What a CGKA operation does, as far as the closure and welcome filters need.
+enum CgkaKind {
+    Add(Identifier),
+    Update,
+    Remove,
+}
+
 /// An event, decoded as far as the filter needs.
 enum Parsed {
     Delegation {
@@ -79,6 +87,7 @@ enum Parsed {
         subject: Identifier,
         audience: Identifier,
         issuer: Identifier,
+        power: Power,
     },
     Revocation {
         revoked: Digest<Delegation>,
@@ -86,7 +95,7 @@ enum Parsed {
     Cgka {
         doc: Identifier,
         issuer: Identifier,
-        added: Option<Identifier>,
+        kind: CgkaKind,
     },
     Prekey {
         issuer: Identifier,
@@ -107,6 +116,7 @@ fn try_parse(event: &StaticEvent<Ref>) -> Option<Parsed> {
                 subject: delegation.subject,
                 audience: delegation.audience,
                 issuer: signed.issuer(),
+                power: delegation.power,
             }
         }
         StaticEvent::Revoked(signed) => {
@@ -120,9 +130,10 @@ fn try_parse(event: &StaticEvent<Ref>) -> Option<Parsed> {
             Parsed::Cgka {
                 doc: Identifier::from(op.doc_id),
                 issuer: signed.issuer(),
-                added: match &op.change {
-                    CgkaChange::Add { added_id, .. } => Some(added_id.id()),
-                    _ => None,
+                kind: match &op.change {
+                    CgkaChange::Add { added_id, .. } => CgkaKind::Add(added_id.id()),
+                    CgkaChange::Update { .. } => CgkaKind::Update,
+                    CgkaChange::Remove { .. } => CgkaKind::Remove,
                 },
             }
         }
@@ -296,11 +307,13 @@ fn keep(events: Vec<StaticEvent<Ref>>, inputs: Inputs) -> (Vec<StaticEvent<Ref>>
                 kept
             }
             Parsed::Revocation { revoked: target } => revoked.get(target).is_some_and(&in_scope),
-            Parsed::Cgka { doc, issuer, added } => {
+            Parsed::Cgka { doc, issuer, kind } => {
                 let kept = reach.contains(doc);
                 if kept {
                     known.insert(*issuer);
-                    known.extend(*added);
+                    if let CgkaKind::Add(added) = kind {
+                        known.insert(*added);
+                    }
                 }
                 kept
             }
@@ -361,6 +374,7 @@ pub(crate) fn establishes(
             subject,
             audience,
             issuer,
+            ..
         } = event
             && *subject == group
         {
@@ -386,6 +400,166 @@ pub(crate) fn establishes(
             Parsed::Cgka { .. } => false,
             Parsed::Prekey { issuer } => named.contains(issuer),
         })
+}
+
+/// Keep only the events that belong to a freshly founded document's establishment: root
+/// delegations signed by `doc` about `doc`, `doc`'s own CGKA operations, and the prekey
+/// operations of the individuals named by those root delegations and CGKA `Add` operations.
+/// Revocations and events about any other subject (such as `proxy`'s own delegations included in
+/// a Keyline closure read) are dropped.
+pub(crate) fn filter_doc_events(
+    doc: Identifier,
+    events: Vec<StaticEvent<Ref>>,
+) -> Vec<StaticEvent<Ref>> {
+    let parsed: Vec<Parsed> = events.iter().map(parse).collect();
+    let mut named = BTreeSet::new();
+    let mut keeps = Vec::with_capacity(parsed.len());
+    for event in &parsed {
+        let kept = match event {
+            Parsed::Delegation {
+                subject,
+                issuer,
+                audience,
+                ..
+            } => {
+                let kept = *subject == doc && *issuer == doc;
+                if kept {
+                    named.extend([*issuer, *audience]);
+                }
+                kept
+            }
+            Parsed::Cgka {
+                doc: op_doc,
+                issuer,
+                kind,
+            } => {
+                let kept = *op_doc == doc;
+                // Only `Add` names new participants; `DocumentState::generate`'s initial `Update`
+                // is signed by the owner, who is already named by its `Add`.
+                if kept && let CgkaKind::Add(added) = kind {
+                    named.extend([*issuer, *added]);
+                }
+                kept
+            }
+            Parsed::Revocation { .. } | Parsed::Prekey { .. } => false,
+        };
+        keeps.push(kept);
+    }
+    for (event, kept) in parsed.iter().zip(&mut keeps) {
+        if let Parsed::Prekey { issuer } = event {
+            *kept = named.contains(issuer);
+        }
+    }
+    events
+        .into_iter()
+        .zip(keeps)
+        .filter_map(|(event, kept)| kept.then_some(event))
+        .collect()
+}
+
+/// Whether `events` is only what establishes a freshly founded member document `doc` (see
+/// [`LockedOp::Ingest`]'s `welcome`):
+///
+/// - at most [`WELCOME_MAX_EVENTS`] events, all decoding under [`try_parse`];
+/// - no revocations;
+/// - every delegation has `subject == doc`, `issuer == doc` (signed by `doc`'s ephemeral founding
+///   key), and `(audience, power)` strictly either `(proxy, Power::Edit)` or `(shared, Power::Read)`,
+///   with both roots present;
+/// - every CGKA operation is for `doc` and is `Add` or `Update` (never `Remove`), with at least
+///   one `Add` (keyhive's `DocumentState::generate` always emits one `Add` per founder followed by
+///   one owner `Update`);
+/// - every prekey operation is issued by an individual named by a root delegation (`issuer` or
+///   `audience`) or a CGKA `Add` operation (`issuer` or `added`).
+///
+/// `Update` operations do not extend `named`, so an attacker cannot smuggle a stranger's prekey
+/// operation behind a bogus `Update`; the owner who signs the founding `Update` is already named
+/// by its `Add`. Signatures and CGKA authorization are keyhive's to verify on ingest.
+pub(crate) fn establishes_doc(
+    doc: Identifier,
+    proxy: Identifier,
+    shared: Identifier,
+    events: &[StaticEvent<Ref>],
+) -> bool {
+    if events.len() > WELCOME_MAX_EVENTS {
+        return false;
+    }
+    let Some(parsed) = events.iter().map(try_parse).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let mut named = BTreeSet::new();
+    let (mut has_proxy_edit, mut has_shared_read, mut has_add) = (false, false, false);
+    for event in &parsed {
+        match event {
+            Parsed::Delegation {
+                subject,
+                issuer,
+                audience,
+                power,
+                ..
+            } => {
+                if *subject != doc || *issuer != doc {
+                    return false;
+                }
+                let is_proxy = *audience == proxy && *power == Power::Edit;
+                let is_shared = *audience == shared && *power == Power::Read;
+                if !is_proxy && !is_shared {
+                    return false;
+                }
+                has_proxy_edit |= is_proxy;
+                has_shared_read |= is_shared;
+                named.extend([*issuer, *audience]);
+            }
+            Parsed::Revocation { .. } => return false,
+            Parsed::Cgka {
+                doc: op_doc,
+                issuer,
+                kind,
+            } => {
+                if *op_doc != doc {
+                    return false;
+                }
+                match kind {
+                    CgkaKind::Add(added) => {
+                        has_add = true;
+                        named.extend([*issuer, *added]);
+                    }
+                    CgkaKind::Update => {}
+                    CgkaKind::Remove => return false,
+                }
+            }
+            Parsed::Prekey { .. } => {}
+        }
+    }
+    has_proxy_edit
+        && has_shared_read
+        && has_add
+        && parsed.iter().all(|event| match event {
+            Parsed::Prekey { issuer } => named.contains(issuer),
+            _ => true,
+        })
+}
+
+/// Whether `event` is a single self-signed root edge of `subject` (`issuer == subject`,
+/// `delegation.subject == subject`, `audience != subject`).
+pub(crate) fn is_root_edge_of(subject: Identifier, event: &StaticEvent<Ref>) -> bool {
+    matches!(
+        try_parse(event),
+        Some(Parsed::Delegation {
+            subject: s,
+            issuer,
+            audience,
+            ..
+        }) if s == subject && issuer == subject && audience != subject
+    )
+}
+
+/// Whether `events` is strictly one self-signed root edge establishing the existence of `subject`
+/// (see [`LockedOp::Ingest`]'s `welcome`). Carrying `shared`'s root edge in an invitation lets a
+/// bidder satisfy keyhive's `has_agent(shared)` check when founding its own member document, with
+/// zero authority granted between the invite and target principals. Signatures are keyhive's to
+/// verify on ingest.
+pub(crate) fn establishes_root(subject: Identifier, events: &[StaticEvent<Ref>]) -> bool {
+    events.len() == 1 && is_root_edge_of(subject, &events[0])
 }
 
 /// `op` with what lies outside `who`'s closure left out (see [`closure`]): of an ingest, the

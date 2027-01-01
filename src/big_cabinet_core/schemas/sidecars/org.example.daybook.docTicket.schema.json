@@ -3,7 +3,7 @@
     "DocTicket": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.docTicket`: which document, the key to read it with, and where to dial.\n\nWhoever reads a ticket can read the document, and with [`PrekeyBundleAccess`] also holds the\nreader's signing key. So a drawer keeps its members' tickets in its `ManagerMeta` document, where\nowners and member managers alone read them, and never in the member list, which relays read too.",
+      "description": "`org.example.daybook.docTicket`: which document, the key to read it with, and where to dial.\n\nWhoever reads a ticket can read the document, and with [`PrekeyBundleAccess`] also holds the\nreader's signing key. Under the 2026-12-31 interim acceptance (ADR\n`2026-12-30-identities-and-optional-profiles`), a participant may carry a ticket in its own\nmember document until the published-keys reader mechanism replaces `PrekeyBundleAccess`. Never\nplace a ticket in the member list, which relays read too.",
       "properties": {
         "access": {
           "oneOf": [

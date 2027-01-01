@@ -237,10 +237,11 @@ fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
     use crate::keyline_drawers::invites::doc_ops::write_datum;
     let proxy = GroupKey([7; 32]).to_string();
     let original: DrawerMember = serde_json::from_value(serde_json::json!({
-        "role": "memberRead", "identity": null, "removedAt": null,
-        "profile": format!("dtxt:datum:{}/org.example.daybook.profile/main", big_cabinet_core::DocId::new([8; 32])),
+        "role": "memberRead", "removedAt": null,
+        "doc": big_cabinet_core::DocId::new([8; 32]),
         "futureField": true
-    })).unwrap();
+    }))
+    .unwrap();
     let mut removal = stage_datum(&proxy, &original).unwrap();
     let mut level = removal.fork();
     for (doc, change) in [
@@ -258,7 +259,7 @@ fn concurrent_level_and_removal_merge_without_resurrecting_the_member() {
         .unwrap();
     assert_eq!(merged.role, MemberRole::MemberEdit);
     assert!(merged.removed_at.is_some());
-    assert_eq!(merged.profile, original.profile);
+    assert_eq!(merged.doc, original.doc);
     assert_eq!(merged.extra, original.extra);
 }
 
@@ -1602,5 +1603,194 @@ async fn a_removal_during_a_rotation_is_not_undone() {
     assert_eq!(power(&hive, &leaves, node).await, None);
     assert_eq!(power(&hive, &stays, node).await, Some(Power::Edit));
     drop(open);
+    hive.shutdown().await;
+}
+
+/// A member document founded with the given roots and history, as the substrate's container is.
+async fn member_doc_shaped(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    roots: Vec<(Principal, Power)>,
+    content: Option<Automerge>,
+) -> big_cabinet_core::DocId {
+    let doc = hive
+        .create_doc(
+            by,
+            NewDoc {
+                roots: Some(roots),
+                content: Some(content.unwrap_or_else(crate::hive::seeded_history)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the document is founded");
+    crate::hive::doc_id(doc)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_founders_member_document_binding_resolves() {
+    let (hive, who) = people(1).await;
+    let (_drawer, realm, open) = founded_by(&hive, who[0]).await;
+    // The founder's row binds its own empty container, and the binding verifies end to end.
+    let doc = open.member_doc(realm.group).await.unwrap();
+    assert!(doc.is_some(), "the founder's row binds its member document");
+    open.verify_member_doc(identifier(realm.group), &doc.unwrap())
+        .await
+        .unwrap();
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_to_a_document_the_proxy_does_not_control_is_refused() {
+    let (hive, who) = people(2).await;
+    let (_drawer, realm, open) = founded_by(&hive, who[0]).await;
+    let (_, other) = invitee(&hive, who[1], open.drawer()).await;
+    let shared = identifier(open.role(RoleKind::Shared).unwrap());
+    // The forger founds a document it genuinely controls (its own proxy is the only Edit root) and
+    // offers it as the victim's member document. Only the forger reaches `other` at Edit, so it is
+    // the forger that founds it. Control is what fails: the Edit root names the forger's proxy, not
+    // the victim's, so the binding does not resolve.
+    let forged = member_doc_shaped(
+        &hive,
+        who[1].steward,
+        vec![
+            (Principal::Id(other), Power::Edit),
+            (Principal::Id(shared), Power::Read),
+        ],
+        None,
+    )
+    .await;
+    assert!(matches!(
+        open.verify_member_doc(identifier(realm.group), &forged)
+            .await,
+        Err(DrawerError::NotADescriptor)
+    ));
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pre_staged_founding_is_not_the_participants_authorship() {
+    let (hive, who) = people(2).await;
+    let (_drawer, realm, open) = founded_by(&hive, who[0]).await;
+    let shared = identifier(open.role(RoleKind::Shared).unwrap());
+    let proxy = identifier(realm.group);
+    // Keyhive refuses a founding rooted at a proxy the founder does not reach at Edit, so a forger
+    // cannot even found a document rooted at the victim's proxy. The authorship rule is the
+    // defense-in-depth for the founding that *is* allowed: the participant's steward founds the
+    // container (control passes), but the content is pre-staged under a stranger's actor. Control
+    // alone would pass; authorship — the founding author holds no Edit of the proxy — must refuse it.
+    let reserved = hive.reserve_doc();
+    let id = crate::hive::doc_id(reserved.id());
+    let actor = crate::doc::gate::doc_actor(&Identifier::from(who[1].steward).to_bytes(), &id);
+    let mut content = Automerge::new().with_actor(actor);
+    {
+        use automerge::ObjType;
+        use automerge::ROOT;
+        use automerge::transaction::Transactable;
+        let mut tx = content.transaction();
+        let datums = tx.put_object(ROOT, "datums", ObjType::Map).unwrap();
+        tx.put(&datums, "org.example.daybook.profile/main", "forged")
+            .unwrap();
+        tx.commit();
+    }
+    let staged = hive
+        .create_doc(
+            who[0].steward,
+            NewDoc {
+                roots: Some(vec![
+                    (Principal::Id(proxy), Power::Edit),
+                    (Principal::Id(shared), Power::Read),
+                ]),
+                content: Some(content),
+                reservation: Some(&reserved),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let staged = crate::hive::doc_id(staged);
+    assert!(matches!(
+        open.verify_member_doc(proxy, &staged).await,
+        Err(DrawerError::NotADescriptor)
+    ));
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_co_editors_member_document_binding_is_refused() {
+    let (hive, who) = people(2).await;
+    let (_drawer, realm, open) = founded_by(&hive, who[0]).await;
+    let (_, other) = invitee(&hive, who[1], open.drawer()).await;
+    let shared = identifier(open.role(RoleKind::Shared).unwrap());
+    let proxy = identifier(realm.group);
+    // A second Edit root beside the proxy's: the participant is no longer the sole writer.
+    let co = member_doc_shaped(
+        &hive,
+        who[0].steward,
+        vec![
+            (Principal::Id(proxy), Power::Edit),
+            (Principal::Id(shared), Power::Read),
+            (Principal::Id(other), Power::Edit),
+        ],
+        None,
+    )
+    .await;
+    assert!(matches!(
+        open.verify_member_doc(proxy, &co).await,
+        Err(DrawerError::NotADescriptor)
+    ));
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_members_binding_stops_resolving() {
+    let (hive, who) = people(2).await;
+    let (_drawer, _realm, mut open) = founded_by(&hive, who[0]).await;
+    let (_member_realm, member) = invitee(&hive, who[1], open.drawer()).await;
+    open.admit(member, Grant::MemberRead).await.unwrap();
+    let shared = identifier(open.role(RoleKind::Shared).unwrap());
+    // The member founds its own empty container (only it reaches its proxy at Edit), as the
+    // bid-supplied admission path does.
+    let doc = member_doc_shaped(
+        &hive,
+        who[1].steward,
+        vec![
+            (Principal::Id(member), Power::Edit),
+            (Principal::Id(shared), Power::Read),
+        ],
+        None,
+    )
+    .await;
+    open.verify_member_doc(member, &doc).await.unwrap();
+    open.remove(member, None).await.unwrap();
+    // Standing is gone, so the binding stops resolving; the participant keeps its own document.
+    assert!(matches!(
+        open.verify_member_doc(member, &doc).await,
+        Err(DrawerError::Absent)
+    ));
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_carries_the_member_document_but_does_not_read_it() {
+    let (hive, who) = people(2).await;
+    let (_drawer, realm, open) = founded_by(&hive, who[0]).await;
+    let founder_doc = open.member_doc(realm.group).await.unwrap().unwrap();
+    let (relay_realm, relay) = invitee(&hive, who[1], open.drawer()).await;
+    open.add_relay(relay).await.unwrap();
+    drop(open);
+    let relay_open = OpenDrawer::open(&hive, relay_realm).await.unwrap();
+    assert!(matches!(
+        relay_open
+            .verify_member_doc(identifier(realm.group), &founder_doc)
+            .await,
+        Err(DrawerError::Unreadable)
+    ));
+    drop(relay_open);
     hive.shutdown().await;
 }

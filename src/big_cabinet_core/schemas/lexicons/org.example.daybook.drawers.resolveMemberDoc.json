@@ -1,48 +1,18 @@
 {
   "defs": {
-    "PresentProfile": {
+    "ResolvedMemberDoc": {
       "nullable": [
-        "capability"
+        "doc"
       ],
       "properties": {
-        "capability": {
-          "type": "string"
-        },
-        "drawer": {
-          "type": "string"
-        },
-        "present": {
-          "ref": "#PresentedAs",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "drawer",
-        "present"
-      ],
-      "type": "object"
-    },
-    "PresentedAs": {
-      "properties": {
-        "as": {
-          "enum": [
-            "ownProfile",
-            "stated",
-            "nobody"
-          ],
-          "type": "string"
-        },
-        "displayName": {
+        "doc": {
           "type": "string"
         }
       },
-      "required": [
-        "as"
-      ],
       "type": "object"
     },
     "main": {
-      "description": "Choose who this node's person is in `drawer`, where it already is a manager or an owner. Nothing\nchooses for them: whoever founds a drawer shows it no profile until this is called. Anybody\nelse chooses in the bid they ask to join with.\n\nThe managers of the drawer can check a presented profile, and its other members see the name.",
+      "description": "Resolve the member-document binding recorded for `member`: read the current row and verify the\nbinding (control, authorship, standing, the caller's read supply) before it is followed. Neutral\nsubstrate: it answers the participant-controlled document, not what the document says.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -122,16 +92,34 @@
           "name": "Failed"
         }
       ],
-      "input": {
+      "output": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#PresentProfile",
+          "ref": "#ResolvedMemberDoc",
           "type": "ref"
         }
       },
-      "type": "procedure"
+      "parameters": {
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "drawer": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "drawer",
+          "member"
+        ],
+        "type": "params"
+      },
+      "type": "query"
     }
   },
-  "id": "org.example.daybook.drawers.profiles.presentProfile",
+  "id": "org.example.daybook.drawers.resolveMemberDoc",
   "lexicon": 1
 }

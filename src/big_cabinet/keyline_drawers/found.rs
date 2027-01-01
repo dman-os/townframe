@@ -281,12 +281,14 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     let first_history = content(&descriptor).map_err(FoundError::Content)?;
     let FoundingBatch {
         batch,
+        proxy_ref,
         owners_ref,
         clear_meta_ref,
         manager_meta_ref,
         cipher_meta_ref,
         member_docs_ref,
         drawer_ref,
+        shared_ref,
     } = build_founding_batch(founder, &reserved);
     let Reserved {
         descriptor: descriptor_doc,
@@ -297,11 +299,19 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         main_inventory,
         ..
     } = reserved;
+    // The founder's own participant-controlled member document: an empty container whose only Edit
+    // root is the founder's proxy, readable by members through Shared. The founder publishes what it
+    // chooses into it later; nothing is disclosed by default.
+    let member_doc_reservation = hive.reserve_doc();
+    let member_doc = crate::hive::doc_id(member_doc_reservation.id());
     let founder_history = super::signed::stage(
         hive,
         founder.device,
         &descriptor.member_list,
-        vec![super::members::founder_entry(founder.group)],
+        vec![super::members::founder_entry(
+            founder.group,
+            member_doc.clone(),
+        )],
     )
     .await
     .map_err(FoundError::MemberList)?;
@@ -348,58 +358,76 @@ pub async fn found_drawer<E: std::fmt::Debug>(
     // Every metadata reader sees the docs rooted in ClearMeta at Read; relays do not see the ones
     // in CipherMeta and MemberDocs. All three are pure read-audience groups so nobody holds Edit through
     // them. The steward administers Owners, so Owners is also an Edit root to start each history.
-    // Per-document writer roles (Managers on member_list, Curators on roster/cipher_meta,
-    // Members+Curators on inventories) are revocable grants replaced during rotation.
-    for (reservation, node, carriers, history) in [
-        (&descriptor_doc, clear_meta_ref, None, first_history),
+    // ManagerMeta stays separate so members and relays never learn invite counts or targets; the
+    // founder's member document is participant-controlled (only the founder's proxy holds Edit,
+    // Shared reads it, and no manager or other member holds Edit through it).
+    let seeded = crate::hive::seeded_history();
+    for (reservation, roots, history) in [
+        (
+            &descriptor_doc,
+            vec![
+                (Principal::Founded(clear_meta_ref), Power::Read),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ],
+            Some(first_history),
+        ),
         (
             &member_list,
-            member_docs_ref,
-            Some(drawer_ref),
-            founder_history,
+            vec![
+                (Principal::Founded(member_docs_ref), Power::Read),
+                (Principal::Founded(owners_ref), Power::Edit),
+                (Principal::Founded(drawer_ref), Power::Relay),
+            ],
+            Some(founder_history),
         ),
-        (&roster, clear_meta_ref, None, roster_history),
+        (
+            &roster,
+            vec![
+                (Principal::Founded(clear_meta_ref), Power::Read),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ],
+            Some(roster_history),
+        ),
         (
             &main_inventory,
-            clear_meta_ref,
-            None,
-            crate::hive::seeded_history(),
+            vec![
+                (Principal::Founded(clear_meta_ref), Power::Read),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ],
+            Some(seeded.clone()),
         ),
         (
             &cipher_meta_doc,
-            cipher_meta_ref,
-            None,
-            crate::hive::seeded_history(),
+            vec![
+                (Principal::Founded(cipher_meta_ref), Power::Read),
+                (Principal::Founded(owners_ref), Power::Edit),
+            ],
+            Some(seeded),
         ),
-    ] {
-        let mut roots = vec![
-            (Principal::Founded(node), Power::Read),
-            (Principal::Founded(owners_ref), Power::Edit),
-        ];
-        roots.extend(carriers.map(|node| (Principal::Founded(node), Power::Relay)));
-        plan.found(
-            by,
-            Founding::new()
-                .rooted(roots)
-                .with_history(history)
-                .reserved(reservation)
-                .into_new_doc(),
-        )
-        .map_err(|_| FoundError::Unstorable)?;
-    }
-    // ManagerMeta stays separate: the descriptor names the doc for followers,
-    // but members and relays must not learn invite counts or targets.
-    plan.found(
-        by,
-        Founding::new()
-            .rooted(vec![
+        (
+            &manager_meta_doc,
+            vec![
                 (Principal::Founded(manager_meta_ref), Power::Edit),
                 (Principal::Founded(owners_ref), Power::Edit),
-            ])
-            .reserved(&manager_meta_doc)
-            .into_new_doc(),
-    )
-    .map_err(|_| FoundError::Unstorable)?;
+            ],
+            None,
+        ),
+        (
+            &member_doc_reservation,
+            vec![
+                (Principal::Founded(proxy_ref), Power::Edit),
+                (Principal::Founded(shared_ref), Power::Read),
+            ],
+            None,
+        ),
+    ] {
+        let mut founding = Founding::new().rooted(roots).reserved(reservation);
+        if let Some(history) = history {
+            founding = founding.with_history(history);
+        }
+        plan.found(by, founding.into_new_doc())
+            .map_err(|_| FoundError::Unstorable)?;
+    }
     hive.write_docs(plan).await.map_err(FoundError::Plan)?;
 
     Ok(FoundedDrawer {
@@ -415,12 +443,14 @@ pub async fn found_drawer<E: std::fmt::Debug>(
 
 struct FoundingBatch {
     batch: MembershipBatch,
+    proxy_ref: GroupRef,
     owners_ref: GroupRef,
     clear_meta_ref: GroupRef,
     manager_meta_ref: GroupRef,
     cipher_meta_ref: GroupRef,
     member_docs_ref: GroupRef,
     drawer_ref: GroupRef,
+    shared_ref: GroupRef,
 }
 
 fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
@@ -491,7 +521,7 @@ fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
     // that names it, and a plain member adding a shared doc is not one. It is an empty node; the
     // Drawer node is its root audience at Edit (everyone in the drawer reaches what is supplied
     // into it), and nobody administers it.
-    batch.found_group(
+    let shared_ref = batch.found_group(
         Roots::Explicit(vec![(Principal::Founded(drawer_ref), Power::Edit)]),
         Some(shared),
     );
@@ -522,12 +552,14 @@ fn build_founding_batch(founder: &Realm, reserved: &Reserved) -> FoundingBatch {
         .add(descriptor_doc, drawer_ref, Power::Relay);
     FoundingBatch {
         batch,
+        proxy_ref,
         owners_ref,
         clear_meta_ref,
         manager_meta_ref,
         cipher_meta_ref,
         member_docs_ref,
         drawer_ref,
+        shared_ref,
     }
 }
 

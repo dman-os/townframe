@@ -22,6 +22,13 @@ pub struct DocAvailability {
     pub doc_id: DocId,
     pub local_usability: LocalDocUsability,
     pub sync_demand: bool,
+    /// Whether a passed or unmirrored change has marked this document stale (ADR 2026-12-29).
+    pub stale: bool,
+    /// The anchor peer that delivered the document's latest content, as a multibase `GroupKey`.
+    pub content_source: Option<String>,
+    /// When the last full sync round with `content_source` finished for the acting identity, in
+    /// milliseconds since the Unix epoch.
+    pub last_full_sync_at_ms: Option<i64>,
 }
 
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

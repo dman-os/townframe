@@ -14,8 +14,8 @@ use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
+use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::profile::Profile;
 use big_cabinet_core::profile::ProxyClaim;
@@ -31,10 +31,15 @@ use super::dialer::Contact;
 use super::host::HostError;
 use super::host::KeylineDrawers;
 use super::invites::HOST_WAIT;
+use super::invites::InviteHostError;
+use super::invites::doc_ops::edit_hydrated;
 use super::invites::doc_ops::read_datum;
 use super::invites::doc_ops::read_hydrated;
+use super::invites::doc_ops::write_datum;
 use super::invites::document::contact;
 use super::invites::document::resolve;
+use super::own_profile::node_slot;
+use super::own_profile::ticket_at;
 use super::shared_reader::FetchError;
 use super::shared_reader::Fetched;
 use super::shared_reader::SharedDoc;
@@ -96,30 +101,16 @@ impl From<Unread> for ProfileReading {
     }
 }
 
-/// How reading a ticket with [`Reach::Fetch`] ended, as it is told to the caller of `fetchProfile`.
-pub(super) fn fetched(read: Result<ProfileReading, Unread>) -> ProfileFetch {
-    match read {
-        Ok(ProfileReading {
-            status: VerificationStatus::Invalid,
-            ..
-        })
-        | Err(Unread::Invalid) => ProfileFetch::Invalid,
-        Ok(_) => ProfileFetch::Held,
-        Err(Unread::NoRoute) => ProfileFetch::NoRoute,
-        Err(Unread::Unreachable) => ProfileFetch::Unreachable,
-        // A fetch finds nothing held only if the ticket's own document can't be read yet.
-        Err(Unread::TimedOut | Unread::NotHeld) => ProfileFetch::TimedOut,
-    }
-}
-
 /// Whether reading a ticket may use the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     /// Answer from what is held. A list reads its rows this way, because a profile's node may be
     /// offline.
     Held,
-    /// Fetch what is missing, for up to a minute.
+    /// Fetch what is missing or marked stale, for up to a minute.
     Fetch,
+    /// Pull from a serving node even when the document is already held and not marked stale.
+    Refresh,
 }
 
 /// Why a ticket cannot be followed.
@@ -191,6 +182,79 @@ fn display_name(doc: &Automerge, profile: &Profile) -> Option<String> {
 }
 
 impl KeylineDrawers {
+    /// Write a [`DocTicket`] and its [`NodeTicket`] routes into `member`'s verified member
+    /// document of `drawer` at `slot`, signed by the acting device. Only the member controlling
+    /// that document holds `Edit` on it; managers and other members are rejected.
+    pub async fn write_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        ticket: DocTicket,
+        nodes: Vec<NodeTicket>,
+    ) -> Result<DocId, HostError> {
+        let open = self.open_drawer(drawer).await?;
+        let doc = open
+            .member_doc(member)
+            .await?
+            .ok_or_else(|| InviteHostError::Failed("member has no member document".into()))?;
+        let document = crate::hive::document_id(&doc)?;
+        let device = open.acting().device;
+        if self
+            .hive()
+            .agent_access_on(Identifier::from(device), Identifier::from(document))
+            .await
+            < Some(Power::Edit)
+        {
+            return Err(InviteHostError::Failed(
+                "acting device lacks Edit on the member document".into(),
+            )
+            .into());
+        }
+        let slot = slot.to_owned();
+        let ticket = ticket_at(&slot, ticket, nodes.len());
+        edit_hydrated(self.hive(), &doc, device, move |tx| {
+            write_datum(tx, &slot, &ticket)?;
+            for (index, node) in nodes.iter().enumerate() {
+                write_datum(tx, &node_slot(&slot, index), node)?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(doc)
+    }
+
+    /// Resolve and verify `member`'s member document in `drawer`, then read the profile referenced
+    /// by the [`DocTicket`] at `slot` of that member document.
+    pub async fn read_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
+    ) -> Result<Result<ProfileReading, Unread>, HostError> {
+        self.read_member_doc_ticket_within(drawer, member, slot, proxy, reach, HOST_WAIT)
+            .await
+    }
+
+    async fn read_member_doc_ticket_within(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
+        wait: Duration,
+    ) -> Result<Result<ProfileReading, Unread>, HostError> {
+        let open = self.open_drawer(drawer).await?;
+        let Some(doc) = open.member_doc(member).await? else {
+            return Ok(Err(Unread::NotHeld));
+        };
+        self.read_profile_ticket_within(&doc, slot, proxy, reach, wait)
+            .await
+    }
+
     /// Read the profile that the [`DocTicket`] at `slot` of `holder` points at, and judge it as the
     /// one of `proxy`. `holder` is a document this node already reads.
     pub async fn read_profile_ticket(
@@ -243,15 +307,17 @@ impl KeylineDrawers {
                 // Not fetched yet, which is no news on every read of a list.
                 None => return Ok(Err(Unread::NotHeld)),
             },
-            Reach::Fetch => match ask.fetch(self).await {
-                Ok(fetched) => fetched,
-                Err(FetchError::Host(error)) => return Err(error),
-                Err(error @ FetchError::NoRoute) => return unread(Unread::NoRoute, &error),
-                Err(error @ FetchError::Unreachable(_)) => {
-                    return unread(Unread::Unreachable, &error);
+            Reach::Fetch | Reach::Refresh => {
+                match ask.fetch_with(self, reach == Reach::Refresh).await {
+                    Ok(fetched) => fetched,
+                    Err(FetchError::Host(error)) => return Err(error),
+                    Err(error @ FetchError::NoRoute) => return unread(Unread::NoRoute, &error),
+                    Err(error @ FetchError::Unreachable(_)) => {
+                        return unread(Unread::Unreachable, &error);
+                    }
+                    Err(error @ FetchError::TimedOut) => return unread(Unread::TimedOut, &error),
                 }
-                Err(error @ FetchError::TimedOut) => return unread(Unread::TimedOut, &error),
-            },
+            }
         };
         if let Err(reason) = self.check_ticket(&ticket, &fetched).await? {
             return unread(Unread::Invalid, &reason);

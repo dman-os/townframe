@@ -436,10 +436,6 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"rights": ["use"], "scope": {"drawers": {}, "create": true}}),
         ),
         (
-            "org.example.daybook.drawers.prepareAdmission",
-            json!({"drawer": {"drawer": doc, "descriptor": doc}}),
-        ),
-        (
             "org.example.daybook.drawers.dismissDrawer",
             json!({"capability": cap, "drawer": doc}),
         ),
@@ -493,12 +489,8 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"inviteLink": "uAAA"}),
         ),
         (
-            "org.example.daybook.drawers.profiles.fetchProfile",
-            json!({"drawer": doc, "proxy": doc}),
-        ),
-        (
-            "org.example.daybook.drawers.profiles.presentProfile",
-            json!({"drawer": doc, "present": {"as": "stated", "displayName": "Robin"}}),
+            "org.example.daybook.drawers.resolveMemberDoc",
+            json!({"drawer": doc, "member": doc}),
         ),
     ]
 }
@@ -510,7 +502,9 @@ fn a_well_formed_request_passes_and_a_broken_one_does_not() {
         .map(|(nsid, file)| (nsid, file.unwrap()))
         .collect();
     for (nsid, valid) in valid_requests() {
-        let file = &files[nsid];
+        let file = files
+            .get(nsid)
+            .unwrap_or_else(|| panic!("missing builtin method {nsid}"));
         let validator = super::position_validator(file, &[], request_position(file))
             .unwrap()
             .unwrap();

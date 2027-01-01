@@ -32,6 +32,7 @@ pub use facade::Connection;
 pub use facade::CreateError;
 pub use facade::Disconnected;
 pub use facade::DocEdit;
+pub use facade::DocFreshness;
 pub use facade::DocHeadState;
 pub use facade::DocReservation;
 pub use facade::Edited;
@@ -941,6 +942,8 @@ pub struct WallClock(_);
 impl WallClock {
     pub fn new(seconds: impl Fn() -> u64 + Send + Sync + 'static) -> Self;
     pub fn system() -> Self;
+    pub fn secs(&self) -> u64;
+    pub fn now_ms(&self) -> i64;
 }
 impl Clock for WallClock;
 impl std::fmt::Debug for WallClock;
@@ -1344,12 +1347,36 @@ impl<D: SqliteDb> BigHive<D> {
         of: IndividualId,
         agent: Identifier,
     ) -> Vec<Vec<u8>>;
+    pub async fn keyhive_doc_events_of(
+        &self,
+        of: IndividualId,
+        doc: Identifier,
+    ) -> Vec<Vec<u8>>;
+    pub async fn keyhive_root_edge_of(
+        &self,
+        of: IndividualId,
+        subject: Identifier,
+    ) -> Option<Vec<u8>>;
     pub async fn welcome_keyhive_events(
         &self,
         by: IndividualId,
         group: Identifier,
         device: Identifier,
         events: &[Vec<u8>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_doc_events(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[Vec<u8>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_root_edge(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &[u8],
     ) -> Result<(), MembershipError>;
     pub async fn receive_keyhive_contact_card(
         &self,
@@ -1395,6 +1422,13 @@ impl<D: SqliteDb> BigHive<D> {
         by: IndividualId,
         peer: Identifier,
     ) -> Result<(), SyncKeyhiveError>;
+    pub async fn doc_freshness(&self, document_id: &DocumentId) -> Option<DocFreshness>;
+    pub async fn mark_doc_stale(&self, document_id: &DocumentId);
+    pub async fn last_full_sync(
+        &self,
+        by: IndividualId,
+        peer: Identifier,
+    ) -> Option<i64>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1448,6 +1482,12 @@ impl<R: Send + 'static> DocEdit<R, Infallible> {
             &mut Transaction<'_>,
         ) -> Result<R, AutomergeError> + Send + 'static,
     ) -> Self;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DocFreshness {
+    pub source_peer: Option<Identifier>,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2578,6 +2618,20 @@ impl Handle {
         group: Identifier,
         device: Identifier,
         events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_doc(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_root(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &StaticEvent<Ref>,
     ) -> Result<(), MembershipError>;
     pub async fn found_document(
         &self,

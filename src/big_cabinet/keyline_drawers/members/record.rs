@@ -1,16 +1,10 @@
 //! The public record of a membership change (ADR 086). This never decides standing.
 
 use big_cabinet_core::DatumKey;
-use big_cabinet_core::DatumReference;
-use big_cabinet_core::ReferenceDocId;
+use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::DrawerMember;
-use big_cabinet_core::anchoring::Identity;
-use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::profile::Profile;
-use big_cabinet_core::profile::VerificationStatus;
 use jiff::Timestamp;
-use serde::de::DeserializeOwned;
 
 use super::*;
 use crate::keyline_drawers::invites::doc_ops::read_datum;
@@ -20,18 +14,8 @@ use crate::keyline_drawers::signed;
 
 pub(in crate::keyline_drawers) enum Change {
     Grant(MemberRole),
-    Admission {
-        role: MemberRole,
-        profile: DatumReference,
-        identity: Option<DatumReference>,
-    },
+    Admission { role: MemberRole, doc: DocId },
     Role(MemberRole),
-    /// Who the member says they are now. `role` is only for a row that is gone.
-    Presented {
-        role: MemberRole,
-        profile: DatumReference,
-        identity: Option<DatumReference>,
-    },
     Remove(MemberRole),
 }
 
@@ -47,15 +31,19 @@ fn entry(proxy: GroupKey, member: DrawerMember) -> (DatumKey, serde_json::Value)
 fn unlisted(role: MemberRole) -> DrawerMember {
     DrawerMember {
         role,
-        profile: None,
-        identity: None,
+        doc: None,
         removed_at: None,
         extra: Default::default(),
     }
 }
 
-pub(in crate::keyline_drawers) fn founder_entry(proxy: GroupKey) -> (DatumKey, serde_json::Value) {
-    entry(proxy, unlisted(MemberRole::Owner))
+pub(in crate::keyline_drawers) fn founder_entry(
+    proxy: GroupKey,
+    doc: DocId,
+) -> (DatumKey, serde_json::Value) {
+    let mut record = unlisted(MemberRole::Owner);
+    record.doc = Some(doc);
+    entry(proxy, record)
 }
 
 impl Change {
@@ -68,7 +56,7 @@ impl Change {
             }
             Self::Role(role) => {
                 // A role change is not readmission. Preserve a concurrent removal,
-                // as well as the participant references and any unknown fields.
+                // as well as the member-document binding and any unknown fields.
                 if let Some(record) = previous {
                     DrawerMember { role, ..record }
                 } else {
@@ -86,23 +74,9 @@ impl Change {
                     unlisted(role)
                 }
             }
-            Self::Presented {
+            Self::Admission { role, doc } => DrawerMember {
                 role,
-                profile,
-                identity,
-            } => DrawerMember {
-                profile: Some(profile),
-                identity,
-                ..previous.unwrap_or_else(|| unlisted(role))
-            },
-            Self::Admission {
-                role,
-                profile,
-                identity,
-            } => DrawerMember {
-                role,
-                profile: Some(profile),
-                identity,
+                doc: Some(doc),
                 removed_at: None,
                 extra: previous.map(|m| m.extra).unwrap_or_default(),
             },
@@ -257,58 +231,9 @@ impl OpenDrawer {
         power >= Some(Power::Read)
     }
 
-    /// Read the `T` that the member row at `slot` refers to. `None` if this realm may not read its
-    /// document, the document has not arrived, or it holds no such datum. The row and the datum
-    /// are other people's writes, so one that cannot be decoded is logged and is also `None`; only
-    /// a failure of our own hive to read is an error.
-    async fn read_reference<T: DatumMember + DeserializeOwned + Send + 'static>(
-        &self,
-        slot: &str,
-        reference: &DatumReference,
-    ) -> Result<Option<T>, DrawerError> {
-        let ReferenceDocId::Concrete(doc_id) = reference.document() else {
-            return Ok(None);
-        };
-        let malformed = |error: &str| {
-            tracing::warn!(
-                drawer = ?self.drawer(),
-                member_list = %self.descriptor.member_list,
-                slot,
-                %reference,
-                error,
-                "ignoring a malformed drawer member reference"
-            );
-        };
-        let Ok(document) = crate::hive::document_id(doc_id) else {
-            malformed("the reference does not name a document");
-            return Ok(None);
-        };
-        let Ok(datum_slot) = std::str::from_utf8(reference.key().slot_bytes()) else {
-            malformed("the referenced slot is not text");
-            return Ok(None);
-        };
-        if !self.readable_by_realm(document).await {
-            return Ok(None);
-        }
-        let datum_slot = datum_slot.to_owned();
-        // The decode result is the read's value, so it stays apart from a failure to read at all.
-        let decoded = read_hydrated(&self.hive, doc_id, move |doc| {
-            Ok(read_datum::<T>(doc, &datum_slot))
-        })
-        .await
-        .map_err(|err| DrawerError::MemberList(format!("reading {reference}: {err}")))?;
-        match decoded {
-            None => Ok(None),
-            Some(Ok(value)) => Ok(value),
-            Some(Err(error)) => {
-                malformed(&error);
-                Ok(None)
-            }
-        }
-    }
-
-    /// Read the drawer's recorded `drawer.member` entries joined with live Keyline standing
-    /// and locally readable profile/identity details.
+    /// Read the drawer's recorded `drawer.member` entries joined with live Keyline standing. The
+    /// member-document binding is returned as an opaque reference: Cabinet does not follow or
+    /// interpret it. Resolving it (control, authorship, standing, viewer Read) is the reader's job.
     pub async fn list_members(
         &self,
     ) -> Result<Vec<big_cabinet_core::drawer::service::MemberEntry>, DrawerError> {
@@ -345,40 +270,12 @@ impl OpenDrawer {
                 }
             };
             let standing = self.resolve_standing(who).await;
-            let profile_ref = record.profile.as_ref().map(ToString::to_string);
-            let profile = match &record.profile {
-                Some(reference) => self.read_reference::<Profile>(&slot, reference).await?,
-                None => None,
-            };
-            let unread = profile.is_none() && record.profile.is_some();
-            let display_name = profile.and_then(|profile| profile.display_name);
-            let verification = if display_name.is_some() {
-                VerificationStatus::Claimed
-            } else if unread || record.identity.is_some() {
-                // There is something, and only a manager's node can learn more.
-                VerificationStatus::Unavailable
-            } else {
-                VerificationStatus::NotPresented
-            };
-            let identity_ref = record.identity.as_ref().map(ToString::to_string);
-            let identity = match &record.identity {
-                Some(reference) => self.read_reference::<Identity>(&slot, reference).await?,
-                None => None,
-            };
-            let identity_did = match identity.map(|identity| identity.method) {
-                Some(IdentityMethod::Did(did)) => Some(did.did),
-                _ => None,
-            };
             members.push(big_cabinet_core::drawer::service::MemberEntry {
                 member: MemberId(proxy),
                 role: record.role,
                 standing,
                 removed_at: record.removed_at,
-                profile_ref,
-                verification,
-                display_name,
-                identity_ref,
-                identity_did,
+                doc: record.doc,
             });
         }
         members.sort_by_key(|entry| entry.member.to_string());

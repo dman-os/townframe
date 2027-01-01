@@ -252,6 +252,8 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
             "futureNoticeField": {"theme": "warm"}
         },
         "usher": "dtxt:datum:self/org.example.daybook.nodeTicket/usher",
+        "sharedGroup": group(9).to_string(),
+        "sharedRoot": encode_b64url(&[0x33; 12]),
         "inboxGroup": group(7).to_string(),
         "bidAt": ["dtxt:datum:self/org.example.daybook.anchorOffer/bids"],
         "collectAt": ["dtxt:datum:self/org.example.daybook.nodeTicket/collect"],
@@ -268,6 +270,8 @@ fn all_invite_datums_have_expected_ids_and_round_trip_unknown_fields_and_vocabul
     let bid_json = json!({
         "kind": "futureHandshake",
         "offeredGroup": group(8).to_string(),
+        "memberDoc": doc(10).to_string(),
+        "memberDocProof": [encode_b64url(b"doc-op-1")],
         "proof": [encode_b64url(b"op-1"), encode_b64url(b"op-2")],
         "node": "dtxt:datum:self/org.example.daybook.nodeTicket/main",
         "profile": "dtxt:datum:self/org.example.daybook.profile/main",
@@ -548,6 +552,8 @@ mod declaration {
             },
             usher: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeTicket/usher")
                 .unwrap(),
+            shared_group: group(10),
+            shared_root: encode_b64url(&[0x33; 12]),
             inbox_group: Some(group(1)),
             bid_at: vec![
                 DatumReference::parse("dtxt:datum:self/org.example.daybook.anchorOffer/bids")
@@ -578,6 +584,8 @@ mod declaration {
                 ..Default::default()
             },
             usher: known_invite.usher.clone(),
+            shared_group: group(11),
+            shared_root: encode_b64url(&[0x44; 12]),
             inbox_group: None,
             bid_at: vec![],
             collect_at: vec![],
@@ -598,6 +606,8 @@ mod declaration {
         let foreign_bid = InviteBid {
             kind: InviteKind::Unknown("pairingV2".into()),
             offered_group: group(2),
+            member_doc: doc(12),
+            member_doc_proof: vec![encode_b64url(b"doc-p1")],
             proof: vec![encode_b64url(b"p1")],
             node: DatumReference::parse("dtxt:datum:self/org.example.daybook.nodeTicket/main")
                 .unwrap(),

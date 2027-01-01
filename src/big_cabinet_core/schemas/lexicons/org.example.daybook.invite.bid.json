@@ -22,6 +22,15 @@
           ],
           "type": "string"
         },
+        "memberDoc": {
+          "type": "string"
+        },
+        "memberDocProof": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "node": {
           "ref": "org.example.daybook.defs#datumRef",
           "type": "ref"
@@ -43,6 +52,8 @@
       "required": [
         "kind",
         "offeredGroup",
+        "memberDoc",
+        "memberDocProof",
         "proof",
         "node",
         "profile",

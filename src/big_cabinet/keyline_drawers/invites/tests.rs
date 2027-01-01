@@ -4,9 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use big_cabinet_core::DocId;
-use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::GroupKey;
-use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::service::InviteAction;
@@ -14,7 +12,6 @@ use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBidState;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteDocStatus;
@@ -30,7 +27,6 @@ use super::InviteHostError;
 use super::InviteNetwork;
 use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
-use crate::authority::DomainAuthority;
 use crate::keyline_drawers::follow::follow;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
@@ -42,7 +38,6 @@ use crate::keyline_drawers::test_hive::index;
 use crate::keyline_drawers::test_hive::node;
 use crate::keyline_drawers::test_hive::read_note;
 use crate::keyline_drawers::test_hive::start_datum_worker;
-use crate::keyline_drawers::test_hive::whole;
 use crate::keyline_drawers::test_hive::write_note;
 
 mod mesh;
@@ -123,37 +118,6 @@ impl Site {
         if let Some(stop) = stop {
             stop.stop().await;
         }
-    }
-
-    /// Project the rosters this site holds until `drawer` lists `doc`, and check that it is listed
-    /// as the drawer's own.
-    async fn lists_as_owned(&self, drawer: DrawerId, doc: &DocId) {
-        let index = self.drawers.datum_set();
-        let (worker, _tasks) = start_datum_worker(index, &self.test.hive).await;
-        let mut changes = index.subscribe_changes();
-        tokio::time::timeout(Duration::from_secs(15), async {
-            while !index.listed(drawer).await.unwrap().contains(doc) {
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{drawer} never listed {doc}"));
-        let page = self
-            .drawers
-            .list_entries(&DomainAuthority::Operator, whole(drawer))
-            .await
-            .unwrap();
-        let item = Item::doc(doc.clone());
-        assert!(
-            page.changes.iter().any(|change| matches!(
-                change,
-                Change::Put(put)
-                    if put.entry.item == item && put.entry.origin == EntryKind::Owned
-            )),
-            "{:?}",
-            page.changes
-        );
-        worker.stop().await;
     }
 
     pub(in crate::keyline_drawers) async fn shutdown(self) {
@@ -583,6 +547,8 @@ async fn a_bid_realm_rooting_two_documents_is_hidden_and_refused_not_guessed() {
         &InviteBid {
             kind: InviteKind::DrawerInvite,
             offered_group: bob_bid.offered_group,
+            member_doc: DocId::new([0x42; 32]),
+            member_doc_proof: Vec::new(),
             node: super::document::reference::<big_cabinet_core::anchoring::NodeTicket>("device"),
             proof: Vec::new(),
             profile: None,
@@ -1065,7 +1031,7 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
     })
     .await;
 
-    let bob_unbound_device = bob
+    let bob_unbound = bob
         .drawers
         .realms()
         .unbound_realms()
@@ -1073,28 +1039,28 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .unwrap()
         .into_iter()
         .find(|u| u.group == spoofed_bid.offered_group)
-        .unwrap()
-        .device;
-    let bob_unbound_steward = bob
-        .drawers
-        .realms()
-        .unbound_realms()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|u| u.group == spoofed_bid.offered_group)
-        .unwrap()
-        .steward;
+        .unwrap();
+    let bob_unbound_device = bob_unbound.device;
     let device_card = bob
         .test
         .hive
         .local_keyhive_contact_card(bob_unbound_device)
         .await;
-    let proof = bob
-        .test
-        .hive
-        .keyhive_events_of(bob_unbound_steward, id_of(spoofed_bid.offered_group))
-        .await;
+    // Use the proof published on the bid itself: after `found_bid_member_doc`, the offered group
+    // reaches its member document, so `keyhive_events_of(offered_group)` also carries doc events
+    // that `welcome_keyhive_events` refuses.
+    let bid_datum = read_hydrated(&bob.test.hive, &bob_unbound.bid_doc, |doc| {
+        read_datum::<big_cabinet_core::invite::InviteBid>(doc, "main")
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let proof: Vec<Vec<u8>> = bid_datum
+        .proof
+        .iter()
+        .map(|s| big_cabinet_core::invite::decode_b64url(s).unwrap())
+        .collect();
     let decoy_open = alice.drawers.open_drawer(decoy_drawer).await.unwrap();
     alice
         .test
@@ -1380,7 +1346,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revokes_it() {
+async fn admitted_participant_edits_member_doc_offline_and_removal_stops_resolving() {
     use big_cabinet_core::profile::Profile;
 
     use super::doc_ops::edit_hydrated;
@@ -1449,7 +1415,7 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         .await
         .unwrap();
 
-    // The admission decision names the profile document minted in the same plan.
+    // The admission decision records the empty member document founded by Bob before bidding.
     let listed = alice.drawers.list_invites(target).await.unwrap();
     let admission = listed.invites[0]
         .admissions
@@ -1460,10 +1426,10 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         admission.status.known(),
         Some(big_cabinet_core::invite::KnownInviteAdmissionStatus::Admitted)
     );
-    let profile_doc = admission
+    let member_doc = admission
         .profile_doc
         .clone()
-        .expect("admission names a profile");
+        .expect("admission names a member doc");
 
     until("bob binds the drawer", || async {
         bob.drawers
@@ -1481,50 +1447,51 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     })
     .await;
     let bob_realm = bob.drawers.realm(target).await.unwrap();
-    // The drawer-rooted profile arrives with the admission and is listed as an owned document.
-    until("bob receives the placeholder profile", || async {
-        read_hydrated(&bob.test.hive, &profile_doc, |doc| {
+    let alice_realm = alice.drawers.realm(target).await.unwrap();
+    let member_doc_id =
+        Identifier::from(crate::hive::document_id(&member_doc).expect("valid member doc id"));
+
+    // The binding resolves and verifies on Alice's side (empty welcomed container), nothing from
+    // the bid was copied into it, and Alice does not hold Edit on Bob's member document.
+    let mut open = alice.drawers.open_drawer(target).await.unwrap();
+    assert_eq!(
+        open.member_doc(bob_realm.group).await.unwrap(),
+        Some(member_doc.clone())
+    );
+    assert!(
+        alice
+            .test
+            .hive
+            .agent_access_on(id_of(alice_realm.group), member_doc_id)
+            .await
+            < Some(Power::Edit),
+        "the manager must not hold Edit on a participant's member document"
+    );
+    assert!(
+        read_hydrated(&bob.test.hive, &member_doc, |doc| {
             read_datum::<Profile>(doc, "main")
         })
         .await
         .unwrap()
         .flatten()
-        .is_some()
-    })
-    .await;
-    bob.lists_as_owned(target, &profile_doc).await;
-    let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
-        read_datum::<Profile>(doc, "main")
-    })
-    .await
-    .unwrap()
-    .flatten()
-    .unwrap();
-    assert_eq!(profile.display_name.as_deref(), Some("Bob"));
-    assert!(!profile.extra.contains_key("didClaim"));
-    let identity = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
-        read_datum::<big_cabinet_core::anchoring::Identity>(doc, "main")
-    })
-    .await
-    .unwrap()
-    .flatten()
-    .unwrap();
-    let big_cabinet_core::anchoring::IdentityMethod::Did(did) = identity.method else {
-        panic!("the admission copied the bid's DID");
-    };
-    assert_eq!(did.did, "did:plc:bob");
+        .is_none(),
+        "the bid's disclosure stays reviewer-only and is not copied into the member doc"
+    );
 
-    // The manager's node stops participating; Bob can still maintain the profile through the
-    // Edit grant carried by his bound realm device (ADR 086 section 4).
+    // The manager's node stops participating; Bob publishes his own content offline through his
+    // bound realm device, which reaches Edit via the proxy root on his member document.
     alice.stop_follow().await;
-    let mut updated = profile;
-    updated.display_name = Some("Bob Offline".into());
-    edit_hydrated(&bob.test.hive, &profile_doc, bob_realm.device, move |tx| {
-        write_datum(tx, "main", &updated)
+    let offline_profile = Profile {
+        display_name: Some("Bob Offline".into()),
+        attestation: None,
+        extra: Default::default(),
+    };
+    edit_hydrated(&bob.test.hive, &member_doc, bob_realm.device, move |tx| {
+        write_datum(tx, "main", &offline_profile)
     })
     .await
     .unwrap();
-    let reread = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
+    let reread = read_hydrated(&bob.test.hive, &member_doc, |doc| {
         read_datum::<Profile>(doc, "main")
     })
     .await
@@ -1533,12 +1500,9 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
     .unwrap();
     assert_eq!(reread.display_name.as_deref(), Some("Bob Offline"));
 
-    // Removing the participant revokes the role grant and the direct profile grant together
-    // (ADR 086 section 3, ADR 085 section 7).
-    let mut open = alice.drawers.open_drawer(target).await.unwrap();
+    // Removing the participant revokes standing in the drawer so the binding stops resolving,
+    // while Bob keeps Edit on his own member document.
     open.remove(id_of(bob_realm.group), None).await.unwrap();
-    let profile_node =
-        Identifier::from_bytes(profile_doc.to_bytes32().expect("a doc id is 32 bytes")).unwrap();
     assert_eq!(
         alice
             .test
@@ -1548,14 +1512,20 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
         None,
         "removing the member revokes standing in the drawer"
     );
+    assert!(
+        matches!(
+            open.member_doc(bob_realm.group).await,
+            Err(crate::keyline_drawers::members::DrawerError::Absent)
+        ),
+        "removing the member stops the member-doc binding from resolving"
+    );
     assert_eq!(
-        alice
-            .test
+        bob.test
             .hive
-            .agent_access_on(id_of(bob_realm.group), profile_node)
+            .agent_access_on(id_of(bob_realm.group), member_doc_id)
             .await,
-        None,
-        "removing the member revokes the direct profile Edit grant"
+        Some(Power::Edit),
+        "removing the member does not revoke control of its own member document"
     );
 
     drop(open);
@@ -1783,27 +1753,32 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
     );
 
     let bob_realm = bob.drawers.realm(target).await.unwrap();
-    until("bob receives the placeholder profile", || async {
+    // Bob founded this empty member document before bidding; it is not listed among the drawer's
+    // content, nothing from the bid is copied into it, and Bob publishes to it on his own.
+    until("bob resolves his member document", || async {
+        bob.drawers
+            .resolve_member_doc(target, bob_realm.group)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            == Some(&profile_doc)
+    })
+    .await;
+    assert!(
         read_hydrated(&bob.test.hive, &profile_doc, |doc| {
             read_datum::<Profile>(doc, "main")
         })
         .await
         .unwrap()
         .flatten()
-        .is_some()
-    })
-    .await;
-    bob.lists_as_owned(target, &profile_doc).await;
-    let profile = read_hydrated(&bob.test.hive, &profile_doc, |doc| {
-        read_datum::<Profile>(doc, "main")
-    })
-    .await
-    .unwrap()
-    .flatten()
-    .unwrap();
-    assert_eq!(profile.display_name.as_deref(), Some("Bob"));
-    let mut updated = profile;
-    updated.display_name = Some("Bob Collected".into());
+        .is_none()
+    );
+    let updated = Profile {
+        display_name: Some("Bob Collected".into()),
+        attestation: None,
+        extra: Default::default(),
+    };
     edit_hydrated(&bob.test.hive, &profile_doc, bob_realm.device, move |tx| {
         write_datum(tx, "main", &updated)
     })

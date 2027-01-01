@@ -17,6 +17,7 @@ use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::InvitePreview;
 use big_cabinet_core::drawer::service::IssueInvite;
 use big_cabinet_core::drawer::service::IssuedInvite;
@@ -44,10 +45,13 @@ use big_cabinet_core::invite::decode_b64url_32;
 use big_cabinet_core::invite::drawer_invite_commitment;
 use big_cabinet_core::invite::encode_b64url;
 use big_cabinet_core::profile::IdentityScope;
+use big_hive::NewDoc;
 use big_hive::PrekeyBundle;
+use big_hive::Principal;
 use jiff::Timestamp;
 use keyhive_core::contact_card::ContactCard;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use rand08::RngCore;
 
 use super::descriptor_doc;
@@ -179,32 +183,6 @@ pub enum InviteHostError {
     MotherUnavailable,
     #[error("invite operation failed: {0}")]
     Failed(String),
-}
-
-/// Provisional profile documents minted for admitted invites of `offered_group` in one drawer's
-/// `ManagerMeta`. Removing the participant retires these direct document grants with the role
-/// grant (ADR 086 §3, ADR 085 §7).
-pub(super) async fn admitted_profile_docs(
-    hive: &std::sync::Arc<crate::hive::Hive>,
-    manager_meta: &big_cabinet_core::DocId,
-    offered_group: Identifier,
-) -> Result<Vec<big_cabinet_core::DocId>, InviteHostError> {
-    let admissions = read_hydrated(hive, manager_meta, |doc| {
-        read_all_datums::<InviteAdmission>(doc)
-    })
-    .await
-    .map_err(|error| InviteHostError::Failed(format!("manager metadata read: {error}")))?
-    .unwrap_or_default();
-    let wanted = offered_group.to_bytes();
-    Ok(admissions
-        .into_iter()
-        .filter_map(|(_, admission)| {
-            (admission.status.known() == Some(KnownInviteAdmissionStatus::Admitted)
-                && admission.offered_group.0 == wanted)
-                .then_some(admission.profile_doc)
-                .flatten()
-        })
-        .collect())
 }
 
 /// When an agreement made now ends if nobody named a term.
@@ -391,12 +369,22 @@ impl KeylineDrawers {
             &usher_bundle.contact_card().to_bytes(),
             if host.is_some() { &[] } else { &local },
         );
+        let shared_group = open.role_node(RoleKind::Shared)?;
+        let shared_id = Identifier::from_bytes(shared_group.0)
+            .map_err(|_| failed("invalid drawer shared_group key"))?;
+        let shared_root = self
+            .hive()
+            .keyhive_root_edge_of(open.acting().device, shared_id)
+            .await
+            .ok_or_else(|| failed("missing root edge for drawer shared role"))?;
         let invite_datum = Invite {
             kind: InviteKind::DrawerInvite,
             status: InviteDocStatus::Open,
             // Never fill in the drawer's title, which may be member-only.
             notice: params.notice,
             usher: document::reference::<NodeTicket>("usher"),
+            shared_group,
+            shared_root: encode_b64url(&shared_root),
             inbox_group: None,
             bid_at: host
                 .iter()
@@ -525,6 +513,53 @@ impl KeylineDrawers {
         Ok((v1.invite_drawer, v1.invite_doc, invite))
     }
 
+    /// Found the bidder's own empty member document rooted at `[offered_group Edit, shared_group Read]`
+    /// — NOT in the bid realm's Drawer node, so it never triggers `DiscoveredBid::Ambiguous` — and
+    /// return its id and base64url-encoded keyhive proof events.
+    async fn found_bid_member_doc(
+        &self,
+        steward: keyhive_core::principal::individual::id::IndividualId,
+        offered_id: Identifier,
+        shared_group: GroupKey,
+        shared_root: &str,
+    ) -> Result<(DocId, Vec<String>), HostError> {
+        let shared_id = Identifier::from_bytes(shared_group.0)
+            .map_err(|_| failed("invalid invite shared_group key"))?;
+        let shared_root_bytes = decode_b64url(shared_root)
+            .map_err(|e| failed(format!("invalid invite shared_root: {e}")))?;
+        // Keyhive requires `has_agent(shared_id)` before accepting it as a root audience; taking
+        // `shared`'s single self-signed root edge satisfies that without granting any authority.
+        self.hive()
+            .welcome_root_edge(steward, shared_id, &shared_root_bytes)
+            .await
+            .map_err(|e| failed(format!("invite shared_root: {e}")))?;
+        let reservation = self.hive().reserve_doc();
+        let id = reservation.id();
+        self.hive()
+            .create_doc(
+                steward,
+                NewDoc {
+                    roots: Some(vec![
+                        (Principal::Id(offered_id), Power::Edit),
+                        (Principal::Id(shared_id), Power::Read),
+                    ]),
+                    content: None,
+                    reservation: Some(&reservation),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| failed(format!("member document founding: {e}")))?;
+        let proof = self
+            .hive()
+            .keyhive_doc_events_of(steward, Identifier::from(id))
+            .await;
+        Ok((
+            crate::hive::doc_id(id),
+            proof.iter().map(|ev| encode_b64url(ev)).collect(),
+        ))
+    }
+
     /// Found an isolated per-invitee bid drawer and fresh unbound target proxy `G''`, grant `Read`
     /// on the bid drawer to the invite usher, and publish the `InviteBid`.
     pub async fn submit_invite_bid(
@@ -541,6 +576,8 @@ impl KeylineDrawers {
         }
         let nonce = decode_b64url_32(&invite.nonce).map_err(failed)?;
         let commitment = decode_b64url_32(&invite.target_commitment).map_err(failed)?;
+        let shared_group = invite.shared_group;
+        let shared_root = invite.shared_root.clone();
         let notice = invite.notice.clone();
         let expires_at = invite.expires_at;
         let routes = read_hydrated(self.hive(), &invite_doc, move |doc| {
@@ -618,14 +655,19 @@ impl KeylineDrawers {
         .await
         .map_err(HostError::Proxy)?;
 
-        let device_card = self.hive().local_keyhive_contact_card(unbound.device).await;
+        let offered_id = Identifier::from_bytes(offered_group.0).expect("offered group is a key");
+        // Export the proxy group's own proof before founding the member doc: once `offered_group`
+        // holds `Edit` on `member_doc`, `keyhive_events_of(offered_id)` includes the doc's events,
+        // which `establishes` rejects as not strictly the group's establishment.
         let proof = self
             .hive()
-            .keyhive_events_of(
-                unbound.steward,
-                Identifier::from_bytes(offered_group.0).expect("offered group is a key"),
-            )
+            .keyhive_events_of(unbound.steward, offered_id)
             .await;
+        let (member_doc, member_doc_proof) = self
+            .found_bid_member_doc(unbound.steward, offered_id, shared_group, &shared_root)
+            .await?;
+
+        let device_card = self.hive().local_keyhive_contact_card(unbound.device).await;
         // Hosted bidders collect outbound only.
         let addresses = if routes.hosts.is_empty() {
             self.invite_net().local_addresses().await
@@ -636,6 +678,8 @@ impl KeylineDrawers {
             params,
             presented,
             offered_group,
+            member_doc,
+            member_doc_proof,
             device_card,
             proof.iter().map(|ev| encode_b64url(ev)).collect(),
             expires_at,

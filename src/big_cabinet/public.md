@@ -941,6 +941,7 @@ impl From<Unread> for ProfileReading;
 pub enum Reach {
     Held,
     Fetch,
+    Refresh,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1051,6 +1052,22 @@ pub enum HostError {
 
 pub struct KeylineDrawers { /* private fields */ }
 impl KeylineDrawers {
+    pub async fn write_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        ticket: DocTicket,
+        nodes: Vec<NodeTicket>,
+    ) -> Result<DocId, HostError>;
+    pub async fn read_member_doc_ticket(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+        slot: &str,
+        proxy: Option<ProxyClaim<'_>>,
+        reach: Reach,
+    ) -> Result<Result<ProfileReading, Unread>, HostError>;
     pub async fn read_profile_ticket(
         &self,
         holder: &DocId,
@@ -1126,24 +1143,19 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
     ) -> Result<DrawerInvites, HostError>;
-    pub async fn fetch_profile(
-        &self,
-        drawer: DrawerId,
-        MemberId(proxy): MemberId,
-    ) -> Result<ProfileFetch, HostError>;
     pub async fn list_members(
         &self,
         drawer: DrawerId,
     ) -> Result<Vec<MemberEntry>, HostError>;
+    pub async fn resolve_member_doc(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+    ) -> Result<Option<big_cabinet_core::DocId>, HostError>;
     pub async fn manage_invite(
         &self,
         drawer: DrawerId,
         action: InviteAction,
-    ) -> Result<(), HostError>;
-    pub async fn present_profile(
-        self: &Arc<Self>,
-        drawer: DrawerId,
-        present: PresentedAs,
     ) -> Result<(), HostError>;
     pub async fn own_profile(&self) -> Result<Option<service::OwnProfile>, HostError>;
     pub async fn change_own_profile(

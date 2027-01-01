@@ -28,7 +28,6 @@ docs.pollDatums request.capability
 docs.queryDatumRefs request.capability
 docs.unsafeInspectDatum request.capability
 drawers.addInventory request.capability
-drawers.changeMembers request.capability
 drawers.createDrawer request.capability
 drawers.defaultDrawer request.capability
 drawers.describeDrawer output.realmDefault
@@ -52,16 +51,10 @@ drawers.invites.submitInviteBid output.offeredGroup
 drawers.invites.submitInviteBid request.capability
 drawers.listDrawers output.drawers.realmDefault
 drawers.listDrawers request.capability
-drawers.listMembers output.members.proxy
 drawers.listMembers request.capability
 drawers.mintHostCapability output.capabilityId
 drawers.mintHostCapability request.capability
 drawers.mintHostCapability request.scope.drawerSteward
-drawers.prepareAdmission output.group
-drawers.prepareAdmission request.capability
-drawers.prepareAdmission request.drawer.descriptor
 drawers.profiles.changeProfile request.capability
 drawers.profiles.describeProfile request.capability
-drawers.profiles.fetchProfile request.capability
-drawers.profiles.fetchProfile request.proxy
-drawers.profiles.presentProfile request.capability
+drawers.resolveMemberDoc request.capability
