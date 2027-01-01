@@ -1344,12 +1344,36 @@ impl<D: SqliteDb> BigHive<D> {
         of: IndividualId,
         agent: Identifier,
     ) -> Vec<Vec<u8>>;
+    pub async fn keyhive_doc_events_of(
+        &self,
+        of: IndividualId,
+        doc: Identifier,
+    ) -> Vec<Vec<u8>>;
+    pub async fn keyhive_root_edge_of(
+        &self,
+        of: IndividualId,
+        subject: Identifier,
+    ) -> Option<Vec<u8>>;
     pub async fn welcome_keyhive_events(
         &self,
         by: IndividualId,
         group: Identifier,
         device: Identifier,
         events: &[Vec<u8>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_doc_events(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[Vec<u8>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_root_edge(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &[u8],
     ) -> Result<(), MembershipError>;
     pub async fn receive_keyhive_contact_card(
         &self,
@@ -2578,6 +2602,20 @@ impl Handle {
         group: Identifier,
         device: Identifier,
         events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_doc(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError>;
+    pub async fn welcome_root(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &StaticEvent<Ref>,
     ) -> Result<(), MembershipError>;
     pub async fn found_document(
         &self,

@@ -466,6 +466,12 @@ pub use hive::Partitions;
 use hive::Ran;
 pub use hive::Written;
 pub(crate) use hive::closure::WELCOME_MAX_EVENTS;
+#[cfg(test)]
+pub(crate) use hive::closure::establishes_doc;
+#[cfg(test)]
+pub(crate) use hive::closure::establishes_root;
+pub(crate) use hive::closure::filter_doc_events;
+pub(crate) use hive::closure::is_root_edge_of;
 
 mod siblings;
 use siblings::Siblings;
@@ -934,6 +940,64 @@ impl Handle {
         events: &[StaticEvent<Ref>],
     ) -> Result<(), MembershipError> {
         if !hive::closure::establishes(group, device, events) {
+            return Err(MembershipError::NotAProof);
+        }
+        self.locked_plain(
+            by,
+            LockedOp::Ingest {
+                from: 0,
+                peer: [0; 32],
+                events: codec::encode_events(events),
+                welcome: true,
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Ingest the proof of a freshly founded member document `doc` (see [`Self::welcome`] for
+    /// the group counterpart). The closure filter does not judge these events: only the
+    /// establishment of `doc` (its `(proxy, Edit)` and `(shared, Read)` root edges signed by
+    /// `doc`, its founding CGKA `Add` and initial `Update` operations, and the prekey operations
+    /// of the individuals they name) is taken. Anything else, or more than
+    /// [`WELCOME_MAX_EVENTS`](hive::closure::WELCOME_MAX_EVENTS) events, is refused whole with
+    /// [`MembershipError::NotAProof`]. Keyhive still verifies the signatures.
+    pub async fn welcome_doc(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[StaticEvent<Ref>],
+    ) -> Result<(), MembershipError> {
+        if !hive::closure::establishes_doc(doc, proxy, shared, events) {
+            return Err(MembershipError::NotAProof);
+        }
+        self.locked_plain(
+            by,
+            LockedOp::Ingest {
+                from: 0,
+                peer: [0; 32],
+                events: codec::encode_events(events),
+                welcome: true,
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Ingest the single self-signed root edge establishing `subject`'s existence (see
+    /// [`Self::welcome`] and [`Self::welcome_doc`]). Only a single delegation signed by `subject`
+    /// about `subject` to a distinct audience is accepted; anything else is refused with
+    /// [`MembershipError::NotAProof`]. Keyhive still verifies the signature.
+    pub async fn welcome_root(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &StaticEvent<Ref>,
+    ) -> Result<(), MembershipError> {
+        let events = std::slice::from_ref(event);
+        if !hive::closure::establishes_root(subject, events) {
             return Err(MembershipError::NotAProof);
         }
         self.locked_plain(

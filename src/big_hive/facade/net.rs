@@ -232,6 +232,30 @@ pub(super) const OUT_OF_BAND: SessionId = 0;
 /// How far a peer's clock may be from ours at a handshake.
 const MAX_DRIFT: Duration = Duration::from_secs(600);
 
+/// Bound and decode welcome proof events before handing them to the keyhive driver.
+fn decode_welcome_events<'a>(
+    events: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<
+    Vec<keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref>>,
+    MembershipError,
+> {
+    /// An event is a signed delegation, CGKA operation, or prekey operation, well under this.
+    const MAX_EVENT_BYTES: usize = 16 * 1024;
+    let mut decoded = Vec::new();
+    for bytes in events {
+        if decoded.len() == crate::keyhive_driver::WELCOME_MAX_EVENTS
+            || bytes.len() > MAX_EVENT_BYTES
+        {
+            return Err(MembershipError::NotAProof);
+        }
+        decoded.push(
+            <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(bytes)
+                .map_err(|_| MembershipError::NotAProof)?,
+        );
+    }
+    Ok(decoded)
+}
+
 /// Why a connection was not made.
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {
@@ -1822,6 +1846,56 @@ impl<D: SqliteDb> BigHive<D> {
         events.into_values().collect()
     }
 
+    /// The signed keyhive events that establish a freshly founded member document `doc` as `of`
+    /// knows it: `doc`'s root edges (`issuer == doc && subject == doc`), its CGKA operations, and
+    /// the prekey events of the individuals they name. Taken in on another node with
+    /// [`Self::welcome_doc_events`].
+    ///
+    /// Queries `of`'s own event set rather than `doc`: keyhive's
+    /// `cgka_ops_reachable_by_agent(doc)` removes `doc` from its own standing
+    /// (`standing_over_subjects`), so querying `doc` directly returns no CGKA operations.
+    pub async fn keyhive_doc_events_of(&self, of: IndividualId, doc: Identifier) -> Vec<Vec<u8>> {
+        let raw = self.keyhive_events_of(of, Identifier::from(of)).await;
+        let mut by_digest = std::collections::BTreeMap::new();
+        let mut decoded = Vec::with_capacity(raw.len());
+        for bytes in raw {
+            let event =
+                <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(&bytes)
+                    .expect("our own keyhive serves events that decode");
+            by_digest.insert(event.digest(), bytes);
+            decoded.push(event);
+        }
+        crate::keyhive_driver::filter_doc_events(doc, decoded)
+            .into_iter()
+            .map(|event| {
+                by_digest
+                    .remove(&event.digest())
+                    .expect("filtered event came from raw")
+            })
+            .collect()
+    }
+
+    /// The single self-signed root edge that establishes `subject` as `of` knows it
+    /// (`issuer == subject && delegation.subject == subject`). Taken in on another node with
+    /// [`Self::welcome_root_edge`] so that node can name `subject` as a root audience when founding
+    /// a document without receiving any authority over `subject` or its members.
+    pub async fn keyhive_root_edge_of(
+        &self,
+        of: IndividualId,
+        subject: Identifier,
+    ) -> Option<Vec<u8>> {
+        let raw = self.keyhive_events_of(of, Identifier::from(of)).await;
+        for bytes in raw {
+            let event =
+                <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(&bytes)
+                    .expect("our own keyhive serves events that decode");
+            if crate::keyhive_driver::is_root_edge_of(subject, &event) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
     /// Take in the proof of `group` an invitation carried, as `by`: events from [`Self::keyhive_events_of`]
     /// that establish the group. Keyhive verifies each event; the closure filter that judges what a
     /// peer offers does not (these came with an invitation, not from a peer), but the proof is a
@@ -1836,22 +1910,45 @@ impl<D: SqliteDb> BigHive<D> {
         device: Identifier,
         events: &[Vec<u8>],
     ) -> Result<(), MembershipError> {
-        /// An event is a signed delegation or a prekey operation, well under this.
-        const MAX_EVENT_BYTES: usize = 16 * 1024;
-        if events.len() > crate::keyhive_driver::WELCOME_MAX_EVENTS
-            || events.iter().any(|bytes| bytes.len() > MAX_EVENT_BYTES)
-        {
-            return Err(MembershipError::NotAProof);
-        }
-        let decoded = events
-            .iter()
-            .map(|bytes| {
-                <keyhive_core::event::static_event::StaticEvent<crate::keyhive_driver::Ref> as keyhive_codec::traits::Decode>::decode(bytes)
-                    .map_err(|_| MembershipError::NotAProof)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = decode_welcome_events(events.iter().map(Vec::as_slice))?;
         self.keyhive
             .welcome(self.acting(by), group, device, &decoded)
+            .await
+    }
+
+    /// Take in the proof of a freshly founded member document `doc` carried out of band, as `by`:
+    /// events from [`Self::keyhive_doc_events_of`]. Keyhive verifies each event; the closure
+    /// filter does not run, so only `doc`'s root edges (`(proxy, Edit)` and `(shared, Read)`
+    /// signed by `doc`), its founding CGKA operations, and the prekeys of the individuals they
+    /// name are taken. Anything else, an event that does not decode, or a batch past the welcome
+    /// bounds is refused whole ([`MembershipError::NotAProof`]) and changes nothing.
+    pub async fn welcome_doc_events(
+        &self,
+        by: IndividualId,
+        doc: Identifier,
+        proxy: Identifier,
+        shared: Identifier,
+        events: &[Vec<u8>],
+    ) -> Result<(), MembershipError> {
+        let decoded = decode_welcome_events(events.iter().map(Vec::as_slice))?;
+        self.keyhive
+            .welcome_doc(self.acting(by), doc, proxy, shared, &decoded)
+            .await
+    }
+
+    /// Take in the single self-signed root edge of `subject` carried out of band, as `by`: an
+    /// event from [`Self::keyhive_root_edge_of`]. Only a single delegation signed by `subject`
+    /// about `subject` to a distinct audience is taken; anything else or an event past the welcome
+    /// size bound is refused ([`MembershipError::NotAProof`]) and changes nothing.
+    pub async fn welcome_root_edge(
+        &self,
+        by: IndividualId,
+        subject: Identifier,
+        event: &[u8],
+    ) -> Result<(), MembershipError> {
+        let decoded = decode_welcome_events(std::iter::once(event))?;
+        self.keyhive
+            .welcome_root(self.acting(by), subject, &decoded[0])
             .await
     }
 
