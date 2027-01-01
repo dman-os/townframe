@@ -37,7 +37,6 @@ use crate::authority::Rights;
 use crate::dmeta::DocId;
 use crate::dmeta::Uuid7;
 use crate::invite::KnownInviteGrantRole;
-use crate::profile::VerificationStatus;
 
 pub mod invites;
 pub use invites::DrawerInvites;
@@ -63,12 +62,7 @@ pub mod profiles;
 pub use profiles::ChangeProfile;
 pub use profiles::DescribeProfile;
 pub use profiles::DescribedProfile;
-pub use profiles::FetchProfile;
-pub use profiles::FetchedProfile;
 pub use profiles::OwnProfile;
-pub use profiles::PresentProfile;
-pub use profiles::PresentedAs;
-pub use profiles::ProfileFetch;
 
 /// What a handle minted by this service may touch. The operator and an actor presenting its own
 /// identity are not scoped.
@@ -285,8 +279,8 @@ pub enum MemberStanding {
     None,
 }
 
-/// One recorded entry from the drawer's `member_list`, joined with live Keyline standing
-/// and resolved profile/identity datums when held locally.
+/// One recorded entry from the drawer's `member_list`, joined with live Keyline standing. The
+/// member-document binding is opaque: Cabinet does not follow or interpret it.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,23 +293,11 @@ pub struct MemberEntry {
     /// Timestamp recorded when a manager removed this member, if retained as removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<jiff::Timestamp>,
-    /// The profile document this drawer keeps for the member. It is one of the drawer's documents
-    /// and shows up among them; this says whose it is.
+    /// The participant-controlled member document bound to this membership, if any. Resolving it
+    /// (control, authorship, standing, viewer Read) and interpreting its datums (identity, profile,
+    /// disclosure) is the reader's job, not Cabinet's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_ref: Option<String>,
-    /// The name of the profile bound to this membership. Absent if there is none or it is
-    /// `invalid`. It can be absent while the profile is `unavailable`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    /// How far `display_name` is proven to be the member's, or `notPresented` if the member chose
-    /// no profile. Only managers can check a profile, so to anybody else a name is `claimed`.
-    pub verification: VerificationStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_ref: Option<String>,
-    /// The DID the member presented. To a manager it is the one that `verification` judged, and
-    /// absent if that is `invalid`. To anybody else it is what the member's own document says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_did: Option<String>,
+    pub doc: Option<DocId>,
 }
 
 /// What [`ListMembers`] returns for a drawer.
@@ -327,6 +309,30 @@ pub struct DrawerMembers {
     /// Who the caller is in the drawer. A list that has not caught up yet can lack that row.
     pub you: MemberId,
     pub members: Vec<MemberEntry>,
+}
+
+/// Resolve the member-document binding recorded for `member`: read the current row and verify the
+/// binding (control, authorship, standing, the caller's read supply) before it is followed. Neutral
+/// substrate: it answers the participant-controlled document, not what the document says.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveMemberDoc {
+    /// As for [`CreateDrawer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<CapId>,
+    pub drawer: DrawerId,
+    pub member: MemberId,
+}
+
+/// What [`ResolveMemberDoc`] answers: the verified member document, or `None` when the member's row
+/// binds none. A binding that does not verify is an error, not a document.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedMemberDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocId>,
 }
 
 /// Read a drawer's metadata.
@@ -434,6 +440,7 @@ method_core::methods! {
     ListDrawers => DrawerViews, query, "listDrawers";
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
+    ResolveMemberDoc => ResolvedMemberDoc, query, "resolveMemberDoc";
     ListEntries => EntryPage, query, "listEntries";
     DescribeAccess => ItemAccess, procedure, "describeAccess";
     AddEntry => Added, procedure, "addEntry";
@@ -455,6 +462,7 @@ declare_service_protocol! {
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
+            ResolveMemberDoc(ResolveMemberDoc),
             ListEntries(ListEntries),
             DescribeAccess(DescribeAccess),
             AddEntry(AddEntry),
@@ -472,9 +480,7 @@ declare_service_protocol! {
             SubmitInviteBid(SubmitInviteBid),
             ListSubmittedBids(ListSubmittedBids),
             DescribeProfile(DescribeProfile),
-            ChangeProfile(ChangeProfile),
-            FetchProfile(FetchProfile),
-            PresentProfile(PresentProfile)
+            ChangeProfile(ChangeProfile)
         }
         stream {}
     }

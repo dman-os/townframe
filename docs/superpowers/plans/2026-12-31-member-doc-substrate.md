@@ -96,31 +96,37 @@ Cabinet decodes none of these. `listMembers` returns neutral rows: `member`, `ro
 ## Creation and registration
 
 The member document is **participant-controlled**: its only `Edit` root is the member's realm proxy
-`G''`, and it is supplied to `Shared` at `Read`. Who creates the empty container differs by path; in
-both, the manager writes **no content** and holds **no `Edit`**.
+`G''`, and it is supplied to `Shared` at `Read`. **The participant founds it itself; the manager never
+does.** Keyhive's founding rule (`founder_starts_history`) requires the founder to reach a root audience
+at `≥ Edit` after attenuation. The only `Edit` root is `G''`, and the `Shared Read` root attenuates to
+`Read`, so the sole principal that can start such a document's history is one that reaches `G''` at
+`Edit` — the participant's own steward (root Admin of `G''`) or device (an `Edit` member). A manager has
+no reach to a joiner's proxy, so **a manager founding a joiner's container is refused**
+(`CreateError::Refused` / `PlanError::Founding`). This was verified against the fork; the earlier
+"manager founds the joiner's empty container" decision is unimplementable and is withdrawn.
 
 - **Founder.** At founding the founder creates its own member document rooted
   `[own proxy Edit, Shared Read]` and registers the binding in its own `drawer.member` row in the
-  founding plan. The founder's device signs the founding, so authorship is the participant's. No
-  disclosure is founded by default.
-- **Joiner.** At admission the manager founds an **empty** member document rooted
-  `[offered proxy Edit, Shared Read]`, records the binding, and grants standing — one plan. The offered
-  proxy comes from the bid's establishment proof, so the founding is **local and offline-capable**: no
-  bidder-supplied document, no certificate fetch, no manager content. The participant edits the doc
-  through `G''` afterwards with no manager online.
+  founding plan. The founder's steward reaches its own proxy (root Admin, founded in the same batch), so
+  the founding is allowed; the founder's device signs the member-list record. No disclosure is founded
+  by default.
+- **Joiner.** The bidder **premint**s its own realm proxy and an **empty** member document rooted
+  `[own proxy Edit, Shared Read]`, and carries the serialized Keyline certificates for both in the bid
+  payload — the same shape as the new keyhive `PublishedKey`, whose `events` the importer ingests. The
+  accepting manager ingests the certificates, verifies control + authorship + standing + viewer Read,
+  and records the binding at admission, **without simultaneous online presence** (ADR 085
+  disconnected-lifetime admission). This is rosters §5 / protocol slice 4's bid-carried participant
+  document, and it is the direction the operator chose for the automerge-roster migration: the
+  manager-minted placeholder was explicitly interim ("a placeholder solution until we migrate to
+  [automerge rosters]"), not the target.
 
-Why the manager founds the joiner's empty container rather than the joiner supplying one: an
-adversarial review showed the participant-supplied joiner path needs invite-mechanics work that is out
-of scope here — the bidder cannot learn `Shared`'s id (the `Invite` datum carries no descriptor), a doc
-founded inside the bid realm trips the usher's `Ambiguous` refusal, and nothing syncs the doc's founding
-and `doc→Shared` certificates to the manager before admission. Manager-founds-empty avoids all three and
-keeps ADR 085 disconnected-lifetime admission working. Control is still exclusively the participant's
-(`Edit` root = `G''`), so this is not the placeholder: the manager cannot rewrite it.
-
-**Participant-supplied joiner doc (follow-up).** Rosters §5's bid-carried member document + serialized
-Keyline certificates is the richer path (the joiner chooses its own container). It requires Shared-id
-delivery in the invite, member-doc placement outside the bid realm, and a certificate-arrival path; it
-does not change the seam and lands later.
+The joiner path must solve three invite-mechanics points the earlier adversarial review flagged, which
+are in scope here because keyhive leaves no alternative: **Shared-id delivery** (the bidder needs the
+target's `Shared` node id to root its container, so the invite carries it), **member-doc placement
+outside the bid realm** (a doc rooted inside the bid realm trips the usher's `Ambiguous` refusal), and
+**certificate arrival** (the bid carries the founding + `doc→Shared` root certificates so the manager can
+import them before binding). Control stays exclusively the participant's (`Edit` root = `G''`); the
+manager imports and binds but holds no `Edit` and writes no content.
 
 ## Binding verification (control **and** authorship)
 
@@ -188,6 +194,18 @@ the later target.
   imports a profile format or verifies a DID; bid disclosure and membership are validated independently.
 
 ## Phasing
+
+> **Implementation status (this chunk).** The substrate core lands first: participant-controlled member
+> documents (founder supplies its own at founding; the manager founds the joiner's empty container at
+> admission), the `doc` binding, neutral `listMembers`/`MemberEntry`, `member_profile.rs` and the
+> `fetchProfile`/`presentProfile` methods deleted, and `revoke_profiles` removed (removal stops
+> resolving via the standing gate). The singleton `own_profile.rs` + `describeProfile`/`changeProfile`
+> and the bid's reviewer-display (`bid_profile`/`ProfileReading`) are **kept for now** as the
+> interpretation layer; they move to intxt together in the interpretation-move chunk, so Cabinet is not
+> left with a half-dead singleton. Binding control+authorship verification is implemented as
+> `OpenDrawer::verify_member_doc` (standing, `Known::Document`, sole-`Edit`-root control, empty-or-proxy
+> authorship of the founding, viewer Read) and exposed as the neutral `resolveMemberDoc` query
+> (`OpenDrawer::member_doc` reads the current row, then verifies). The ticket move follows.
 
 1. **Substrate core** — participant-controlled member document (founder supplies its own; manager founds
    the joiner's empty container), the `doc` binding, control+authorship verification, neutral

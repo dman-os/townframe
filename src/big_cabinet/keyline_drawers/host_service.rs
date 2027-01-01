@@ -39,8 +39,6 @@ use big_cabinet_core::drawer::service::DrawersMessage;
 use big_cabinet_core::drawer::service::DrawersProtocol;
 use big_cabinet_core::drawer::service::EntryError;
 use big_cabinet_core::drawer::service::EntryPage;
-use big_cabinet_core::drawer::service::FetchProfile;
-use big_cabinet_core::drawer::service::FetchedProfile;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InventoryMetadata;
 use big_cabinet_core::drawer::service::IssueInvite;
@@ -56,10 +54,11 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::OwnProfile;
-use big_cabinet_core::drawer::service::PresentProfile;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::RemoveMember;
 use big_cabinet_core::drawer::service::Removed;
+use big_cabinet_core::drawer::service::ResolveMemberDoc;
+use big_cabinet_core::drawer::service::ResolvedMemberDoc;
 use big_cabinet_core::drawer::service::SetRole;
 use big_cabinet_core::drawer::service::ShareDoc;
 use big_cabinet_core::drawer::service::Shared;
@@ -511,6 +510,23 @@ impl DrawersService {
         })
     }
 
+    async fn resolve_member_doc(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ResolveMemberDoc,
+    ) -> Result<ResolvedMemberDoc, DrawersError> {
+        let caller = self.caller(context, metadata, params.capability).await?;
+        caller.names(params.drawer, DrawerAccess::Read)?;
+        let MemberId(member) = params.member;
+        let doc = self
+            .drawers
+            .resolve_member_doc(params.drawer, member)
+            .await
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
+        Ok(ResolvedMemberDoc { doc })
+    }
+
     async fn list_entries(
         &self,
         context: &RequestContext,
@@ -863,37 +879,6 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, None))
     }
-
-    async fn fetch_profile(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: FetchProfile,
-    ) -> Result<FetchedProfile, DrawersError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        let outcome = self
-            .drawers
-            .fetch_profile(params.drawer, params.member)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))?;
-        Ok(FetchedProfile { outcome })
-    }
-
-    async fn present_profile(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: PresentProfile,
-    ) -> Result<(), DrawersError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        caller.speaks_for_the_person()?;
-        self.drawers
-            .present_profile(params.drawer, params.present)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))
-    }
 }
 
 macro_rules! handle {
@@ -919,6 +904,7 @@ handle! {
     ListDrawers => DrawerViews, list;
     DescribeDrawer => DrawerMetadata, describe;
     ListMembers => DrawerMembers, list_members;
+    ResolveMemberDoc => ResolvedMemberDoc, resolve_member_doc;
     ListEntries => EntryPage, list_entries;
     DescribeAccess => ItemAccess, describe_access;
     AddEntry => Added, add_entry;
@@ -937,8 +923,6 @@ handle! {
     ListSubmittedBids => SubmittedBids, list_submitted_bids;
     DescribeProfile => DescribedProfile, describe_profile;
     ChangeProfile => OwnProfile, change_profile;
-    FetchProfile => FetchedProfile, fetch_profile;
-    PresentProfile => (), present_profile;
 }
 
 service_utils_rs::bind_service_protocol! {
@@ -950,6 +934,7 @@ service_utils_rs::bind_service_protocol! {
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
+            ResolveMemberDoc(ResolveMemberDoc),
             ListEntries(ListEntries),
             DescribeAccess(DescribeAccess),
             AddEntry(AddEntry),
@@ -967,9 +952,7 @@ service_utils_rs::bind_service_protocol! {
             SubmitInviteBid(SubmitInviteBid),
             ListSubmittedBids(ListSubmittedBids),
             DescribeProfile(DescribeProfile),
-            ChangeProfile(ChangeProfile),
-            FetchProfile(FetchProfile),
-            PresentProfile(PresentProfile)
+            ChangeProfile(ChangeProfile)
         }
         stream {}
     }

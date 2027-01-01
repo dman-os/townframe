@@ -1126,24 +1126,19 @@ impl KeylineDrawers {
         &self,
         drawer: DrawerId,
     ) -> Result<DrawerInvites, HostError>;
-    pub async fn fetch_profile(
-        &self,
-        drawer: DrawerId,
-        MemberId(proxy): MemberId,
-    ) -> Result<ProfileFetch, HostError>;
     pub async fn list_members(
         &self,
         drawer: DrawerId,
     ) -> Result<Vec<MemberEntry>, HostError>;
+    pub async fn resolve_member_doc(
+        &self,
+        drawer: DrawerId,
+        member: GroupKey,
+    ) -> Result<Option<big_cabinet_core::DocId>, HostError>;
     pub async fn manage_invite(
         &self,
         drawer: DrawerId,
         action: InviteAction,
-    ) -> Result<(), HostError>;
-    pub async fn present_profile(
-        self: &Arc<Self>,
-        drawer: DrawerId,
-        present: PresentedAs,
     ) -> Result<(), HostError>;
     pub async fn own_profile(&self) -> Result<Option<service::OwnProfile>, HostError>;
     pub async fn change_own_profile(

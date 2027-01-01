@@ -389,7 +389,7 @@ pub(crate) fn doc_actor(node: &[u8], document: &DocId) -> ActorId {
 
 /// The node key a change was authored under ([`doc_actor`]). A write at historical heads makes
 /// Automerge derive a concurrency actor, which still ends in the same base actor's bytes.
-pub(super) fn node_key(actor: &ActorId) -> Option<MultibaseKey> {
+pub(crate) fn node_key(actor: &ActorId) -> Option<MultibaseKey> {
     let bytes = actor.to_bytes();
     let base = match bytes.strip_prefix(CONCURRENCY_MAGIC.as_slice()) {
         None => bytes,

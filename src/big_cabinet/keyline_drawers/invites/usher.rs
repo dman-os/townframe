@@ -66,6 +66,8 @@ pub(super) fn decode_bundle(encoded: &str) -> Result<PrekeyBundle, InviteHostErr
 /// reference is fine; a present but unresolvable reference invalidates the offer.
 pub(super) struct ResolvedBid {
     pub offered_group: GroupKey,
+    pub member_doc: DocId,
+    pub member_doc_proof: Vec<String>,
     pub device_card: String,
     pub proof: Vec<String>,
     pub profile: OfferedProfile,
@@ -75,14 +77,12 @@ pub(super) struct ResolvedBid {
 
 /// The profile a bid comes with.
 pub(super) enum OfferedProfile {
-    /// The bidder's own word, copied into the bid.
-    Stated(Profile),
-    /// A document elsewhere, by the ticket at a slot of the bid, and the nodes the ticket names.
-    Ticket {
-        slot: String,
-        ticket: DocTicket,
-        nodes: Vec<NodeTicket>,
-    },
+    /// The bidder's own word, copied into the bid. Boxed: a stated profile is much larger than a
+    /// ticket slot, and the enum is carried by value in every resolved bid.
+    Stated(Box<Profile>),
+    /// A document elsewhere: the bid holds its ticket at this slot. The ticket and its nodes are
+    /// validated at discovery; the reviewer reads them from the bid document itself.
+    Ticket { slot: String },
 }
 
 impl ResolvedBid {
@@ -108,24 +108,22 @@ impl ResolvedBid {
                 if ticket.via.len() > MAX_VIA {
                     return Err("oversized ticket".into());
                 }
-                let nodes = ticket
-                    .via
-                    .iter()
-                    .map(|node| resolve::<NodeTicket>(doc, node))
-                    .collect::<Result<_, _>>()?;
+                for node in &ticket.via {
+                    resolve::<NodeTicket>(doc, node)?;
+                }
                 OfferedProfile::Ticket {
                     slot: String::from_utf8_lossy(reference.key().slot_bytes()).into_owned(),
-                    ticket,
-                    nodes,
                 }
             }
-            Some(reference) => OfferedProfile::Stated(resolve::<Profile>(doc, &reference)?),
+            Some(reference) => {
+                OfferedProfile::Stated(Box::new(resolve::<Profile>(doc, &reference)?))
+            }
             // Every admitted proxy gets an editable profile, even an anonymous bidder.
-            None => OfferedProfile::Stated(Profile {
+            None => OfferedProfile::Stated(Box::new(Profile {
                 display_name: None,
                 attestation: None,
                 extra: Default::default(),
-            }),
+            })),
         };
         let identity = bid
             .identity
@@ -134,6 +132,8 @@ impl ResolvedBid {
             .transpose()?;
         Ok(Some(Self {
             offered_group: bid.offered_group,
+            member_doc: bid.member_doc,
+            member_doc_proof: bid.member_doc_proof,
             device_card: node.contact_card,
             proof: bid.proof,
             profile,
@@ -847,6 +847,8 @@ mod tests {
         let mut bid = InviteBid {
             kind: InviteKind::DrawerInvite,
             offered_group: GroupKey([1; 32]),
+            member_doc: DocId::new([2; 32]),
+            member_doc_proof: Vec::new(),
             proof: Vec::new(),
             node: reference::<NodeTicket>("selected"),
             profile: None,
@@ -901,7 +903,7 @@ mod tests {
         write_datum(&mut tx, "selected", &identity).unwrap();
         tx.commit();
         let resolved = ResolvedBid::read(&doc, Some(early)).unwrap().unwrap();
-        assert!(matches!(resolved.profile, OfferedProfile::Stated(stated) if stated == profile));
+        assert!(matches!(resolved.profile, OfferedProfile::Stated(stated) if *stated == profile));
         assert_eq!(resolved.identity, Some(identity));
         assert_eq!(resolved.expires_at, Some(early));
     }

@@ -15,7 +15,6 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::service::ProfileFetch;
 use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::profile::Profile;
 use big_cabinet_core::profile::ProxyClaim;
@@ -93,22 +92,6 @@ impl From<Unread> for ProfileReading {
             },
             display_name: None,
         }
-    }
-}
-
-/// How reading a ticket with [`Reach::Fetch`] ended, as it is told to the caller of `fetchProfile`.
-pub(super) fn fetched(read: Result<ProfileReading, Unread>) -> ProfileFetch {
-    match read {
-        Ok(ProfileReading {
-            status: VerificationStatus::Invalid,
-            ..
-        })
-        | Err(Unread::Invalid) => ProfileFetch::Invalid,
-        Ok(_) => ProfileFetch::Held,
-        Err(Unread::NoRoute) => ProfileFetch::NoRoute,
-        Err(Unread::Unreachable) => ProfileFetch::Unreachable,
-        // A fetch finds nothing held only if the ticket's own document can't be read yet.
-        Err(Unread::TimedOut | Unread::NotHeld) => ProfileFetch::TimedOut,
     }
 }
 

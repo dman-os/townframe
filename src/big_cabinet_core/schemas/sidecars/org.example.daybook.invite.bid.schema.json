@@ -29,6 +29,17 @@
           ],
           "type": "string"
         },
+        "memberDoc": {
+          "description": "The bidder's empty participant-controlled member document, founded with roots\n`[offered_group Edit, shared_group Read]`.",
+          "type": "string"
+        },
+        "memberDocProof": {
+          "description": "Signed keyhive events establishing `member_doc` (root edges, founding CGKA ops, prekeys),\nbase64url-encoded, imported via `welcome_doc_events` at admission.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "node": {
           "description": "The `nodeTicket` carrying the offered group's device card.",
           "x-lexicon-ref": "org.example.daybook.defs#datumRef"
@@ -56,6 +67,8 @@
       "required": [
         "kind",
         "offeredGroup",
+        "memberDoc",
+        "memberDocProof",
         "proof",
         "node",
         "profile",

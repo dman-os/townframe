@@ -25,26 +25,14 @@
     },
     "MemberEntry": {
       "nullable": [
-        "displayName",
-        "identityDid",
-        "identityRef",
-        "profileRef",
+        "doc",
         "removedAt"
       ],
       "properties": {
-        "displayName": {
-          "type": "string"
-        },
-        "identityDid": {
-          "type": "string"
-        },
-        "identityRef": {
+        "doc": {
           "type": "string"
         },
         "member": {
-          "type": "string"
-        },
-        "profileRef": {
           "type": "string"
         },
         "removedAt": {
@@ -73,30 +61,14 @@
             "none"
           ],
           "type": "string"
-        },
-        "verification": {
-          "ref": "#VerificationStatus",
-          "type": "ref"
         }
       },
       "required": [
         "member",
         "role",
-        "standing",
-        "verification"
+        "standing"
       ],
       "type": "object"
-    },
-    "VerificationStatus": {
-      "enum": [
-        "verified",
-        "profileOnly",
-        "claimed",
-        "invalid",
-        "unavailable",
-        "notPresented"
-      ],
-      "type": "string"
     },
     "main": {
       "description": "Read the drawer's member roster: recorded `drawer.member` entries joined with live\nKeyline standing and resolved profile/identity details when those documents are readable.",

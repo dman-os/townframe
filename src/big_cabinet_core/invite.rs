@@ -422,6 +422,14 @@ pub struct Invite {
     pub notice: InviteNotice,
     /// The usher's `nodeTicket`; the bidder grants Read to this key even when using a host.
     pub usher: DatumReference,
+    /// The target drawer's `Shared` role group, so a bidder can found its own empty member
+    /// document rooted at `[offered_group Edit, shared_group Read]` before admission.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub shared_group: GroupKey,
+    /// `shared_group`'s single self-signed root edge (`shared -> drawer_node @ Edit`), base64url-
+    /// encoded. Satisfies keyhive's `has_agent(shared_group)` check when the bidder founds its own
+    /// member document without granting any authority between the invite and target principals.
+    pub shared_root: String,
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox_group: Option<GroupKey>,
@@ -454,6 +462,13 @@ pub struct InviteBid {
     pub kind: InviteKind,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub offered_group: GroupKey,
+    /// The bidder's empty participant-controlled member document, founded with roots
+    /// `[offered_group Edit, shared_group Read]`.
+    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
+    pub member_doc: DocId,
+    /// Signed keyhive events establishing `member_doc` (root edges, founding CGKA ops, prekeys),
+    /// base64url-encoded, imported via `welcome_doc_events` at admission.
+    pub member_doc_proof: Vec<String>,
     pub proof: Vec<String>,
     /// The `nodeTicket` carrying the offered group's device card.
     pub node: DatumReference,

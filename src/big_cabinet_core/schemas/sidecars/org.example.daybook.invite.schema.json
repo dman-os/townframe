@@ -45,6 +45,14 @@
         "notice": {
           "$ref": "#/$defs/InviteNotice"
         },
+        "sharedGroup": {
+          "description": "The target drawer's `Shared` role group, so a bidder can found its own empty member\ndocument rooted at `[offered_group Edit, shared_group Read]` before admission.",
+          "type": "string"
+        },
+        "sharedRoot": {
+          "description": "`shared_group`'s single self-signed root edge (`shared -> drawer_node @ Edit`), base64url-\nencoded. Satisfies keyhive's `has_agent(shared_group)` check when the bidder founds its own\nmember document without granting any authority between the invite and target principals.",
+          "type": "string"
+        },
         "status": {
           "knownValues": [
             "open",
@@ -65,6 +73,8 @@
         "status",
         "notice",
         "usher",
+        "sharedGroup",
+        "sharedRoot",
         "bidAt",
         "collectAt",
         "nonce",

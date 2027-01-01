@@ -6,12 +6,10 @@
 //! is one edit. The ticket is kept in the profile drawer's `ManagerMeta`, which its reader cannot
 //! read: it holds the reader's whole individual, and a secret belongs in no SQLite row.
 
-use big_cabinet_core::DatumKey;
 use big_cabinet_core::anchoring::Did;
 use big_cabinet_core::anchoring::Identity;
 use big_cabinet_core::anchoring::IdentityMethod;
 use big_cabinet_core::anchoring::NodeTicket;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::doc_ticket::PrekeyBundleAccess;
@@ -69,33 +67,6 @@ pub(super) fn ticket_at(slot: &str, ticket: DocTicket, nodes: usize) -> DocTicke
         .map(|index| reference::<NodeTicket>(&node_slot(slot, index)))
         .collect();
     DocTicket { via, ..ticket }
-}
-
-/// The datums that keep a presented profile at `slot` of a document, with whom it is said to be.
-pub(super) fn ticket_datums(
-    slot: &str,
-    ticket: DocTicket,
-    nodes: &[NodeTicket],
-    identity: Option<&Identity>,
-) -> Vec<(DatumKey, serde_json::Value)> {
-    fn datum<T: DatumMember + serde::Serialize>(
-        slot: &str,
-        value: &T,
-    ) -> (DatumKey, serde_json::Value) {
-        (
-            DatumKey::from_text(T::ID, slot).expect("a ticket's slots are well formed"),
-            serde_json::to_value(value).expect("a datum serializes"),
-        )
-    }
-    let ticket = ticket_at(slot, ticket, nodes.len());
-    let nodes = nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| datum(&node_slot(slot, index), node));
-    std::iter::once(datum(slot, &ticket))
-        .chain(nodes)
-        .chain(identity.map(|identity| datum(slot, identity)))
-        .collect()
 }
 
 fn did_of(person: IndividualId) -> DidKey {

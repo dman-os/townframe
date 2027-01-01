@@ -27,10 +27,9 @@ query org.example.daybook.drawers.listMembers(capability?: String, drawer: Strin
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
 procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> OwnProfile; // unstable
 query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
-procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
-procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
 procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
 procedure org.example.daybook.drawers.removeMember(RemoveMember) -> (); // unstable
+query org.example.daybook.drawers.resolveMemberDoc(capability?: String, drawer: String, member: String) -> ResolvedMemberDoc; // unstable
 procedure org.example.daybook.drawers.setRole(SetRole) -> (); // unstable
 procedure org.example.daybook.drawers.shareDoc(ShareDoc) -> Shared; // unstable
 procedure org.example.daybook.drawers.unshare(Unshare) -> (); // unstable
@@ -305,16 +304,6 @@ struct EntryPage {
     through: u64,
 }
 
-struct FetchProfile {
-    capability?: Option<String>,
-    drawer: String,
-    member: String,
-}
-
-struct FetchedProfile {
-    outcome: ProfileFetch,
-}
-
 type GrantedTo = "drawer" | "member" | "elsewhere";
 
 struct HostScope {
@@ -437,15 +426,11 @@ struct ManageInvite {
 }
 
 struct MemberEntry {
-    displayName?: Option<String>,
-    identityDid?: Option<String>,
-    identityRef?: Option<String>,
+    doc?: Option<String>,
     member: String,
-    profileRef?: Option<String>,
     removedAt?: Option<String>, // format datetime
     role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
     standing: "owner" | "memberManager" | "curator" | "memberEdit" | "memberRead" | "relay" | "none",
-    verification: VerificationStatus,
 }
 
 struct MergeDoc {
@@ -550,19 +535,6 @@ struct Predicate {
     transitive?: bool,
 }
 
-struct PresentProfile {
-    capability?: Option<String>,
-    drawer: String,
-    present: PresentedAs,
-}
-
-struct PresentedAs {
-    as: "ownProfile" | "stated" | "nobody",
-    displayName?: String,
-}
-
-type ProfileFetch = "notPresented" | "held" | "invalid" | "noRoute" | "timedOut" | "unreachable";
-
 struct QueriedDatumRef {
     originDatumKey: String,
     originDocId: String,
@@ -630,6 +602,10 @@ struct Reservation {
 struct ResolvedAuthority {
     actor?: Option<Actor>,
     capability: Capability,
+}
+
+struct ResolvedMemberDoc {
+    doc?: Option<String>,
 }
 
 struct RetractCapability {
@@ -905,8 +881,7 @@ struct KnownDrawerEntry {
 
 // org.example.daybook.drawer.member, unstable
 struct DrawerMember {
-    identity: Option<org.example.daybook.defs#datumRef>,
-    profile: Option<org.example.daybook.defs#datumRef>,
+    doc?: Option<String>,
     removedAt?: Option<String>, // format datetime
     role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
 }
@@ -976,6 +951,8 @@ struct InviteBid {
     expiresAt?: Option<String>, // format datetime
     identity: Option<org.example.daybook.defs#datumRef>,
     kind: "drawerInvite" | "pairingInvite" | String,
+    memberDoc: String,
+    memberDocProof: Vec<String>,
     node: org.example.daybook.defs#datumRef,
     offeredGroup: String,
     profile: Option<org.example.daybook.defs#datumRef>,
@@ -991,6 +968,8 @@ struct Invite {
     kind: "drawerInvite" | "pairingInvite" | String,
     nonce: String,
     notice: InviteNotice,
+    sharedGroup: String,
+    sharedRoot: String,
     status: "open" | "closed" | String,
     targetCommitment: String,
     usher: org.example.daybook.defs#datumRef,
@@ -1208,8 +1187,7 @@ pub struct DrawerAnchor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerMember {
     pub role: MemberRole,
-    pub identity: Option<DatumReference>,
-    pub profile: Option<DatumReference>,
+    pub doc: Option<crate::DocId>,
     pub removed_at: Option<Timestamp>,
     pub extra: Extra,
 }
@@ -3415,12 +3393,7 @@ pub use invites::SubmittedInviteBid;
 pub use profiles::ChangeProfile;
 pub use profiles::DescribeProfile;
 pub use profiles::DescribedProfile;
-pub use profiles::FetchProfile;
-pub use profiles::FetchedProfile;
 pub use profiles::OwnProfile;
-pub use profiles::PresentProfile;
-pub use profiles::PresentedAs;
-pub use profiles::ProfileFetch;
 pub use super::entries::AddEntry;
 pub use super::entries::Added;
 pub use super::entries::EntryError;
@@ -3566,11 +3539,7 @@ pub struct MemberEntry {
     pub role: crate::anchoring::MemberRole,
     pub standing: MemberStanding,
     pub removed_at: Option<jiff::Timestamp>,
-    pub profile_ref: Option<String>,
-    pub display_name: Option<String>,
-    pub verification: VerificationStatus,
-    pub identity_ref: Option<String>,
-    pub identity_did: Option<String>,
+    pub doc: Option<DocId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3597,6 +3566,18 @@ pub struct RemoveMember {
     pub command: crate::doc::CommandId,
     pub drawer: DrawerId,
     pub member: MemberId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveMemberDoc {
+    pub capability: Option<CapId>,
+    pub drawer: DrawerId,
+    pub member: MemberId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedMemberDoc {
+    pub doc: Option<DocId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3779,47 +3760,11 @@ pub struct DescribedProfile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FetchProfile {
-    pub capability: Option<CapId>,
-    pub drawer: DrawerId,
-    pub member: MemberId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FetchedProfile {
-    pub outcome: ProfileFetch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnProfile {
     pub did: String,
     pub doc: DocId,
     pub display_name: Option<String>,
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresentProfile {
-    pub capability: Option<CapId>,
-    pub drawer: DrawerId,
-    pub present: PresentedAs,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PresentedAs {
-    OwnProfile,
-    Stated { display_name: String },
-    Nobody,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum ProfileFetch {
-    NotPresented,
-    Held,
-    Invalid,
-    NoRoute,
-    TimedOut,
-    Unreachable,
 }
 ```
 
@@ -3894,6 +3839,8 @@ pub struct Invite {
     pub status: InviteDocStatus,
     pub notice: InviteNotice,
     pub usher: DatumReference,
+    pub shared_group: GroupKey,
+    pub shared_root: String,
     pub inbox_group: Option<GroupKey>,
     pub bid_at: Vec<DatumReference>,
     pub collect_at: Vec<DatumReference>,
@@ -3940,6 +3887,8 @@ impl From<KnownInviteAdmissionStatus> for InviteAdmissionStatus;
 pub struct InviteBid {
     pub kind: InviteKind,
     pub offered_group: GroupKey,
+    pub member_doc: DocId,
+    pub member_doc_proof: Vec<String>,
     pub proof: Vec<String>,
     pub node: DatumReference,
     pub profile: Option<DatumReference>,

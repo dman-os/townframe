@@ -2,18 +2,12 @@
   "defs": {
     "main": {
       "nullable": [
-        "identity",
-        "profile",
+        "doc",
         "removedAt"
       ],
       "properties": {
-        "identity": {
-          "ref": "org.example.daybook.defs#datumRef",
-          "type": "ref"
-        },
-        "profile": {
-          "ref": "org.example.daybook.defs#datumRef",
-          "type": "ref"
+        "doc": {
+          "type": "string"
         },
         "removedAt": {
           "format": "datetime",
@@ -32,9 +26,7 @@
         }
       },
       "required": [
-        "role",
-        "identity",
-        "profile"
+        "role"
       ],
       "type": "object"
     }

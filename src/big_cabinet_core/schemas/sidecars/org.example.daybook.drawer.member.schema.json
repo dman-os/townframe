@@ -5,24 +5,11 @@
       "additionalProperties": true,
       "description": "A record keyed by realm proxy, not a grant. Removal merges independently of role changes.",
       "properties": {
-        "identity": {
-          "anyOf": [
-            {
-              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "profile": {
-          "anyOf": [
-            {
-              "x-lexicon-ref": "org.example.daybook.defs#datumRef"
-            },
-            {
-              "type": "null"
-            }
+        "doc": {
+          "description": "The participant-controlled member document bound to this membership, if any. A record of the\nbinding, not a grant: following it verifies the proxy controls the document, has standing,\nand the viewer may read it. Cabinet never interprets the document's contents.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "removedAt": {
@@ -45,9 +32,7 @@
         }
       },
       "required": [
-        "role",
-        "identity",
-        "profile"
+        "role"
       ],
       "title": "DrawerMember",
       "type": "object",

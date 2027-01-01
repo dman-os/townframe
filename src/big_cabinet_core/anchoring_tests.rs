@@ -208,18 +208,19 @@ fn identity_methods_and_member_roles_are_open() {
         IdentityMethod::Unknown(_)
     ));
     let mut entry = json!({
-        "role": "memberEdit", "identity": IDENTITY,
-        "profile": "dtxt:datum:self/org.example.daybook.profile/main", "removedAt": null
+        "role": "memberEdit",
+        "doc": crate::DocId::new([4; 32]).to_string(),
+        "removedAt": null
     });
     assert_eq!(
-        carry::<DrawerMember>(entry.clone(), &["/identity", "/profile"]).role,
+        carry::<DrawerMember>(entry.clone(), &[]).role,
         MemberRole::MemberEdit
     );
     entry["role"] = json!("publisher");
-    entry["identity"] = json!(null);
+    entry["doc"] = json!(null);
     entry["removedAt"] = json!("2026-12-22T00:00:00Z");
     assert_eq!(
-        carry::<DrawerMember>(entry, &["/profile"]).role,
+        carry::<DrawerMember>(entry, &[]).role,
         MemberRole::Unknown("publisher".into())
     );
 }

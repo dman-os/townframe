@@ -63,6 +63,7 @@ use crate::hive::Founding;
 use crate::hive::Hive;
 
 mod directory;
+mod member_doc;
 mod record;
 pub(super) use record::Change;
 pub(super) use record::founder_entry;
@@ -385,38 +386,6 @@ impl OpenDrawer {
             .await
     }
 
-    /// Retire the direct placeholder grants from ManagerMeta, never any document
-    /// merely named by the public list. After readmission the old decision still
-    /// exists, but revoking an already retired edge would abort the new removal.
-    async fn revoke_profiles(
-        &self,
-        batch: &mut MembershipBatch,
-        who: Identifier,
-    ) -> Result<(), DrawerError> {
-        let admitted =
-            super::invites::admitted_profile_docs(&self.hive, self.manager_meta_doc(), who).await?;
-        if admitted.is_empty() {
-            return Ok(());
-        }
-        let profiles: Vec<_> = admitted
-            .iter()
-            .map(|id| {
-                crate::hive::document_id(id)
-                    .map(Identifier::from)
-                    .map_err(|_| DrawerError::MemberList(format!("invalid admitted profile {id}")))
-            })
-            .collect::<Result<_, _>>()?;
-        for (profile, grants) in self.hive.delegations_about(&profiles).await {
-            if grants
-                .iter()
-                .any(|edge| edge.audience == who && edge.conveys.is_some())
-            {
-                batch.revoke(who, DocumentId::from(profile), false);
-            }
-        }
-        Ok(())
-    }
-
     /// Which roles `who` has a membership of, and not merely reaches through another: an Admin entry of
     /// Members or Curators is the class that administers it, and the owners' node is one in
     /// MemberManagers.
@@ -438,10 +407,12 @@ impl OpenDrawer {
         })
     }
 
-    /// Take `who` out of the drawer: every role they hold, in one batch with the record of it, and
-    /// their placeholder profile. What they admitted stays, under the remover's signature, and so does
-    /// what a curator listed: it is written in the drawer's rosters, and not judged by who may write
-    /// there now. A command's row in `done` commits with it.
+    /// Take `who` out of the drawer: every role they hold, in one batch with the record of it. What
+    /// they admitted stays, under the remover's signature, and so does what a curator listed: it is
+    /// written in the drawer's rosters, and not judged by who may write there now. Their member
+    /// document is their own (its `Edit` root is their proxy), so there is no drawer-side grant to
+    /// revoke; the binding stops resolving because their standing is gone. A command's row in `done`
+    /// commits with it.
     pub(crate) async fn remove(
         &mut self,
         who: Identifier,
@@ -470,7 +441,6 @@ impl OpenDrawer {
         }
         if seats.member.is_some() || seats.curator {
             self.active_curators().await?;
-            self.revoke_profiles(&mut batch, who).await?;
         }
         self.commit_change(batch, who, Change::Remove(role), done)
             .await
@@ -782,7 +752,6 @@ impl OpenDrawer {
             batch.add(removed, node, power);
             Change::Role(recorded)
         } else {
-            self.revoke_profiles(&mut batch, removed).await?;
             let relays = self.role(RoleKind::Relays)?;
             if self.roster(relays).await.contains_key(&removed) {
                 batch.revoke(removed, group(relays), true);

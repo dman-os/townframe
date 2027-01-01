@@ -318,10 +318,12 @@ pub enum MemberRole {
 #[serde(rename_all = "camelCase")]
 pub struct DrawerMember {
     pub role: MemberRole,
-    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
-    pub identity: Option<DatumReference>,
-    #[cfg_attr(feature = "schemars", schemars(schema_with = "nullable_reference"))]
-    pub profile: Option<DatumReference>,
+    /// The participant-controlled member document bound to this membership, if any. A record of the
+    /// binding, not a grant: following it verifies the proxy controls the document, has standing,
+    /// and the viewer may read it. Cabinet never interprets the document's contents.
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<crate::DocId>,
     pub removed_at: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: Extra,

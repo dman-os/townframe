@@ -211,10 +211,16 @@ pub(super) fn bulletin(
 /// The slot of the profile ticket in a bid.
 pub(super) const BID_PROFILE: &str = "profile";
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a bid document takes all published bid fields explicitly"
+)]
 pub(super) fn bid(
     params: SubmitInviteBid,
     presented: Option<PresentedProfile>,
     offered_group: GroupKey,
+    member_doc: DocId,
+    member_doc_proof: Vec<String>,
     device: ContactCard,
     proof: Vec<String>,
     expires_at: Option<Timestamp>,
@@ -229,6 +235,8 @@ pub(super) fn bid(
         &InviteBid {
             kind: InviteKind::DrawerInvite,
             offered_group,
+            member_doc,
+            member_doc_proof,
             proof,
             node: reference::<NodeTicket>("device"),
             profile: match (&presented, &params.display_name) {
