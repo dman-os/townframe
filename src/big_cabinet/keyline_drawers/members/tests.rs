@@ -1236,29 +1236,17 @@ async fn link_test_shard(
     from: DocumentId,
     target: &big_cabinet_core::DocId,
 ) {
-    use automerge::ObjType;
-    use automerge::ROOT;
-    use automerge::ReadDoc;
-    use automerge::transaction::Transactable;
     use big_cabinet_core::DatumKey;
     use big_cabinet_core::datum::DatumMember;
     use big_cabinet_core::drawer::DrawerRosterShard;
 
     let key = DatumKey::from_text(DrawerRosterShard::ID, target.to_string())
-        .expect("a valid shard link slot")
-        .to_string();
+        .expect("a valid shard link slot");
+    let value = serde_json::to_value(DrawerRosterShard::link()).unwrap();
     let from_id = crate::hive::doc_id(from);
-    crate::keyline_drawers::invites::doc_ops::edit_hydrated(hive, &from_id, writer, move |tx| {
-        let datums = match tx.get(ROOT, "datums").unwrap() {
-            Some((automerge::Value::Object(ObjType::Map), id)) => id,
-            _ => tx.put_object(ROOT, "datums", ObjType::Map).unwrap(),
-        };
-        let entry = tx.put_object(&datums, key.as_str(), ObjType::Map).unwrap();
-        tx.put(&entry, "empty", true).unwrap();
-        Ok(())
-    })
-    .await
-    .unwrap();
+    crate::keyline_drawers::signed::edit(hive, writer, &from_id, vec![(key, value)])
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1403,6 +1391,49 @@ async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extr
             Err(DrawerError::Absent)
         ));
         drop(open);
+        hive.shutdown().await;
+    }
+
+    // 6. Unsigned raw map edit under rosterShard/<docId> is ignored (never followed as a link)
+    {
+        use big_cabinet_core::datum::DatumMember;
+
+        let (hive, who) = people(1).await;
+        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let root = open.verified_roster_source().await.unwrap();
+        let unlinked = crate::hive::doc_id(hive.reserve_doc().id());
+        let handle = hive.get_doc(&root, OpenOptions::default()).await.unwrap();
+        let key = format!(
+            "{}/{unlinked}",
+            big_cabinet_core::drawer::DrawerRosterShard::ID
+        );
+        handle
+            .edit(
+                owner.device,
+                big_hive::DocEdit::plain(move |tx| {
+                    use automerge::ReadDoc;
+                    use automerge::transaction::Transactable;
+                    let datums = match tx.get(automerge::ROOT, "datums").unwrap() {
+                        Some((automerge::Value::Object(automerge::ObjType::Map), id)) => id,
+                        _ => tx
+                            .put_object(automerge::ROOT, "datums", automerge::ObjType::Map)
+                            .unwrap(),
+                    };
+                    let obj = tx
+                        .put_object(&datums, key.as_str(), automerge::ObjType::Map)
+                        .unwrap();
+                    tx.put(&obj, "empty", true).unwrap();
+                    Ok(())
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            open.verified_roster_chain().await.unwrap(),
+            vec![root],
+            "unsigned raw shard link must not be followed"
+        );
+        drop((handle, open));
         hive.shutdown().await;
     }
 }

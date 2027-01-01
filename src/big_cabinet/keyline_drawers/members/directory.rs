@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use automerge::ObjType;
 use automerge::ROOT;
 use automerge::ReadDoc;
+use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerRosterShard;
@@ -20,6 +21,8 @@ use keyline::power::Power;
 
 use super::DrawerError;
 use super::OpenDrawer;
+use crate::doc::gate::Gate;
+use crate::doc::gate::Verdict;
 use crate::hive::doc_id;
 use crate::hive::document_id;
 
@@ -83,6 +86,8 @@ fn shard_link_targets(doc: &automerge::Automerge) -> Result<Vec<DocId>, DrawerEr
     else {
         return Ok(Vec::new());
     };
+    let heads = doc.get_heads();
+    let gate = Gate::new(doc, &heads);
     let mut targets = BTreeSet::new();
     for key in doc.keys(&datums) {
         let Some(slot) = key.strip_prefix(&prefix) else {
@@ -93,6 +98,21 @@ fn shard_link_targets(doc: &automerge::Automerge) -> Result<Vec<DocId>, DrawerEr
         };
         // A second spelling must never alias the canonical shard DocId.
         if target.to_string() != slot {
+            continue;
+        }
+        let Ok(datum_key) = DatumKey::from_text(DrawerRosterShard::ID, slot) else {
+            continue;
+        };
+        // Only follow shard links whose datum signature and provenance are accepted
+        // with a live value at the document frontier; ignore unsigned edits, forgeries,
+        // and signed removals.
+        if !matches!(
+            gate.verify(&datum_key),
+            Verdict::Accepted {
+                native: Some(_),
+                ..
+            }
+        ) {
             continue;
         }
         // Accept a slot when at least one live value is a map so concurrent
