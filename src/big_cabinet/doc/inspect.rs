@@ -21,7 +21,10 @@ impl From<ClaimHistoryError> for DocsError {
             ClaimHistoryError::Unsupported(reason) => Self::Unsupported {
                 reason: reason.into(),
             },
-            ClaimHistoryError::Automerge(reason) => Self::Repository(reason),
+            ClaimHistoryError::Automerge(reason) => {
+                tracing::warn!(%reason, "claim history automerge error");
+                Self::Repository("repository error".into())
+            }
             error @ (ClaimHistoryError::MalformedWitness(_)
             | ClaimHistoryError::InvalidSignature) => Self::MalformedEvidence {
                 reason: history_reason(error),

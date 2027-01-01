@@ -129,7 +129,8 @@ pub(crate) struct Commands {
 }
 
 fn storage(error: SqlError) -> DocsError {
-    DocsError::Repository(format!("command ledger: {error}"))
+    tracing::warn!(%error, "command ledger storage error");
+    DocsError::Repository("repository error".into())
 }
 
 fn now_micros() -> i64 {

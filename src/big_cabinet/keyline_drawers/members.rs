@@ -785,15 +785,21 @@ impl OpenDrawer {
         // Never transfer authority to a document on the strength of a descriptor pointer alone.
         let roster_chain = self.verified_roster_chain().await?;
         let (sensitive, sensitive_meta) = self.rotation_metadata().await?;
+        let old_links = self.descriptor.role(&RoleKind::Links);
         let drawer = group(self.reference.drawer.node());
         let (managers, members, curators) = futures::join!(
             self.roster(old_managers),
             self.roster(old_members),
             self.roster(old_curators)
         );
+        let links_members = match old_links {
+            Some(links) => Some(self.roster(links).await),
+            None => None,
+        };
 
         let [reserved_managers, reserved_members, reserved_curators] =
             std::array::from_fn(|_| self.hive.reserve_group());
+        let reserved_links = old_links.map(|_| self.hive.reserve_group());
         let mut batch = MembershipBatch::new();
         let new_managers = batch.found_group(
             Roots::Explicit(vec![(Principal::Id(identifier(owners)), Power::Admin)]),
@@ -832,17 +838,16 @@ impl OpenDrawer {
         // an Admin entry of Members or Curators is the class above (the old MemberManagers), which
         // the new generation replaces rather than copies: copying it would hand its ex-Admins the
         // new roles
-        for (who, power) in members
-            .iter()
-            .filter(|(who, power)| **who != removed && **power < Power::Admin)
+        copy_non_admin(&mut batch, &members, removed, new_members);
+        copy_non_admin(&mut batch, &curators, removed, new_curators);
+        if let (Some(old_links), Some(reserved_links), Some(links_members)) =
+            (old_links, &reserved_links, &links_members)
         {
-            batch.add(*who, new_members, *power);
-        }
-        for (who, power) in curators
-            .iter()
-            .filter(|(who, power)| **who != removed && **power < Power::Admin)
-        {
-            batch.add(*who, new_curators, *power);
+            let new_links = batch.found_group(admins(new_managers), Some(reserved_links));
+            batch
+                .add(new_links, drawer, Power::Edit)
+                .revoke(identifier(old_links), drawer, false);
+            copy_non_admin(&mut batch, links_members, removed, new_links);
         }
         batch
             .revoke(identifier(old_members), drawer, false)
@@ -875,6 +880,11 @@ impl OpenDrawer {
                 RoleKind::MemberManagers => entry.node = key(reserved_managers.id()),
                 RoleKind::Members => entry.node = key(reserved_members.id()),
                 RoleKind::Curators => entry.node = key(reserved_curators.id()),
+                RoleKind::Links => {
+                    if let Some(reserved_links) = &reserved_links {
+                        entry.node = key(reserved_links.id());
+                    }
+                }
                 _ => {}
             }
         }
@@ -889,6 +899,20 @@ impl OpenDrawer {
         .await?;
         plan.memberships(self.acting.steward, batch);
         self.commit_rewriting(plan, next).await
+    }
+}
+
+fn copy_non_admin(
+    batch: &mut MembershipBatch,
+    roster: &std::collections::BTreeMap<Identifier, Power>,
+    removed: Identifier,
+    target: big_hive::GroupRef,
+) {
+    for (who, power) in roster
+        .iter()
+        .filter(|(who, power)| **who != removed && **power < Power::Admin)
+    {
+        batch.add(*who, target, *power);
     }
 }
 

@@ -180,6 +180,7 @@ impl OpenDrawer {
         let relays = self.directory_role(RoleKind::Relays)?;
         let shared = self.optional_directory_role(RoleKind::Shared)?;
         let delisted = self.optional_directory_role(RoleKind::Delisted)?;
+        let links = self.optional_directory_role(RoleKind::Links)?;
         let member_list =
             document_id(&self.descriptor.member_list).map_err(|_| DrawerError::NotADescriptor)?;
         let member_list = Identifier::from(member_list);
@@ -198,6 +199,7 @@ impl OpenDrawer {
         ];
         role_ids.extend(shared);
         role_ids.extend(delisted);
+        role_ids.extend(links);
         if role_ids
             .iter()
             .enumerate()
@@ -245,6 +247,23 @@ impl OpenDrawer {
         }
         if let Some(delisted) = delisted {
             check_sole_roots(&grants[&delisted], delisted, &[(drawer, Power::Read)])?;
+        }
+        if let Some(links) = links {
+            check_sole_roots(&grants[&links], links, &[(managers, Power::Admin)])?;
+        }
+        // Reject unrevocable/unexpected non-root editors on Meta and ManagerMeta.
+        if grants[&meta]
+            .iter()
+            .any(|edge| edge.issuer != meta && edge.conveys >= Some(Power::Edit))
+        {
+            return Err(DrawerError::NotADescriptor);
+        }
+        if grants[&manager_meta].iter().any(|edge| {
+            edge.issuer != manager_meta
+                && edge.conveys >= Some(Power::Edit)
+                && (edge.audience != managers || edge.power != Power::Edit)
+        }) {
+            return Err(DrawerError::NotADescriptor);
         }
 
         // Checking only for the expected grants admits a directory that names
