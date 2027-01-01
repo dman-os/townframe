@@ -63,9 +63,12 @@ use big_cabinet_core::drawer::service::PresentProfile;
 use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
+use big_cabinet_core::drawer::service::ShareDoc;
+use big_cabinet_core::drawer::service::Shared;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBids;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
+use big_cabinet_core::drawer::service::Unshare;
 use big_cabinet_core::drawer::views::Permitted;
 use keyhive_crypto::identifier::Identifier;
 use secret_utils_rs::SecretStore;
@@ -83,6 +86,7 @@ use sqlite_rs::Database;
 
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::host::entries::Made;
 use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
 use super::members::DrawerError;
@@ -206,6 +210,9 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
+        HostError::UnknownShare(share) => DrawersError::UnknownShare {
+            share: share.clone(),
+        },
         HostError::Invite(InviteHostError::InvalidLink(_)) => DrawersError::InvalidInviteLink,
         HostError::Invite(InviteHostError::NotFound(_)) => DrawersError::InviteNotFound,
         HostError::Invite(InviteHostError::Closed) => DrawersError::InviteClosed,
@@ -275,6 +282,18 @@ impl Caller {
             }
             _ => Ok(()),
         }
+    }
+
+    /// A grant is signed by the node's own identity in `from`, which may reach more than this caller
+    /// does. The caller's own grant there has to cover what it gives away.
+    fn may_give(&self, from: DrawerId, level: Level) -> Result<(), DrawersError> {
+        self.names(
+            from,
+            match level {
+                Level::Read => DrawerAccess::Read,
+                Level::Edit => DrawerAccess::Write,
+            },
+        )
     }
 
     /// Cut what this node may do in `drawer` down to what the caller may ask of it.
@@ -534,15 +553,7 @@ impl DrawersService {
         let caller = self.caller(context, metadata, None).await?;
         caller.names(params.drawer, DrawerAccess::Write)?;
         if let Share::Grant(share) = &params.share {
-            // The grant is signed by the node's own identity in `from`, which may reach more than
-            // this caller does. The caller's own grant there has to cover what it gives away.
-            caller.names(
-                share.from,
-                match share.level {
-                    Level::Read => DrawerAccess::Read,
-                    Level::Edit => DrawerAccess::Write,
-                },
-            )?;
+            caller.may_give(share.from, share.level)?;
             if let Item::Drawer(child) = &params.item {
                 self.require_shareable(child.drawer).await?;
             }
@@ -576,6 +587,50 @@ impl DrawersService {
         )
         .await
         .map_err(|error| host_error(error, Some(drawer)))
+    }
+
+    async fn share_doc(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: ShareDoc,
+    ) -> Result<Shared, DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.may_give(params.from, params.level)?;
+        let from = params.from;
+        crate::keyline_drawers::host::entries::share_doc(
+            &self.drawers,
+            caller.actor,
+            caller.origin,
+            params,
+        )
+        .await
+        .map_err(|error| host_error(error, Some(from)))
+    }
+
+    async fn unshare(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: Unshare,
+    ) -> Result<(), DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        let Some(made) = Made::parse(&params.share) else {
+            return Err(DrawersError::UnknownShare {
+                share: params.share,
+            });
+        };
+        caller.names(made.from, DrawerAccess::Write)?;
+        let from = made.from;
+        crate::keyline_drawers::host::entries::unshare(
+            &self.drawers,
+            caller.actor,
+            caller.origin,
+            params,
+            made,
+        )
+        .await
+        .map_err(|error| host_error(error, Some(from)))
     }
 
     async fn prepare_admission(
@@ -908,6 +963,8 @@ handle! {
     ListEntries => EntryPage, list_entries;
     AddEntry => Added, add_entry;
     RemoveEntry => Removed, remove_entry;
+    ShareDoc => Shared, share_doc;
+    Unshare => (), unshare;
     PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
     ChangeMembers => (), change_members;
@@ -937,6 +994,8 @@ service_utils_rs::bind_service_protocol! {
             ListEntries(ListEntries),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
+            ShareDoc(ShareDoc),
+            Unshare(Unshare),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             ChangeMembers(ChangeMembers),

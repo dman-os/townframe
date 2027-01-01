@@ -240,7 +240,9 @@ pub struct ListEntries {
     pub removed: bool,
 }
 
-/// Grant access to a document without listing it: `level` for `with`, signed by the seat in `from`.
+/// Give one member of a drawer access to a document without listing it, signed by this node's seat in
+/// that drawer. Refused if the seat holds less than `level`. The grant is the member's own: it
+/// outlives their membership and ends when it is withdrawn or the seat loses its access.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -249,7 +251,7 @@ pub struct ShareDoc {
     pub command: CommandId,
     /// The document to grant access on, without listing it.
     pub doc: DocId,
-    /// The member the grant is for.
+    /// The member the grant is for, one of `from`'s.
     pub with: MemberId,
     /// The access the grant gives.
     pub level: Level,
@@ -257,7 +259,12 @@ pub struct ShareDoc {
     pub from: DrawerId,
 }
 
-/// Withdraw one grant by its id. Withdrawal is independent of listing.
+/// Withdraw a grant by its id, whichever request made it. What it gave is taken back at every level.
+/// Listing is not changed, and neither is access the same audience has some other way. Needs Write
+/// on the drawer the grant was made from, because it can undo what somebody else gave there.
+///
+/// A seat that manages a shared child drawer takes back every grant of it to that audience, not only
+/// its own.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -447,8 +454,8 @@ impl FromStr for MemberId {
     }
 }
 
-/// The id of one grant. Opaque text, bounded as a [`CommandId`] is; its backing (the delegation it
-/// names) is decided with the grant work. It identifies a grant, never authority.
+/// The id of a grant: what one seat gave one audience on one item. Raising the level keeps the id.
+/// Opaque text, bounded as a [`CommandId`] is. It identifies a grant, never authority.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]

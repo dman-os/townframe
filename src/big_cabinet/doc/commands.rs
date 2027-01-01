@@ -40,6 +40,8 @@ pub(crate) enum Kind {
     CreateDrawer,
     AddEntry,
     RemoveEntry,
+    ShareDoc,
+    Unshare,
     Create,
     Write,
     Branch,
@@ -52,6 +54,8 @@ impl Kind {
             Self::CreateDrawer => "createDrawer",
             Self::AddEntry => "addEntry",
             Self::RemoveEntry => "removeEntry",
+            Self::ShareDoc => "shareDoc",
+            Self::Unshare => "unshare",
             Self::Create => "create",
             Self::Write => "write",
             Self::Branch => "branch",
@@ -73,8 +77,14 @@ pub(crate) enum Detail {
     RemoveEntry {
         drawer_still_has: big_cabinet_core::drawer::Can,
     },
+    ShareDoc {
+        share: big_cabinet_core::drawer::ShareId,
+    },
+    Unshare,
     /// The row's document is the branch.
-    Branch { origin: DocId },
+    Branch {
+        origin: DocId,
+    },
     /// The row's document is the target; `heads` are the source heads merged into it.
     Merge {
         source: DocId,
@@ -363,6 +373,8 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
             "createDrawer" => Kind::CreateDrawer,
             "addEntry" => Kind::AddEntry,
             "removeEntry" => Kind::RemoveEntry,
+            "shareDoc" => Kind::ShareDoc,
+            "unshare" => Kind::Unshare,
             "create" => Kind::Create,
             "write" => Kind::Write,
             "branch" => Kind::Branch,

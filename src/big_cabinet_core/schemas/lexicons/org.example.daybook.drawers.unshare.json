@@ -1,0 +1,115 @@
+{
+  "defs": {
+    "Unshare": {
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "share": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "share"
+      ],
+      "type": "object"
+    },
+    "main": {
+      "description": "Withdraw a grant by its id, whichever request made it. What it gave is taken back at every level.\nListing is not changed, and neither is access the same audience has some other way. Needs Write\non the drawer the grant was made from, because it can undo what somebody else gave there.\n\nA seat that manages a shared child drawer takes back every grant of it to that audience, not only\nits own.",
+      "errors": [
+        {
+          "description": "The caller or their capability does not permit this operation.",
+          "name": "Denied"
+        },
+        {
+          "description": "Permission could not be checked. This is not a refusal.",
+          "name": "AuthorityUnavailable"
+        },
+        {
+          "name": "CommandReused"
+        },
+        {
+          "name": "CommandInFlight"
+        },
+        {
+          "name": "NotListed"
+        },
+        {
+          "description": "The drawer does not support this operation.",
+          "name": "OperationUnavailable"
+        },
+        {
+          "description": "The drawer holds this node's own documents, so nobody else is let into it\n([`DrawerView::system`]).",
+          "name": "SystemDrawer"
+        },
+        {
+          "description": "The drawer is unknown or unreadable here.",
+          "name": "UnknownDrawer"
+        },
+        {
+          "description": "A request named a key that is not a valid public key.",
+          "name": "InvalidKey"
+        },
+        {
+          "description": "The named key has no membership of the drawer that this change could move.",
+          "name": "NotAMember"
+        },
+        {
+          "description": "The link is malformed or unsupported.",
+          "name": "InvalidInviteLink"
+        },
+        {
+          "description": "No matching invitation or bid exists for this drawer.",
+          "name": "InviteNotFound"
+        },
+        {
+          "description": "The invite was closed and no longer accepts bids or admissions.",
+          "name": "InviteClosed"
+        },
+        {
+          "description": "The invite's expiry timestamp has passed.",
+          "name": "InviteExpired"
+        },
+        {
+          "description": "The bid was already decided or the applicant already admitted.",
+          "name": "DuplicateInviteBid"
+        },
+        {
+          "description": "The submitted material does not identify a unique bid.",
+          "name": "AmbiguousInviteBid"
+        },
+        {
+          "description": "Hosting could not be confirmed in time. The caller can try again.",
+          "name": "HostingUnavailable"
+        },
+        {
+          "description": "The grant was made but the entry was not added.",
+          "name": "SharedButNotAdded"
+        },
+        {
+          "description": "No such grant was made here, or not from a drawer this node is in.",
+          "name": "UnknownShare"
+        },
+        {
+          "description": "A request named a value that is not valid or unsupported by this build.",
+          "name": "InvalidRequest"
+        },
+        {
+          "description": "The service could not complete the operation.",
+          "name": "Failed"
+        }
+      ],
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "ref": "#Unshare",
+          "type": "ref"
+        }
+      },
+      "type": "procedure"
+    }
+  },
+  "id": "org.example.daybook.drawers.unshare",
+  "lexicon": 1
+}

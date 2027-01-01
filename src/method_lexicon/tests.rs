@@ -465,6 +465,14 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
+            "org.example.daybook.drawers.shareDoc",
+            json!({"command": cmd, "doc": doc, "with": doc, "level": "read", "from": doc}),
+        ),
+        (
+            "org.example.daybook.drawers.unshare",
+            json!({"command": cmd, "share": "s1"}),
+        ),
+        (
             "org.example.daybook.drawers.changeText",
             json!({"capability": cap, "drawer": doc, "title": "Oak"}),
         ),

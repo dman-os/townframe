@@ -22,7 +22,10 @@ pub use super::entries::EntryPage;
 pub use super::entries::ListEntries;
 pub use super::entries::RemoveEntry;
 pub use super::entries::Removed;
+pub use super::entries::ShareDoc;
 pub use super::entries::ShareId;
+pub use super::entries::Shared;
+pub use super::entries::Unshare;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
@@ -156,6 +159,9 @@ pub enum DrawersError {
     /// The grant was made but the entry was not added.
     #[error("shared but not added: {share}")]
     SharedButNotAdded { share: ShareId },
+    /// No such grant was made here, or not from a drawer this node is in.
+    #[error("{share} is not a grant this node made")]
+    UnknownShare { share: ShareId },
     /// A request named a value that is not valid or unsupported by this build.
     #[error("invalid drawer request")]
     InvalidRequest,
@@ -503,6 +509,8 @@ method_core::methods! {
     ListEntries => EntryPage, query, "listEntries";
     AddEntry => Added, procedure, "addEntry";
     RemoveEntry => Removed, procedure, "removeEntry";
+    ShareDoc => Shared, procedure, "shareDoc";
+    Unshare => (), procedure, "unshare";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     ChangeMembers => (), procedure, "changeMembers";
@@ -522,6 +530,8 @@ declare_service_protocol! {
             ListEntries(ListEntries),
             AddEntry(AddEntry),
             RemoveEntry(RemoveEntry),
+            ShareDoc(ShareDoc),
+            Unshare(Unshare),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             ChangeMembers(ChangeMembers),

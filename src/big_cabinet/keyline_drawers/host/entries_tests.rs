@@ -1,4 +1,5 @@
-//! A drawer's collection through the service: `listEntries`, `addEntry` and `removeEntry`.
+//! A drawer's collection through the service: `listEntries`, `addEntry`, `removeEntry`, `shareDoc` and
+//! `unshare`.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +17,11 @@ use big_cabinet_core::drawer::Entry;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::Share;
+use big_cabinet_core::drawer::ShareDoc;
+use big_cabinet_core::drawer::ShareId;
+use big_cabinet_core::drawer::Unshare;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::AddEntry;
@@ -30,7 +35,9 @@ use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
+use big_cabinet_core::drawer::views::MemberLevel;
 use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use service_utils_rs::ClientError;
 use service_utils_rs::RequestContext;
 
@@ -52,6 +59,10 @@ struct Fixture {
 
 fn command(id: &str) -> CommandId {
     CommandId::try_from(id.to_owned()).unwrap()
+}
+
+fn node(key: GroupKey) -> Identifier {
+    Identifier::from_bytes(key.0).unwrap()
 }
 
 /// The error a refused call answers with.
@@ -232,6 +243,61 @@ impl Fixture {
                 },
             )
             .await
+    }
+
+    async fn share_doc(
+        &self,
+        auth: &Authorization,
+        id: &str,
+        doc: &DocId,
+        with: GroupKey,
+        level: Level,
+    ) -> Result<ShareId, ClientError<DrawersError>> {
+        let params = ShareDoc {
+            command: command(id),
+            doc: doc.clone(),
+            with: MemberId(with),
+            level,
+            from: self.drawer,
+        };
+        let client = &self.host.service.client;
+        client
+            .call_with(RequestContext::root(), auth.metadata(), params)
+            .await
+            .map(|shared| shared.share)
+    }
+
+    async fn unshare(
+        &self,
+        auth: &Authorization,
+        id: &str,
+        share: &ShareId,
+    ) -> Result<(), ClientError<DrawersError>> {
+        let params = Unshare {
+            command: command(id),
+            share: share.clone(),
+        };
+        let client = &self.host.service.client;
+        client
+            .call_with(RequestContext::root(), auth.metadata(), params)
+            .await
+    }
+
+    /// Somebody admitted to `drawer` who may read what is in it.
+    async fn reader(&self) -> GroupKey {
+        let hive = &self.host.hive;
+        let member = self.host.people[0].invitee(hive, self.drawer).await.group;
+        let open = self.host.service.drawers.open_drawer(self.drawer).await;
+        open.unwrap()
+            .add_member(node(member), MemberLevel::Read)
+            .await
+            .unwrap();
+        member
+    }
+
+    async fn standing(&self, doc: &DocId, who: GroupKey) -> Option<Power> {
+        let doc = crate::hive::document_id(doc).unwrap().into();
+        self.host.hive.standing(doc, &[node(who)]).await[0]
     }
 
     async fn root_roster(&self, drawer: DrawerId) -> DocId {
@@ -486,7 +552,6 @@ async fn a_drawer_with_managed_links_is_added_through_them() {
     let fx = Fixture::boot().await;
     let mut child = fx.host.service.drawers.open_drawer(fx.other).await.unwrap();
     child.add_links_role().await.unwrap();
-    let node = |key: GroupKey| Identifier::from_bytes(key.0).unwrap();
     let links = node(child.role_node(RoleKind::Links).unwrap());
     let added = fx
         .add(
@@ -656,5 +721,145 @@ async fn racing_adds_and_removals_all_land() {
         .collect();
     assert_eq!(listed, expected);
     assert_eq!(expected.len(), 4);
+    fx.stop().await;
+}
+
+/// A share reaches one member and no listing, and taking it back leaves what the drawer gives them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_shared_with_one_member_and_taken_back() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let doc = fx.doc_of(fx.drawer).await;
+    let member = fx.reader().await;
+    let other = fx.reader().await;
+    let listed = fx.listed(fx.drawer).await;
+    assert_eq!(fx.standing(&doc, member).await, Some(Power::Read));
+
+    let share = fx
+        .share_doc(operator, "share", &doc, member, Level::Edit)
+        .await
+        .unwrap();
+    assert_eq!(fx.standing(&doc, member).await, Some(Power::Edit));
+    assert_eq!(fx.standing(&doc, other).await, Some(Power::Read));
+    assert_eq!(fx.listed(fx.drawer).await, listed);
+
+    // The same command answers again, and another one for less or the same finds the grant made.
+    let grants = fx.grants_on(&doc).await;
+    for (id, level) in [
+        ("share", Level::Edit),
+        ("again", Level::Edit),
+        ("less", Level::Read),
+    ] {
+        let again = fx.share_doc(operator, id, &doc, member, level).await;
+        assert_eq!(again.unwrap(), share, "{id}");
+    }
+    assert_eq!(fx.grants_on(&doc).await, grants);
+
+    for id in ["take back", "take back", "take back again"] {
+        fx.unshare(operator, id, &share).await.unwrap();
+        assert_eq!(fx.standing(&doc, member).await, Some(Power::Read), "{id}");
+    }
+
+    // A withdrawal is not a ban, and its command does not undo a later share.
+    let renewed = fx
+        .share_doc(operator, "renew", &doc, member, Level::Edit)
+        .await
+        .unwrap();
+    assert_eq!(renewed, share);
+    fx.unshare(operator, "take back", &share).await.unwrap();
+    assert_eq!(fx.standing(&doc, member).await, Some(Power::Edit));
+    fx.stop().await;
+}
+
+/// A share made by `addEntry` is withdrawn by its id too. The entry stays, out of reach.
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawing_what_an_add_shared_leaves_the_entry_listed() {
+    let fx = Fixture::boot().await;
+    let doc = Item::doc(fx.doc_of(fx.other).await);
+    let child = Item::drawer(fx.other);
+    for (id, item) in [("doc", &doc), ("child", &child)] {
+        let from_other = Share::grant(Level::Read, fx.other);
+        let added = fx.add(&fx.operator, id, fx.drawer, item, from_other).await;
+        let share = added.unwrap().share.unwrap();
+        // The child reaches its own documents, so each is taken back before the next is added.
+        fx.unshare(&fx.operator, &format!("take back {id}"), &share)
+            .await
+            .unwrap();
+        let listed = fx.listed(fx.drawer).await;
+        let entry = listed.iter().find(|entry| entry.item == *item).unwrap();
+        assert_eq!(entry.you_can, Can::None, "{id}");
+    }
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_or_its_withdrawal_is_refused_past_what_the_caller_holds() {
+    let fx = Fixture::boot().await;
+    let doc = fx.doc_of(fx.drawer).await;
+    let elsewhere = fx.doc_of(fx.other).await;
+    let member = fx.reader().await;
+    let stranger = fx.host.people[0].invitee(&fx.host.hive, fx.drawer).await;
+    let reads = fx.scoped([(fx.drawer, DrawerAccess::Read)]).await;
+    let writes_other = fx.scoped([(fx.other, DrawerAccess::Write)]).await;
+    let grants = fx.grants_on(&doc).await;
+
+    for (id, auth, doc, with, level, refused) in [
+        (
+            "handle",
+            &reads,
+            &doc,
+            member,
+            Level::Edit,
+            DrawersError::Denied,
+        ),
+        (
+            "drawer",
+            &writes_other,
+            &doc,
+            member,
+            Level::Read,
+            DrawersError::Denied,
+        ),
+        (
+            "seat",
+            &fx.operator,
+            &elsewhere,
+            member,
+            Level::Read,
+            DrawersError::Denied,
+        ),
+        (
+            "stranger",
+            &fx.operator,
+            &doc,
+            stranger.group,
+            Level::Read,
+            DrawersError::NotAMember(stranger.group),
+        ),
+    ] {
+        let reply = fx.share_doc(auth, id, doc, with, level).await;
+        assert_eq!(refusal(reply), refused, "{id}");
+    }
+    assert_eq!(fx.grants_on(&doc).await, grants);
+
+    // Reading is enough to share reading, and not to withdraw what the seat gave.
+    let share = fx
+        .share_doc(&reads, "read", &doc, member, Level::Read)
+        .await
+        .unwrap();
+    for (id, auth) in [("reads", &reads), ("writes other", &writes_other)] {
+        let reply = fx.unshare(auth, id, &share).await;
+        assert_eq!(refusal(reply), DrawersError::Denied, "{id}");
+    }
+    let never_made = share
+        .as_str()
+        .replace(&member.to_string(), &stranger.group.to_string());
+    for id in [never_made, "nonsense".into(), format!("{share}:more")] {
+        let id = ShareId::try_from(id).unwrap();
+        let reply = fx.unshare(&fx.operator, "unknown", &id).await;
+        let unknown = DrawersError::UnknownShare { share: id };
+        assert_eq!(refusal(reply), unknown);
+    }
+    fx.unshare(&fx.operator, "take back", &share).await.unwrap();
     fx.stop().await;
 }

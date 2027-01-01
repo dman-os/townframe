@@ -29,19 +29,25 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::ListEntries;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::RemoveEntry;
 use big_cabinet_core::drawer::Removed;
 use big_cabinet_core::drawer::Share;
+use big_cabinet_core::drawer::ShareDoc;
 use big_cabinet_core::drawer::ShareId;
+use big_cabinet_core::drawer::Shared;
+use big_cabinet_core::drawer::Unshare;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::MemberStanding;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_hive::DocEdit;
 use big_hive::DocReservation;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
 use big_hive::Resource;
+use big_hive::certificates::Delegated;
 use big_hive::coordinator::PlanError;
 use big_hive::document::Rejected;
 use big_sync_core::revisioned_store::RevisionedStore;
@@ -68,6 +74,7 @@ use crate::doc::commands::Record;
 use crate::doc::commands::State;
 use crate::hive::DocHandle;
 use crate::keyline_drawers::invites::doc_ops::read_hydrated;
+use crate::keyline_drawers::members::DrawerError;
 use crate::keyline_drawers::members::OpenDrawer;
 use crate::keyline_drawers::signed;
 
@@ -379,24 +386,119 @@ async fn listing_edits(
     Ok(edits)
 }
 
-/// A supply of an item into a drawer, signed by this node's seat in the drawer it is shared from.
-struct Grant {
-    by: IndividualId,
+/// The grant a [`ShareId`] names: what the seat in one drawer gave one audience on one resource. It
+/// holds the edge's own ends, not the request's, so that a grant can still be withdrawn after the
+/// drawer it was made into changes its roles.
+pub(in crate::keyline_drawers) struct Made {
+    pub from: DrawerId,
     audience: Identifier,
     resource: Resource,
-    power: Power,
 }
 
-impl Grant {
-    fn batch(&self) -> MembershipBatch {
-        let mut batch = MembershipBatch::new();
-        batch.add(self.audience, self.resource, self.power);
-        batch
+impl Made {
+    fn subject(&self) -> Identifier {
+        match self.resource {
+            Resource::Doc(doc) => doc.into(),
+            Resource::Group(group) => group.into(),
+            Resource::Founded(_) => unreachable!("a grant is on something that exists"),
+        }
+    }
+
+    fn id(&self) -> ShareId {
+        let kind = match self.resource {
+            Resource::Doc(_) => "doc",
+            _ => "drawer",
+        };
+        let key = |id: Identifier| GroupKey(id.to_bytes());
+        format!(
+            "{}:{}:{kind}:{}",
+            self.from.node(),
+            key(self.audience),
+            key(self.subject())
+        )
+        .try_into()
+        .expect("three keys fit in a grant id")
+    }
+
+    /// `None` for an id no grant of any node has.
+    pub fn parse(id: &ShareId) -> Option<Self> {
+        let who = |text: &str| Identifier::from_bytes(text.parse::<GroupKey>().ok()?.0).ok();
+        let mut parts = id.as_str().split(':');
+        let from = DrawerId::new(GroupKey(who(parts.next()?)?.to_bytes()));
+        let audience = who(parts.next()?)?;
+        let kind = parts.next()?;
+        let subject = who(parts.next()?)?;
+        let resource = match kind {
+            "doc" => Resource::from(DocumentId::from(subject)),
+            "drawer" => Resource::from(GroupId::from(subject)),
+            _ => return None,
+        };
+        parts.next().is_none().then_some(Self {
+            from,
+            audience,
+            resource,
+        })
+    }
+
+    /// The edges `by` issued that are this grant.
+    async fn edges(&self, drawers: &KeylineDrawers, by: IndividualId) -> Vec<Delegated> {
+        let subject = self.subject();
+        let mut about = drawers.hive.delegations_about(&[subject]).await;
+        let mut edges = about.remove(&subject).unwrap_or_default();
+        edges.retain(|edge| edge.issuer == by.into() && edge.audience == self.audience);
+        edges
     }
 }
 
-/// What sharing `target` from `from` into the drawer `into` still has to sign: `None` for the grant
-/// when that seat already made it, so a retry after a crash does not pile up another.
+/// Membership changes one seat signs.
+struct Signed {
+    by: IndividualId,
+    batch: MembershipBatch,
+}
+
+fn power_of(level: Level) -> Power {
+    match level {
+        Level::Read => Power::Read,
+        Level::Edit => Power::Edit,
+    }
+}
+
+/// Refuse to share more than `seat` holds on `item`, rather than lower it.
+async fn require_held(
+    drawers: &KeylineDrawers,
+    seat: &OpenDrawer,
+    item: Identifier,
+    power: Power,
+) -> Result<(), HostError> {
+    let signer = Identifier::from(seat.acting().device);
+    if drawers.hive.standing(item, &[signer]).await[0] < Some(power) {
+        return Err(EntryError::Denied {
+            action: DenyAction::Share,
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// What `seat` still has to sign to make the grant `made` at `power`: `None` when it already did, so
+/// a retry after a crash does not pile up another.
+async fn unsigned(
+    drawers: &KeylineDrawers,
+    seat: &OpenDrawer,
+    made: &Made,
+    power: Power,
+) -> Option<Signed> {
+    let by = seat.acting().device;
+    let edges = made.edges(drawers, by).await;
+    if edges.iter().any(|edge| edge.conveys >= Some(power)) {
+        return None;
+    }
+    let mut batch = MembershipBatch::new();
+    batch.add(made.audience, made.resource, power);
+    Some(Signed { by, batch })
+}
+
+/// Share `target` from `from` into the drawer `into`: the grant's id, and what is left to sign.
 async fn grant(
     drawers: &KeylineDrawers,
     into: &OpenDrawer,
@@ -404,12 +506,9 @@ async fn grant(
     target: &Target,
     level: Level,
     from: DrawerId,
-) -> Result<(ShareId, Option<Grant>), HostError> {
+) -> Result<(ShareId, Option<Signed>), HostError> {
     let drawer = into.reference().drawer;
-    let power = match level {
-        Level::Read => Power::Read,
-        Level::Edit => Power::Edit,
-    };
+    let power = power_of(level);
     let other;
     let seat = if from == drawer {
         into
@@ -417,31 +516,13 @@ async fn grant(
         other = drawers.open_drawer(from).await?;
         &other
     };
-    let by = seat.acting().device;
-    let signer = Identifier::from(by);
-    // Sharing more than the seat holds is refused rather than lowered.
-    if drawers.hive.standing(target.id, &[signer]).await[0] < Some(power) {
-        return Err(EntryError::Denied {
-            action: DenyAction::Share,
-        }
-        .into());
-    }
-    let id = ShareId::try_from(format!(
-        "{from}:{drawer}:{}:{}",
-        target.doc,
-        match level {
-            Level::Read => "read",
-            Level::Edit => "edit",
-        }
-    ))?;
-    let (audience, resource, subject) = match item {
+    require_held(drawers, seat, target.id, power).await?;
+    let (audience, resource) = match item {
         Item::Doc(_) => {
             let shared = into.role_node(RoleKind::Shared)?;
-            let document = crate::hive::document_id(&target.doc).expect("the target was checked");
             (
                 Identifier::from_bytes(shared.0).expect("a role is a valid key"),
-                Resource::from(document),
-                target.id,
+                Resource::from(DocumentId::from(target.id)),
             )
         }
         Item::Drawer(child) => {
@@ -454,31 +535,20 @@ async fn grant(
             }
             .map(|links| Identifier::from_bytes(links.0).expect("a role is a valid key"));
             let subject = match links {
-                Some(links) if drawers.hive.standing(links, &[signer]).await[0] >= Some(power) => {
-                    links
-                }
+                Some(links) if require_held(drawers, seat, links, power).await.is_ok() => links,
                 _ => target.id,
             };
-            (
-                node_id(drawer),
-                Resource::from(GroupId::from(subject)),
-                subject,
-            )
+            (node_id(drawer), Resource::from(GroupId::from(subject)))
         }
         Item::Unknown(_) => return Err(EntryError::Invalid.into()),
     };
-    let made = drawers.hive.delegations_about(&[subject]).await[&subject]
-        .iter()
-        .any(|edge| {
-            edge.issuer == signer && edge.audience == audience && edge.conveys >= Some(power)
-        });
-    let grant = (!made).then_some(Grant {
-        by,
+    let made = Made {
+        from,
         audience,
         resource,
-        power,
-    });
-    Ok((id, grant))
+    };
+    let signed = unsigned(drawers, seat, &made, power).await;
+    Ok((made.id(), signed))
 }
 
 /// Why nothing of a plan was written.
@@ -501,29 +571,29 @@ fn refused(error: PlanError<SqlError, SqlError>) -> HostError {
     }
 }
 
-/// Commit the roster edits `edits` prepares, a grant by the same seat, and the command's receipt in
-/// one plan. A roster that moved since it was read is read and signed again: each round means
+/// Commit the roster edits `edits` prepares, the grants `signed`, and the command's receipt in one
+/// plan. Edits and grants are signed by one seat, because a membership batch has one signer. A roster that moved since it was read is read and signed again: each round means
 /// another edit won. An id that was taken in between writes nothing, and the caller answers from the
 /// row that took it.
 async fn commit<'a>(
     drawers: &KeylineDrawers,
     device: IndividualId,
-    grant: Option<&Grant>,
+    signed: Option<&Signed>,
     edits: impl Fn() -> BoxFuture<'a, Result<Vec<RosterEdit>, HostError>> + Send,
     done: Record,
 ) -> Result<(), HostError> {
     let done = Arc::new(done);
     loop {
         let edits = edits().await?;
-        if edits.is_empty() && grant.is_none() {
+        if edits.is_empty() && signed.is_none() {
             return match drawers.commands.record(&done).await {
                 Ok(()) | Err(SqlError::NoRows) => Ok(()),
                 Err(error) => Err(error.into()),
             };
         }
         let mut plan = Plan::new(&drawers.hive);
-        if let Some(grant) = grant {
-            plan.memberships(grant.by, grant.batch());
+        if let Some(signed) = signed {
+            plan.memberships(signed.by, signed.batch.clone());
         }
         for (handle, edit) in edits {
             plan.edit(&handle, device, edit);
@@ -569,13 +639,13 @@ impl Command {
         ))
     }
 
-    fn record(&self, target: &Target, detail: Detail) -> Record {
+    fn record(&self, document: DocId, detail: Detail) -> Record {
         Record {
             command: self.id.clone(),
             kind: self.kind,
             digest: self.digest,
             actor: self.actor,
-            document: target.doc.clone(),
+            document,
             detail: Some(detail),
             state: State::Done,
             heads: Vec::new(),
@@ -661,7 +731,7 @@ pub(in crate::keyline_drawers) async fn add_entry(
         let sources = roster_sources(&open).await?;
         let edits = || listing_edits(drawers, device, &sources, &target.key).boxed();
         let done = command.record(
-            &target,
+            target.doc.clone(),
             Detail::AddEntry {
                 share: share.clone(),
             },
@@ -672,7 +742,7 @@ pub(in crate::keyline_drawers) async fn add_entry(
         };
         if let Some(grant) = elsewhere {
             let mut plan = Plan::<_, SqlError>::new(&drawers.hive);
-            plan.memberships(grant.by, grant.batch());
+            plan.memberships(grant.by, grant.batch);
             drawers.hive.write_docs(plan).await.map_err(refused)?;
         }
         let shared = share.filter(|_| grant.is_none());
@@ -748,7 +818,7 @@ pub(in crate::keyline_drawers) async fn remove_entry(
             .boxed()
         };
         let done = command.record(
-            &target,
+            target.doc.clone(),
             Detail::RemoveEntry {
                 drawer_still_has: can_of_power(power),
             },
@@ -761,4 +831,103 @@ pub(in crate::keyline_drawers) async fn remove_entry(
     };
     projected(drawers, &open).await?;
     Ok(Removed { drawer_still_has })
+}
+
+/// No roster changes with a grant or a withdrawal.
+fn no_edits<'a>() -> BoxFuture<'a, Result<Vec<RosterEdit>, HostError>> {
+    futures::future::ready(Ok(Vec::new())).boxed()
+}
+
+/// Give a member of the drawer `from` access to a document, without listing it anywhere.
+pub(in crate::keyline_drawers) async fn share_doc(
+    drawers: &KeylineDrawers,
+    actor: Uuid7,
+    origin: Option<Uuid7>,
+    params: ShareDoc,
+) -> Result<Shared, HostError> {
+    let command = Command {
+        id: params.command,
+        kind: Kind::ShareDoc,
+        actor,
+        digest: crate::doc::pipeline::digest(&(
+            "shareDoc",
+            origin,
+            &params.doc,
+            params.with,
+            params.level,
+            params.from,
+        )),
+    };
+    let target = target(&Item::doc(params.doc))?;
+    let mut receipt = command.receipt(drawers).await?;
+    if receipt.is_none() {
+        let seat = drawers.open_drawer(params.from).await?;
+        let power = power_of(params.level);
+        require_held(drawers, &seat, target.id, power).await?;
+        let MemberId(member) = params.with;
+        if seat.member_standing(member).await? == MemberStanding::None {
+            return Err(DrawerError::NotAMember(member).into());
+        }
+        let made = Made {
+            from: params.from,
+            audience: Identifier::from_bytes(member.0).expect("a member is a valid key"),
+            resource: DocumentId::from(target.id).into(),
+        };
+        let signed = unsigned(drawers, &seat, &made, power).await;
+        let done = command.record(target.doc, Detail::ShareDoc { share: made.id() });
+        commit(
+            drawers,
+            seat.acting().device,
+            signed.as_ref(),
+            no_edits,
+            done,
+        )
+        .await?;
+        receipt = command.receipt(drawers).await?;
+    }
+    let Some(Detail::ShareDoc { share }) = receipt else {
+        unreachable!("a committed share left its receipt");
+    };
+    Ok(Shared { share })
+}
+
+/// Withdraw the grant `made`, which is what `params.share` names.
+pub(in crate::keyline_drawers) async fn unshare(
+    drawers: &KeylineDrawers,
+    actor: Uuid7,
+    origin: Option<Uuid7>,
+    params: Unshare,
+    made: Made,
+) -> Result<(), HostError> {
+    let command = Command {
+        id: params.command,
+        kind: Kind::Unshare,
+        actor,
+        digest: crate::doc::pipeline::digest(&("unshare", origin, &params.share)),
+    };
+    if command.receipt(drawers).await?.is_some() {
+        return Ok(());
+    }
+    let seat = drawers.open_drawer(made.from).await?;
+    let by = seat.acting().device;
+    let edges = made.edges(drawers, by).await;
+    if edges.is_empty() {
+        return Err(HostError::UnknownShare(params.share));
+    }
+    // An edge conveys nothing once it is withdrawn, and also while its issuer has no standing. The
+    // second kind comes back with the standing, so it is not reported as withdrawn: the seat can't
+    // sign now and the plan is refused.
+    let subject = made.subject();
+    let standing = drawers.hive.standing(subject, &[by.into()]).await[0];
+    let signed =
+        (standing.is_none() || edges.iter().any(|edge| edge.conveys.is_some())).then(|| {
+            let mut batch = MembershipBatch::new();
+            batch.revoke(made.audience, made.resource, false);
+            Signed { by, batch }
+        });
+    let done = command.record(DocId::new(subject.to_bytes()), Detail::Unshare);
+    commit(drawers, by, signed.as_ref(), no_edits, done).await?;
+    // Another request may have taken the command id while this one was being signed.
+    command.receipt(drawers).await?;
+    Ok(())
 }

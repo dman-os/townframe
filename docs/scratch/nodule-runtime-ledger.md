@@ -802,6 +802,8 @@ Prior art: [Kubernetes controllers](https://kubernetes.io/docs/concepts/architec
   - `CreateDoc { capability, placement }` and `BranchDoc`: `big_ndk`, `big_node` tests and examples, `big_node_web`, `big_nodule` tests, `clay_node`, `daytxt_core`, `daytxt_native`, `intxt_core`, `intxt_nodule`, `micro_lab`.
   - `Placement::supply`, `add_entry` and `remove_entry` answer once the datum-set worker has projected the roster: whoever calls one has to have started that worker.
   - `big_node_core/anchoring/runtime.rs` re-verifies when certificates change. An entry moves without one now, so it also has to follow `DatumSetStore::subscribe_moves`.
+- Removing a member leaves what was shared with them by `shareDoc`, and nothing lists those shares yet. `describeAccess` has to show them, and the removal should offer to take them back.
+- `Keyhive::prepare_revoke` lets an Admin revoke every grant of a resource to an audience, whoever made it. No seat is Admin over an ordinary document, so `unshare` is exact there. On a child drawer it also takes back what other seats gave the same parent. Withdrawing one delegation by its digest needs a change in the keyhive fork.
 - `signed::Draft::against` reuses an actor UUID only from the datum it edits, so every new roster entry adds an actor binding to the roster. Look one up by URL and issuer instead.
 - `directory.rs::read_shard_links` follows a shard link whose `empty` is false; `datum_set/roster.rs` does not.
 
