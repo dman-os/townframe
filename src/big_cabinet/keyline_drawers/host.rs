@@ -168,8 +168,6 @@ pub struct KeylineDrawers {
     /// Serialize lookup and founding, not just the write: concurrent first users
     /// otherwise reserve different identities for the same node-local drawer.
     local_drawer: Arc<tokio::sync::Semaphore>,
-    /// Held while this node's own profile is founded, so that it is founded once.
-    pub(super) own_profile: tokio::sync::Semaphore,
     realms: Arc<Realms>,
 }
 
@@ -273,7 +271,6 @@ impl KeylineDrawers {
             collection: Default::default(),
             shared_readers: Default::default(),
             local_drawer: Arc::new(tokio::sync::Semaphore::new(1)),
-            own_profile: tokio::sync::Semaphore::new(1),
             anchor_demands: Default::default(),
             realms: Arc::new(realms),
         };

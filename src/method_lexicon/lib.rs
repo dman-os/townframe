@@ -326,8 +326,6 @@ fn builtin_list() -> &'static [Builtin] {
             drawers::OpenInvite,
             drawers::SubmitInviteBid,
             drawers::ListSubmittedBids,
-            drawers::DescribeProfile,
-            drawers::ChangeProfile,
             dispatch::Invoke,
             dispatch::MintDispatchCapability,
             nodules::MintNoduleCapability,

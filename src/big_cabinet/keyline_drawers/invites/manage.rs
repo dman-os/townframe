@@ -28,10 +28,6 @@ use big_cabinet_core::invite::KnownInviteAdmissionStatus;
 use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::decode_b64url;
-use big_cabinet_core::invite::decode_b64url_32;
-use big_cabinet_core::profile::IdentityScope;
-use big_cabinet_core::profile::ProxyClaim;
-use big_cabinet_core::profile::VerificationStatus;
 use big_hive::Plan;
 use big_hive::coordinator::PlanError;
 use big_hive::document::Rejected;
@@ -46,11 +42,7 @@ use super::doc_ops::read_datum;
 use super::doc_ops::read_hydrated;
 use super::doc_ops::write_datum;
 use super::usher::DiscoveredBid;
-use super::usher::OfferedProfile;
 use super::usher::ResolvedBid;
-use crate::keyline_drawers::doc_ticket::ProfileReading;
-use crate::keyline_drawers::doc_ticket::Reach;
-use crate::keyline_drawers::doc_ticket::Unread;
 use crate::keyline_drawers::host::HostError;
 use crate::keyline_drawers::host::KeylineDrawers;
 use crate::keyline_drawers::members::Change;
@@ -79,18 +71,6 @@ fn decode_admitted_bid(
     let group_id = Identifier::from_bytes(bid.offered_group.0)
         .map_err(|_| InviteHostError::Failed("invalid offered_group key".into()))?;
     Ok((group_id, device_card, proof))
-}
-
-/// What the bidder of `offered_group` signs its identity for.
-fn bid_scope(
-    record: &InviteRecord,
-    offered_group: GroupKey,
-) -> Result<IdentityScope, InviteHostError> {
-    Ok(IdentityScope::Bid {
-        target_commitment: decode_b64url_32(&record.target_commitment)
-            .map_err(|error| InviteHostError::Failed(format!("invite commitment: {error}")))?,
-        offered_group,
-    })
 }
 
 fn admission_slot(invite_drawer: DrawerId, invite_realm: DrawerId) -> String {
@@ -238,22 +218,13 @@ impl KeylineDrawers {
 
             let mut pending_bids = Vec::new();
             if effective_status.known() == Some(KnownInviteRecordStatus::Open) {
-                for (invite_realm, bid_doc, bid) in self.reviewable_bids(&record).await? {
+                for (invite_realm, _bid_doc, bid) in self.reviewable_bids(&record).await? {
                     if decided_realms.contains(&invite_realm) {
                         continue;
                     }
-                    let profile = self
-                        .bid_profile(&record, &bid_doc, &bid, Reach::Held)
-                        .await?
-                        .map(|read| read.unwrap_or_else(ProfileReading::from));
                     pending_bids.push(InviteBidView {
                         invite_realm,
                         offered_group: bid.offered_group,
-                        verification: profile
-                            .as_ref()
-                            .map_or(VerificationStatus::NotPresented, |profile| profile.status),
-                        display_name: profile.and_then(|profile| profile.display_name),
-                        identity: bid.identity,
                     });
                 }
             }
@@ -264,7 +235,6 @@ impl KeylineDrawers {
                     invite_realm: a.invite_realm,
                     offered_group: a.offered_group,
                     profile_doc: a.profile_doc,
-                    display_name: a.display_name,
                     status: a.status,
                     decided_by: a.decided_by,
                     decided_at: a.decided_at,
@@ -305,37 +275,6 @@ impl KeylineDrawers {
                 DiscoveredBid::Bid { doc, bid } => Some((invite_realm, doc, bid)),
             })
             .collect())
-    }
-
-    /// Who the bid in `bid_doc` says it is from, and how far that is proven. `None` if it does not
-    /// say.
-    async fn bid_profile(
-        &self,
-        record: &InviteRecord,
-        bid_doc: &DocId,
-        bid: &ResolvedBid,
-        reach: Reach,
-    ) -> Result<Option<Result<ProfileReading, Unread>>, HostError> {
-        let slot = match &bid.profile {
-            OfferedProfile::Stated(profile) => {
-                let name = profile.display_name.clone();
-                return Ok(name.map(|name| Ok(ProfileReading::claimed(name))));
-            }
-            OfferedProfile::Ticket { slot } => slot,
-        };
-        let proxy = bid
-            .identity
-            .as_ref()
-            .map(|identity| {
-                Ok::<_, InviteHostError>(ProxyClaim {
-                    identity,
-                    scope: bid_scope(record, bid.offered_group)?,
-                })
-            })
-            .transpose()?;
-        self.read_profile_ticket(bid_doc, slot, proxy, reach)
-            .await
-            .map(Some)
     }
 
     /// Everybody recorded in `drawer`, joined with live standing. The member-document binding is
@@ -502,10 +441,6 @@ impl KeylineDrawers {
         if bid.expired() {
             return Err(InviteHostError::Expired.into());
         }
-        let profile = self
-            .bid_profile(&record, &bid_doc, &bid, Reach::Held)
-            .await?
-            .and_then(Result::ok);
         let mut admission = InviteAdmission {
             invite_drawer,
             invite_realm,
@@ -514,7 +449,6 @@ impl KeylineDrawers {
             profile_doc: None,
             device_card: bid.device_card.clone(),
             proof: bid.proof.clone(),
-            display_name: profile.and_then(|profile| profile.display_name),
             status: match decision {
                 Decision::Admit(_) => InviteAdmissionStatus::Admitted,
                 Decision::Reject => InviteAdmissionStatus::Rejected,

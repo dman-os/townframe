@@ -25,8 +25,6 @@ query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerView
 query org.example.daybook.drawers.listEntries(after?: u64, drawer: String, holdMs?: u32, limit?: u32, removed?: bool) -> EntryPage; // unstable
 query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
-procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> OwnProfile; // unstable
-query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
 procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
 procedure org.example.daybook.drawers.removeMember(RemoveMember) -> (); // unstable
 query org.example.daybook.drawers.resolveMemberDoc(capability?: String, drawer: String, member: String) -> ResolvedMemberDoc; // unstable
@@ -129,12 +127,6 @@ struct CapabilityChange {
     status: "live" | "retracted",
 }
 
-struct ChangeProfile {
-    capability?: Option<String>,
-    description?: Option<String>,
-    displayName?: Option<String>,
-}
-
 type Cid = Vec<u8>;
 
 struct CompleteAnchoring {
@@ -226,10 +218,6 @@ struct DefaultDrawer {
 struct DescribeAccess {
     drawer: String,
     item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
-}
-
-struct DescribedProfile {
-    profile?: Option<OwnProfile>,
 }
 
 struct DismissDrawer {
@@ -334,7 +322,6 @@ struct InventoryMetadata {
 struct InviteAdmissionView {
     decidedAt?: Option<String>, // format datetime
     decidedBy?: Option<String>,
-    displayName?: Option<String>,
     inviteRealm: String,
     offeredGroup: String,
     profileDoc?: Option<String>,
@@ -342,11 +329,8 @@ struct InviteAdmissionView {
 }
 
 struct InviteBidView {
-    displayName?: Option<String>,
-    identity?: Option<Identity>,
     inviteRealm: String,
     offeredGroup: String,
-    verification: VerificationStatus,
 }
 
 struct InviteNotice {
@@ -501,13 +485,6 @@ struct OpenedInvite {
 
 type Outcome = unknown;
 
-struct OwnProfile {
-    description?: Option<String>,
-    did: String,
-    displayName?: Option<String>,
-    doc: String,
-}
-
 struct Permitted {
     edit: bool,
     grant: Vec<"memberRead" | "memberEdit" | "curator" | "memberManager" | "relay">,
@@ -656,10 +633,7 @@ struct SignedDatumClaim {
 
 struct SubmitInviteBid {
     capability?: Option<String>,
-    displayName?: Option<String>,
-    identity?: Option<Identity>,
     inviteLink: String,
-    presentProfile?: bool,
 }
 
 struct SubmittedBidView {
@@ -699,8 +673,6 @@ struct Unshare {
     command: String,
     share: String,
 }
-
-type VerificationStatus = "verified" | "profileOnly" | "claimed" | "invalid" | "unavailable" | "notPresented";
 
 struct VerifiedSignatureEvidence {
     actorPublicKey: String,
@@ -940,7 +912,6 @@ struct InviteAdmission {
     decidedAt?: Option<String>, // format datetime
     decidedBy?: Option<String>,
     deviceCard: String,
-    displayName?: Option<String>,
     inviteDrawer: String,
     inviteRealm: String,
     offeredGroup: String,
@@ -3396,10 +3367,6 @@ pub use invites::SubmittedBidState;
 pub use invites::SubmittedBidView;
 pub use invites::SubmittedBids;
 pub use invites::SubmittedInviteBid;
-pub use profiles::ChangeProfile;
-pub use profiles::DescribeProfile;
-pub use profiles::DescribedProfile;
-pub use profiles::OwnProfile;
 pub use super::entries::AddEntry;
 pub use super::entries::Added;
 pub use super::entries::EntryError;
@@ -3619,19 +3586,15 @@ pub struct InviteAdmissionView {
     pub invite_realm: DrawerId,
     pub offered_group: GroupKey,
     pub profile_doc: Option<DocId>,
-    pub display_name: Option<String>,
     pub status: InviteAdmissionStatus,
     pub decided_by: Option<GroupKey>,
     pub decided_at: Option<Timestamp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteBidView {
     pub invite_realm: DrawerId,
     pub offered_group: GroupKey,
-    pub display_name: Option<String>,
-    pub verification: VerificationStatus,
-    pub identity: Option<Identity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3704,13 +3667,10 @@ pub struct OpenedInvite {
     pub invite: InvitePreview,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitInviteBid {
     pub capability: Option<CapId>,
     pub invite_link: String,
-    pub present_profile: bool,
-    pub display_name: Option<String>,
-    pub identity: Option<Identity>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3742,35 +3702,6 @@ pub struct SubmittedInviteBid {
     pub invite_drawer: DrawerId,
     pub invite_realm: DrawerId,
     pub offered_group: GroupKey,
-}
-```
-
-## big_cabinet_core::drawer::service::profiles
-
-```rust
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeProfile {
-    pub capability: Option<CapId>,
-    pub display_name: Option<String>,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DescribeProfile {
-    pub capability: Option<CapId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DescribedProfile {
-    pub profile: Option<OwnProfile>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwnProfile {
-    pub did: String,
-    pub doc: DocId,
-    pub display_name: Option<String>,
-    pub description: Option<String>,
 }
 ```
 
@@ -3866,7 +3797,6 @@ pub struct InviteAdmission {
     pub profile_doc: Option<DocId>,
     pub device_card: String,
     pub proof: Vec<String>,
-    pub display_name: Option<String>,
     pub status: InviteAdmissionStatus,
     pub decided_by: Option<GroupKey>,
     pub decided_at: Option<Timestamp>,

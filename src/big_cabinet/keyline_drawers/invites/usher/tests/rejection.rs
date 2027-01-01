@@ -44,11 +44,8 @@ async fn submit(bidder: &Site, invite: &IssuedInvite) -> UnboundRealm {
     let submitted = bidder
         .drawers
         .submit_invite_bid(SubmitInviteBid {
-            present_profile: false,
             capability: None,
             invite_link: invite.invite_link.clone(),
-            display_name: None,
-            identity: None,
         })
         .await
         .unwrap();

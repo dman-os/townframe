@@ -44,7 +44,6 @@ use big_cabinet_core::invite::decode_b64url;
 use big_cabinet_core::invite::decode_b64url_32;
 use big_cabinet_core::invite::drawer_invite_commitment;
 use big_cabinet_core::invite::encode_b64url;
-use big_cabinet_core::profile::IdentityScope;
 use big_hive::NewDoc;
 use big_hive::PrekeyBundle;
 use big_hive::Principal;
@@ -488,7 +487,7 @@ impl KeylineDrawers {
             reader: &reader_bundle,
             drawer: v1.invite_drawer,
             doc: &v1.invite_doc,
-            main: DatumKey::from_text(Invite::ID, "main").expect("the invite key is valid"),
+            main: Some(DatumKey::from_text(Invite::ID, "main").expect("the invite key is valid")),
             via: &[Contact {
                 card: v1.node_card,
                 addresses: v1.addresses,
@@ -588,25 +587,6 @@ impl KeylineDrawers {
         let usher_card = ContactCard::from_bytes(&routes.usher.card).map_err(failed)?;
         let proxy_reservation = self.hive().reserve_group();
         let offered_group = key(proxy_reservation.id());
-        // Before anything is minted for the bid: it can fail, and a retry starts over.
-        let presented = if params.present_profile {
-            if params.display_name.is_some() || params.identity.is_some() {
-                return Err(failed("a bid that presents a profile states no other name").into());
-            }
-            let scope = IdentityScope::Bid {
-                target_commitment: commitment,
-                offered_group,
-            };
-            // The invite's host first: it just answered, and the managers dial it anyway.
-            let host = match routes.hosts.first() {
-                Some(host) => Some(host.clone()),
-                None => self.default_host()?,
-            };
-            let host = host.map(|host| (host, expires_at.unwrap_or_else(default_expiry)));
-            Some(self.present_own_profile(scope, host).await?)
-        } else {
-            None
-        };
 
         let bid_steward = self
             .realms()
@@ -675,8 +655,6 @@ impl KeylineDrawers {
             vec![]
         };
         let bid_history = document::bid(
-            params,
-            presented,
             offered_group,
             member_doc,
             member_doc_proof,

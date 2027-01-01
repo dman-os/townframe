@@ -1,27 +1,22 @@
-//! Reading a profile through the [`DocTicket`] that points at it (ADR
-//! `key-dids-and-a-referenced-profile-document`).
+//! Following a [`DocTicket`] that points at a document in another drawer.
 //!
 //! A ticket is another person's word, and so is everything it leads to. A ticket that cannot be
-//! followed is an ordinary answer ([`Unread`]) and not an error, so one bad ticket hides one profile
-//! and not the list it is in. Only a failure of our own hive is an error.
+//! followed is an ordinary answer ([`Unread`]) and not an error, so one bad ticket hides one
+//! document and not the list it is in. Only a failure of our own hive is an error.
+//!
+//! This layer is neutral to what the target document holds: callers read whatever datums they care
+//! about through generic reads after following the ticket.
 
 use std::time::Duration;
 
 use automerge::Automerge;
-use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::anchoring::NodeTicket;
-use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::doc_ticket::DocAccess;
 use big_cabinet_core::doc_ticket::DocTicket;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::invite::decode_b64url;
-use big_cabinet_core::profile::Profile;
-use big_cabinet_core::profile::ProxyClaim;
-use big_cabinet_core::profile::VerificationStatus;
-use big_cabinet_core::text::TITLE;
-use big_cabinet_core::text::TextDatum;
 use big_hive::PrekeyBundle;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -37,9 +32,8 @@ use super::invites::doc_ops::read_datum;
 use super::invites::doc_ops::read_hydrated;
 use super::invites::doc_ops::write_datum;
 use super::invites::document::contact;
+use super::invites::document::reference;
 use super::invites::document::resolve;
-use super::own_profile::node_slot;
-use super::own_profile::ticket_at;
 use super::shared_reader::FetchError;
 use super::shared_reader::Fetched;
 use super::shared_reader::SharedDoc;
@@ -53,26 +47,20 @@ pub(super) const MAX_VIA: usize = 8;
 /// The longest encoded reader bundle. One with a single prekey is a few hundred bytes.
 const MAX_BUNDLE: usize = 8192;
 
-/// A profile as it is shown beside a realm proxy.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileReading {
-    pub status: VerificationStatus,
-    /// The name the profile gives, which is only as good as `status`. `None` if it gives none, is
-    /// unavailable, or is invalid.
-    pub display_name: Option<String>,
+/// The slot of the `index`th node of the ticket at `slot`.
+pub(super) fn node_slot(slot: &str, index: usize) -> String {
+    format!("{slot}:{index}")
 }
 
-impl ProfileReading {
-    /// A name somebody wrote down, with nothing to check it by.
-    pub(super) fn claimed(display_name: String) -> Self {
-        Self {
-            status: VerificationStatus::Claimed,
-            display_name: Some(display_name),
-        }
-    }
+/// `ticket` as it is written at `slot`, with its `nodes` routes beside it in the same document.
+pub(super) fn ticket_at(slot: &str, ticket: DocTicket, nodes: usize) -> DocTicket {
+    let via = (0..nodes)
+        .map(|index| reference::<NodeTicket>(&node_slot(slot, index)))
+        .collect();
+    DocTicket { via, ..ticket }
 }
 
-/// Why a profile could not be read through its ticket.
+/// Why a document could not be followed through its ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     /// It is not held here, and nothing was dialed.
@@ -85,20 +73,6 @@ pub enum Unread {
     TimedOut,
     /// The ticket, or what it led to, is wrong.
     Invalid,
-}
-
-impl From<Unread> for ProfileReading {
-    fn from(unread: Unread) -> Self {
-        Self {
-            status: match unread {
-                Unread::Invalid => VerificationStatus::Invalid,
-                Unread::NotHeld | Unread::NoRoute | Unread::Unreachable | Unread::TimedOut => {
-                    VerificationStatus::Unavailable
-                }
-            },
-            display_name: None,
-        }
-    }
 }
 
 /// Whether reading a ticket may use the network.
@@ -168,19 +142,6 @@ impl Ticket {
     }
 }
 
-/// The name a profile document gives its owner: its title, or what `profile` itself says if the
-/// document has none, as one written before titles does.
-fn display_name(doc: &Automerge, profile: &Profile) -> Option<String> {
-    let title = read_datum::<TextDatum>(doc, TITLE).unwrap_or_else(|error| {
-        tracing::info!(error, "ignoring the malformed title of a profile");
-        None
-    });
-    title
-        .map(|title| title.value)
-        .filter(|title| !title.is_empty())
-        .or_else(|| profile.display_name.clone())
-}
-
 impl KeylineDrawers {
     /// Write a [`DocTicket`] and its [`NodeTicket`] routes into `member`'s verified member
     /// document of `drawer` at `slot`, signed by the acting device. Only the member controlling
@@ -224,60 +185,56 @@ impl KeylineDrawers {
         Ok(doc)
     }
 
-    /// Resolve and verify `member`'s member document in `drawer`, then read the profile referenced
-    /// by the [`DocTicket`] at `slot` of that member document.
-    pub async fn read_member_doc_ticket(
+    /// Resolve and verify `member`'s member document in `drawer`, then follow the [`DocTicket`]
+    /// at `slot` of that member document and return the verified target [`DocId`].
+    pub async fn follow_member_doc_ticket(
         &self,
         drawer: DrawerId,
         member: GroupKey,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<Result<ProfileReading, Unread>, HostError> {
-        self.read_member_doc_ticket_within(drawer, member, slot, proxy, reach, HOST_WAIT)
+    ) -> Result<Result<DocId, Unread>, HostError> {
+        self.follow_member_doc_ticket_within(drawer, member, slot, reach, HOST_WAIT)
             .await
     }
 
-    async fn read_member_doc_ticket_within(
+    async fn follow_member_doc_ticket_within(
         &self,
         drawer: DrawerId,
         member: GroupKey,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
         wait: Duration,
-    ) -> Result<Result<ProfileReading, Unread>, HostError> {
+    ) -> Result<Result<DocId, Unread>, HostError> {
         let open = self.open_drawer(drawer).await?;
         let Some(doc) = open.member_doc(member).await? else {
             return Ok(Err(Unread::NotHeld));
         };
-        self.read_profile_ticket_within(&doc, slot, proxy, reach, wait)
-            .await
+        self.follow_doc_ticket_within(&doc, slot, reach, wait).await
     }
 
-    /// Read the profile that the [`DocTicket`] at `slot` of `holder` points at, and judge it as the
-    /// one of `proxy`. `holder` is a document this node already reads.
-    pub async fn read_profile_ticket(
+    /// Follow the [`DocTicket`] at `slot` of `holder`, verify its drawer/descriptor/rooting and
+    /// reader standing, and return the target [`DocId`]. `holder` is a document this node already
+    /// reads.
+    pub async fn follow_doc_ticket(
         &self,
         holder: &DocId,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
-    ) -> Result<Result<ProfileReading, Unread>, HostError> {
-        self.read_profile_ticket_within(holder, slot, proxy, reach, HOST_WAIT)
+    ) -> Result<Result<DocId, Unread>, HostError> {
+        self.follow_doc_ticket_within(holder, slot, reach, HOST_WAIT)
             .await
     }
 
-    async fn read_profile_ticket_within(
+    async fn follow_doc_ticket_within(
         &self,
         holder: &DocId,
         slot: &str,
-        proxy: Option<ProxyClaim<'_>>,
         reach: Reach,
         wait: Duration,
-    ) -> Result<Result<ProfileReading, Unread>, HostError> {
+    ) -> Result<Result<DocId, Unread>, HostError> {
         let unread = |why: Unread, reason: &dyn std::fmt::Display| {
-            tracing::info!(%holder, slot, ?why, %reason, "the profile of a ticket was not read");
+            tracing::info!(%holder, slot, ?why, %reason, "the document of a ticket was not followed");
             Ok(Err(why))
         };
         let owned = slot.to_owned();
@@ -297,7 +254,7 @@ impl KeylineDrawers {
             reader: &ticket.reader,
             drawer: ticket.drawer,
             doc: &ticket.doc,
-            main: DatumKey::from_text(Profile::ID, "main").expect("the profile key is valid"),
+            main: None,
             via: &ticket.via,
             wait,
         };
@@ -322,28 +279,7 @@ impl KeylineDrawers {
         if let Err(reason) = self.check_ticket(&ticket, &fetched).await? {
             return unread(Unread::Invalid, &reason);
         }
-        let read = read_hydrated(self.hive(), &ticket.doc, |doc| {
-            Ok(read_datum::<Profile>(doc, "main").map(|profile| {
-                profile.map(|profile| {
-                    let name = display_name(doc, &profile);
-                    (profile, name)
-                })
-            }))
-        })
-        .await?;
-        let (profile, display_name) = match read {
-            Some(Ok(Some(read))) => read,
-            Some(Err(reason)) => return unread(Unread::Invalid, &reason),
-            Some(Ok(None)) | None => {
-                return unread(Unread::Invalid, &"the document holds no profile");
-            }
-        };
-        let status = profile.verify(&ticket.doc, proxy);
-        Ok(Ok(ProfileReading {
-            status,
-            // The name of a profile that is not the proxy's is somebody else's.
-            display_name: display_name.filter(|_| status != VerificationStatus::Invalid),
-        }))
+        Ok(Ok(ticket.doc))
     }
 
     /// Whether the ticket's drawer, descriptor and document belong together, and its reader reads

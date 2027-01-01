@@ -55,6 +55,4 @@ drawers.listMembers request.capability
 drawers.mintHostCapability output.capabilityId
 drawers.mintHostCapability request.capability
 drawers.mintHostCapability request.scope.drawerSteward
-drawers.profiles.changeProfile request.capability
-drawers.profiles.describeProfile request.capability
 drawers.resolveMemberDoc request.capability

@@ -51,8 +51,8 @@ pub(super) struct SharedDoc<'a> {
     pub reader: &'a PrekeyBundle,
     pub drawer: DrawerId,
     pub doc: &'a DocId,
-    /// The datum the document is read for: it has arrived when it holds this.
-    pub main: DatumKey,
+    /// The datum the document is read for, if waiting for a specific slot to arrive.
+    pub main: Option<DatumKey>,
     /// The nodes that serve the drawer, in preference order.
     pub via: &'a [Contact],
     /// How long dialing and syncing may take together.
@@ -165,10 +165,11 @@ impl SharedDoc<'_> {
         };
         let descriptor_key = DatumKey::from_text(DrawerDescriptor::ID, "main")
             .expect("the descriptor key is well formed");
-        Ok(
-            holds(&self.drawer.doc(), &descriptor_key).await?
-                && holds(self.doc, &self.main).await?,
-        )
+        let target_held = match &self.main {
+            Some(key) => holds(self.doc, key).await?,
+            None => read_hydrated(hive, self.doc, |_| Ok(true)).await? == Some(true),
+        };
+        Ok(holds(&self.drawer.doc(), &descriptor_key).await? && target_held)
     }
 
     /// Whether either the target document or its drawer descriptor has been marked stale.

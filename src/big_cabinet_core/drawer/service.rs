@@ -58,12 +58,6 @@ pub use invites::SubmittedBidView;
 pub use invites::SubmittedBids;
 pub use invites::SubmittedInviteBid;
 
-pub mod profiles;
-pub use profiles::ChangeProfile;
-pub use profiles::DescribeProfile;
-pub use profiles::DescribedProfile;
-pub use profiles::OwnProfile;
-
 /// What a handle minted by this service may touch. The operator and an actor presenting its own
 /// identity are not scoped.
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -478,9 +472,7 @@ declare_service_protocol! {
             ManageInvite(ManageInvite),
             OpenInvite(OpenInvite),
             SubmitInviteBid(SubmitInviteBid),
-            ListSubmittedBids(ListSubmittedBids),
-            DescribeProfile(DescribeProfile),
-            ChangeProfile(ChangeProfile)
+            ListSubmittedBids(ListSubmittedBids)
         }
         stream {}
     }

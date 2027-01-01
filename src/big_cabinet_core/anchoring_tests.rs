@@ -217,7 +217,7 @@ fn identity_methods_and_member_roles_are_open() {
         MemberRole::MemberEdit
     );
     entry["role"] = json!("publisher");
-    entry["doc"] = json!(null);
+    entry.as_object_mut().unwrap().remove("doc");
     entry["removedAt"] = json!("2026-12-22T00:00:00Z");
     assert_eq!(
         carry::<DrawerMember>(entry, &[]).role,

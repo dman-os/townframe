@@ -44,7 +44,6 @@ async fn admission(
         profile_doc: Some(crate::hive::doc_id(member_doc)),
         device_card: String::new(),
         proof: Vec::new(),
-        display_name: Some("Alice".into()),
         status: InviteAdmissionStatus::Admitted,
         decided_by: Some(manager.group),
         decided_at: None,

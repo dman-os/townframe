@@ -1,48 +1,15 @@
 {
   "defs": {
-    "Identity": {
-      "properties": {
-        "alsoKnownAs": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "method": {
-          "refs": [
-            "org.example.daybook.identity.did"
-          ],
-          "type": "union"
-        }
-      },
-      "required": [
-        "method",
-        "alsoKnownAs"
-      ],
-      "type": "object"
-    },
     "SubmitInviteBid": {
       "nullable": [
-        "capability",
-        "displayName",
-        "identity"
+        "capability"
       ],
       "properties": {
         "capability": {
           "type": "string"
         },
-        "displayName": {
-          "type": "string"
-        },
-        "identity": {
-          "ref": "#Identity",
-          "type": "ref"
-        },
         "inviteLink": {
           "type": "string"
-        },
-        "presentProfile": {
-          "type": "boolean"
         }
       },
       "required": [

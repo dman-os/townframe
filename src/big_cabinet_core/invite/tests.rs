@@ -381,7 +381,7 @@ fn issue_invite_carries_only_an_explicitly_selected_host() {
 }
 
 #[test]
-fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
+fn invite_service_types_carry_no_identity_or_profile_fields() {
     use crate::drawer::service::InviteAdmissionView;
     use crate::drawer::service::InviteBidView;
     use crate::drawer::service::SubmitInviteBid;
@@ -391,22 +391,33 @@ fn identity_is_shared_for_bid_review_but_not_in_the_decision_view() {
         "alsoKnownAs": []
     });
     let submit = json!({"inviteLink": "link", "displayName": "Alice", "identity": identity});
-    let request: SubmitInviteBid = serde_json::from_value(submit.clone()).unwrap();
-    assert_eq!(serde_json::to_value(request).unwrap(), submit);
+    let request: SubmitInviteBid = serde_json::from_value(submit).unwrap();
+    let encoded_submit = serde_json::to_value(request).unwrap();
+    assert_eq!(encoded_submit, json!({"inviteLink": "link"}));
 
-    let mut review = json!({
+    let review = json!({
         "inviteRealm": DrawerId::new([1; 32]),
-        "offeredGroup": group(4), "displayName": "Alice",
-        "verification": "claimed", "identity": identity
+        "offeredGroup": group(4),
+        "displayName": "Alice",
+        "verification": "claimed",
+        "identity": identity
     });
     let pending: InviteBidView = serde_json::from_value(review.clone()).unwrap();
-    assert_eq!(serde_json::to_value(pending).unwrap(), review);
+    let encoded_pending = serde_json::to_value(pending).unwrap();
+    assert_eq!(
+        encoded_pending,
+        json!({
+            "inviteRealm": DrawerId::new([1; 32]),
+            "offeredGroup": group(4),
+        })
+    );
 
-    review["status"] = json!("rejected");
-    review["didClaim"] = json!("did:plc:alice");
-    let decision: InviteAdmissionView = serde_json::from_value(review).unwrap();
+    let mut decided = review;
+    decided["status"] = json!("rejected");
+    decided["didClaim"] = json!("did:plc:alice");
+    let decision: InviteAdmissionView = serde_json::from_value(decided).unwrap();
     let public = serde_json::to_value(decision).unwrap();
-    assert_eq!(public["displayName"], "Alice");
+    assert!(public.get("displayName").is_none());
     assert!(public.get("identity").is_none());
     assert!(public.get("didClaim").is_none());
 }
@@ -680,7 +691,6 @@ mod declaration {
             profile_doc: None,
             device_card: encode_b64url(b"invitee-device"),
             proof: vec![],
-            display_name: Some("Alice".into()),
             status: InviteAdmissionStatus::Unknown("heldForReview".into()),
             decided_by: Some(group(6)),
             decided_at: Some(timestamp("2026-12-05T09:00:00Z")),
