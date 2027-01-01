@@ -12,6 +12,7 @@ use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::drawer::AddEntry;
@@ -47,6 +48,7 @@ use big_hive::DocReservation;
 use big_hive::Known;
 use big_hive::MembershipBatch;
 use big_hive::Plan;
+use big_hive::Reach;
 use big_hive::Resource;
 use big_hive::certificates::Delegated;
 use big_hive::coordinator::PlanError;
@@ -148,12 +150,12 @@ impl KeylineDrawers {
                 through = last.position;
             }
             // A name in a roster need not be a document's.
-            let items: Vec<(Item, bool)> = changes
+            let items: Vec<(Item, bool, Option<String>)> = changes
                 .into_iter()
                 .filter_map(|change| {
                     let (target, item) = item_of(&change.key)?;
                     crate::hive::document_id(&target).ok()?;
-                    Some((item, change.present))
+                    Some((item, change.present, change.added_by))
                 })
                 .collect();
             if more || !items.is_empty() {
@@ -176,12 +178,15 @@ impl KeylineDrawers {
                 require_curator(&open).await?;
             }
         }
-        let here = items.iter().filter(|(_, present)| *present);
-        let here = here.map(|(item, _)| item.clone()).collect();
+        let here = items
+            .iter()
+            .filter(|(_, present, _)| *present)
+            .map(|(item, _, added_by)| (item.clone(), added_by.clone()))
+            .collect();
         let mut entries = self.entries_of(&open, caller, here).await?.into_iter();
         let changes = items
             .into_iter()
-            .map(|(item, present)| {
+            .map(|(item, present, _)| {
                 if present {
                     Change::put(entries.next().expect("one item is one entry"))
                 } else {
@@ -264,7 +269,7 @@ impl KeylineDrawers {
         &self,
         open: &OpenDrawer,
         caller: &DomainAuthority<HostScope>,
-        items: Vec<Item>,
+        items: Vec<(Item, Option<String>)>,
     ) -> Result<Vec<Entry>, HostError> {
         let drawer = open.drawer();
         let node = open.node();
@@ -275,9 +280,10 @@ impl KeylineDrawers {
                 .get(&drawer)
                 .map_or(Can::None, |access| can_of_access(*access))
         });
+        let by_device = self.added_by_map(open, &items).await?;
         let owners = self.owners_of(drawer).await?;
         let mut nodes = Vec::with_capacity(items.len());
-        for item in &items {
+        for (item, _) in &items {
             nodes.push(self.node_of_item(item).await?);
         }
         let known: Vec<Identifier> = nodes.iter().copied().flatten().collect();
@@ -291,7 +297,7 @@ impl KeylineDrawers {
         Ok(items
             .into_iter()
             .zip(nodes)
-            .map(|(item, target)| {
+            .map(|((item, added_by), target)| {
                 let edges = target.map_or(&[][..], |target| &about[&target]);
                 let own = owners.is_some_and(|owners| founded_under(edges, owners));
                 let power = target.filter(|_| !own).and_then(|target| held[&target]);
@@ -301,6 +307,10 @@ impl KeylineDrawers {
                         && edge.audience == node
                         && edge.conveys >= Some(Power::Edit)
                 });
+                let added_by = added_by
+                    .as_deref()
+                    .and_then(device_id)
+                    .and_then(|device| by_device.get(&device).copied().flatten());
                 Entry {
                     item,
                     you_can: can_of_power(power).min(most),
@@ -309,10 +319,44 @@ impl KeylineDrawers {
                     } else {
                         EntryKind::Shared
                     },
-                    added_by: None,
+                    added_by,
                 }
             })
             .collect())
+    }
+
+    /// Maps each device public key directly granted `Edit` or higher under a unique recorded
+    /// member proxy of `open` to that member id. Ambiguous devices (matching more than one proxy)
+    /// map to `None`.
+    async fn added_by_map(
+        &self,
+        open: &OpenDrawer,
+        items: &[(Item, Option<String>)],
+    ) -> Result<BTreeMap<Identifier, Option<MemberId>>, HostError> {
+        if items.iter().all(|(_, added_by)| added_by.is_none()) {
+            return Ok(BTreeMap::new());
+        }
+        let members = open.recorded_members().await?;
+        let proxies: Vec<Identifier> = members
+            .into_iter()
+            .map(|group| Identifier::from_bytes(group.0).expect("a member is a valid key"))
+            .collect();
+        if proxies.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut by_device = BTreeMap::new();
+        for (proxy, direct) in self.hive.members_of(&proxies, Reach::Direct).await {
+            let member = MemberId(GroupKey(proxy.to_bytes()));
+            for (who, power) in direct {
+                if power >= Power::Edit {
+                    by_device
+                        .entry(who)
+                        .and_modify(|owner| *owner = None)
+                        .or_insert(Some(member));
+                }
+            }
+        }
+        Ok(by_device)
     }
 
     /// The node an item's grants are on: the document itself, or the Drawer node of a child drawer.
@@ -324,6 +368,12 @@ impl KeylineDrawers {
             Item::Unknown(_) => Ok(None),
         }
     }
+}
+
+/// Decode a stored multibase device public key into its Keyline identifier.
+fn device_id(key: &str) -> Option<Identifier> {
+    let key: MultibaseKey = key.parse().ok()?;
+    Identifier::from_bytes(*key.as_bytes()).ok()
 }
 
 /// The target and item a roster datum states, or `None` for a slot that names neither.
@@ -973,8 +1023,14 @@ pub(in crate::keyline_drawers) async fn add_entry(
         unreachable!("a committed add left its receipt");
     };
     projected(drawers, &open).await?;
+    let added_by = drawers
+        .index
+        .listing_detail(params.drawer, &target.key)
+        .await
+        .map_err(repository)?
+        .and_then(|(_, added_by)| added_by);
     let entry = drawers
-        .entries_of(&open, caller, vec![params.item])
+        .entries_of(&open, caller, vec![(params.item, added_by)])
         .await?
         .pop()
         .expect("one item is one entry");

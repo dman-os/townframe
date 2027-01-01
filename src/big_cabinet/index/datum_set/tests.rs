@@ -904,7 +904,7 @@ fn a_value_the_gate_does_not_accept_publishes_no_edges() {
     tx.commit();
     // The value is never read: the route is not gate-accepted, so no projection asks for it.
     let heads = doc.get_heads();
-    assert!(!accepted(&doc, &heads, &route(1, "b")));
+    assert!(accepted(&doc, &heads, &route(1, "b")).is_none());
 }
 
 #[tokio::test]

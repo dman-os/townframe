@@ -68,6 +68,7 @@ pub(super) async fn write(
     source: &str,
     key: &DatumKey,
     projected: Option<RosterValue>,
+    added_by: Option<String>,
 ) -> Res<bool> {
     let tag = key.tag().as_str();
     debug_assert!(TAGS.contains(&tag));
@@ -102,6 +103,7 @@ pub(super) async fn write(
                 slot.to_owned(),
                 i64::from(entry.listed),
                 i64::from(entry.removed),
+                added_by,
             )
             .await?
         }

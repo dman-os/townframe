@@ -21,11 +21,11 @@ impl KeylineDrawers {
         let DescribeAccess { drawer, item } = params;
         let Target { key, doc } = target(&item)?;
         let open = self.open_drawer(drawer).await?;
-        let state = self.index.listing_state(drawer, &key).await;
-        let listing = match state.map_err(repository)? {
-            Some(state) if state.removed => Listing::Removed,
-            Some(state) if state.listed => Listing::Listed,
-            _ => Listing::Unlisted,
+        let state = self.index.listing_detail(drawer, &key).await;
+        let (listing, added_by) = match state.map_err(repository)? {
+            Some((state, added_by)) if state.removed => (Listing::Removed, added_by),
+            Some((state, added_by)) if state.listed => (Listing::Listed, added_by),
+            _ => (Listing::Unlisted, None),
         };
         let node = self.node_of_item(&item).await?;
         let (seat, everyone) = match node {
@@ -51,7 +51,9 @@ impl KeylineDrawers {
             Some(node) => self.grants_on(caller, &open, &item, node).await?,
             None => Vec::new(),
         };
-        let entry = self.entries_of(&open, caller, vec![item]).await?;
+        let entry = self
+            .entries_of(&open, caller, vec![(item, added_by)])
+            .await?;
         Ok(ItemAccess {
             entry: entry.into_iter().next().expect("one item is one entry"),
             listing,

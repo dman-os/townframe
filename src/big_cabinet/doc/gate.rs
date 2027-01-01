@@ -64,6 +64,9 @@ pub(crate) enum Verdict {
         /// The actors of the verified evidence covering the datum heads, from the actor binding
         /// the gate reconstructed at each introduction, one per actor, sorted by actor id.
         authors: Vec<DatumAuthor>,
+        /// The verified device public keys that signed the claims covering the datum heads, sorted
+        /// and deduplicated.
+        signers: Vec<MultibaseKey>,
     },
     Pending {
         reason: String,
@@ -184,6 +187,7 @@ impl<'a> Gate<'a> {
         };
         let mut datum_heads = BTreeSet::new();
         let mut authors = BTreeMap::<Uuid7, String>::new();
+        let mut signers = BTreeSet::<MultibaseKey>::new();
         let mut single_claim_native: Option<(ChangeHash, Option<Vec<u8>>)> = None;
         let entries_len = entries.len();
         for entry in entries {
@@ -197,20 +201,25 @@ impl<'a> Gate<'a> {
             {
                 single_claim_native = Some((introduction, native.clone()));
             }
-            // The author is read off the claim before the status consumes it; it only counts when
-            // the claim is valid, which also means the attribution check saw the actor URL.
-            let author = match &entry.result {
-                ClaimHistoryResult::Accepted(claim) => claim
-                    .actor_url
-                    .as_ref()
-                    .map(|url| (claim.claim.actor_uuid, url.clone())),
-                _ => None,
+            // The author and signer key are read off the claim before the status consumes it;
+            // they only count when the claim is valid, which also means the attribution check saw
+            // the actor URL and verified the device certificate.
+            let (author, signer) = match &entry.result {
+                ClaimHistoryResult::Accepted(claim) => (
+                    claim
+                        .actor_url
+                        .as_ref()
+                        .map(|url| (claim.claim.actor_uuid, url.clone())),
+                    node_key(&claim.introduction.automerge_actor),
+                ),
+                _ => (None, None),
             };
             match instr(CLAIM_STATUS, || self.claim_status(entry.result)) {
                 // INSTR
                 Status::Valid => {
                     datum_heads.insert(introduction);
                     authors.extend(author);
+                    signers.extend(signer);
                 }
                 Status::Pending(reason) => {
                     datum_heads.insert(introduction);
@@ -263,6 +272,7 @@ impl<'a> Gate<'a> {
                     .into_iter()
                     .map(|(actor, url)| DatumAuthor { actor, url })
                     .collect(),
+                signers: signers.into_iter().collect(),
             },
         }
     }

@@ -16,6 +16,7 @@ use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::ListEntries;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -1417,7 +1418,9 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
     let (worker_stop, _tasks) = start_datum_worker(&index, &hive).await;
 
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let device = drawers.realm(drawer).await.unwrap().device;
+    let realm = drawers.realm(drawer).await.unwrap();
+    let device = realm.device;
+    let founder = MemberId(realm.group);
 
     // An owned doc (rooted in the drawer), a shared doc (founded elsewhere, granted in), and a
     // child drawer added to this one.
@@ -1459,7 +1462,10 @@ async fn list_entries_reads_the_roster_with_live_origin_and_you_can() {
     let child_entry = by_item(&Item::drawer(child));
     assert_eq!(child_entry.origin, EntryKind::Shared);
     assert_eq!(child_entry.you_can, Can::Edit);
-    assert!(entries.iter().all(|entry| entry.added_by.is_none()));
+    assert!(
+        entries.iter().all(|entry| entry.added_by == Some(founder)),
+        "{entries:?}"
+    );
     // A snapshot follows the order the items were listed in, not their ids.
     let order: Vec<Item> = entries.iter().map(|entry| entry.item.clone()).collect();
     assert_eq!(

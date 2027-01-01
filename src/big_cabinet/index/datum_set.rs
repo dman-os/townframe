@@ -19,6 +19,7 @@ use big_cabinet_core::datum::CompiledSchema;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
+use big_cabinet_core::dmeta::MultibaseKey;
 use big_cabinet_core::query::Predicate;
 use big_hive::OpenOptions;
 use big_sync_core::keyed_frontier::FrontierEntry;
@@ -165,7 +166,7 @@ struct DocState {
 
 #[derive(Default)]
 struct Derived {
-    roster: Vec<(DatumKey, Option<roster::RosterValue>)>,
+    roster: Vec<(DatumKey, Option<roster::RosterValue>, Option<String>)>,
     edges: BTreeMap<DatumRoute, Vec<DatumRefEdge>>,
 }
 
@@ -231,11 +232,11 @@ impl Backfill {
                 let mut shards_moved = false;
                 let mut moved = Vec::new();
                 if let Some(rows) = rows {
-                    for (key, access) in rows.roster {
+                    for (key, access, added_by) in rows.roster {
                         if key.tag().as_str() == big_cabinet_core::drawer::DrawerRosterShard::ID {
                             shards_moved = true;
                         }
-                        if roster::write(&tx, &source, &key, access).await? {
+                        if roster::write(&tx, &source, &key, access, added_by).await? {
                             moved.push(key);
                         }
                     }
@@ -283,9 +284,10 @@ struct Prepared {
     previous: Option<DocState>,
     slots: BTreeMap<DatumKey, DatumMembership>,
     replace_all: bool,
-    /// Only gate-accepted, decodable roster entries and shard links. A touched slot absent
-    /// from this map retracts its row in the same transaction as the frontier.
-    roster: BTreeMap<DatumKey, roster::RosterValue>,
+    /// Only gate-accepted, decodable roster entries and shard links, together with the verified
+    /// signing device key when listed. A touched slot absent from this map retracts its row in
+    /// the same transaction as the frontier.
+    roster: BTreeMap<DatumKey, (roster::RosterValue, Option<String>)>,
     /// The declared references of every gate-accepted route this projection
     /// scanned, keyed by origin. A route whose tag declares no reference
     /// position is absent rather than empty, so `settle` replaces only the
@@ -653,8 +655,11 @@ impl DatumSetStore {
                 if tag == big_cabinet_core::drawer::DrawerRosterShard::ID {
                     shards_moved = true;
                 }
-                let stated = prepared.roster.get(&key).copied();
-                if roster::write(&transaction, &doc_id, &key, stated).await? {
+                let (stated, added_by) = match prepared.roster.get(&key) {
+                    Some((value, added_by)) => (Some(*value), added_by.clone()),
+                    None => (None, None),
+                };
+                if roster::write(&transaction, &doc_id, &key, stated, added_by).await? {
                     moved.push(key.clone());
                 }
             }
@@ -942,6 +947,8 @@ struct Slots {
     /// The gate-accepted routes the projection needs the value of: those of tags that declare
     /// references, and the drawer roster entries.
     wanted: Vec<DatumRoute>,
+    /// The verified signing device key for each gate-accepted roster slot.
+    roster_signers: BTreeMap<DatumKey, String>,
 }
 
 impl DatumSetStore {
@@ -981,6 +988,7 @@ impl DatumSetStore {
                     let view = DocView::new(doc, &heads)?;
                     let (slots, replace_all) = view.project(baseline.as_ref())?;
                     let mut wanted = Vec::new();
+                    let mut roster_signers = BTreeMap::new();
                     for (key, membership) in &slots {
                         let tag = key.tag().as_str();
                         let hydrates = roster::TAGS.contains(&tag)
@@ -992,7 +1000,12 @@ impl DatumSetStore {
                                 doc_id: doc_id.clone(),
                                 datum_key: key.clone(),
                             };
-                            if accepted(doc, &heads, &route) {
+                            if let Some(signers) = accepted(doc, &heads, &route) {
+                                if roster::TAGS.contains(&tag)
+                                    && let Some(signer) = signers.first()
+                                {
+                                    roster_signers.insert(key.clone(), signer.to_string());
+                                }
                                 wanted.push(route);
                             }
                         }
@@ -1001,6 +1014,7 @@ impl DatumSetStore {
                         slots,
                         replace_all,
                         wanted,
+                        roster_signers,
                     }))
                 })
                 .await
@@ -1010,6 +1024,7 @@ impl DatumSetStore {
             mut slots,
             mut replace_all,
             wanted,
+            mut roster_signers,
         }) = first
         else {
             return Ok(None);
@@ -1051,7 +1066,13 @@ impl DatumSetStore {
             .into_iter()
             .filter_map(|(route, value)| {
                 let projected = roster::value(&route.datum_key, &value?)?;
-                Some((route.datum_key, projected))
+                let added_by = matches!(
+                    projected,
+                    roster::RosterValue::Entry(roster::RosterEntry { listed: true, .. })
+                )
+                .then(|| roster_signers.remove(&route.datum_key))
+                .flatten();
+                Some((route.datum_key, (projected, added_by)))
             })
             .collect();
         Ok(Some(Prepared {
@@ -1215,15 +1236,24 @@ impl DatumSetStore {
                 handle
                     .try_read(move |doc| {
                         doc.get_missing_deps(&heads).is_empty().then(|| {
-                            routes
-                                .into_iter()
-                                .filter(|route| accepted(doc, &heads, route))
-                                .collect::<Vec<_>>()
+                            let mut accepted_routes = Vec::new();
+                            let mut signers = BTreeMap::new();
+                            for route in routes {
+                                if let Some(keys) = accepted(doc, &heads, &route) {
+                                    if roster::TAGS.contains(&route.datum_key.tag().as_str())
+                                        && let Some(key) = keys.first()
+                                    {
+                                        signers.insert(route.datum_key.clone(), key.to_string());
+                                    }
+                                    accepted_routes.push(route);
+                                }
+                            }
+                            (accepted_routes, signers)
                         })
                     })
                     .await
             };
-            let Ok(Some(accepted_routes)) = first else {
+            let Ok(Some((accepted_routes, mut roster_signers))) = first else {
                 return Ok(None);
             };
             let Some(values) = self.hydrate(&handle, heads, accepted_routes).await? else {
@@ -1239,7 +1269,18 @@ impl DatumSetStore {
                 let value = values.get(&route).and_then(Option::as_ref);
                 if roster::TAGS.contains(&route.datum_key.tag().as_str()) {
                     let projected = value.and_then(|value| roster::value(&route.datum_key, value));
-                    derived.roster.push((route.datum_key.clone(), projected));
+                    let added_by = matches!(
+                        projected,
+                        Some(roster::RosterValue::Entry(roster::RosterEntry {
+                            listed: true,
+                            ..
+                        }))
+                    )
+                    .then(|| roster_signers.remove(&route.datum_key))
+                    .flatten();
+                    derived
+                        .roster
+                        .push((route.datum_key.clone(), projected, added_by));
                 }
                 if schema.compiled().declares_references() {
                     derived
@@ -1379,16 +1420,22 @@ async fn held(hive: &Arc<Hive>, doc_id: &DocId) -> Res<Option<DocHandle>> {
     }
 }
 
-/// Whether the gate accepts the datum `route` names at `heads` with a value, the precondition of
-/// reading its value: a rejected or pending datum's value is not what its signatures cover.
-fn accepted(doc: &Automerge, heads: &[ChangeHash], route: &DatumRoute) -> bool {
-    matches!(
-        Gate::new(doc, heads).verify(&route.datum_key),
+/// The verified signing device keys covering the datum `route` names at `heads` when the gate
+/// accepts it with a value, the precondition of reading its value: a rejected or pending datum's
+/// value is not what its signatures cover.
+fn accepted(
+    doc: &Automerge,
+    heads: &[ChangeHash],
+    route: &DatumRoute,
+) -> Option<Vec<MultibaseKey>> {
+    match Gate::new(doc, heads).verify(&route.datum_key) {
         Verdict::Accepted {
             native: Some(_),
+            signers,
             ..
-        }
-    )
+        } => Some(signers),
+        _ => None,
+    }
 }
 
 /// The edges one route's hydrated value states, as [`DatumSetStore::hydrate`] gives it: none for
