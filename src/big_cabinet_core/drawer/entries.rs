@@ -292,7 +292,7 @@ pub struct Entry {
 }
 
 // A service view carried inside a change member, not a stored datum object: an opaque leaf, as
-// `DrawerRef` is. Its wire form is the plain serde struct's.
+// `DrawerId` is. Its wire form is the plain serde struct's.
 impl crate::datum::DatumShape for Entry {
     const SHAPE: crate::datum::Shape = crate::datum::Shape::Value;
 }

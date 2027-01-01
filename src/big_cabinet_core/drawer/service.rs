@@ -28,7 +28,6 @@ pub use super::entries::Shared;
 pub use super::entries::Unshare;
 use super::node::DocKind;
 use super::node::DrawerId;
-use super::node::DrawerRef;
 use super::views::DrawerView;
 use super::views::MemberLevel;
 use crate::authority::CapId;
@@ -370,9 +369,9 @@ pub struct PrepareAdmission {
     /// As for [`CreateDrawer`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapId>,
-    /// With its descriptor: this node has never seen the drawer, and follows the descriptor to
-    /// learn when the admission arrives.
-    pub drawer: DrawerRef,
+    /// This node may never have seen the drawer. It follows the drawer's descriptor to learn when the
+    /// admission arrives.
+    pub drawer: DrawerId,
 }
 
 /// The realm group a node prepared for an admission.
@@ -559,7 +558,7 @@ mod tests {
     use super::*;
 
     fn drawer() -> DrawerId {
-        DrawerId::new(GroupKey([1; 32]))
+        DrawerId::new([1; 32])
     }
 
     #[test]

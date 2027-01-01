@@ -26,10 +26,8 @@
 
 use std::sync::Arc;
 
-use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_hive::KeyUnavailable;
 use big_hive::Seed;
 use keyhive_core::principal::individual::id::IndividualId;
@@ -81,12 +79,10 @@ pub enum DrawerUse {
     System,
 }
 
-/// A realm with what this node knows of its drawer: the descriptor's doc, whether it is the
-/// realm's default drawer, and whether the group still stands in it.
+/// A realm with what this node knows of its drawer: whether it is the realm's default drawer, and whether the group still stands in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RealmEntry {
     pub realm: Realm,
-    pub descriptor: DocId,
     pub realm_default: bool,
     /// Whether the drawer holds this node's own documents: its cartridges, their settings and
     /// grants, and which are installed. A default drawer from before they had a drawer of their own
@@ -94,16 +90,6 @@ pub struct RealmEntry {
     pub system: bool,
     /// The certificate position the group's standing was seen lost at; `None` while held.
     pub lapsed_at: Option<u64>,
-}
-
-impl RealmEntry {
-    /// The reference of the drawer this realm is in.
-    pub fn reference(&self) -> DrawerRef {
-        DrawerRef {
-            drawer: self.realm.drawer,
-            descriptor: self.descriptor.clone(),
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,9 +152,7 @@ pub(super) fn individual_of(bytes: &[u8]) -> IndividualId {
 }
 
 pub(super) fn drawer_of(bytes: &[u8]) -> DrawerId {
-    DrawerId::new(GroupKey(
-        bytes.try_into().expect("a stored drawer is 32 bytes"),
-    ))
+    DrawerId::new(bytes.try_into().expect("a stored drawer is 32 bytes"))
 }
 
 pub(super) fn realm_of(drawer: &[u8], group: &[u8], steward: &[u8], device: &[u8]) -> Realm {
@@ -186,14 +170,6 @@ macro_rules! entry_of_row {
         let row = $row;
         RealmEntry {
             realm: realm_of(&row.drawer, &row.group_id, &row.steward, &row.device),
-            descriptor: {
-                let bytes: [u8; 32] = row
-                    .descriptor
-                    .as_slice()
-                    .try_into()
-                    .expect("a descriptor id is 32 bytes");
-                DocId::new(bytes)
-            },
             realm_default: row.realm_default,
             system: row.system,
             lapsed_at: match row.standing.as_str() {
@@ -272,14 +248,12 @@ impl Realms {
 
     /// Make the realm proxy of `drawer`: seeds and key-encryption keys for its steward and its
     /// device, written to the keyring, and the index row naming `group`, the reservation the
-    /// founding plan will found the group under, and the drawer's `descriptor` and what this node
-    /// uses it for. Refuses a drawer this node already holds a realm
+    /// founding plan will found the group under, and what this node uses the drawer for. Refuses a drawer this node already holds a realm
     /// in: one proxy per directly granted drawer, never reused.
     pub async fn mint(
         &self,
         drawer: DrawerId,
         group: GroupKey,
-        descriptor: &DocId,
         used_as: DrawerUse,
     ) -> Result<Realm, RealmError> {
         if self.get(drawer).await?.is_some() {
@@ -289,9 +263,9 @@ impl Realms {
         for role in ["steward", "device"] {
             let mut seed = [0u8; 32];
             rand08::rngs::OsRng.fill_bytes(&mut seed);
-            let (service, name) = self.keyring_entry("seed", role, &drawer.node().0);
+            let (service, name) = self.keyring_entry("seed", role, &drawer.to_bytes());
             self.secrets.set_secret(service, &name, &seed).await?;
-            let (service, name) = self.keyring_entry("kek", role, &drawer.node().0);
+            let (service, name) = self.keyring_entry("kek", role, &drawer.to_bytes());
             self.secrets
                 .get_or_create_secret(service, &name, 32)
                 .await?;
@@ -305,17 +279,13 @@ impl Realms {
         let (steward, device) = (ids[0], ids[1]);
         sqlite::put_realm(
             &self.db,
-            drawer.node().0.to_vec(),
+            drawer.to_bytes().to_vec(),
             group.0.to_vec(),
             keyhive_crypto::identifier::Identifier::from(steward)
                 .to_bytes()
                 .to_vec(),
             keyhive_crypto::identifier::Identifier::from(device)
                 .to_bytes()
-                .to_vec(),
-            descriptor
-                .to_bytes32()
-                .expect("a descriptor id is 32 bytes")
                 .to_vec(),
             used_as == DrawerUse::Default,
             used_as == DrawerUse::System,
@@ -336,7 +306,7 @@ impl Realms {
 
     /// The realm of `drawer` with what this node knows of the drawer, if it holds one.
     pub async fn realm_entry(&self, drawer: DrawerId) -> Result<Option<RealmEntry>, RealmError> {
-        Ok(sqlite::realm(&self.db, drawer.node().0.to_vec())
+        Ok(sqlite::realm(&self.db, drawer.to_bytes().to_vec())
             .await?
             .map(|row| entry_of_row!(row)))
     }
@@ -394,7 +364,7 @@ impl Realms {
             }
             .to_owned(),
             lapsed_at.map(|at| i64::try_from(at).expect("a position fits an integer")),
-            drawer.node().0.to_vec(),
+            drawer.to_bytes().to_vec(),
         )
         .await?;
         Ok(())
@@ -414,12 +384,12 @@ impl Realms {
     /// both key-encryption keys). A drawer with no realm here is left alone.
     pub async fn forget(&self, drawer: DrawerId) -> Result<(), RealmError> {
         let tx = self.db.begin_write().await?;
-        sqlite::delete_realm(&tx, drawer.node().0.to_vec()).await?;
-        sqlite::forget_submitted_bids(&tx, drawer.node().0.to_vec()).await?;
+        sqlite::delete_realm(&tx, drawer.to_bytes().to_vec()).await?;
+        sqlite::forget_submitted_bids(&tx, drawer.to_bytes().to_vec()).await?;
         tx.commit().await?;
         for role in ["steward", "device"] {
             for kind in ["seed", "kek"] {
-                let (service, name) = self.keyring_entry(kind, role, &drawer.node().0);
+                let (service, name) = self.keyring_entry(kind, role, &drawer.to_bytes());
                 self.secrets.delete_secret(service, &name).await?;
             }
         }

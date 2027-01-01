@@ -36,8 +36,7 @@ async fn invited(site: &Site) -> (DrawerId, IssuedInvite) {
         .drawers
         .create(DocKind::everything(), false)
         .await
-        .unwrap()
-        .drawer;
+        .unwrap();
     let issued = site
         .drawers
         .issue_invite(IssueInvite {

@@ -37,14 +37,14 @@ impl Store {
         &self,
         record: &Anchorship,
     ) -> Result<crate::keyline_drawers::members::OpenDrawer, Error> {
-        let reference = record.drawer.clone();
+        let drawer = record.drawer;
         let drawers = &self.drawers;
-        match drawers.get(reference.clone()).await {
+        match drawers.open_drawer(drawer).await {
             Ok(open) => Ok(open),
             Err(crate::keyline_drawers::host::HostError::NoRealm(_)) => {
                 let founder = drawers
                     .realms()
-                    .founder(reference.drawer)
+                    .founder(drawer)
                     .await
                     .map_err(|e| Error::Host(Box::new(e.into())))?
                     .ok_or(Error::Standing)?;
@@ -52,13 +52,9 @@ impl Store {
                     return Err(Error::Standing);
                 }
                 drawers.register_steward(founder.steward);
-                crate::keyline_drawers::members::OpenDrawer::open(
-                    drawers.hive(),
-                    founder,
-                    reference,
-                )
-                .await
-                .map_err(|e| Error::Host(Box::new(e.into())))
+                crate::keyline_drawers::members::OpenDrawer::open(drawers.hive(), founder)
+                    .await
+                    .map_err(|e| Error::Host(Box::new(e.into())))
             }
             Err(e) => Err(Error::Host(Box::new(e))),
         }
@@ -106,7 +102,7 @@ impl Store {
         )];
         let mut values = Vec::new();
         if let Some(existing) = self.get(id, host, Side::Requester).await? {
-            if existing.drawer != request.reference
+            if existing.drawer != request.drawer
                 || existing.expires_at != expires_at
                 || existing.limits != request.limits
                 || existing.introducer.0 != request.introducer
@@ -117,7 +113,7 @@ impl Store {
             // An agreement made before the drawer was the node's own stands until it is ended.
             self.drawers
                 .realms()
-                .require_shareable(request.reference.drawer)
+                .require_shareable(request.drawer)
                 .await
                 .map_err(|error| Error::Host(Box::new(error.into())))?;
             let record = Anchorship {
@@ -125,7 +121,7 @@ impl Store {
                 contact: contact.clone(),
                 nodes: nodes.clone(),
                 counterparty: GroupKey(host),
-                drawer: request.reference,
+                drawer: request.drawer,
                 member: None,
                 status: Status::Requested,
                 limits: request.limits,
@@ -333,7 +329,7 @@ impl Store {
         let drawer = self.requester_drawer(record).await?;
         let hive = drawer.hive();
         // Refuse an unverifiable directory before granting a new seat.
-        if drawer.sensitive_meta_doc().is_none()
+        if drawer.cipher_meta_doc().is_none()
             || drawer.acting().device.to_bytes() != record.introducer.0
             || hive.agent_access_on(card.id().into(), proxy).await != Some(Power::Edit)
         {

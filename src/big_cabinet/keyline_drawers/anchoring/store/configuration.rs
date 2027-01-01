@@ -3,7 +3,7 @@
 use big_cabinet_core::DocId;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use big_hive::Reach;
 use keyhive_core::principal::individual::id::IndividualId;
 use keyhive_crypto::identifier::Identifier;
@@ -24,7 +24,7 @@ use crate::keyline_drawers::realm::realm_of;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Locator {
-    reference: DrawerRef,
+    drawer: DrawerId,
     group: GroupKey,
     steward: GroupKey,
     device: GroupKey,
@@ -43,7 +43,7 @@ impl Locator {
             device: keys.mint_invite_individual(hive, false).await?,
         };
         drawers.register_steward(realm.steward);
-        let founded = found_drawer(
+        found_drawer(
             hive,
             reserved,
             &realm,
@@ -56,12 +56,12 @@ impl Locator {
         .await?;
         // The private drawer lists its document like any other, but the realm is not one of the
         // node's drawers, so nobody who lists or polls those is told of it.
-        let open = OpenDrawer::open(hive, realm, founded.reference.clone()).await?;
+        let open = OpenDrawer::open(hive, realm).await?;
         let document = drawers
             .found_in(&open, &hive.reserve_doc(), crate::hive::seeded_history())
             .await?;
         Ok(Self {
-            reference: founded.reference,
+            drawer: realm.drawer,
             group: realm.group,
             steward: GroupKey(realm.steward.to_bytes()),
             device: GroupKey(realm.device.to_bytes()),
@@ -106,7 +106,7 @@ impl Locator {
     async fn open(self, drawers: &KeylineDrawers) -> Result<(DocId, IndividualId), Error> {
         let hive = drawers.hive();
         let realm = realm_of(
-            &self.reference.drawer.node().0,
+            &self.drawer.to_bytes(),
             &self.group.0,
             &self.steward.0,
             &self.device.0,
@@ -122,12 +122,12 @@ impl Locator {
             }
         }
         drawers.register_steward(realm.steward);
-        let open = OpenDrawer::open(hive, realm, self.reference)
+        let open = OpenDrawer::open(hive, realm)
             .await
             .map_err(HostError::from)
             .map_err(Box::new)?;
         let subject = Identifier::from(document_id(&self.document).map_err(|_| Error::Standing)?);
-        let drawer = Identifier::from_bytes(realm.drawer.node().0).map_err(|_| Error::Standing)?;
+        let drawer = open.node();
         let grants = hive.delegations_about(&[subject]).await;
         if open.descriptor().realm_default
             || !grants[&subject].iter().any(|edge| {

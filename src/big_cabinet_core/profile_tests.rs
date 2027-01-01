@@ -176,7 +176,7 @@ fn the_signed_messages_are_the_documented_bytes() {
         .into_bytes()
     );
     let member = IdentityScope::Member {
-        drawer: DrawerId::new(GroupKey([5; 32])),
+        drawer: DrawerId::new([5; 32]),
         proxy: GroupKey([4; 32]),
     };
     assert_eq!(
@@ -197,7 +197,7 @@ fn one_key_over_both_the_document_and_the_proxy_verifies() {
     let profile = alice.profile(&doc);
     assert_eq!(profile.verify(&doc, None), VerificationStatus::ProfileOnly);
     let member = IdentityScope::Member {
-        drawer: DrawerId::new(GroupKey([5; 32])),
+        drawer: DrawerId::new([5; 32]),
         proxy: GroupKey([4; 32]),
     };
     for scope in [bid(4), member] {
@@ -312,7 +312,7 @@ fn a_profile_is_not_the_proxys_without_a_proof_for_that_proxy() {
         alice.identity(bid(4)),
         alice.identity(elsewhere),
         alice.identity(IdentityScope::Member {
-            drawer: DrawerId::new(GroupKey([7; 32])),
+            drawer: DrawerId::new([7; 32]),
             proxy: GroupKey([9; 32]),
         }),
         mallory.identity(bid(9)),

@@ -54,13 +54,10 @@ impl Hosting {
         if &current != row || matches!(row.phase, Phase::Expired | Phase::Withdrawn) {
             return Err(Error::Conflict);
         }
-        sqlite::anchor_realm(
-            &self.store.db,
-            row.request.reference.drawer.node().0.to_vec(),
-        )
-        .await?
-        .filter(|slot| slot.realm == row.realm)
-        .ok_or(Error::Conflict)
+        sqlite::anchor_realm(&self.store.db, row.request.drawer.to_bytes().to_vec())
+            .await?
+            .filter(|slot| slot.realm == row.realm)
+            .ok_or(Error::Conflict)
     }
 
     /// The caller publishes only this device, in restricted mode. Minting standalone
@@ -68,10 +65,10 @@ impl Hosting {
     pub async fn offer(&mut self, row: &Enrollment, now: i64) -> Result<Admission, Error> {
         let slot = self.slot(row, now).await?;
         let hive = self.drawers.hive();
-        let drawer = row.request.reference.drawer;
+        let drawer = row.request.drawer;
         let realm = if let Some(proxy) = slot.proxy {
             realm_of(
-                &drawer.node().0,
+                &drawer.to_bytes(),
                 &proxy,
                 &slot.steward.unwrap(),
                 &slot.device.unwrap(),
@@ -186,8 +183,9 @@ impl Hosting {
     }
 
     /// Only take what this drawer lists and conveys to its relays, not everything reachable with
-    /// Relay. The main inventory must be a direct metadata root, not just a readable ID. The rosters
-    /// are part of the history, and are read to know what else is.
+    /// Relay. The main inventory must be a direct metadata root, not just a readable ID, and the
+    /// member list a root of the drawer's that this device carries without reading. The rosters are
+    /// part of the history, and are read to know what else is.
     pub async fn history(
         &self,
         row: &Enrollment,
@@ -196,18 +194,18 @@ impl Hosting {
     ) -> Result<(std::collections::BTreeSet<[u8; 32]>, DocId), Error> {
         use big_cabinet_core::drawer::node::MAIN_INVENTORY;
         let hive = self.drawers.hive();
-        let reference = &row.request.reference;
-        let slot = sqlite::anchor_realm(&self.store.db, reference.drawer.node().0.to_vec())
+        let drawer = row.request.drawer;
+        let slot = sqlite::anchor_realm(&self.store.db, drawer.to_bytes().to_vec())
             .await?
             .filter(|slot| slot.realm == row.realm)
             .ok_or(Error::Conflict)?;
         let realm = realm_of(
-            &reference.drawer.node().0,
+            &drawer.to_bytes(),
             &slot.proxy.ok_or(Error::Standing)?,
             &slot.steward.expect("a founded proxy has its steward"),
             &slot.device.expect("a founded proxy has its device"),
         );
-        let open = match OpenDrawer::open(hive, realm, reference.clone()).await {
+        let open = match OpenDrawer::open(hive, realm).await {
             Ok(open) => open,
             Err(DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor) => {
                 return Err(Error::Standing);
@@ -217,25 +215,22 @@ impl Hosting {
         let descriptor = open.descriptor();
         let main = descriptor.inventory(MAIN_INVENTORY).ok_or(Error::Terms)?;
         let mut documents = std::collections::BTreeSet::new();
-        for doc in [
-            &reference.descriptor,
-            service,
-            main,
-            &descriptor.member_list,
-        ] {
+        for doc in [&drawer.doc(), service, main, &descriptor.member_list] {
             let id = document_id(doc).map_err(|_| Error::Terms)?;
             documents.insert(id.to_bytes());
         }
-        let meta = Identifier::from_bytes(descriptor.role(&RoleKind::Meta).ok_or(Error::Terms)?.0)
-            .map_err(|_| Error::Terms)?;
-        let supplies = hive.supplies_into(meta).await;
-        for doc in [main, &descriptor.member_list] {
+        let clear_meta =
+            Identifier::from_bytes(descriptor.role(&RoleKind::ClearMeta).ok_or(Error::Terms)?.0)
+                .map_err(|_| Error::Terms)?;
+        for (doc, root, power) in [
+            (main, clear_meta, Power::Read),
+            (&descriptor.member_list, open.node(), Power::Relay),
+        ] {
             let resource = Identifier::from(document_id(doc).map_err(|_| Error::Terms)?);
-            if !supplies.iter().any(|edge| {
-                edge.issuer == resource
-                    && edge.subject == resource
-                    && edge.conveys == Some(Power::Read)
-            }) || hive.agent_access_on(device, resource).await != Some(Power::Read)
+            let grants = hive.delegations_about(&[resource]).await;
+            if !grants[&resource].iter().any(|edge| {
+                edge.issuer == resource && edge.audience == root && edge.conveys == Some(power)
+            }) || hive.agent_access_on(device, resource).await != Some(power)
             {
                 return Err(Error::Standing);
             }
@@ -251,12 +246,12 @@ impl Hosting {
         let rosters: Vec<DocId> = rosters.into_iter().map(crate::hive::doc_id).collect();
         let index = self.drawers.datum_set();
         index
-            .replace_roster_docs(reference.drawer, &rosters)
+            .replace_roster_docs(drawer, &rosters)
             .await
             .map_err(repository)
             .map_err(Box::new)?;
         let listed = index
-            .listed(reference.drawer)
+            .listed(drawer)
             .await
             .map_err(repository)
             .map_err(Box::new)?;
@@ -293,15 +288,15 @@ impl Hosting {
         let Some(proxy) = slot.proxy else {
             return Ok(None);
         };
-        let reference = &row.request.reference;
+        let drawer = row.request.drawer;
         let realm = realm_of(
-            &reference.drawer.node().0,
+            &drawer.to_bytes(),
             &proxy,
             &slot.steward.unwrap(),
             &slot.device.unwrap(),
         );
         let hive = self.drawers.hive();
-        let drawer = match OpenDrawer::open(hive, realm, reference.clone()).await {
+        let drawer = match OpenDrawer::open(hive, realm).await {
             Ok(drawer) => drawer,
             Err(DrawerError::Absent | DrawerError::Unreadable) => return Ok(None),
             Err(e) => return Err(Error::Host(Box::new(e.into()))),
@@ -359,27 +354,29 @@ pub(super) async fn verify_relay(
             .ok_or(Error::Standing)
     };
     let relays = role(RoleKind::Relays)?;
-    let meta = role(RoleKind::Meta)?;
+    let clear_meta = role(RoleKind::ClearMeta)?;
     let managers = role(RoleKind::ManagerMeta)?;
-    let root =
-        Identifier::from_bytes(drawer.reference().drawer.node().0).map_err(|_| Error::Standing)?;
+    let root = drawer.node();
     let descriptor =
-        Identifier::from(document_id(&drawer.reference().descriptor).map_err(|_| Error::Standing)?);
+        Identifier::from(document_id(&drawer.drawer().doc()).map_err(|_| Error::Standing)?);
     let custody =
         Identifier::from(document_id(drawer.manager_meta_doc()).map_err(|_| Error::Standing)?);
     // Without the founding binding we cannot establish that the relay lacks
     // access to the real member-only document, even if the pointer is absent.
-    let sensitive = drawer.sensitive_meta_doc().ok_or(Error::Standing)?;
+    let cipher_meta = drawer.cipher_meta_doc().ok_or(Error::Standing)?;
+    let member_list =
+        Identifier::from(document_id(drawer.member_list_doc()).map_err(|_| Error::Standing)?);
     let withheld = [
         managers,
         custody,
-        role(RoleKind::Sensitive)?,
-        Identifier::from(document_id(sensitive).map_err(|_| Error::Standing)?),
+        role(RoleKind::MemberDocs)?,
+        role(RoleKind::CipherMeta)?,
+        Identifier::from(document_id(cipher_meta).map_err(|_| Error::Standing)?),
     ];
     let mut principals = vec![proxy, device];
     principals.extend(steward);
     let direct = hive
-        .members_of(&[proxy, relays, root, meta], Reach::Direct)
+        .members_of(&[proxy, relays, root, clear_meta], Reach::Direct)
         .await;
     let edge = |resource, subject| {
         direct
@@ -392,14 +389,15 @@ pub(super) async fn verify_relay(
         || edge(relays, proxy) != Some(Power::Read)
         || edge(root, relays) != Some(Power::Relay)
         || edge(root, descriptor) != Some(Power::Relay)
-        || edge(meta, relays) != Some(Power::Read)
+        || edge(clear_meta, relays) != Some(Power::Read)
     {
         return Err(Error::Standing);
     }
     for (resource, expected) in [
         (root, Some(Power::Relay)),
+        (member_list, Some(Power::Relay)),
         (descriptor, Some(Power::Read)),
-        (meta, Some(Power::Read)),
+        (clear_meta, Some(Power::Read)),
     ]
     .into_iter()
     .chain(withheld.into_iter().map(|resource| (resource, None)))
@@ -413,5 +411,5 @@ pub(super) async fn verify_relay(
             return Err(Error::Standing);
         }
     }
-    Ok(meta)
+    Ok(clear_meta)
 }

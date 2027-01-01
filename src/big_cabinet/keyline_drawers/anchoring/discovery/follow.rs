@@ -137,13 +137,15 @@ impl Discovery {
             self.roles.entry(key).or_default().insert(id);
             self.watched.entry(id).or_default().insert(key);
         };
-        watch(Identifier::from_bytes(id.node().0).unwrap());
         watch(Identifier::from_bytes(entry.realm.group.0).unwrap());
-        if let Ok(doc) = document_id(&entry.descriptor) {
+        // Watched as a subject for the grants on it, and as an audience for the owners' edge that names
+        // it, without which the drawer can't be opened.
+        if let Ok(doc) = document_id(&id.doc()) {
             watch(Identifier::from(doc));
         }
-        let scope = match OpenDrawer::open(hive, entry.realm, entry.reference()).await {
+        let scope = match OpenDrawer::open(hive, entry.realm).await {
             Ok(open) => {
+                watch(open.node());
                 for role in &open.descriptor().roles {
                     if let Ok(key) = Identifier::from_bytes(role.node.0) {
                         watch(key);
@@ -348,7 +350,7 @@ impl Discovery {
                         .cloned()
                         .unwrap_or_default()
                     {
-                        if self.realms[&id].descriptor == route.doc_id {
+                        if id.doc() == route.doc_id {
                             self.refresh(drawers, id, dirty).await?;
                         }
                     }

@@ -70,8 +70,7 @@ fn terms(
         || !(1..=policy.per_agreement.bytes).contains(&limits.bytes)
         || !(1..=policy.per_agreement.objects).contains(&limits.objects)
         || !(1..=policy.per_agreement.concurrent).contains(&limits.concurrent)
-        || crate::hive::document_id(&req.reference.descriptor).is_err()
-        || Identifier::from_bytes(req.reference.drawer.node().0).is_err()
+        || crate::hive::document_id(&req.drawer.doc()).is_err()
         || Identifier::from_bytes(req.introducer).is_err()
     {
         return Err(Error::Terms);
@@ -81,7 +80,7 @@ fn terms(
         contact: None,
         nodes: Vec::new(),
         counterparty: GroupKey(caller),
-        drawer: req.reference.clone(),
+        drawer: req.drawer,
         member: None,
         status: Status::Requested,
         limits,
@@ -176,13 +175,12 @@ impl Store {
         now: i64,
     ) -> Result<Enrollment, Error> {
         let (phase, deadline, version) = state(record, now)?;
-        let slot = sqlite::anchor_realm(&self.db, record.drawer.drawer.node().0.to_vec())
+        let slot = sqlite::anchor_realm(&self.db, record.drawer.to_bytes().to_vec())
             .await?
             .ok_or(Error::Conflict)?;
-        if slot.descriptor != record.drawer.descriptor.as_bytes()
-            || record
-                .member
-                .is_some_and(|member| slot.proxy.as_deref() != Some(member.0.as_slice()))
+        if record
+            .member
+            .is_some_and(|member| slot.proxy.as_deref() != Some(member.0.as_slice()))
         {
             return Err(Error::Conflict);
         }
@@ -198,7 +196,7 @@ impl Store {
             version,
             request: RequestAnchoring {
                 request: id,
-                reference: record.drawer.clone(),
+                drawer: record.drawer,
                 introducer: record.introducer.0,
                 expires_at_ms: record.expires_at.as_millisecond(),
                 limits: record.limits,
@@ -241,8 +239,7 @@ impl Store {
         // commit. Creating it neither mints keys nor starts serving a device.
         sqlite::reserve_anchor_realm(
             &self.db,
-            req.reference.drawer.node().0.to_vec(),
-            req.reference.descriptor.as_bytes().to_vec(),
+            req.drawer.to_bytes().to_vec(),
             rand08::random::<[u8; 16]>().to_vec(),
         )
         .await?;

@@ -11,7 +11,6 @@ use big_cabinet_core::anchoring::NodeTicket;
 use big_cabinet_core::anchoring::RequestAnchoring;
 use big_cabinet_core::anchoring::Side;
 use big_cabinet_core::anchoring::Status;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::views::Standing;
 use big_cabinet_core::invite::InviteBootstrap;
 
@@ -140,7 +139,6 @@ impl KeylineDrawers {
     pub(in crate::keyline_drawers) async fn host_temporary(
         self: &Arc<Self>,
         owner: Realm,
-        reference: &DrawerRef,
         host: &Contact,
         expires: Timestamp,
     ) -> Result<([u8; 16], [u8; 32]), HostError> {
@@ -154,7 +152,7 @@ impl KeylineDrawers {
                 &host.addresses,
                 RequestAnchoring {
                     request,
-                    reference: reference.clone(),
+                    drawer: owner.drawer,
                     introducer: owner.device.to_bytes(),
                     limits: LIMITS,
                     expires_at_ms: expires.as_millisecond(),
@@ -174,7 +172,7 @@ impl KeylineDrawers {
             .await
             .map_err(failed)?
             .into_iter()
-            .filter(|(_, record)| record.side == Side::Requester && record.drawer.drawer == drawer)
+            .filter(|(_, record)| record.side == Side::Requester && record.drawer == drawer)
             .peekable();
         // Nobody asks twice, so a drawer whose agreement ended is not asked for again.
         if asked.peek().is_some() {

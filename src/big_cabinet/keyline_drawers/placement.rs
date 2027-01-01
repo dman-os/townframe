@@ -16,7 +16,7 @@ use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::node::DrawerRef;
+use big_cabinet_core::drawer::node::DrawerId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
 
@@ -25,35 +25,31 @@ use super::host::KeylineDrawers;
 use super::host::create_local;
 use super::host::entries::add_entry;
 use super::host::repository;
+use super::members::DrawerError;
 use super::realm::DrawerUse;
 use crate::authority::DomainAuthority;
 
 #[derive(Clone)]
 pub struct Placement {
     drawers: Arc<KeylineDrawers>,
-    reference: DrawerRef,
+    drawer: DrawerId,
 }
 
 impl Placement {
-    pub fn new(drawers: Arc<KeylineDrawers>, reference: DrawerRef) -> Self {
-        Self { drawers, reference }
+    pub fn new(drawers: Arc<KeylineDrawers>, drawer: DrawerId) -> Self {
+        Self { drawers, drawer }
     }
 
     /// The drawer of this node's own documents, made the first time it is asked for: its cartridges,
     /// their settings and grants, and which of them are installed. Whoever can edit those decides
     /// what runs here, so it is kept apart from the default drawer, which a person may share.
     pub async fn system(drawers: Arc<KeylineDrawers>) -> Result<Self, HostError> {
-        let reference = create_local(&drawers, DocKind::everything(), DrawerUse::System).await?;
-        Ok(Self { drawers, reference })
+        let drawer = create_local(&drawers, DocKind::everything(), DrawerUse::System).await?;
+        Ok(Self { drawers, drawer })
     }
 
-    pub fn reference(&self) -> &DrawerRef {
-        &self.reference
-    }
-
-    /// The drawer as the docs service names it in a scope or a predicate: the drawer node's key.
-    pub fn drawer_doc(&self) -> DocId {
-        DocId::new(self.reference.drawer.node().0)
+    pub fn drawer(&self) -> DrawerId {
+        self.drawer
     }
 
     pub fn drawers(&self) -> &Arc<KeylineDrawers> {
@@ -63,17 +59,19 @@ impl Placement {
     /// A new document the drawer owns and lists. `title` says what it is for, and it has no other
     /// content yet.
     pub async fn create_doc(&self, title: &str) -> Result<DocId, HostError> {
-        self.drawers
-            .create_owned(self.reference.drawer, title)
-            .await
+        self.drawers.create_owned(self.drawer, title).await
     }
 
     /// Bring an existing document into the drawer: list it, and share it with the drawer at the level
     /// this node's own seat there holds it. A document the drawer lists and reads already is left
     /// alone, so a service can supply what it needs each time it starts.
     pub async fn supply(&self, doc: &DocId) -> Result<(), HostError> {
-        let drawer = self.reference.drawer;
-        let node = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
+        let drawer = self.drawer;
+        let node = self
+            .drawers
+            .node_of(drawer)
+            .await?
+            .ok_or(DrawerError::Absent)?;
         let seat = self.drawers.realm(drawer).await?.device;
         let powers = self
             .drawers
@@ -117,7 +115,7 @@ impl Placement {
         Ok(self
             .drawers
             .datum_set()
-            .listed_among(self.reference.drawer, docs)
+            .listed_among(self.drawer, docs)
             .await
             .map_err(repository)?
             .len())
@@ -127,7 +125,7 @@ impl Placement {
     pub async fn listed(&self) -> Result<BTreeSet<DocId>, HostError> {
         self.drawers
             .datum_set()
-            .listed(self.reference.drawer)
+            .listed(self.drawer)
             .await
             .map_err(repository)
     }

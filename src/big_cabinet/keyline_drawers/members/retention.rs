@@ -42,7 +42,7 @@ fn entry(target: u8) -> (DatumKey, serde_json::Value) {
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_removal() {
     let (hive, _, drawers, owner) = editor_fixture().await;
-    let editor = drawers.realm(owner.reference().drawer).await.unwrap();
+    let editor = drawers.realm(owner.drawer()).await.unwrap();
     let proxy = identifier(editor.group);
     owner.add_curator(proxy).await.unwrap();
     let roster = owner.verified_roster_source().await.unwrap();
@@ -98,8 +98,7 @@ async fn removing_a_curator_keeps_the_signed_entry_but_refuses_a_prepared_remova
         [Some(Power::Read)]
     );
     assert_eq!(
-        hive.standing(identifier(editor.drawer.node()), &[device.into()])
-            .await,
+        hive.standing(owner.node(), &[device.into()]).await,
         [Some(Power::Edit)]
     );
     let (after, retained) = handle.read(inspect.clone()).await.unwrap();
@@ -137,7 +136,7 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
         .create(DocKind::everything(), /*realm_default*/ false)
         .await
         .unwrap();
-    let owner = alice.drawers.get(drawer.clone()).await.unwrap();
+    let owner = alice.drawers.open_drawer(drawer).await.unwrap();
     let offer = bob.drawers.prepare_admission(drawer).await.unwrap();
     let proxy = identifier(offer.group);
     let steward = owner.acting().steward;

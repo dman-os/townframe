@@ -564,17 +564,20 @@ async fn a_drawer_with_managed_links_is_added_through_them() {
         .await
         .unwrap();
     assert_eq!(added.entry.you_can, Can::Read);
-    let parent = node(fx.drawer.node());
+    let node_of = async |drawer| {
+        let drawers = &fx.host.service.drawers;
+        drawers.node_of(drawer).await.unwrap().unwrap()
+    };
+    let parent = node_of(fx.drawer).await;
+    let other = child.node();
     let hive = &fx.host.hive;
-    let edges = hive
-        .delegations_about(&[links, node(fx.other.node())])
-        .await;
+    let edges = hive.delegations_about(&[links, other]).await;
     let to_parent = |subject: Identifier| {
         let edges = edges[&subject].iter();
         edges.filter(|edge| edge.audience == parent).count()
     };
     assert_eq!(to_parent(links), 1);
-    assert_eq!(to_parent(node(fx.other.node())), 0);
+    assert_eq!(to_parent(other), 0);
     drop(child);
     fx.stop().await;
 }

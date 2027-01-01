@@ -10,7 +10,6 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::views::DrawerView;
 use big_cabinet_core::drawer::views::Permitted;
 use big_cabinet_core::drawer::views::Standing;
@@ -366,7 +365,7 @@ impl KeylineDrawers {
         &self,
         accepts: Vec<DocKind>,
         realm_default: bool,
-    ) -> Result<DrawerRef, HostError> {
+    ) -> Result<DrawerId, HostError> {
         if realm_default {
             return create_local(self, accepts, DrawerUse::Default).await;
         }
@@ -385,7 +384,7 @@ impl KeylineDrawers {
         accepts: Vec<DocKind>,
         used_as: DrawerUse,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Result<DrawerRef, HostError> {
+    ) -> Result<DrawerId, HostError> {
         let reserved = reserved.record(&self.realms.db).await?;
         let drawer = reserved.drawer();
         let realms = Arc::clone(&self.realms);
@@ -393,9 +392,7 @@ impl KeylineDrawers {
         // reservation in default_entries/system_entries. Keep the permit
         // with the mint even if the caller goes away.
         let (reserved, minted, _permit) = super::realm::mint::complete(drawer, async move {
-            let minted = realms
-                .mint(drawer, reserved.proxy(), &reserved.descriptor(), used_as)
-                .await;
+            let minted = realms.mint(drawer, reserved.proxy(), used_as).await;
             (reserved, minted, permit)
         })
         .await;
@@ -406,7 +403,7 @@ impl KeylineDrawers {
                 if !matches!(error, RealmError::Held) {
                     self.realms.forget(drawer).await?;
                 }
-                sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
+                sqlite::finish_local_founding(&self.realms.db, drawer.to_bytes().to_vec()).await?;
                 return Err(error.into());
             }
         };
@@ -431,7 +428,7 @@ impl KeylineDrawers {
                     plain_text(DESCRIPTION, description),
                 ];
                 Some(
-                    signed::Seed::sign(&self.hive, realm.device, &reserved.descriptor(), values)
+                    signed::Seed::sign(&self.hive, realm.device, &drawer.doc(), values)
                         .await
                         .map_err(FoundError::Content)?,
                 )
@@ -456,33 +453,25 @@ impl KeylineDrawers {
             )
         }
         .await;
-        let founded = match founded {
-            Ok(founded) => founded,
+        match founded {
+            Ok(_) => {}
             Err(error) => {
                 realm.retire(self).await?;
-                sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
+                sqlite::finish_local_founding(&self.realms.db, drawer.to_bytes().to_vec()).await?;
                 return Err(error);
             }
-        };
-        let open = OpenDrawer::open(&self.hive, realm, founded.reference.clone()).await?;
+        }
+        let open = OpenDrawer::open(&self.hive, realm).await?;
         self.track(&open).await?;
-        sqlite::finish_local_founding(&self.realms.db, drawer.node().0.to_vec()).await?;
-        Ok(founded.reference)
+        sqlite::finish_local_founding(&self.realms.db, drawer.to_bytes().to_vec()).await?;
+        Ok(drawer)
     }
 
     /// Make this node's realm in a drawer it is about to be admitted to, and found its group.
-    pub async fn prepare_admission(&self, reference: DrawerRef) -> Result<Admission, HostError> {
+    pub async fn prepare_admission(&self, drawer: DrawerId) -> Result<Admission, HostError> {
         let reservation = self.hive.reserve_group();
         let group = super::found::key(reservation.id());
-        let realm = self
-            .realms
-            .mint(
-                reference.drawer,
-                group,
-                &reference.descriptor,
-                DrawerUse::Ordinary,
-            )
-            .await?;
+        let realm = self.realms.mint(drawer, group, DrawerUse::Ordinary).await?;
         let founded = async {
             realm.register(self).await?;
             found_proxy(&self.hive, reservation, &realm)
@@ -494,7 +483,7 @@ impl KeylineDrawers {
             realm.retire(self).await?;
             return Err(error);
         }
-        let entry = self.entry(reference.drawer).await?;
+        let entry = self.entry(drawer).await?;
         self.await_admission(&entry).await;
         Ok(Admission::of(&self.hive, &realm).await)
     }
@@ -502,8 +491,8 @@ impl KeylineDrawers {
     /// Hold an interest in the descriptor of `entry` through its realm's device until the drawer is
     /// followed.
     pub(super) async fn await_admission(&self, entry: &RealmEntry) {
-        let document =
-            crate::hive::document_id(&entry.descriptor).expect("a descriptor id is a document id");
+        let document = crate::hive::document_id(&entry.realm.drawer.doc())
+            .expect("a drawer id is a document id");
         let interest = self
             .hive
             .interest(entry.realm.device, Subject::Document(document))
@@ -527,9 +516,9 @@ impl KeylineDrawers {
         for entry in awaited {
             let group =
                 Identifier::from_bytes(entry.realm.group.0).expect("a realm's group is a key");
-            let node = Identifier::from_bytes(entry.realm.drawer.node().0)
-                .expect("a drawer key is a valid key");
-            if self.hive.agent_access_on(group, node).await.is_some() {
+            let descriptor = Identifier::from_bytes(entry.realm.drawer.to_bytes())
+                .expect("a drawer id is a document id");
+            if self.hive.agent_access_on(group, descriptor).await.is_some() {
                 self.judge(&entry).await?;
             }
         }
@@ -563,7 +552,7 @@ impl KeylineDrawers {
             Err(other) => return Err(other.into()),
         };
         self.index
-            .replace_roster_docs(open.reference().drawer, &sources)
+            .replace_roster_docs(open.drawer(), &sources)
             .await
             .map_err(repository)?;
         Ok(())
@@ -600,23 +589,16 @@ impl KeylineDrawers {
         Ok(self.followed.standing(group, drawer).await?)
     }
 
-    /// The reference of a drawer this node holds a realm in, from its id alone.
-    pub async fn reference_of(&self, drawer: DrawerId) -> Result<DrawerRef, HostError> {
-        Ok(self.entry(drawer).await?.reference())
+    /// The Drawer node of a drawer, which this node may never have opened. `None` while the certificates
+    /// that say which one it is have not arrived.
+    pub(crate) async fn node_of(&self, drawer: DrawerId) -> Result<Option<Identifier>, HostError> {
+        Ok(self.followed.node_of(drawer).await?)
     }
 
-    /// Open a drawer from its id alone, through this node's realm in it and by the descriptor that
-    /// realm is bound to.
+    /// Open a drawer through this node's realm in it.
     pub async fn open_drawer(&self, drawer: DrawerId) -> Result<OpenDrawer, HostError> {
         let entry = self.entry(drawer).await?;
-        Ok(OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await?)
-    }
-
-    /// Open a drawer as a reference names it, through this node's realm in it. A reference with
-    /// another descriptor than the realm's is refused.
-    pub async fn get(&self, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        let entry = self.entry(reference.drawer).await?;
-        entry.open(&self.hive, reference).await
+        Ok(OpenDrawer::open(&self.hive, entry.realm).await?)
     }
 
     /// How the graph judges the realm's group in its drawer, following the drawer
@@ -630,7 +612,7 @@ impl KeylineDrawers {
             if retired {
                 // The new descriptor and its grants can arrive in either order. Until
                 // both arrive a subsequent judgment still sees the retired generation.
-                match OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await {
+                match OpenDrawer::open(&self.hive, entry.realm).await {
                     Ok(open) if self.followed.is_stale(&open).await? => {
                         self.track(&open).await?;
                     }
@@ -649,11 +631,12 @@ impl KeylineDrawers {
         if self.followed.is_tracked(drawer).await? {
             return Ok(Judged::Lost);
         }
-        let node = Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key");
-        if self.hive.agent_access_on(group, node).await.is_none() {
+        let descriptor =
+            Identifier::from_bytes(drawer.to_bytes()).expect("a drawer id is a document id");
+        if self.hive.agent_access_on(group, descriptor).await.is_none() {
             return Ok(Judged::Pending);
         }
-        let opened = OpenDrawer::open(&self.hive, entry.realm, entry.reference()).await;
+        let opened = OpenDrawer::open(&self.hive, entry.realm).await;
         tracing::info!(target: "instr", ?drawer, device = ?entry.realm.device, opened = ?opened.as_ref().map(|_| ()), "INSTR drawer admission judged"); // INSTR
         match opened {
             Ok(open) => {
@@ -674,7 +657,7 @@ impl KeylineDrawers {
 
     /// The default drawer of this node's realm, made the first time it is asked for. It is titled only
     /// then, so a title its owner removed stays removed.
-    pub async fn default_drawer(&self) -> Result<DrawerRef, HostError> {
+    pub async fn default_drawer(&self) -> Result<DrawerId, HostError> {
         self.create(DocKind::everything(), true).await
     }
 
@@ -725,11 +708,11 @@ impl KeylineDrawers {
     }
 
     /// The drawers this node's realms stand in now, without what they list.
-    pub async fn held_drawers(&self) -> Result<Vec<DrawerRef>, HostError> {
+    pub async fn held_drawers(&self) -> Result<Vec<DrawerId>, HostError> {
         let mut held = Vec::new();
         for entry in self.realms.realm_entries().await? {
             if matches!(self.judge(&entry).await?, Judged::Stands(_)) {
-                held.push(entry.reference());
+                held.push(entry.realm.drawer);
             }
         }
         Ok(held)
@@ -746,7 +729,7 @@ impl KeylineDrawers {
                 .await
                 .map_err(repository)?;
             self.index.drawers_moved();
-            self.texts.forget(&entry.descriptor);
+            self.texts.forget(&drawer.doc());
             self.pending
                 .lock()
                 .expect("never held across a panic")
@@ -801,16 +784,5 @@ impl Realm {
             .expect("never held across a panic")
             .remove(&self.steward);
         host.realms.forget(self.drawer).await
-    }
-}
-
-impl RealmEntry {
-    // A copied descriptor can name the right drawer but miss a later rotation.
-    // Only follow the descriptor bound to this realm at founding or admission.
-    async fn open(self, hive: &Arc<Hive>, reference: DrawerRef) -> Result<OpenDrawer, HostError> {
-        if self.realm.drawer != reference.drawer || self.descriptor != reference.descriptor {
-            return Err(DrawerError::NotADescriptor.into());
-        }
-        Ok(OpenDrawer::open(hive, self.realm, reference).await?)
     }
 }

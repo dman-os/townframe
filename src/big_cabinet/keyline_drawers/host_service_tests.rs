@@ -52,7 +52,7 @@ fn drawer_errors_keep_diagnostics_out_of_application_replies() {
     use crate::keyline_drawers::invites::InviteHostError;
 
     let private = "internal path or invitation bytes";
-    let drawer = DrawerId::new(big_cabinet_core::drawer::GroupKey([37; 32]));
+    let drawer = DrawerId::new([37; 32]);
     for (error, name) in [
         (
             InviteHostError::InvalidLink(private.into()),
@@ -140,40 +140,6 @@ pub(in crate::keyline_drawers) async fn boot_test_host() -> TestHost {
         authority,
         authority_stop,
     }
-}
-
-/// A request names a drawer by id alone, so the node chooses the descriptor: the one its realm is
-/// bound to, never a readable copy, which names the same drawer but won't follow future changes.
-async fn assert_canonical_reference(service: &super::Drawers, drawer: DrawerId) {
-    let mut reference = service.drawers.reference_of(drawer).await.unwrap();
-    let open = service.drawers.get(reference.clone()).await.unwrap();
-    let hive = open.hive();
-    let copy = hive
-        .create_doc(
-            open.acting().steward,
-            big_hive::NewDoc {
-                content: Some(
-                    crate::keyline_drawers::descriptor_doc::stage(open.descriptor()).unwrap(),
-                ),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let canonical = std::mem::replace(&mut reference.descriptor, crate::hive::doc_id(copy));
-    let before = hive.certificate_version().await;
-    let copied = service.drawers.get(reference).await;
-    assert!(
-        matches!(
-            copied,
-            Err(super::HostError::Drawer(super::DrawerError::NotADescriptor))
-        ),
-        "{:?}",
-        copied.err()
-    );
-    let by_id = service.drawers.open_drawer(drawer).await.unwrap();
-    assert_eq!(by_id.reference().descriptor, canonical);
-    assert_eq!(hive.certificate_version().await, before);
 }
 
 /// `handle` reaches `drawer`, in which this node holds no realm.
@@ -562,7 +528,12 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
     let power = hive
         .agent_access_on(
             Identifier::from_bytes(bob_realm.group.0).unwrap(),
-            Identifier::from_bytes(default.drawer.node().0).unwrap(),
+            service
+                .drawers
+                .node_of(default.drawer)
+                .await
+                .unwrap()
+                .unwrap(),
         )
         .await;
     assert!(power >= Some(Power::Edit));
@@ -572,8 +543,7 @@ async fn the_service_acts_as_the_calls_individual_and_scoped_handles_only_narrow
             .await
             .unwrap(),
     );
-    assert_canonical_reference(&service, default.drawer).await;
-    let stranger = DrawerId::new(big_cabinet_core::drawer::GroupKey([5; 32]));
+    let stranger = DrawerId::new([5; 32]);
     let reaches_stranger = mint(vec![stranger], false).await;
     assert_unknown_drawer(&service, &hive, reaches_stranger, stranger, doc.clone()).await;
     let (worker, _tasks) = start_datum_worker(service.drawers.datum_set(), &hive).await;
@@ -1264,8 +1234,8 @@ async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
     } = boot_test_host().await;
     let drawers = &service.drawers;
     let drawer = drawers.default_drawer().await.unwrap();
-    let open = drawers.get(drawer.clone()).await.unwrap();
-    doc_ops::edit_hydrated(&hive, &drawer.descriptor, open.acting().steward, |tx| {
+    let open = drawers.open_drawer(drawer).await.unwrap();
+    doc_ops::edit_hydrated(&hive, &drawer.doc(), open.acting().steward, |tx| {
         let markdown = TextDatum {
             mime: "text/markdown".into(),
             value: "*Quotes*".into(),
@@ -1280,7 +1250,7 @@ async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
     .await
     .unwrap();
     assert_eq!(
-        drawers.drawer_text(drawer.drawer).await.unwrap(),
+        drawers.drawer_text(drawer).await.unwrap(),
         DrawerText {
             title: None,
             description: Some("*Quotes*".into()),
@@ -1292,11 +1262,11 @@ async fn a_change_keeps_a_texts_media_type_and_replaces_a_malformed_one() {
         description: Some("*Plans*".into()),
     };
     drawers
-        .change_text(drawer.drawer, change.clone(), false)
+        .change_text(drawer, change.clone(), false)
         .await
         .unwrap();
-    assert_eq!(drawers.drawer_text(drawer.drawer).await.unwrap(), change);
-    let stored = doc_ops::read_hydrated(&hive, &drawer.descriptor, |doc| {
+    assert_eq!(drawers.drawer_text(drawer).await.unwrap(), change);
+    let stored = doc_ops::read_hydrated(&hive, &drawer.doc(), |doc| {
         doc_ops::read_datum::<TextDatum>(doc, "description")
     })
     .await
@@ -1438,12 +1408,12 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
     } = boot_test_host().await;
     let drawers = &service.drawers;
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let open = drawers.get(drawer.clone()).await.unwrap();
+    let open = drawers.open_drawer(drawer).await.unwrap();
     let sensitive = open
-        .sensitive_meta_doc()
+        .cipher_meta_doc()
         .expect("a new drawer has a member-only root")
         .clone();
-    let descriptor = drawer.descriptor.clone();
+    let descriptor = drawer.doc();
     drop(open);
 
     let private = DrawerText {
@@ -1451,7 +1421,7 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
         description: Some("Secret plans".into()),
     };
     drawers
-        .change_text(drawer.drawer, private.clone(), true)
+        .change_text(drawer, private.clone(), true)
         .await
         .unwrap();
 
@@ -1474,12 +1444,12 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
         on_descriptor.is_none(),
         "a private title must not reach the descriptor"
     );
-    assert_eq!(drawers.drawer_text(drawer.drawer).await.unwrap(), private);
+    assert_eq!(drawers.drawer_text(drawer).await.unwrap(), private);
 
     // A public title is kept separately, and the private one wins while it can be read.
     drawers
         .change_text(
-            drawer.drawer,
+            drawer,
             DrawerText {
                 title: Some("Public name".into()),
                 description: None,
@@ -1489,14 +1459,14 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
         .await
         .unwrap();
     assert_eq!(
-        drawers.drawer_text(drawer.drawer).await.unwrap().title,
+        drawers.drawer_text(drawer).await.unwrap().title,
         Some("Kitchen".into())
     );
 
     // Removing the private title falls back to the public one.
     drawers
         .change_text(
-            drawer.drawer,
+            drawer,
             DrawerText {
                 title: Some("".into()),
                 description: Some("".into()),
@@ -1506,14 +1476,14 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
         .await
         .unwrap();
     assert_eq!(
-        drawers.drawer_text(drawer.drawer).await.unwrap().title,
+        drawers.drawer_text(drawer).await.unwrap().title,
         Some("Public name".into())
     );
 
     // Deleting the binding must not redirect a private write to public storage.
-    let open = drawers.get(drawer.clone()).await.unwrap();
+    let open = drawers.open_drawer(drawer).await.unwrap();
     let mut stripped = open.descriptor().clone();
-    stripped.sensitive_meta = None;
+    stripped.cipher_meta = None;
     doc_ops::edit_hydrated(&hive, &descriptor, open.acting().steward, move |tx| {
         descriptor_doc::write(tx, &stripped)
     })
@@ -1522,7 +1492,7 @@ async fn a_sensitive_title_stays_off_the_descriptor_and_is_preferred() {
     drop(open);
     let refused = drawers
         .change_text(
-            drawer.drawer,
+            drawer,
             DrawerText {
                 title: Some("Mine".into()),
                 description: None,

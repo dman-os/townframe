@@ -47,14 +47,14 @@ pub(super) struct InviteWatches {
     access_cursor: Option<u64>,
     pub unbound: BTreeMap<GroupKey, UnboundWatch>,
     pub unbound_expiry: Option<Timestamp>,
-    pub ushers: BTreeMap<GroupKey, UsherWatch>,
+    pub ushers: BTreeMap<DrawerId, UsherWatch>,
 }
 
 pub(super) struct UnboundWatch {
     pub visited: BTreeSet<Identifier>,
     // A graph result can stay valid across many content-only moves. Lease
     // this descriptor as the unbound device until it opens or the path changes.
-    pub candidate: Option<(IndividualId, big_cabinet_core::drawer::node::DrawerRef)>,
+    pub candidate: Option<(IndividualId, DrawerId)>,
 }
 
 pub(super) struct UsherWatch {
@@ -267,7 +267,7 @@ impl Following {
             let interests = match self.held.entry((drawer, device)) {
                 Entry::Occupied(slot) => slot.into_mut(),
                 Entry::Vacant(slot) => slot.insert(DrawerInterests {
-                    _descriptor: want(&self.hive, device, &entry.descriptor)
+                    _descriptor: want(&self.hive, device, &drawer.doc())
                         .await
                         .expect("a drawer that stands was opened by its descriptor"),
                     docs: BTreeMap::new(),
@@ -299,12 +299,10 @@ impl Following {
         let held = self.drawers.held_drawers().await?;
         let entries = self.entries().await?;
         if held.len() != self.held.len()
-            || held.iter().any(|reference| {
-                entries.get(&reference.drawer).is_none_or(|entry| {
-                    !self
-                        .held
-                        .contains_key(&(reference.drawer, entry.realm.device))
-                })
+            || held.iter().any(|drawer| {
+                entries
+                    .get(drawer)
+                    .is_none_or(|entry| !self.held.contains_key(&(*drawer, entry.realm.device)))
             })
         {
             return self.everything().await;
@@ -371,7 +369,7 @@ pub(super) async fn sync_roster_docs(
 ) -> Result<(), HostError> {
     for entry in drawers.realm_entries().await? {
         let drawer = entry.realm.drawer;
-        match OpenDrawer::open(hive, entry.realm, entry.reference()).await {
+        match OpenDrawer::open(hive, entry.realm).await {
             Ok(open) => drawers.refresh_rosters(&open).await?,
             // This is not the descriptor of the drawer, so nothing it selected counts.
             Err(DrawerError::NotADescriptor) => {
@@ -618,9 +616,9 @@ mod tests {
         let hive = test.hive;
         let (worker, _tasks) = test_hive::start_datum_worker(drawers.datum_set(), &hive).await;
         let create = async || {
-            let reference = drawers.create(DocKind::everything(), false).await.unwrap();
-            let device = drawers.realm(reference.drawer).await.unwrap().device;
-            (reference.drawer, device)
+            let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
+            let device = drawers.realm(drawer).await.unwrap().device;
+            (drawer, device)
         };
         let ((a, alice), (b, bob)) = (create().await, create().await);
         assert_ne!(alice, bob);

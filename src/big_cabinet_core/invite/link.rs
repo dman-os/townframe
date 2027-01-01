@@ -9,9 +9,7 @@ use serde::Serialize;
 use crate::dmeta::DocId;
 use crate::dnode::DnodeAddress;
 use crate::dnode::InvalidDnodeAddress;
-use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
-use crate::drawer::node::DrawerRef;
 
 const ENVELOPE_V1: u8 = 1;
 const MULTIBASE_BASE64URL: char = 'u';
@@ -86,13 +84,13 @@ impl schemars::JsonSchema for SecretBytes {
 
 /// Version 1 bearer invite envelope (ADR 077 section 4).
 ///
-/// Carries the read-only invite drawer reference, invite document ID, the invite reader's secret
+/// Carries the read-only invite drawer ID, invite document ID, the invite reader's secret
 /// `PrekeyBundle`, and the serving node endpoint(s) and contact card. Never carries the target
 /// drawer ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteLinkV1 {
     pub kind: String,
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub reader_bundle: SecretBytes,
     pub addresses: Vec<DnodeAddress>,
@@ -132,7 +130,7 @@ pub enum InviteLinkError {
 #[derive(Serialize)]
 struct WireInviteLinkV1Ref<'a> {
     kind: &'a str,
-    invite_drawer: ([u8; 32], [u8; 32]),
+    invite_drawer: [u8; 32],
     invite_doc: [u8; 32],
     reader_bundle: &'a [u8],
     addresses: Vec<String>,
@@ -143,7 +141,7 @@ struct WireInviteLinkV1Ref<'a> {
 #[derive(Deserialize)]
 struct WireInviteLinkV1Owned {
     kind: String,
-    invite_drawer: ([u8; 32], [u8; 32]),
+    invite_drawer: [u8; 32],
     invite_doc: [u8; 32],
     reader_bundle: SecretBytes,
     addresses: Vec<String>,
@@ -156,18 +154,13 @@ impl InviteLink {
     pub fn to_bytes(&self) -> SecretBytes {
         match self {
             Self::V1(v1) => {
-                let descriptor = v1
-                    .invite_drawer
-                    .descriptor
-                    .to_bytes32()
-                    .expect("invite drawer descriptor DocId must be 32 bytes");
                 let invite_doc = v1
                     .invite_doc
                     .to_bytes32()
                     .expect("invite doc DocId must be 32 bytes");
                 let wire = WireInviteLinkV1Ref {
                     kind: &v1.kind,
-                    invite_drawer: (v1.invite_drawer.drawer.node().0, descriptor),
+                    invite_drawer: v1.invite_drawer.to_bytes(),
                     invite_doc,
                     reader_bundle: v1.reader_bundle.as_slice(),
                     addresses: v1.addresses.iter().map(ToString::to_string).collect(),
@@ -212,10 +205,7 @@ impl InviteLink {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self::V1(InviteLinkV1 {
             kind: wire.kind,
-            invite_drawer: DrawerRef {
-                drawer: DrawerId::new(GroupKey(wire.invite_drawer.0)),
-                descriptor: DocId::new(wire.invite_drawer.1),
-            },
+            invite_drawer: DrawerId::new(wire.invite_drawer),
             invite_doc: DocId::new(wire.invite_doc),
             reader_bundle: wire.reader_bundle,
             addresses,

@@ -32,11 +32,11 @@
             "curators",
             "relays",
             "shared",
-            "meta",
+            "clearMeta",
             "managerMeta",
-            "sensitive",
-            "links",
-            "delisted"
+            "cipherMeta",
+            "memberDocs",
+            "links"
           ],
           "type": "string"
         }
@@ -49,8 +49,8 @@
     },
     "main": {
       "nullable": [
-        "roster",
-        "sensitiveMeta"
+        "cipherMeta",
+        "roster"
       ],
       "properties": {
         "accepts": {
@@ -64,6 +64,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "cipherMeta": {
+          "type": "string"
         },
         "drawer": {
           "type": "string"
@@ -93,9 +96,6 @@
           "type": "array"
         },
         "roster": {
-          "type": "string"
-        },
-        "sensitiveMeta": {
           "type": "string"
         }
       },

@@ -52,8 +52,8 @@ impl Pair {
             .create(DocKind::everything(), false)
             .await
             .unwrap();
-        let owner = alice.drawers.get(drawer.clone()).await.unwrap();
-        let offer = bob.drawers.prepare_admission(drawer.clone()).await.unwrap();
+        let owner = alice.drawers.open_drawer(drawer).await.unwrap();
+        let offer = bob.drawers.prepare_admission(drawer).await.unwrap();
         let group = id_of(offer.group);
         let steward = owner.acting().steward;
         let a = owner.acting().device;
@@ -73,20 +73,16 @@ impl Pair {
         // Bob keeps his ordinary editing membership even if he loses his curator seat.
         owner.add_member(group, MemberLevel::Edit).await.unwrap();
         owner.add_curator(group).await.unwrap();
-        let doc = alice
-            .drawers
-            .create_owned(drawer.drawer, "Owned")
-            .await
-            .unwrap();
+        let doc = alice.drawers.create_owned(drawer, "Owned").await.unwrap();
 
         Self::connect(&alice, &bob, a, b).await;
         bob.test
             .hive
-            .sync_doc_with_peer(b, document_id(&drawer.descriptor).unwrap(), a.into())
+            .sync_doc_with_peer(b, document_id(&drawer.doc()).unwrap(), a.into())
             .await
             .unwrap();
         bob.drawers.follow_admitted().await.unwrap();
-        let curator = bob.drawers.get(drawer).await.unwrap();
+        let curator = bob.drawers.open_drawer(drawer).await.unwrap();
         assert!(owner.is_curator().await.unwrap());
         assert!(curator.is_curator().await.unwrap());
         let (at_alice, _) = start_datum_worker(alice.drawers.datum_set(), &alice.test.hive).await;
@@ -167,7 +163,7 @@ impl Pair {
             "site {}",
             site.endpoint.site
         );
-        let drawer = self.owner.reference().drawer;
+        let drawer = self.owner.drawer();
         let page = drawers
             .list_entries(&DomainAuthority::Operator, whole(drawer))
             .await
@@ -196,7 +192,7 @@ impl Pair {
     }
 
     async fn add(&self, site: &Site) {
-        let drawer = self.owner.reference().drawer;
+        let drawer = self.owner.drawer();
         let item = Item::doc(self.doc.clone());
         let added = add_entry(&site.drawers, drawer, item, Share::none())
             .await
@@ -205,7 +201,7 @@ impl Pair {
     }
 
     async fn remove(&self, site: &Site) {
-        remove_doc(&site.drawers, self.owner.reference().drawer, &self.doc)
+        remove_doc(&site.drawers, self.owner.drawer(), &self.doc)
             .await
             .unwrap();
     }

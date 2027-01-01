@@ -244,7 +244,7 @@ impl OpenDrawer {
         };
         let malformed = |error: &str| {
             tracing::warn!(
-                drawer = ?self.reference.drawer,
+                drawer = ?self.drawer(),
                 member_list = %self.descriptor.member_list,
                 slot,
                 %reference,
@@ -309,7 +309,7 @@ impl OpenDrawer {
                 Ok(row) => row,
                 Err(error) => {
                     tracing::warn!(
-                        drawer = ?self.reference.drawer,
+                        drawer = ?self.drawer(),
                         member_list = %list,
                         slot,
                         error,

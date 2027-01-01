@@ -102,10 +102,6 @@ fn can_of_power(power: Option<Power>) -> Can {
     }
 }
 
-fn node_id(drawer: DrawerId) -> Identifier {
-    Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key")
-}
-
 impl KeylineDrawers {
     /// The drawer's current entries: every target its verified roster sources state, as
     /// [`Change::Put`]s ordered by target and paged by `limit`. A target several shards state is one
@@ -149,17 +145,16 @@ impl KeylineDrawers {
             0 => DEFAULT_ENTRY_PAGE,
             limit => limit,
         };
-        let page: Vec<(Item, Identifier)> = listed
+        let page: Vec<Item> = listed
             .into_iter()
-            .filter_map(|(target, item)| {
-                Some((item, crate::hive::document_id(&target).ok()?.into()))
-            })
+            .filter(|(target, _)| crate::hive::document_id(target).is_ok())
+            .map(|(_, item)| item)
             .take(usize::try_from(page_size).expect("a page size fits usize"))
             .collect();
         let complete = page.len() == total;
         let changes = self
             .entries_of(&open, caller, page)
-            .await
+            .await?
             .into_iter()
             .map(Change::put)
             .collect();
@@ -182,7 +177,7 @@ impl KeylineDrawers {
         let roster = crate::hive::doc_id(open.verified_roster_source().await?);
         // A drawer that just admitted this node can be written to before the follower has read
         // which rosters it selects, and the listing would leave the new document out until then.
-        let drawer = open.reference().drawer;
+        let drawer = open.drawer();
         if !self
             .index
             .roster_docs(drawer)
@@ -200,7 +195,7 @@ impl KeylineDrawers {
                 .map_err(repository)?;
         Ok(Creation {
             individual,
-            root: node_id(drawer),
+            root: open.node(),
             roster,
             handle,
             listing,
@@ -232,14 +227,15 @@ impl KeylineDrawers {
 
     /// `items` as entries of the drawer. `youCan` is what this node's own seat in this drawer may do,
     /// cut to what the caller's grant covers: a stronger seat in another drawer is not used silently.
+    /// It may do nothing with a child drawer whose certificates have not reached this node.
     async fn entries_of(
         &self,
         open: &OpenDrawer,
         caller: &DomainAuthority<HostScope>,
-        items: Vec<(Item, Identifier)>,
-    ) -> Vec<Entry> {
-        let drawer = open.reference().drawer;
-        let node = node_id(drawer);
+        items: Vec<Item>,
+    ) -> Result<Vec<Entry>, HostError> {
+        let drawer = open.drawer();
+        let node = open.node();
         let seat = Identifier::from(open.acting().device);
         let most = match caller {
             DomainAuthority::Scoped(scope) if !scope.drawer_steward => scope
@@ -248,23 +244,33 @@ impl KeylineDrawers {
                 .map_or(Can::None, |access| can_of_access(*access)),
             _ => Can::Edit,
         };
-        let targets: Vec<Identifier> = items.iter().map(|(_, target)| *target).collect();
-        let asks: Vec<(Identifier, Identifier)> =
-            targets.iter().map(|target| (seat, *target)).collect();
-        let about = self.hive.delegations_about(&targets).await;
-        let held = self.hive.standing_over(&asks).await;
-        items
+        let mut nodes = Vec::with_capacity(items.len());
+        for item in &items {
+            nodes.push(self.node_of_item(item).await?);
+        }
+        let known: Vec<Identifier> = nodes.iter().copied().flatten().collect();
+        let asks: Vec<(Identifier, Identifier)> = known.iter().map(|node| (seat, *node)).collect();
+        let about = self.hive.delegations_about(&known).await;
+        let held: BTreeMap<Identifier, Option<Power>> = known
+            .iter()
+            .copied()
+            .zip(self.hive.standing_over(&asks).await)
+            .collect();
+        Ok(items
             .into_iter()
-            .zip(held)
-            .map(|((item, target), power)| {
+            .zip(nodes)
+            .map(|(item, target)| {
+                let power = target.and_then(|target| held[&target]);
                 // Rooted in this drawer when it was created, so the drawer owns it.
-                let owned = about.get(&target).is_some_and(|edges| {
-                    edges.iter().any(|edge| {
-                        edge.issuer == target
-                            && edge.audience == node
-                            && edge.conveys >= Some(Power::Edit)
-                    })
-                });
+                let owned = target
+                    .and_then(|target| about.get(&target))
+                    .is_some_and(|edges| {
+                        edges.iter().any(|edge| {
+                            edge.issuer == edge.subject
+                                && edge.audience == node
+                                && edge.conveys >= Some(Power::Edit)
+                        })
+                    });
                 Entry {
                     item,
                     you_can: can_of_power(power).min(most),
@@ -276,7 +282,17 @@ impl KeylineDrawers {
                     added_by: None,
                 }
             })
-            .collect()
+            .collect())
+    }
+
+    /// The node an item's grants are on: the document itself, or the Drawer node of a child drawer.
+    /// `None` for one this node cannot tell yet.
+    async fn node_of_item(&self, item: &Item) -> Result<Option<Identifier>, HostError> {
+        match item {
+            Item::Doc(item) => Ok(Some(crate::hive::document_id(&item.doc)?.into())),
+            Item::Drawer(item) => self.node_of(item.drawer).await,
+            Item::Unknown(_) => Ok(None),
+        }
     }
 }
 
@@ -285,7 +301,7 @@ fn item_of(key: &DatumKey) -> Option<(DocId, Item)> {
     let target: DocId = std::str::from_utf8(key.slot_bytes()).ok()?.parse().ok()?;
     let item = match key.tag().as_str() {
         DrawerDocEntry::ID => Item::doc(target.clone()),
-        DrawerChildEntry::ID => Item::drawer(DrawerId::new(GroupKey(target.to_bytes32().ok()?))),
+        DrawerChildEntry::ID => Item::drawer(DrawerId::of(&target)?),
         _ => return None,
     };
     Some((target, item))
@@ -294,21 +310,19 @@ fn item_of(key: &DatumKey) -> Option<(DocId, Item)> {
 /// What a write acts on. Refuses unknown members, because a write must understand the item.
 struct Target {
     key: DatumKey,
+    /// The id its entry has: the document's own, or the child drawer's.
     doc: DocId,
-    id: Identifier,
 }
 
 fn target(item: &Item) -> Result<Target, EntryError> {
     let (tag, doc) = match item {
         Item::Doc(item) => (DrawerDocEntry::ID, item.doc.clone()),
-        Item::Drawer(item) => (DrawerChildEntry::ID, DocId::new(item.drawer.node().0)),
+        Item::Drawer(item) => (DrawerChildEntry::ID, item.drawer.doc()),
         Item::Unknown(_) => return Err(EntryError::Invalid),
     };
+    crate::hive::document_id(&doc).map_err(|_| EntryError::Invalid)?;
     Ok(Target {
         key: DatumKey::from_text(tag, doc.to_string()).map_err(|_| EntryError::Invalid)?,
-        id: crate::hive::document_id(&doc)
-            .map_err(|_| EntryError::Invalid)?
-            .into(),
         doc,
     })
 }
@@ -412,19 +426,19 @@ impl Made {
         let key = |id: Identifier| GroupKey(id.to_bytes());
         format!(
             "{}:{}:{kind}:{}",
-            self.from.node(),
+            self.from,
             key(self.audience),
             key(self.subject())
         )
         .try_into()
-        .expect("three keys fit in a grant id")
+        .expect("three ids fit in a grant id")
     }
 
     /// `None` for an id no grant of any node has.
     pub fn parse(id: &ShareId) -> Option<Self> {
         let who = |text: &str| Identifier::from_bytes(text.parse::<GroupKey>().ok()?.0).ok();
         let mut parts = id.as_str().split(':');
-        let from = DrawerId::new(GroupKey(who(parts.next()?)?.to_bytes()));
+        let from = parts.next()?.parse().ok()?;
         let audience = who(parts.next()?)?;
         let kind = parts.next()?;
         let subject = who(parts.next()?)?;
@@ -503,11 +517,10 @@ async fn grant(
     drawers: &KeylineDrawers,
     into: &OpenDrawer,
     item: &Item,
-    target: &Target,
     level: Level,
     from: DrawerId,
 ) -> Result<(ShareId, Option<Signed>), HostError> {
-    let drawer = into.reference().drawer;
+    let drawer = into.drawer();
     let power = power_of(level);
     let other;
     let seat = if from == drawer {
@@ -516,13 +529,20 @@ async fn grant(
         other = drawers.open_drawer(from).await?;
         &other
     };
-    require_held(drawers, seat, target.id, power).await?;
+    // A drawer whose certificates have not arrived is one the seat holds nothing on.
+    let node = drawers
+        .node_of_item(item)
+        .await?
+        .ok_or(EntryError::Denied {
+            action: DenyAction::Share,
+        })?;
+    require_held(drawers, seat, node, power).await?;
     let (audience, resource) = match item {
         Item::Doc(_) => {
             let shared = into.role_node(RoleKind::Shared)?;
             (
                 Identifier::from_bytes(shared.0).expect("a role is a valid key"),
-                Resource::from(DocumentId::from(target.id)),
+                Resource::from(DocumentId::from(node)),
             )
         }
         Item::Drawer(child) => {
@@ -536,9 +556,9 @@ async fn grant(
             .map(|links| Identifier::from_bytes(links.0).expect("a role is a valid key"));
             let subject = match links {
                 Some(links) if require_held(drawers, seat, links, power).await.is_ok() => links,
-                _ => target.id,
+                _ => node,
             };
-            (node_id(drawer), Resource::from(GroupId::from(subject)))
+            (into.node(), Resource::from(GroupId::from(subject)))
         }
         Item::Unknown(_) => return Err(EntryError::Invalid.into()),
     };
@@ -666,7 +686,7 @@ async fn projected(drawers: &KeylineDrawers, open: &OpenDrawer) -> Result<(), Ho
     let index = &drawers.index;
     let sources = roster_sources(open).await?;
     index
-        .replace_roster_docs(open.reference().drawer, &sources)
+        .replace_roster_docs(open.drawer(), &sources)
         .await
         .map_err(repository)?;
     for source in sources {
@@ -715,15 +735,8 @@ pub(in crate::keyline_drawers) async fn add_entry(
         let (share, grant) = match &params.share {
             Share::None(_) => (None, None),
             Share::Grant(share) => {
-                let (id, grant) = grant(
-                    drawers,
-                    &open,
-                    &params.item,
-                    &target,
-                    share.level,
-                    share.from,
-                )
-                .await?;
+                let (id, grant) =
+                    grant(drawers, &open, &params.item, share.level, share.from).await?;
                 (Some(id), grant)
             }
             Share::Unknown(_) => return Err(EntryError::Invalid.into()),
@@ -761,8 +774,8 @@ pub(in crate::keyline_drawers) async fn add_entry(
     };
     projected(drawers, &open).await?;
     let entry = drawers
-        .entries_of(&open, caller, vec![(params.item, target.id)])
-        .await
+        .entries_of(&open, caller, vec![params.item])
+        .await?
         .pop()
         .expect("one item is one entry");
     Ok(Added { entry, share })
@@ -799,10 +812,10 @@ pub(in crate::keyline_drawers) async fn remove_entry(
         }
         // Everyone in the drawer reads through its own node, so this is the access the drawer
         // leaves its members, whoever is asking.
-        let power = drawers
-            .hive
-            .standing(target.id, &[node_id(params.drawer)])
-            .await[0];
+        let power = match drawers.node_of_item(&params.item).await? {
+            Some(node) => drawers.hive.standing(node, &[open.node()]).await[0],
+            None => None,
+        };
         let id = uuid::Uuid::now_v7().to_string();
         let at = jiff::Timestamp::now();
         let edits = || {
@@ -858,12 +871,12 @@ pub(in crate::keyline_drawers) async fn share_doc(
             params.from,
         )),
     };
-    let target = target(&Item::doc(params.doc))?;
+    let document = crate::hive::document_id(&params.doc).map_err(|_| EntryError::Invalid)?;
     let mut receipt = command.receipt(drawers).await?;
     if receipt.is_none() {
         let seat = drawers.open_drawer(params.from).await?;
         let power = power_of(params.level);
-        require_held(drawers, &seat, target.id, power).await?;
+        require_held(drawers, &seat, document.into(), power).await?;
         let MemberId(member) = params.with;
         if seat.member_standing(member).await? == MemberStanding::None {
             return Err(DrawerError::NotAMember(member).into());
@@ -871,10 +884,10 @@ pub(in crate::keyline_drawers) async fn share_doc(
         let made = Made {
             from: params.from,
             audience: Identifier::from_bytes(member.0).expect("a member is a valid key"),
-            resource: DocumentId::from(target.id).into(),
+            resource: document.into(),
         };
         let signed = unsigned(drawers, &seat, &made, power).await;
-        let done = command.record(target.doc, Detail::ShareDoc { share: made.id() });
+        let done = command.record(params.doc, Detail::ShareDoc { share: made.id() });
         commit(
             drawers,
             seat.acting().device,

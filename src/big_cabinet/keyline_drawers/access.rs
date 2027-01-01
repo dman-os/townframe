@@ -15,7 +15,6 @@ use big_cabinet_core::authority::CapId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::drawer::DrawerAccess;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::drawer::views::Standing;
@@ -47,9 +46,7 @@ fn unavailable(error: impl std::fmt::Display) -> AccessError {
 }
 
 fn drawer_of(id: &DocId) -> Result<DrawerId, AccessError> {
-    id.to_bytes32()
-        .map(|bytes| DrawerId::new(GroupKey(bytes)))
-        .map_err(|_| AccessError::Refused("not a drawer id".into()))
+    DrawerId::of(id).ok_or_else(|| AccessError::Refused("not a drawer id".into()))
 }
 
 /// The keyline node a doc id names.
@@ -305,7 +302,7 @@ impl DocAccess for KeylineAccess {
                     .await
                     .map_err(unavailable)?
                     .into_iter()
-                    .map(|held| (DocId::new(held.drawer.node().0), DrawerAccess::Admin))
+                    .map(|held| (held.doc(), DrawerAccess::Admin))
                     .collect::<BTreeMap<_, _>>();
                 &every_drawer
             } else {
@@ -321,12 +318,13 @@ impl DocAccess for KeylineAccess {
                 if level < DrawerAccess::Read {
                     continue;
                 }
-                let root = DocId::new(drawer.node().0);
-                if needed == DrawerAccess::Read && documents.is_none_or(|only| only.contains(&root))
+                if needed == DrawerAccess::Read
+                    && documents.is_none_or(|only| only.contains(drawer_id))
                 {
-                    // A root is not a listing member. Include it only when the drawer is real and
-                    // readable, and never on a write reach.
-                    docs.insert(root, level);
+                    // Whoever reads a drawer reads its descriptor, which is what the drawer's id names.
+                    // The drawer doesn't list it, and writing it is an owner's act that no handle on
+                    // the drawer covers.
+                    docs.insert(drawer_id.clone(), DrawerAccess::Read);
                 }
                 for (doc, level) in self.reached(drawer, level, documents).await? {
                     let best = docs.entry(doc).or_insert(level);
@@ -362,9 +360,7 @@ pub(crate) async fn editor_fixture() -> (Arc<Hive>, Acting, Arc<KeylineDrawers>,
     )
     .await
     .unwrap();
-    let owner = OpenDrawer::open(&hive, founder, founded.reference.clone())
-        .await
-        .unwrap();
+    let owner = OpenDrawer::open(&hive, founder).await.unwrap();
     let drawers = Arc::new(
         KeylineDrawers::open(
             &hive,
@@ -377,7 +373,7 @@ pub(crate) async fn editor_fixture() -> (Arc<Hive>, Acting, Arc<KeylineDrawers>,
         .await
         .unwrap(),
     );
-    let admission = drawers.prepare_admission(founded.reference).await.unwrap();
+    let admission = drawers.prepare_admission(founded.drawer).await.unwrap();
     owner
         .add_member(
             Identifier::from_bytes(admission.group.0).unwrap(),

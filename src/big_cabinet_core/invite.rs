@@ -14,7 +14,6 @@ use crate::DatumReference;
 use crate::dmeta::DocId;
 use crate::drawer::GroupKey;
 use crate::drawer::node::DrawerId;
-use crate::drawer::node::DrawerRef;
 
 pub mod link;
 pub use link::InviteLink;
@@ -62,7 +61,7 @@ pub fn decode_b64url_32(encoded: &str) -> Result<[u8; 32], InviteCodecError> {
 pub fn drawer_invite_commitment(drawer: DrawerId, nonce: &[u8; 32]) -> [u8; 32] {
     *blake3::Hasher::new()
         .update(DRAWER_INVITE_DOMAIN)
-        .update(&drawer.node().0)
+        .update(&drawer.to_bytes())
         .update(nonce)
         .finalize()
         .as_bytes()
@@ -488,9 +487,7 @@ pub struct InviteBootstrap {
 #[serde(rename_all = "camelCase")]
 pub struct InviteRecord {
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub invite_drawer: GroupKey,
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub invite_descriptor: DocId,
+    pub invite_drawer: DrawerId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub invite_doc: DocId,
     pub kind: InviteKind,
@@ -516,16 +513,6 @@ pub struct InviteRecord {
     pub extra: crate::datum::Extra,
 }
 
-impl InviteRecord {
-    /// The [`DrawerRef`] of the invite drawer this record tracks.
-    pub fn invite_drawer_ref(&self) -> DrawerRef {
-        DrawerRef {
-            drawer: DrawerId::new(self.invite_drawer),
-            descriptor: self.invite_descriptor.clone(),
-        }
-    }
-}
-
 /// `org.example.daybook.invite.admission`: manager-only record of a reviewed, admitted, or rejected bid in `ManagerMeta` (ADR 077 section 3).
 #[macros::datum(authority = Invite::ID, name = "admission")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -533,11 +520,10 @@ impl InviteRecord {
 #[serde(rename_all = "camelCase")]
 pub struct InviteAdmission {
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub invite_drawer: GroupKey,
+    pub invite_drawer: DrawerId,
+    /// The invitee's bid drawer.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub invite_realm: GroupKey,
-    #[cfg_attr(feature = "schemars", schemars(with = "String"))]
-    pub invite_realm_descriptor: DocId,
+    pub invite_realm: DrawerId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub bid_doc: DocId,
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
@@ -559,16 +545,6 @@ pub struct InviteAdmission {
     pub decided_at: Option<Timestamp>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
-}
-
-impl InviteAdmission {
-    /// The [`DrawerRef`] of the invitee's bid drawer (`invite_realm`).
-    pub fn invite_realm_ref(&self) -> DrawerRef {
-        DrawerRef {
-            drawer: DrawerId::new(self.invite_realm),
-            descriptor: self.invite_realm_descriptor.clone(),
-        }
-    }
 }
 
 #[cfg(test)]

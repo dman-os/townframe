@@ -17,7 +17,6 @@ use big_cabinet_core::doc::CreateDoc;
 use big_cabinet_core::doc::DatumPatch;
 use big_cabinet_core::doc::DocScope;
 use big_cabinet_core::doc::MintDocCapability;
-use big_cabinet_core::drawer::GroupKey;
 use secret_utils_rs::SecretStore;
 use serde_json::Value;
 use serde_json::json;
@@ -38,7 +37,7 @@ use crate::schema::SchemaRepo;
 
 const CFG_TAG: &str = "org.example.cfg";
 const OTHER_TAG: &str = "org.example.other";
-const DRAWER: DrawerId = DrawerId::new(GroupKey([0; 32]));
+const DRAWER: DrawerId = DrawerId::new([0; 32]);
 
 fn cfg_key(rkey: &str) -> DatumKey {
     format!("{CFG_TAG}/{rkey}").parse().unwrap()

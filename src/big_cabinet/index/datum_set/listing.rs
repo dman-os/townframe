@@ -15,7 +15,6 @@ use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerDocEntry;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use sqlite_rs::Sql;
 use sqlite_rs::SqlError;
@@ -56,7 +55,7 @@ fn docs(ids: Vec<String>) -> Res<BTreeSet<DocId>> {
 impl DatumSetStore {
     /// Every document `drawer` lists now.
     pub async fn listed(&self, drawer: DrawerId) -> Res<BTreeSet<DocId>> {
-        docs(queries::listed_docs(&self.sql, drawer.node().0.to_vec()).await?)
+        docs(queries::listed_docs(&self.sql, drawer.to_bytes().to_vec()).await?)
     }
 
     /// The subset of `among` that `drawer` lists now.
@@ -69,7 +68,7 @@ impl DatumSetStore {
             queries::listed_among(
                 &self.sql,
                 serde_json::to_string(among)?,
-                drawer.node().0.to_vec(),
+                drawer.to_bytes().to_vec(),
             )
             .await?,
         )
@@ -80,11 +79,7 @@ impl DatumSetStore {
         Ok(queries::drawers_listing(&self.sql, doc.to_string())
             .await?
             .into_iter()
-            .map(|drawer| {
-                DrawerId::new(GroupKey(
-                    drawer.try_into().expect("a stored drawer is 32 bytes"),
-                ))
-            })
+            .map(|drawer| DrawerId::new(drawer.try_into().expect("a stored drawer is 32 bytes")))
             .collect())
     }
 
@@ -231,7 +226,7 @@ impl DatumSetStore {
         document: &DocId,
         entry: super::RosterEntry,
     ) {
-        let roster = DocId::new(drawer.node().0);
+        let roster = drawer.doc();
         self.replace_roster_docs(drawer, std::slice::from_ref(&roster))
             .await
             .unwrap();

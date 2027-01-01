@@ -20,7 +20,9 @@ use keyline::power::Power;
 use sqlite_rs::Database;
 use sqlite_rs::SqlError;
 
+use super::found::drawer_node;
 use super::members::OpenDrawer;
+use super::realm::drawer_of;
 use crate::hive::Hive;
 
 /// The storage of the whole drawer service. The directory keeps the name of the listing it was
@@ -65,7 +67,7 @@ impl Followed {
     /// Follow the drawer `open` names. Calling it again after a descriptor rewrite replaces the
     /// nodes and inventories kept.
     pub(super) async fn track(&self, open: &OpenDrawer) -> Result<(), SqlError> {
-        let drawer = bytes(node(open.reference().drawer.node()));
+        let drawer = open.drawer().to_bytes().to_vec();
         let descriptor = open.descriptor();
         let tx = self.db.begin_write().await?;
         sqlite::clear_nodes(&tx, drawer.clone()).await?;
@@ -74,12 +76,12 @@ impl Followed {
             sqlite::put_inventory(&tx, inventory.doc.as_bytes().to_vec(), drawer.clone()).await?;
         }
         for (role, key) in [
-            (DRAWER, Some(open.reference().drawer.node())),
+            (DRAWER, Some(descriptor.drawer)),
             (CURATORS, descriptor.role(&RoleKind::Curators)),
             (OWNERS, descriptor.role(&RoleKind::Owners)),
         ] {
             if let Some(key) = key {
-                sqlite::put_node(&tx, bytes(node(key)), drawer.clone(), role.to_owned()).await?;
+                sqlite::put_node(&tx, drawer.clone(), role.to_owned(), bytes(node(key))).await?;
             }
         }
         tx.commit().await
@@ -88,7 +90,7 @@ impl Followed {
     /// Whether `open` was read from a descriptor of another generation than the one followed: a
     /// peer may have learned of a rotation since it first tracked this drawer.
     pub(super) async fn is_stale(&self, open: &OpenDrawer) -> Result<bool, SqlError> {
-        let nodes = self.nodes(&open.reference().drawer.node().0).await?;
+        let nodes = self.nodes(open.drawer()).await?;
         Ok(nodes.get(CURATORS).copied() != open.descriptor().role(&RoleKind::Curators).map(node))
     }
 
@@ -96,14 +98,7 @@ impl Followed {
     pub(super) async fn inventory_drawer(&self, doc: &DocId) -> Result<Option<DrawerId>, SqlError> {
         Ok(sqlite::inventory_drawer(&self.db, doc.as_bytes().to_vec())
             .await?
-            .map(|drawer| {
-                DrawerId::new(GroupKey(
-                    drawer
-                        .as_slice()
-                        .try_into()
-                        .expect("a stored drawer is 32 bytes"),
-                ))
-            }))
+            .map(|drawer| drawer_of(&drawer)))
     }
 
     /// How `who` stands in a followed drawer now: an owner if they hold Admin over its Owners
@@ -126,7 +121,7 @@ impl Followed {
         who: Identifier,
         drawer: DrawerId,
     ) -> Result<Option<(Standing, bool)>, SqlError> {
-        let nodes = self.nodes(&drawer.node().0).await?;
+        let nodes = self.nodes(drawer).await?;
         let (Some(&drawer_node), Some(&curators)) = (nodes.get(DRAWER), nodes.get(CURATORS)) else {
             return Ok(None);
         };
@@ -160,7 +155,7 @@ impl Followed {
     ) -> Result<Permitted, SqlError> {
         use KnownInviteGrantRole as Role;
         const CONTENT: [Role; 3] = [Role::MemberRead, Role::MemberEdit, Role::Curator];
-        let nodes = self.nodes(&bytes(node(drawer.node()))).await?;
+        let nodes = self.nodes(drawer).await?;
         let seat = match nodes.get(CURATORS) {
             Some(curators) => self.hive.standing(*curators, &[who]).await[0],
             None => None,
@@ -191,12 +186,21 @@ impl Followed {
 
     /// Whether the drawer is followed ([`Self::track`]): a followed drawer has nodes.
     pub(super) async fn is_tracked(&self, drawer: DrawerId) -> Result<bool, SqlError> {
-        Ok(!self.nodes(&bytes(node(drawer.node()))).await?.is_empty())
+        Ok(!self.nodes(drawer).await?.is_empty())
+    }
+
+    /// The Drawer node of a drawer this node may never have opened: the one its descriptor states if it
+    /// is followed, else what the certificates say ([`drawer_node`]).
+    pub(super) async fn node_of(&self, drawer: DrawerId) -> Result<Option<Identifier>, SqlError> {
+        match self.nodes(drawer).await?.get(DRAWER) {
+            Some(node) => Ok(Some(*node)),
+            None => Ok(drawer_node(&self.hive, drawer).await),
+        }
     }
 
     /// The followed nodes of a drawer, by role.
-    async fn nodes(&self, drawer: &[u8]) -> Result<BTreeMap<String, Identifier>, SqlError> {
-        Ok(sqlite::nodes_of(&self.db, drawer.to_vec())
+    async fn nodes(&self, drawer: DrawerId) -> Result<BTreeMap<String, Identifier>, SqlError> {
+        Ok(sqlite::nodes_of(&self.db, drawer.to_bytes().to_vec())
             .await?
             .into_iter()
             .map(|row| (row.role, identifier(&row.node)))

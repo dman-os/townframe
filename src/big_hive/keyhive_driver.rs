@@ -690,6 +690,8 @@ enum Input {
         attached: Option<Box<Attached>>,
         reply: oneshot::Sender<Result<Committed, Stopped>>,
     },
+    /// The rows of the registered individuals changed ([`Handle::individuals_changed`]).
+    IndividualsChanged,
     Evict(DocId),
     SessionOpened {
         session: SessionId,
@@ -1231,6 +1233,13 @@ impl Handle {
         }
     }
 
+    /// An individual was registered or unregistered, and its row is committed. Which individual
+    /// decrypts a document is chosen among the registered ones, so it is chosen again for every
+    /// document asked for after this.
+    pub fn individuals_changed(&self) {
+        self.send(Input::IndividualsChanged);
+    }
+
     /// Another process moved the document's version row.
     pub fn evict(&self, doc: DocId) {
         self.send(Input::Evict(doc));
@@ -1676,6 +1685,7 @@ impl std::fmt::Debug for Input {
             Input::Serve { by, request, .. } => write!(formatter, "Serve({by:?}, {request:?})"),
             Input::Settle { token, applied } => write!(formatter, "Settle({token}, {applied})"),
             Input::Locked { by, op, .. } => write!(formatter, "Locked({by:?}, {op:?})"),
+            Input::IndividualsChanged => formatter.write_str("IndividualsChanged"),
             Input::Evict(doc) => write!(formatter, "Evict({doc})"),
             Input::SessionOpened {
                 session,
@@ -1949,7 +1959,8 @@ struct Driver<D: SqliteDb, S: AsyncSigner<Sendable> + Clone, R: rand08::CryptoRn
     /// before it flushes the machines (see [`Hive::acting`]).
     unrouted: Vec<Unrouted>,
     /// The individual a decryption of each keyhive document was routed to, until a locked run
-    /// lands (which may change who stands over it or holds a leaf).
+    /// lands (which may change who stands over it or holds a leaf) or an individual is registered
+    /// or unregistered (which changes whom it is chosen from).
     readers: BTreeMap<DocumentId, IndividualId>,
     /// The names the loop gives the callers' requests and tickets. The machines' own call ids
     /// are a separate space.
@@ -2401,7 +2412,7 @@ where
                 self.waiters.insert(call, Waiter::Decrypt(reply));
                 let keyhive = self.names.keyhive(doc);
                 // a checkpoint's author is chosen afresh every time; a decryption goes to the
-                // individual chosen for the document until a run lands
+                // individual chosen for the document until a run lands or the individuals change
                 match self.readers.get(&keyhive).copied() {
                     Some(who) if !codec::is_cover(&payload) => {
                         self.lane(who).machine.decrypt(call, doc, payload);
@@ -2476,6 +2487,7 @@ where
                 self.waiters.insert(ticket, Waiter::Locked(reply));
                 self.lane(by).machine.locked(ticket, op);
             }
+            Input::IndividualsChanged => self.readers.clear(),
             Input::Evict(doc) => {
                 // every instance may hold the document as it was
                 for lane in self.lanes.values_mut() {

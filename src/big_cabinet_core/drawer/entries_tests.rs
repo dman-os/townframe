@@ -14,7 +14,7 @@ fn doc(byte: u8) -> DocId {
 }
 
 fn drawer(byte: u8) -> DrawerId {
-    DrawerId::new(GroupKey([byte; 32]))
+    DrawerId::new([byte; 32])
 }
 
 fn member(byte: u8) -> MemberId {

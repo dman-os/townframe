@@ -466,6 +466,7 @@ async fn the_index_follows_a_signed_anchor_to_the_selected_devices_address() {
     use big_cabinet_core::ReferenceDocId;
     use big_cabinet_core::anchoring::DrawerAnchor;
     use big_cabinet_core::drawer::GroupKey;
+    use big_cabinet_core::drawer::node::DrawerId;
 
     use crate::index::datum_ref::DatumRefQuery;
     use crate::index::datum_set::DatumSetQuery;
@@ -478,7 +479,7 @@ async fn the_index_follows_a_signed_anchor_to_the_selected_devices_address() {
     let address = node.0.clone();
     let key = DatumKey::from_text(DrawerAnchor::ID, "main").unwrap();
     let anchor = DrawerAnchor {
-        drawer: GroupKey([1; 32]),
+        drawer: DrawerId::new([1; 32]),
         member: GroupKey([2; 32]),
         nodes: vec![DatumReference::new(
             ReferenceDocId::SelfDoc,

@@ -3,15 +3,16 @@
 //!
 //! These types sit beside the old single-group layout and roster (`super::Drawer`,
 //! `super::SingleGroupLayout`), which the later layers delete. Nothing here replaces them yet:
-//! [`DrawerId`] here is the node key, while `protocol::DrawerId` is still the metadata doc.
+//! `super::DrawerId` is a plain document id there.
 //!
 //! # What a drawer is
 //!
-//! The drawer's identity is the key of its **Drawer node**, a keyhive group. Docs the drawer owns
-//! are rooted in it. Around it are role nodes (Owners, Members, ...), each a group whose meaning
-//! Keyline does not know: roles are not typed in the graph, so the **descriptor**
-//! ([`DrawerDescriptor`]) maps each role to the node that plays it. The descriptor is a doc rooted
-//! in the Meta node, so the roles that read metadata read it, and a relay can read it too.
+//! The drawer's identity is the id of its **descriptor** ([`DrawerDescriptor`]), a doc rooted in the
+//! ClearMeta node, so the roles that read metadata read it, and a relay can read it too. The
+//! descriptor names the **Drawer node**, a keyhive group the docs the drawer owns are rooted in, and
+//! around it the role nodes (Owners, Members, ...), each a group whose meaning Keyline does not
+//! know: roles are not typed in the graph, so the descriptor maps each role to the node that plays
+//! it.
 //!
 //! There are no realm ids: a drawer is the realm. Each realm has a **default drawer**
 //! ([`DrawerDescriptor::realm_default`]) that takes loose docs, so "where does this doc live" never
@@ -25,50 +26,65 @@ use serde::Serialize;
 
 use super::Drawer;
 use super::GroupKey;
-use super::InvalidGroupKey;
 use crate::dmeta::DocId;
 
-/// The drawer's identity: the key of its Drawer node, a keyhive group.
+/// A drawer's identity: the id of its descriptor document, and the only id a drawer has outside of
+/// this crate and the service over it.
 ///
-/// It is a key, not a doc id. The doc that describes the drawer has its own id, which travels with
-/// this one ([`DrawerRef`]).
+/// Whoever is given one fetches the descriptor by it and learns the rest from there. The Drawer node
+/// that grants name is what the descriptor says it is ([`DrawerDescriptor::drawer`]), checked
+/// against the certificate in which an owner of that node names this document.
+///
+/// It has the text form of the document's [`DocId`], and its own type so that a drawer is never
+/// passed for one of its documents.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DrawerId(GroupKey);
+pub struct DrawerId([u8; 32]);
 
 impl DrawerId {
-    pub const fn new(node: GroupKey) -> Self {
-        Self(node)
+    pub const fn new(descriptor: [u8; 32]) -> Self {
+        Self(descriptor)
     }
 
-    /// The Drawer node's key.
-    pub fn node(&self) -> GroupKey {
+    /// The drawer that `doc` is the descriptor of. `None` if `doc` is no document's id.
+    pub fn of(doc: &DocId) -> Option<Self> {
+        doc.to_bytes32().ok().map(Self)
+    }
+
+    /// The descriptor document.
+    pub fn doc(&self) -> DocId {
+        DocId::new(self.0)
+    }
+
+    pub const fn to_bytes(&self) -> [u8; 32] {
         self.0
-    }
-}
-
-impl From<GroupKey> for DrawerId {
-    fn from(node: GroupKey) -> Self {
-        Self(node)
     }
 }
 
 impl fmt::Display for DrawerId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        self.doc().fmt(formatter)
     }
 }
 
 impl fmt::Debug for DrawerId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "DrawerId({})", self.0)
+        write!(formatter, "DrawerId({self})")
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("`{0}` is not a drawer id")]
+pub struct InvalidDrawerId(String);
+
 impl FromStr for DrawerId {
-    type Err = InvalidGroupKey;
+    type Err = InvalidDrawerId;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse().map(Self)
+        value
+            .parse()
+            .ok()
+            .and_then(|doc| Self::of(&doc))
+            .ok_or_else(|| InvalidDrawerId(value.to_owned()))
     }
 }
 
@@ -90,30 +106,15 @@ impl schemars::JsonSchema for DrawerId {
 
 impl Serialize for DrawerId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for DrawerId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        GroupKey::deserialize(deserializer).map(Self)
+        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
     }
-}
-
-/// A drawer as it is named where it travels: in invite tickets, in the records a node keeps of the
-/// drawers it knows, and in links.
-///
-/// The descriptor's id travels with the drawer id because finding it from the drawer id alone
-/// means reading the Drawer node's closure (the reverse edge, ADR 073 section 5), which costs
-/// every membership certificate of the drawer. A node that holds a `DrawerRef` goes straight to
-/// the descriptor and verifies from the descriptor that it names this drawer
-/// ([`DrawerDescriptor::drawer`]).
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DrawerRef {
-    pub drawer: DrawerId,
-    pub descriptor: DocId,
 }
 
 /// The part a node of the drawer plays. Open: a role a newer build adds is carried, never refused
@@ -144,10 +145,10 @@ pub enum RoleKind {
     /// one.
     #[serde(rename = "shared")]
     Shared,
-    /// The node relay-readable metadata docs (the descriptor, member list and ciphertext
-    /// blob inventory) are rooted in.
-    #[serde(rename = "meta")]
-    Meta,
+    /// The node relay-readable metadata docs (the descriptor, the rosters and the ciphertext blob
+    /// inventory) are rooted in.
+    #[serde(rename = "clearMeta")]
+    ClearMeta,
     /// Non-rotating manager-only metadata node: rooted in Owners at Edit, with MemberManagers at
     /// Edit (rewired when MemberManagers rotates). Plain Members, Curators and Relays hold no
     /// standing over it (ADR 077 section 3).
@@ -155,15 +156,17 @@ pub enum RoleKind {
     ManagerMeta,
     /// Non-rotating node for metadata docs that members read and relays must not: rooted in Owners
     /// at Edit, with Members and Curators at Read (rewired when they rotate). Relays hold no
-    /// standing over it, not even Relay. A drawer founded before this role was minted has none.
-    #[serde(rename = "sensitive")]
-    Sensitive,
+    /// standing over it, not even Relay.
+    #[serde(rename = "cipherMeta")]
+    CipherMeta,
+    /// Non-rotating node for the docs that say who is in the drawer: rooted in Owners at Edit, with
+    /// Members and Curators at Read (rewired when they rotate). A parent drawer is in none of them,
+    /// so it does not see a child's members. Relays read none of it, though they carry its docs.
+    #[serde(rename = "memberDocs")]
+    MemberDocs,
     /// The role through which other drawers include this one's children (section 6).
     #[serde(rename = "links")]
     Links,
-    /// The node a curator delegates a doc to in order to hide it from the listing.
-    #[serde(rename = "delisted")]
-    Delisted,
     #[datum(other)]
     Unknown(String),
 }
@@ -179,11 +182,11 @@ impl RoleKind {
         Self::Members,
         Self::Curators,
         Self::Relays,
-        Self::Meta,
+        Self::ClearMeta,
         Self::ManagerMeta,
-        Self::Sensitive,
+        Self::CipherMeta,
+        Self::MemberDocs,
         Self::Shared,
-        Self::Delisted,
     ];
 }
 
@@ -203,7 +206,7 @@ pub struct RoleEntry {
 /// The name of the inventory every drawer is founded with.
 pub const MAIN_INVENTORY: &str = "main";
 
-/// A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the Meta node, so
+/// A blob inventory the drawer keeps: a doc of kind `blob.inventory` rooted in the ClearMeta node, so
 /// every role that reads metadata reads it, and named here so a reader finds it without scanning.
 /// Further named inventories are added by an Admin of the drawer, who founds the doc and rewrites
 /// the descriptor in one plan.
@@ -247,13 +250,12 @@ impl DocKind {
     }
 }
 
-/// `org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's Meta node.
+/// `org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's ClearMeta node.
 ///
 /// Carries what the graph cannot say: which node plays which role, and which kinds of doc the
-/// drawer takes. The doc's id travels with the drawer's ([`DrawerRef`]); the doc names the
-/// drawer back ([`Self::drawer`]), and a reader accepts a descriptor only if both sides agree
-/// and the doc is rooted in the Meta node the roles name. A descriptor that does not name the
-/// drawer it was found for is somebody else's.
+/// drawer takes. The doc's id is the drawer's ([`DrawerId`]). The doc names the Drawer node
+/// ([`Self::drawer`]), and a reader accepts it only if an owner of that node names the doc back in a
+/// certificate: anybody can write a doc that states somebody else's node.
 #[macros::datum(authority = Drawer::ID, name = "descriptor")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,7 +277,8 @@ pub struct DrawerDescriptor {
     /// The blob inventories of the drawer (`meta.inventories`), by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventories: Vec<InventoryEntry>,
-    /// Manager-written `drawer.member` records, readable through Meta. Only Keyline grants standing.
+    /// Manager-written `drawer.member` records, readable through `MemberDocs`. A relay carries the
+    /// doc without reading it. Only Keyline grants standing.
     #[cfg_attr(feature = "schemars", schemars(with = "String"))]
     pub member_list: DocId,
     /// Initial editorial roster source. Decode a missing pointer so that unrelated metadata
@@ -283,21 +286,16 @@ pub struct DrawerDescriptor {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roster: Option<DocId>,
-    /// The member-only metadata doc rooted in `Sensitive`: MemberManagers write it, Members and
-    /// Curators read it, and Relays hold nothing over it. `None` in a drawer founded before the
-    /// role was minted.
+    /// The member-only metadata doc rooted in `CipherMeta`: Curators write it, Members read it, and
+    /// Relays hold nothing over it. Decode a missing pointer, as for the roster.
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sensitive_meta: Option<DocId>,
+    pub cipher_meta: Option<DocId>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
 
 impl DrawerDescriptor {
-    pub fn drawer_id(&self) -> DrawerId {
-        DrawerId(self.drawer)
-    }
-
     /// The node playing `role`, if the drawer has one. A drawer that never needed a role has none.
     pub fn role(&self, role: &RoleKind) -> Option<GroupKey> {
         self.roles
@@ -337,7 +335,7 @@ mod tests {
                     extra: Default::default(),
                 },
                 RoleEntry {
-                    role: RoleKind::Meta,
+                    role: RoleKind::ClearMeta,
                     node: GroupKey([3; 32]),
                     extra: Default::default(),
                 },
@@ -347,7 +345,7 @@ mod tests {
             manager_meta: DocId::new([6; 32]),
             member_list: DocId::new([8; 32]),
             roster: Some(DocId::new([9; 32])),
-            sensitive_meta: Some(DocId::new([7; 32])),
+            cipher_meta: Some(DocId::new([7; 32])),
             inventories: vec![InventoryEntry {
                 name: MAIN_INVENTORY.into(),
                 doc: DocId::new([5; 32]),
@@ -360,15 +358,15 @@ mod tests {
     #[test]
     fn a_descriptor_answers_by_role_and_kind() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.drawer_id(), DrawerId::new(GroupKey([1; 32])));
         assert_eq!(descriptor.role(&RoleKind::Owners), Some(GroupKey([2; 32])));
         assert_eq!(descriptor.role(&RoleKind::Relays), None);
         assert!(descriptor.accepts(&DocKind::Owned));
         assert!(!descriptor.accepts(&DocKind::Shared));
         assert_eq!(RoleKind::FOUNDING.len(), 10);
-        assert_eq!(RoleKind::FOUNDING[5], RoleKind::Meta);
+        assert_eq!(RoleKind::FOUNDING[5], RoleKind::ClearMeta);
         assert_eq!(RoleKind::FOUNDING[6], RoleKind::ManagerMeta);
-        assert_eq!(RoleKind::FOUNDING[7], RoleKind::Sensitive);
+        assert_eq!(RoleKind::FOUNDING[7], RoleKind::CipherMeta);
+        assert_eq!(RoleKind::FOUNDING[8], RoleKind::MemberDocs);
         assert_eq!(
             serde_json::to_value(RoleKind::ManagerMeta).unwrap(),
             json!("managerMeta")
@@ -391,26 +389,22 @@ mod tests {
     }
 
     #[test]
-    fn the_sensitive_doc_round_trips_and_is_absent_from_older_descriptors() {
+    fn the_cipher_metadata_doc_round_trips_and_may_be_missing() {
         let named = descriptor();
         let mut value = serde_json::to_value(&named).unwrap();
-        assert_eq!(
-            value["sensitiveMeta"],
-            json!(DocId::new([7; 32]).to_string())
-        );
+        assert_eq!(value["cipherMeta"], json!(DocId::new([7; 32]).to_string()));
         assert_eq!(
             serde_json::from_value::<DrawerDescriptor>(value.clone()).unwrap(),
             named
         );
 
-        // A drawer founded before the role was minted: absence is `None`, never an unknown field
-        // and never written back as null.
-        value.as_object_mut().unwrap().remove("sensitiveMeta");
-        let older: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(older.sensitive_meta, None);
-        assert_eq!(older.role(&RoleKind::Sensitive), None);
-        assert!(older.extra.is_empty());
-        assert_eq!(serde_json::to_value(older).unwrap(), value);
+        // Absence is `None`, never an unknown field and never written back as null.
+        value.as_object_mut().unwrap().remove("cipherMeta");
+        let without: DrawerDescriptor = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(without.cipher_meta, None);
+        assert_eq!(without.role(&RoleKind::CipherMeta), None);
+        assert!(without.extra.is_empty());
+        assert_eq!(serde_json::to_value(without).unwrap(), value);
     }
 
     #[test]
@@ -440,22 +434,15 @@ mod tests {
     }
 
     #[test]
-    fn a_drawer_id_is_its_nodes_text() {
-        let id = DrawerId::new(GroupKey([9; 32]));
-        assert_eq!(id.to_string(), GroupKey([9; 32]).to_string());
+    fn a_drawer_id_is_its_descriptors_text() {
+        let id = DrawerId::new([9; 32]);
+        let doc = DocId::new([9; 32]);
+        assert_eq!(id.doc(), doc);
+        assert_eq!(DrawerId::of(&doc), Some(id));
+        assert_eq!(id.to_string(), doc.to_string());
         assert_eq!(id.to_string().parse::<DrawerId>().unwrap(), id);
-        let reference = DrawerRef {
-            drawer: id,
-            descriptor: DocId::new([5; 32]),
-        };
-        let value = serde_json::to_value(&reference).unwrap();
-        assert_eq!(
-            value,
-            json!({"drawer": id.to_string(), "descriptor": DocId::new([5; 32]).to_string()})
-        );
-        assert_eq!(
-            serde_json::from_value::<DrawerRef>(value).unwrap(),
-            reference
-        );
+        assert_eq!(serde_json::to_value(id).unwrap(), json!(doc));
+        assert_eq!(serde_json::from_value::<DrawerId>(json!(doc)).unwrap(), id);
+        assert!("drawer".parse::<DrawerId>().is_err());
     }
 }

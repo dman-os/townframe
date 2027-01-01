@@ -15,7 +15,6 @@ use big_cabinet_core::drawer::Level;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
-use big_cabinet_core::drawer::node::DrawerRef;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::AddInventory;
@@ -132,7 +131,7 @@ pub struct Drawers {
 
 impl Drawers {
     /// The default drawer of the node's own realm, created on first use: what node info reports.
-    pub async fn node_default_drawer(&self) -> Result<DrawerRef, DrawersError> {
+    pub async fn node_default_drawer(&self) -> Result<DrawerId, DrawersError> {
         self.drawers
             .default_drawer()
             .await
@@ -140,10 +139,10 @@ impl Drawers {
     }
 
     /// The drawer of the node's own documents, created on first use.
-    pub async fn node_system_drawer(&self) -> Result<DrawerRef, DrawersError> {
+    pub async fn node_system_drawer(&self) -> Result<DrawerId, DrawersError> {
         Placement::system(Arc::clone(&self.drawers))
             .await
-            .map(|placement| placement.reference().clone())
+            .map(|placement| placement.drawer())
             .map_err(|error| host_error(error, None))
     }
 
@@ -399,9 +398,7 @@ impl DrawersService {
             .create_once(params.command, caller.actor, digest, accepts)
             .await
             .map_err(|error| host_error(error, None))?;
-        Ok(DrawerHandle {
-            drawer: created.drawer,
-        })
+        Ok(DrawerHandle { drawer: created })
     }
 
     async fn default_drawer(
@@ -412,14 +409,12 @@ impl DrawersService {
     ) -> Result<DrawerHandle, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
         caller.may_create()?;
-        let default = self
+        let drawer = self
             .drawers
             .default_drawer()
             .await
             .map_err(|error| host_error(error, None))?;
-        Ok(DrawerHandle {
-            drawer: default.drawer,
-        })
+        Ok(DrawerHandle { drawer })
     }
 
     async fn list(
@@ -476,7 +471,7 @@ impl DrawersService {
             .is_some_and(|entry| entry.system);
         let descriptor = open.descriptor();
         Ok(DrawerMetadata {
-            drawer: descriptor.drawer_id(),
+            drawer: params.drawer,
             title,
             description,
             accepts: descriptor.accepts.clone(),
@@ -640,12 +635,12 @@ impl DrawersService {
         params: PrepareAdmission,
     ) -> Result<PreparedAdmission, DrawersError> {
         let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer.drawer, DrawerAccess::Write)?;
+        caller.names(params.drawer, DrawerAccess::Write)?;
         let admission = self
             .drawers
-            .prepare_admission(params.drawer.clone())
+            .prepare_admission(params.drawer)
             .await
-            .map_err(|error| host_error(error, Some(params.drawer.drawer)))?;
+            .map_err(|error| host_error(error, Some(params.drawer)))?;
         let text = |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(bytes).to_lowercase();
         Ok(PreparedAdmission {
             group: admission.group,

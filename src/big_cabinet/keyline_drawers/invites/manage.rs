@@ -182,10 +182,7 @@ async fn commit_decision(
             })
         });
     }
-    let slot = admission_slot(
-        DrawerId::new(admission.invite_drawer),
-        DrawerId::new(admission.invite_realm),
-    );
+    let slot = admission_slot(admission.invite_drawer, admission.invite_realm);
     admission.decided_at = Some(Timestamp::now());
     let decision = (
         DatumKey::from_text(InviteAdmission::ID, &slot).unwrap(),
@@ -237,7 +234,7 @@ impl KeylineDrawers {
         .await?
         .unwrap_or_default();
 
-        let mut admissions_by_invite: BTreeMap<GroupKey, Vec<InviteAdmission>> = BTreeMap::new();
+        let mut admissions_by_invite: BTreeMap<DrawerId, Vec<InviteAdmission>> = BTreeMap::new();
         for (_, admission) in admissions {
             admissions_by_invite
                 .entry(admission.invite_drawer)
@@ -262,7 +259,7 @@ impl KeylineDrawers {
                         )
                     )
                 })
-                .map(|a| DrawerId::new(a.invite_realm))
+                .map(|a| a.invite_realm)
                 .collect();
             let admitted_count = invite_admissions
                 .iter()
@@ -302,7 +299,7 @@ impl KeylineDrawers {
             let admission_views = invite_admissions
                 .into_iter()
                 .map(|a| InviteAdmissionView {
-                    invite_realm: DrawerId::new(a.invite_realm),
+                    invite_realm: a.invite_realm,
                     offered_group: a.offered_group,
                     profile_doc: a.profile_doc,
                     display_name: a.display_name,
@@ -313,7 +310,7 @@ impl KeylineDrawers {
                 .collect();
 
             views.push(InviteView {
-                invite_drawer: DrawerId::new(record.invite_drawer),
+                invite_drawer: record.invite_drawer,
                 kind: record.kind,
                 grant_role: record.grant_role,
                 status: effective_status,
@@ -343,7 +340,7 @@ impl KeylineDrawers {
                 // refused at admission, so listing one would misrepresent it.
                 DiscoveredBid::Ambiguous => None,
                 DiscoveredBid::Bid { bid, .. } if bid.expired() => None,
-                DiscoveredBid::Bid { doc, bid } => Some((invite_realm.drawer, doc, bid)),
+                DiscoveredBid::Bid { doc, bid } => Some((invite_realm, doc, bid)),
             })
             .collect())
     }
@@ -425,7 +422,7 @@ impl KeylineDrawers {
         &self,
         open: &OpenDrawer,
     ) -> Result<BTreeMap<GroupKey, Option<(Identity, IdentityScope)>>, HostError> {
-        let drawer = open.reference().drawer;
+        let drawer = open.drawer();
         let read = read_hydrated(self.hive(), open.manager_meta_doc(), |doc| {
             let mut invites = BTreeMap::new();
             for (_, admission) in read_all_datums::<InviteAdmission>(doc)? {
@@ -444,9 +441,7 @@ impl KeylineDrawers {
                     None
                 });
                 let record = match invites.get(&proxy) {
-                    Some(invite) => {
-                        read_datum::<InviteRecord>(doc, &DrawerId::new(*invite).to_string())?
-                    }
+                    Some(invite) => read_datum::<InviteRecord>(doc, &invite.to_string())?,
                     None => None,
                 };
                 members.insert(proxy, (identity, record));
@@ -608,8 +603,8 @@ impl KeylineDrawers {
         }
 
         if admissions.iter().any(|(_, a)| {
-            a.invite_drawer == invite_drawer.node()
-                && a.invite_realm == invite_realm.node()
+            a.invite_drawer == invite_drawer
+                && a.invite_realm == invite_realm
                 && matches!(
                     a.status.known(),
                     Some(
@@ -620,13 +615,13 @@ impl KeylineDrawers {
             return Err(InviteHostError::DuplicateBid.into());
         }
         let (usher, _, _) = self.import_record_custody(&record, true).await?;
-        let (bid_realm_ref, bid_doc, bid) = match self
+        let (bid_doc, bid) = match self
             .discover_usher_bids(usher, record.expires_at)
             .await?
             .into_iter()
-            .find(|(realm_ref, _)| realm_ref.drawer == invite_realm)
+            .find(|(realm, _)| *realm == invite_realm)
         {
-            Some((realm_ref, DiscoveredBid::Bid { doc, bid })) => (realm_ref, doc, bid),
+            Some((_, DiscoveredBid::Bid { doc, bid })) => (doc, bid),
             Some((_, DiscoveredBid::Ambiguous)) => {
                 return Err(InviteHostError::AmbiguousBid(invite_realm).into());
             }
@@ -641,9 +636,8 @@ impl KeylineDrawers {
             .await?
             .and_then(Result::ok);
         let admission = InviteAdmission {
-            invite_drawer: invite_drawer.node(),
-            invite_realm: bid_realm_ref.drawer.node(),
-            invite_realm_descriptor: bid_realm_ref.descriptor,
+            invite_drawer,
+            invite_realm,
             bid_doc,
             offered_group: bid.offered_group,
             profile_doc: None,
@@ -719,8 +713,7 @@ impl KeylineDrawers {
             device: owner_device,
         };
         if record.status.known() != Some(KnownInviteRecordStatus::Closed) {
-            let invite_open =
-                OpenDrawer::open(self.hive(), owner_realm, record.invite_drawer_ref()).await?;
+            let invite_open = OpenDrawer::open(self.hive(), owner_realm).await?;
             let reader_id = Identifier::from_bytes(record.reader_id.0)
                 .map_err(|_| InviteHostError::Failed("invalid invite reader key".into()))?;
             let Some(Some(mut bulletin)) = read_hydrated(self.hive(), &record.invite_doc, |doc| {

@@ -10,7 +10,6 @@ use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::drawer::DrawerChildEntry;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::DrawerRosterShard;
-use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
 use serde::Deserialize;
 use serde_json::Value;
@@ -121,7 +120,7 @@ pub(crate) async fn put_roster_doc(
     drawer: DrawerId,
     source: &DocId,
 ) -> Result<(), sqlite_rs::SqlError> {
-    queries::put_drawer_roster_doc(db, drawer.node().0.to_vec(), source.to_string()).await?;
+    queries::put_drawer_roster_doc(db, drawer.to_bytes().to_vec(), source.to_string()).await?;
     Ok(())
 }
 
@@ -159,7 +158,7 @@ impl DatumSetStore {
     /// The verified active roster source documents persisted for `drawer` by the drawer follower.
     /// Reads SQL only — never walks Keyline grants or the Automerge shard graph.
     pub async fn roster_docs(&self, drawer: DrawerId) -> Res<Vec<DocId>> {
-        queries::roster_docs_of_drawer(&self.sql, drawer.node().0.to_vec())
+        queries::roster_docs_of_drawer(&self.sql, drawer.to_bytes().to_vec())
             .await?
             .into_iter()
             .map(|source| Ok(source.parse()?))
@@ -173,9 +172,9 @@ impl DatumSetStore {
             .into_iter()
             .map(|bytes| {
                 let key: [u8; 32] = bytes.try_into().map_err(|_| {
-                    utils_rs::prelude::ferr!("roster doc row has invalid drawer key")
+                    utils_rs::prelude::ferr!("roster doc row has an invalid drawer id")
                 })?;
-                Ok(DrawerId::new(GroupKey(key)))
+                Ok(DrawerId::new(key))
             })
             .collect()
     }
@@ -188,7 +187,7 @@ impl DatumSetStore {
         drawer: DrawerId,
         sources: &[DocId],
     ) -> Res<bool> {
-        let key = drawer.node().0.to_vec();
+        let key = drawer.to_bytes().to_vec();
         let mut next: Vec<String> = sources.iter().map(DocId::to_string).collect();
         next.sort();
         next.dedup();

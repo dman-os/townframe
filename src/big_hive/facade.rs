@@ -1584,17 +1584,7 @@ impl<D: SqliteDb> BigHive<D> {
     /// nothing, so making one costs the same however many documents the hive holds.
     pub async fn register_individual(&self, who: IndividualId) -> Result<(), KeyUnavailable> {
         self.keyring.register(who).await?;
-        // the registry comes first: a grant that lands after the documents are listed is reported
-        // as a move of its own, and is judged with `who` registered
-        let newly = self
-            .registered
-            .lock()
-            .expect("never held across a panic")
-            .insert(who);
-        if newly {
-            let docs = self.directory.standing_of(&self.keyline, who).await;
-            self.hub.readers_moved(docs);
-        }
+        prekey_bundle::individual_registered(self, who).await;
         Ok(())
     }
 
@@ -1609,6 +1599,7 @@ impl<D: SqliteDb> BigHive<D> {
         SqliteKeyhiveStore::<Ref, D>::forget_individual(&self.db, who)
             .await
             .expect("ending an individual's registration is a store write that succeeds");
+        self.keyhive.individuals_changed();
     }
 
     /// The individuals this hive holds, in id order: what survives a restart, and so what an
