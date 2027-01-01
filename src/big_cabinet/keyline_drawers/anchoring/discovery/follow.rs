@@ -175,6 +175,7 @@ impl Discovery {
                 .iter()
                 .map(|(doc, supply)| (doc.clone(), supply.proxy))
                 .collect();
+            let mut released = false;
             if !existing.is_empty() {
                 let proxies: Vec<Identifier> = existing.iter().map(|(_, p)| *p).collect();
                 let standings = hive.standing(scope.drawer, &proxies).await;
@@ -184,6 +185,7 @@ impl Discovery {
                         || standing < Some(Power::Relay)
                     {
                         self.release(id, &doc);
+                        released = true;
                     }
                 }
             }
@@ -191,10 +193,12 @@ impl Discovery {
                 .entry(id)
                 .or_default()
                 .extend(self.views[&id].selected.keys().cloned());
+            if released && self.views[&id].supplies.len() < MAX_ANCHORS {
+                self.enumerate_supplies(drawers, id, dirty).await?;
+            }
             return Ok(());
         }
         self.retire(drawers, id);
-        let shared = scope.shared;
         self.views.insert(
             id,
             View {
@@ -204,13 +208,31 @@ impl Discovery {
                 selected: Default::default(),
             },
         );
+        self.enumerate_supplies(drawers, id, dirty).await
+    }
+
+    async fn enumerate_supplies(
+        &mut self,
+        drawers: &KeylineDrawers,
+        id: DrawerId,
+        dirty: &mut Dirty,
+    ) -> Result<(), HostError> {
+        let hive = drawers.hive();
+        let shared = self.views[&id].scope.shared;
         let subjects: BTreeSet<_> = hive
             .supplies_into(shared)
             .await
             .into_iter()
             .filter(|g| g.issuer == g.subject && g.conveys == Some(Power::Read))
             .map(|g| g.subject)
+            .filter(|subject| {
+                let doc = crate::hive::doc_id(DocumentId::from(*subject));
+                !self.views[&id].supplies.contains_key(&doc)
+            })
             .collect();
+        if subjects.is_empty() {
+            return Ok(());
+        }
         let mut docs = BTreeSet::new();
         for (subject, edges) in hive.delegations_about(&Vec::from_iter(subjects)).await {
             let doc = crate::hive::doc_id(DocumentId::from(subject));

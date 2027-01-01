@@ -44,6 +44,8 @@ use crate::schema::core_schema;
 #[path = "signed_tests.rs"]
 mod tests;
 
+const DMETA_KEY: &str = "org.example.daybook.dmeta/main";
+
 static CODEC: LazyLock<Codec> = LazyLock::new(|| {
     Codec::new(Arc::new(
         SchemaRepo::open([]).expect("the core schemas are valid"),
@@ -106,9 +108,7 @@ impl Draft {
         let gate = Gate::new(doc, &self.base);
         let datums = doc.get(automerge::ROOT, "datums").map_err(error)?;
         let accepted = |key: &DatumKey| match gate.verify(key) {
-            Verdict::Accepted {
-                native, authors, ..
-            } => Ok((native, authors)),
+            Verdict::Accepted { native, .. } => Ok(native),
             Verdict::Pending { reason, .. } | Verdict::Rejected { reason } => {
                 Err(format!("unaccepted base for {key}: {reason}"))
             }
@@ -118,20 +118,14 @@ impl Draft {
                 .map_err(|e| format!("predecessors of {key}: {e:?}"))
         };
         for key in std::mem::take(&mut self.remove) {
-            if accepted(&key)?.0.is_none() {
+            if accepted(&key)?.is_none() {
                 continue;
             }
             self.predecessors.insert(key.clone(), predecessors(&key)?);
             self.remove.insert(key);
         }
         for (key, (schema, value)) in std::mem::take(&mut self.set) {
-            let (native, authors) = accepted(&key)?;
-            if self.actor.is_none() {
-                self.actor = authors
-                    .into_iter()
-                    .find(|a| a.url == self.url)
-                    .map(|a| a.actor);
-            }
+            let native = accepted(&key)?;
             if native.is_some() {
                 let (_, map) = datums.as_ref().expect("a verified value has a datums map");
                 let current =
@@ -144,7 +138,94 @@ impl Draft {
             self.predecessors.insert(key.clone(), predecessors(&key)?);
             self.set.insert(key, (schema, value));
         }
+        if self.actor.is_none() && (!self.set.is_empty() || !self.remove.is_empty()) {
+            self.actor = self.find_actor(doc)?;
+        }
         Ok(self)
+    }
+
+    /// Scan `dmeta.actors` at `self.base` (including concurrent/conflicted maps) for an existing
+    /// UUID bound to this draft's `(actorUrl, pubkey, issuer)`, choosing the smallest match.
+    /// Runs after the `set`/`remove` pass so distinct slots and removal-only edits reuse it too.
+    fn find_actor(&self, doc: &Automerge) -> Result<Option<Uuid7>, String> {
+        let heads = self.base.as_slice();
+        let pubkey = self.public_key.to_string();
+        let issuer = self.issuer.to_string();
+        let maps =
+            |object: &automerge::ObjId, prop: &str| -> Result<Vec<automerge::ObjId>, String> {
+                let mut objects = Vec::new();
+                for (value, id) in doc.get_all_at(object, prop, heads).map_err(error)? {
+                    if value == automerge::Value::Object(automerge::ObjType::Map)
+                        && !objects.contains(&id)
+                    {
+                        objects.push(id);
+                    }
+                }
+                Ok(objects)
+            };
+        let matches_str =
+            |object: &automerge::ObjId, prop: &str, expected: &str| -> Result<bool, String> {
+                let values = doc.get_all_at(object, prop, heads).map_err(error)?;
+                Ok(!values.is_empty()
+                    && values.iter().all(|(value, _)| {
+                        matches!(
+                            value,
+                            automerge::Value::Scalar(scalar)
+                                if matches!(
+                                    scalar.as_ref(),
+                                    automerge::ScalarValue::Str(text) if text.as_str() == expected
+                                )
+                        )
+                    }))
+            };
+        let mut best: Option<Uuid7> = None;
+        for datums in maps(&automerge::ROOT, "datums")? {
+            for dmeta in maps(&datums, DMETA_KEY)? {
+                for actors in maps(&dmeta, "actors")? {
+                    for item in doc.map_range_at(&actors, .., heads) {
+                        let Ok(raw_uuid) = item.key.parse::<uuid::Uuid>() else {
+                            continue;
+                        };
+                        let Ok(uuid) = Uuid7::try_from(raw_uuid) else {
+                            continue;
+                        };
+                        if best.is_some_and(|current| uuid >= current) {
+                            continue;
+                        }
+                        for actor in maps(&actors, &item.key)? {
+                            if !matches_str(&actor, "actorUrl", &self.url)?
+                                || !matches_str(&actor, "pubkey", &pubkey)?
+                            {
+                                continue;
+                            }
+                            let mut issued = false;
+                            for delegations in maps(&actor, "delegations")? {
+                                let certs = doc
+                                    .get_all_at(&delegations, issuer.as_str(), heads)
+                                    .map_err(error)?;
+                                if !certs.is_empty()
+                                    && certs.iter().all(|(value, _)| {
+                                        matches!(
+                                            value,
+                                            automerge::Value::Scalar(scalar)
+                                                if matches!(scalar.as_ref(), automerge::ScalarValue::Bytes(_))
+                                        )
+                                    })
+                                {
+                                    issued = true;
+                                    break;
+                                }
+                            }
+                            if issued {
+                                best = Some(uuid);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(best)
     }
 
     async fn plan(self, hive: &Hive, doc_id: &DocId) -> Result<Plan, String> {

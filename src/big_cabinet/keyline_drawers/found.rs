@@ -355,79 +355,31 @@ pub async fn found_drawer<E: std::fmt::Debug>(
         });
     }
     plan.memberships(by, batch);
-    // Every metadata reader sees the docs rooted in ClearMeta at Read; relays do not see the ones
-    // in CipherMeta and MemberDocs. All three are pure read-audience groups so nobody holds Edit through
-    // them. The steward administers Owners, so Owners is also an Edit root to start each history.
-    // ManagerMeta stays separate so members and relays never learn invite counts or targets; the
-    // founder's member document is participant-controlled (only the founder's proxy holds Edit,
-    // Shared reads it, and no manager or other member holds Edit through it).
-    let seeded = crate::hive::seeded_history();
-    for (reservation, roots, history) in [
-        (
-            &descriptor_doc,
-            vec![
-                (Principal::Founded(clear_meta_ref), Power::Read),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ],
-            Some(first_history),
-        ),
-        (
-            &member_list,
-            vec![
-                (Principal::Founded(member_docs_ref), Power::Read),
-                (Principal::Founded(owners_ref), Power::Edit),
-                (Principal::Founded(drawer_ref), Power::Relay),
-            ],
-            Some(founder_history),
-        ),
-        (
-            &roster,
-            vec![
-                (Principal::Founded(clear_meta_ref), Power::Read),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ],
-            Some(roster_history),
-        ),
-        (
-            &main_inventory,
-            vec![
-                (Principal::Founded(clear_meta_ref), Power::Read),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ],
-            Some(seeded.clone()),
-        ),
-        (
-            &cipher_meta_doc,
-            vec![
-                (Principal::Founded(cipher_meta_ref), Power::Read),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ],
-            Some(seeded),
-        ),
-        (
-            &manager_meta_doc,
-            vec![
-                (Principal::Founded(manager_meta_ref), Power::Edit),
-                (Principal::Founded(owners_ref), Power::Edit),
-            ],
-            None,
-        ),
-        (
-            &member_doc_reservation,
-            vec![
-                (Principal::Founded(proxy_ref), Power::Edit),
-                (Principal::Founded(shared_ref), Power::Read),
-            ],
-            None,
-        ),
-    ] {
-        let mut founding = Founding::new().rooted(roots).reserved(reservation);
-        if let Some(history) = history {
-            founding = founding.with_history(history);
-        }
-        plan.found(by, founding.into_new_doc())
-            .map_err(|_| FoundError::Unstorable)?;
-    }
+    add_founding_docs(
+        &mut plan,
+        by,
+        FoundingDocs {
+            descriptor_doc: &descriptor_doc,
+            member_list: &member_list,
+            roster: &roster,
+            main_inventory: &main_inventory,
+            cipher_meta_doc: &cipher_meta_doc,
+            manager_meta_doc: &manager_meta_doc,
+            member_doc: &member_doc_reservation,
+            first_history,
+            founder_history,
+            roster_history,
+            owners_ref,
+            clear_meta_ref,
+            manager_meta_ref,
+            cipher_meta_ref,
+            member_docs_ref,
+            drawer_ref,
+            proxy_ref,
+            shared_ref,
+        },
+    )
+    .map_err(|()| FoundError::Unstorable)?;
     hive.write_docs(plan).await.map_err(FoundError::Plan)?;
 
     Ok(FoundedDrawer {
@@ -439,6 +391,107 @@ pub async fn found_drawer<E: std::fmt::Debug>(
             .map(|entry| (entry.role, entry.node))
             .collect(),
     })
+}
+
+struct FoundingDocs<'a> {
+    descriptor_doc: &'a DocReservation,
+    member_list: &'a DocReservation,
+    roster: &'a DocReservation,
+    main_inventory: &'a DocReservation,
+    cipher_meta_doc: &'a DocReservation,
+    manager_meta_doc: &'a DocReservation,
+    member_doc: &'a DocReservation,
+    first_history: Automerge,
+    founder_history: Automerge,
+    roster_history: Automerge,
+    owners_ref: GroupRef,
+    clear_meta_ref: GroupRef,
+    manager_meta_ref: GroupRef,
+    cipher_meta_ref: GroupRef,
+    member_docs_ref: GroupRef,
+    drawer_ref: GroupRef,
+    proxy_ref: GroupRef,
+    shared_ref: GroupRef,
+}
+
+fn add_founding_docs<D: sqlite_rs::SqliteDb>(
+    plan: &mut Plan<D, sqlite_rs::SqlError>,
+    by: keyhive_core::principal::individual::id::IndividualId,
+    docs: FoundingDocs<'_>,
+) -> Result<(), ()> {
+    // Every metadata reader sees the docs rooted in ClearMeta at Read; relays do not see the ones
+    // in CipherMeta and MemberDocs. All three are pure read-audience groups so nobody holds Edit through
+    // them. The steward administers Owners, so Owners is also an Edit root to start each history.
+    // ManagerMeta stays separate so members and relays never learn invite counts or targets; the
+    // founder's member document is participant-controlled (only the founder's proxy holds Edit,
+    // Shared reads it, and no manager or other member holds Edit through it).
+    let seeded = crate::hive::seeded_history();
+    for (reservation, roots, history) in [
+        (
+            docs.descriptor_doc,
+            vec![
+                (Principal::Founded(docs.clear_meta_ref), Power::Read),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+            ],
+            Some(docs.first_history),
+        ),
+        (
+            docs.member_list,
+            vec![
+                (Principal::Founded(docs.member_docs_ref), Power::Read),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+                (Principal::Founded(docs.drawer_ref), Power::Relay),
+            ],
+            Some(docs.founder_history),
+        ),
+        (
+            docs.roster,
+            vec![
+                (Principal::Founded(docs.clear_meta_ref), Power::Read),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+            ],
+            Some(docs.roster_history),
+        ),
+        (
+            docs.main_inventory,
+            vec![
+                (Principal::Founded(docs.clear_meta_ref), Power::Read),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+            ],
+            Some(seeded.clone()),
+        ),
+        (
+            docs.cipher_meta_doc,
+            vec![
+                (Principal::Founded(docs.cipher_meta_ref), Power::Read),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+            ],
+            Some(seeded),
+        ),
+        (
+            docs.manager_meta_doc,
+            vec![
+                (Principal::Founded(docs.manager_meta_ref), Power::Edit),
+                (Principal::Founded(docs.owners_ref), Power::Edit),
+            ],
+            None,
+        ),
+        (
+            docs.member_doc,
+            vec![
+                (Principal::Founded(docs.proxy_ref), Power::Edit),
+                (Principal::Founded(docs.shared_ref), Power::Read),
+            ],
+            None,
+        ),
+    ] {
+        let mut founding = Founding::new().rooted(roots).reserved(reservation);
+        if let Some(history) = history {
+            founding = founding.with_history(history);
+        }
+        plan.found(by, founding.into_new_doc()).map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 struct FoundingBatch {

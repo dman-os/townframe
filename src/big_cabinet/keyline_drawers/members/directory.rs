@@ -9,6 +9,7 @@ use automerge::ReadDoc;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::drawer::DrawerRosterShard;
 use big_cabinet_core::drawer::node::RoleKind;
 use big_hive::Known;
@@ -17,6 +18,7 @@ use big_hive::certificates::Delegated;
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use serde::Deserialize;
 
 use super::DrawerError;
 use super::OpenDrawer;
@@ -24,6 +26,7 @@ use crate::doc::gate::Gate;
 use crate::doc::gate::Verdict;
 use crate::hive::doc_id;
 use crate::hive::document_id;
+use crate::schema::core_schema;
 
 /// Maximum hop count when traversing chained roster shards from the founding root shard.
 pub(super) const MAX_ROSTER_SHARD_DEPTH: usize = 32;
@@ -87,6 +90,7 @@ fn shard_link_targets(doc: &automerge::Automerge) -> Result<Vec<DocId>, DrawerEr
     };
     let heads = doc.get_heads();
     let gate = Gate::new(doc, &heads);
+    let schema = core_schema(DrawerRosterShard::ID);
     let mut targets = BTreeSet::new();
     for key in doc.keys(&datums) {
         let Some(slot) = key.strip_prefix(&prefix) else {
@@ -114,15 +118,49 @@ fn shard_link_targets(doc: &automerge::Automerge) -> Result<Vec<DocId>, DrawerEr
         ) {
             continue;
         }
-        // Accept a slot when at least one live value is a map so concurrent
-        // identical links merge cleanly while tombstones/non-objects are ignored.
+        // Only follow links that decode as a DrawerRosterShard with `empty != Some(false)`
+        // (matching `index/datum_set/roster.rs`). When concurrent live values exist, keep the
+        // target if at least one live map is a valid link with `empty` absent, `true`, or `null`.
         let values = doc
             .get_all(&datums, key.as_str())
             .map_err(|error| DrawerError::Descriptor(error.to_string()))?;
-        if values
-            .iter()
-            .any(|(value, _)| matches!(value, automerge::Value::Object(ObjType::Map)))
-        {
+        let is_link = match values.as_slice() {
+            [(automerge::Value::Object(ObjType::Map), _)] => {
+                hydrate_value(doc, &datums, key.as_str().into(), schema.compiled())
+                    .ok()
+                    .and_then(|raw| DrawerRosterShard::deserialize(&raw).ok())
+                    .is_some_and(|shard| shard.empty != Some(false))
+            }
+            _ => {
+                let mut found = false;
+                for (value, obj) in &values {
+                    if !matches!(value, automerge::Value::Object(ObjType::Map)) {
+                        continue;
+                    }
+                    let empty_values = doc
+                        .get_all(obj, "empty")
+                        .map_err(|error| DrawerError::Descriptor(error.to_string()))?;
+                    let valid = empty_values.is_empty()
+                        || empty_values.iter().any(|(val, _)| {
+                            matches!(
+                                val,
+                                automerge::Value::Scalar(scalar)
+                                    if matches!(
+                                        scalar.as_ref(),
+                                        automerge::ScalarValue::Boolean(true)
+                                            | automerge::ScalarValue::Null
+                                    )
+                            )
+                        });
+                    if valid {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            }
+        };
+        if is_link {
             targets.insert(target);
         }
     }

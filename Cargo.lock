@@ -862,26 +862,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "21e4227379beff4205943696e6c3e0cd809bacdf3f0edd6e3dd153e2269571a4"
 
 [[package]]
-name = "atproto-dasl"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28d38577f468ab23e3351835f370cf34270caf290205a7e1520d352f5be4b28"
-dependencies = [
- "blake3",
- "cid",
- "futures",
- "multihash",
- "serde",
- "serde_bytes",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "atspi"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1431,7 +1411,6 @@ name = "big_cabinet"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "atproto-dasl",
  "automerge",
  "big_automata",
  "big_automata_rpc_core",
@@ -2973,17 +2952,6 @@ checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
 dependencies = [
  "ciborium-io",
  "half",
-]
-
-[[package]]
-name = "cid"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21a304f95f84d169a6f31c4d0a30d784643aaa0bbc9c1e449a2c23e963ec4971"
-dependencies = [
- "multibase",
- "multihash",
- "unsigned-varint",
 ]
 
 [[package]]
