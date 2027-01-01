@@ -19,12 +19,15 @@
 //! - a merge adds no change of its own, so it happened exactly when the target holds the source
 //!   heads the row recorded.
 
+use std::sync::Arc;
+
 use automerge::ChangeHash;
 use big_cabinet_core::dmeta::DocId;
 use big_cabinet_core::dmeta::Uuid7;
 use big_cabinet_core::doc::CommandId;
 use big_cabinet_core::doc::DocsError;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_hive::Plan;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlite_rs::Database;
@@ -42,6 +45,8 @@ pub(crate) enum Kind {
     RemoveEntry,
     ShareDoc,
     Unshare,
+    SetRole,
+    RemoveMember,
     Create,
     Write,
     Branch,
@@ -56,6 +61,8 @@ impl Kind {
             Self::RemoveEntry => "removeEntry",
             Self::ShareDoc => "shareDoc",
             Self::Unshare => "unshare",
+            Self::SetRole => "setRole",
+            Self::RemoveMember => "removeMember",
             Self::Create => "create",
             Self::Write => "write",
             Self::Branch => "branch",
@@ -78,6 +85,8 @@ pub(crate) enum Detail {
         share: big_cabinet_core::drawer::ShareId,
     },
     Unshare,
+    SetRole,
+    RemoveMember,
     /// The row's document is the branch.
     Branch {
         origin: DocId,
@@ -195,6 +204,19 @@ pub(crate) async fn record(db: &impl sqlite_rs::Executor, done: &Record) -> Resu
         return Err(SqlError::NoRows);
     }
     Ok(())
+}
+
+/// Record a command in the transaction of the plan that is its whole effect. A plan runs one such
+/// closure.
+pub(crate) fn record_in<E>(plan: &mut Plan<Database, E>, done: Record)
+where
+    E: From<SqlError> + Send + 'static,
+{
+    let done = Arc::new(done);
+    plan.with_rows(move |tx| {
+        let done = Arc::clone(&done);
+        Box::pin(async move { Ok(record(tx, &done).await?) })
+    });
 }
 
 impl Commands {
@@ -364,6 +386,8 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
             "removeEntry" => Kind::RemoveEntry,
             "shareDoc" => Kind::ShareDoc,
             "unshare" => Kind::Unshare,
+            "setRole" => Kind::SetRole,
+            "removeMember" => Kind::RemoveMember,
             "create" => Kind::Create,
             "write" => Kind::Write,
             "branch" => Kind::Branch,

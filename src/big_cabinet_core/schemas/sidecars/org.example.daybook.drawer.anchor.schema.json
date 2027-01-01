@@ -6,7 +6,7 @@
       "description": "Published by a single drawer proxy. A route is not an endorsement or a receipt.",
       "properties": {
         "drawer": {
-          "$ref": "#/$defs/GroupKey"
+          "$ref": "#/$defs/DrawerId"
         },
         "expiresAt": {
           "format": "date-time",
@@ -31,6 +31,9 @@
       "title": "DrawerAnchor",
       "type": "object",
       "x-lexicon-id": "org.example.daybook.drawer.anchor"
+    },
+    "DrawerId": {
+      "type": "string"
     },
     "GroupKey": {
       "type": "string"

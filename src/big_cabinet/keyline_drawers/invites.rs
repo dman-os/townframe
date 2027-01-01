@@ -25,7 +25,6 @@ use big_cabinet_core::drawer::service::SubmitInviteBid;
 use big_cabinet_core::drawer::service::SubmittedBidState;
 use big_cabinet_core::drawer::service::SubmittedBidView;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
-use big_cabinet_core::drawer::views::MemberLevel;
 use big_cabinet_core::invite::Invite;
 use big_cabinet_core::invite::InviteAdmission;
 use big_cabinet_core::invite::InviteBid;
@@ -36,6 +35,7 @@ use big_cabinet_core::invite::InviteLinkV1;
 use big_cabinet_core::invite::InviteRecord;
 use big_cabinet_core::invite::InviteRecordStatus;
 use big_cabinet_core::invite::KnownInviteAdmissionStatus;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use big_cabinet_core::invite::KnownInviteKind;
 use big_cabinet_core::invite::KnownInviteRecordStatus;
 use big_cabinet_core::invite::SecretBytes;
@@ -270,7 +270,10 @@ impl KeylineDrawers {
             .await
             .map_err(|e| InviteHostError::Failed(format!("reader card: {e}")))?;
         invite_open
-            .add_member(Identifier::from(reader_card.id()), MemberLevel::Read)
+            .admit(
+                Identifier::from(reader_card.id()),
+                KnownInviteGrantRole::MemberRead,
+            )
             .await?;
 
         Ok(invite_open)

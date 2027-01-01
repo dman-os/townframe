@@ -171,16 +171,9 @@ fn invite_link_round_trips_binary_bare_and_fragment_urls_and_rejects_bad_envelop
             vec![],
         ),
     ] {
-        let wire = postcard::to_allocvec(&(
-            kind,
-            [1u8; 32],
-            [3u8; 32],
-            reader,
-            addrs,
-            card,
-            None::<u64>,
-        ))
-        .unwrap();
+        let wire =
+            postcard::to_allocvec(&(kind, [1u8; 32], [3u8; 32], reader, addrs, card, None::<u64>))
+                .unwrap();
         let mut env = vec![1u8];
         env.extend_from_slice(&wire);
         assert_eq!(

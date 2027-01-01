@@ -47,9 +47,6 @@
           ],
           "type": "string"
         },
-        "inviteDescriptor": {
-          "type": "string"
-        },
         "inviteDoc": {
           "type": "string"
         },
@@ -95,7 +92,6 @@
       },
       "required": [
         "inviteDrawer",
-        "inviteDescriptor",
         "inviteDoc",
         "kind",
         "grantRole",

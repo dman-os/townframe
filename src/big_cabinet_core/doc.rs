@@ -506,8 +506,9 @@ pub struct WriteDatums {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandId>,
     /// The drawer the write is made through: the write is signed, attributed and sealed as this
-    /// node's realm device in that drawer (ADR 073 section 7), and is refused when the doc is not
-    /// listed in it or the realm does not stand there at write level. A write never infers it.
+    /// node's realm device in that drawer (ADR 073 section 7), and is refused when that device can't
+    /// edit the doc. The drawer need not list it: its own metadata docs are written this way too.
+    /// A write never infers it.
     pub drawer: DrawerId,
     pub doc_id: DocId,
     pub mode: WriteMode,

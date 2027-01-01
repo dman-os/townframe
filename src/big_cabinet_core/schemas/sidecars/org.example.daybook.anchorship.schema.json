@@ -25,7 +25,7 @@
           ]
         },
         "drawer": {
-          "$ref": "#/$defs/DrawerRef"
+          "$ref": "#/$defs/DrawerId"
         },
         "expiresAt": {
           "format": "date-time",
@@ -113,26 +113,7 @@
     "DrawerId": {
       "type": "string"
     },
-    "DrawerRef": {
-      "description": "A drawer as it is named where it travels: in invite tickets, in the records a node keeps of the\ndrawers it knows, and in links.\n\nThe descriptor's id travels with the drawer id because finding it from the drawer id alone\nmeans reading the Drawer node's closure (the reverse edge, ADR 073 section 5), which costs\nevery membership certificate of the drawer. A node that holds a `DrawerRef` goes straight to\nthe descriptor and verifies from the descriptor that it names this drawer\n([`DrawerDescriptor::drawer`]).",
-      "properties": {
-        "descriptor": {
-          "$ref": "#/$defs/ObjKey"
-        },
-        "drawer": {
-          "$ref": "#/$defs/DrawerId"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
     "GroupKey": {
-      "type": "string"
-    },
-    "ObjKey": {
       "type": "string"
     }
   },

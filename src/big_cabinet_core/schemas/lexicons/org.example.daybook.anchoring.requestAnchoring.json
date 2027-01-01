@@ -1,20 +1,5 @@
 {
   "defs": {
-    "DrawerRef": {
-      "properties": {
-        "descriptor": {
-          "type": "string"
-        },
-        "drawer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
     "Limits": {
       "properties": {
         "bytes": {
@@ -42,7 +27,7 @@
     "Outcome": {
       "type": "unknown"
     },
-    "PreparedAdmission": {
+    "RelayOffer": {
       "properties": {
         "card": {
           "type": "string"
@@ -66,6 +51,9 @@
     },
     "RequestAnchoring": {
       "properties": {
+        "drawer": {
+          "type": "string"
+        },
         "expiresAtMs": {
           "type": "integer"
         },
@@ -83,10 +71,6 @@
           "ref": "#Limits",
           "type": "ref"
         },
-        "reference": {
-          "ref": "#DrawerRef",
-          "type": "ref"
-        },
         "request": {
           "items": {
             "maximum": 255,
@@ -100,7 +84,7 @@
       },
       "required": [
         "request",
-        "reference",
+        "drawer",
         "introducer",
         "expiresAtMs",
         "limits"
@@ -126,7 +110,7 @@
           "type": "array"
         },
         "offer": {
-          "ref": "#PreparedAdmission",
+          "ref": "#RelayOffer",
           "type": "ref"
         },
         "outcome": {

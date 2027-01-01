@@ -42,7 +42,7 @@ pub struct Reservation {
     pub id: [u8; 16],
     pub terms: RequestAnchoring,
     pub deadline: i64,
-    pub offer: Option<crate::drawer::service::PreparedAdmission>,
+    pub offer: Option<RelayOffer>,
     pub outcome: Outcome,
 }
 
@@ -55,6 +55,18 @@ pub struct CompleteAnchoring {
     /// from before this field leave it out, and are answered at once.
     #[serde(default)]
     pub wait_ms: u32,
+}
+
+/// Who a host will be in the drawer it was asked to store: what its owner needs to let it in as a relay.
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayOffer {
+    pub group: GroupKey,
+    /// Contact card for the realm's device, in lowercase base32. It identifies only this realm.
+    pub card: String,
+    /// Opaque signed proof of the group, in lowercase base32, for the drawer's owner to verify.
+    pub proof: Vec<String>,
 }
 
 /// Discovery is a read on the authenticated session, not an enrollment operation.

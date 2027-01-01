@@ -863,6 +863,13 @@ async fn a_relay_invite_admits_the_realm_into_the_relays_role() {
             .is_none_or(|head| head.tree_rev == 0),
         "no ciphertext of it reached the relay"
     );
+    let docs = crate::keyline_drawers::titles::tests::Docs::boot(&bob.drawers).await;
+    docs.read(&open.drawer().doc()).await.unwrap();
+    assert_eq!(
+        docs.read(&doc).await,
+        Err(big_cabinet_core::doc::DocsError::Denied)
+    );
+    docs.stop().await;
     drop(open);
     bob.shutdown().await;
     alice.shutdown().await;
@@ -1107,7 +1114,10 @@ async fn commitment_mismatch_discards_unbound_proxy_and_expiry_holds() {
         .await
         .unwrap();
     decoy_open
-        .add_member(id_of(spoofed_bid.offered_group), MemberLevel::Edit)
+        .admit(
+            id_of(spoofed_bid.offered_group),
+            KnownInviteGrantRole::MemberEdit,
+        )
         .await
         .unwrap();
     alice
@@ -1183,7 +1193,9 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
             .welcome_keyhive_events(open.acting().steward, group, device, &offer.proof)
             .await
             .unwrap();
-        open.add_member_manager(group).await.unwrap();
+        open.admit(group, KnownInviteGrantRole::MemberManager)
+            .await
+            .unwrap();
         owner
             .endpoint
             .connect_individual(
@@ -1240,7 +1252,7 @@ async fn only_the_surviving_manager_receives_invites_issued_after_rotation() {
         .tree_rev;
     // Keep the departed manager on stale credentials while the owner rotates and writes.
     removed.endpoint.unserve(departed.device).await;
-    open.rotate(id_of(departed.group)).await.unwrap();
+    open.remove(id_of(departed.group), None).await.unwrap();
     assert_eq!(
         owner
             .test
@@ -1523,8 +1535,8 @@ async fn admitted_participant_edits_placeholder_profile_offline_and_removal_revo
 
     // Removing the participant revokes the role grant and the direct profile grant together
     // (ADR 086 section 3, ADR 085 section 7).
-    let open = alice.drawers.open_drawer(target).await.unwrap();
-    open.remove_member(id_of(bob_realm.group)).await.unwrap();
+    let mut open = alice.drawers.open_drawer(target).await.unwrap();
+    open.remove(id_of(bob_realm.group), None).await.unwrap();
     let profile_node =
         Identifier::from_bytes(profile_doc.to_bytes32().expect("a doc id is 32 bytes")).unwrap();
     assert_eq!(
@@ -1847,8 +1859,11 @@ async fn disconnected_bidder_collects_admission_after_the_manager_stops() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_change_the_title() {
-    use crate::keyline_drawers::members::DrawerError;
+    use big_cabinet_core::doc::DocsError;
+    use big_cabinet_core::text::TITLE;
+
     use crate::keyline_drawers::titles::DrawerText;
+    use crate::keyline_drawers::titles::tests::Docs;
 
     let mesh = Mesh::start();
     let alice = Site::boot(0, &mesh).await;
@@ -1858,15 +1873,26 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .create(DocKind::everything(), false)
         .await
         .unwrap();
-    let title = |title: &str| DrawerText {
-        title: Some(title.into()),
-        description: None,
-    };
-    alice
+    let cipher_meta = &alice
         .drawers
-        .change_text(target, title("Project Oak"), false)
+        .open_drawer(target)
         .await
-        .unwrap();
+        .unwrap()
+        .cipher_meta_doc()
+        .unwrap()
+        .clone();
+    let (alice_docs, bob_docs) = (
+        Docs::boot(&alice.drawers).await,
+        Docs::boot(&bob.drawers).await,
+    );
+    let clear_meta = &target.doc();
+    let entitle = async |doc, title| {
+        alice_docs
+            .write(target, doc, &[(TITLE, title)])
+            .await
+            .unwrap();
+    };
+    entitle(clear_meta, Some("Project Oak")).await;
 
     let invite = async |title: Option<&str>, summary: Option<&str>| {
         let notice = InviteNotice {
@@ -1896,11 +1922,7 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
     invite(Some("Oak"), Some("Join us")).await;
 
     // A summary is not permission to publish the member-only title or the descriptor title.
-    alice
-        .drawers
-        .change_text(target, title("Secret plans"), /*sensitive*/ true)
-        .await
-        .unwrap();
+    entitle(cipher_meta, Some("Secret plans")).await;
     let issued = invite(None, Some("Join us")).await;
 
     let bid = bob
@@ -1945,33 +1967,31 @@ async fn an_invite_shows_only_the_stated_notice_and_a_member_can_read_but_not_ch
         .unwrap();
     let bob_reads = async |expected: &str| {
         until(&format!("bob reads {expected}"), || async {
-            bob.drawers.drawer_text(target).await.unwrap() == title(expected)
+            bob.drawers.drawer_text(target).await.unwrap()
+                == DrawerText {
+                    title: Some(expected.into()),
+                    description: None,
+                }
         })
         .await;
     };
     bob_reads("Secret plans").await;
-    alice
-        .drawers
-        .change_text(target, title(""), /*sensitive*/ true)
-        .await
-        .unwrap();
+    entitle(cipher_meta, None).await;
     bob_reads("Project Oak").await;
-    alice
-        .drawers
-        .change_text(target, title("Project Elm"), false)
-        .await
-        .unwrap();
+    entitle(clear_meta, Some("Project Elm")).await;
     bob_reads("Project Elm").await;
 
-    let refused = bob
-        .drawers
-        .change_text(target, title("Project Bob"), false)
-        .await;
-    assert!(
-        matches!(refused, Err(HostError::Drawer(DrawerError::Denied { .. }))),
-        "{refused:?}"
-    );
+    for doc in [clear_meta, cipher_meta] {
+        assert_eq!(
+            bob_docs
+                .write(target, doc, &[(TITLE, Some("Project Bob"))])
+                .await,
+            Err(DocsError::Denied)
+        );
+    }
 
+    alice_docs.stop().await;
+    bob_docs.stop().await;
     alice.shutdown().await;
     bob.shutdown().await;
 }

@@ -29,7 +29,6 @@ docs.queryDatumRefs request.capability
 docs.unsafeInspectDatum request.capability
 drawers.addInventory request.capability
 drawers.changeMembers request.capability
-drawers.changeText request.capability
 drawers.createDrawer request.capability
 drawers.defaultDrawer request.capability
 drawers.describeDrawer output.realmDefault

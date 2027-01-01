@@ -12,6 +12,7 @@ use big_cabinet_core::authority::Rights;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::MemberId;
 use big_cabinet_core::drawer::Share;
 use big_cabinet_core::drawer::node::DocKind;
 use big_cabinet_core::drawer::node::DrawerId;
@@ -20,9 +21,7 @@ use big_cabinet_core::drawer::service::AddEntry;
 use big_cabinet_core::drawer::service::AddInventory;
 use big_cabinet_core::drawer::service::Added;
 use big_cabinet_core::drawer::service::AddedInventory;
-use big_cabinet_core::drawer::service::ChangeMembers;
 use big_cabinet_core::drawer::service::ChangeProfile;
-use big_cabinet_core::drawer::service::ChangeText;
 use big_cabinet_core::drawer::service::CreateDrawer;
 use big_cabinet_core::drawer::service::DefaultDrawer;
 use big_cabinet_core::drawer::service::DescribeAccess;
@@ -45,25 +44,23 @@ use big_cabinet_core::drawer::service::FetchedProfile;
 use big_cabinet_core::drawer::service::HostScope;
 use big_cabinet_core::drawer::service::InventoryMetadata;
 use big_cabinet_core::drawer::service::IssueInvite;
-use big_cabinet_core::drawer::service::ItemAccess;
 use big_cabinet_core::drawer::service::IssuedInvite;
+use big_cabinet_core::drawer::service::ItemAccess;
 use big_cabinet_core::drawer::service::ListDrawers;
 use big_cabinet_core::drawer::service::ListEntries;
 use big_cabinet_core::drawer::service::ListInvites;
 use big_cabinet_core::drawer::service::ListMembers;
 use big_cabinet_core::drawer::service::ListSubmittedBids;
 use big_cabinet_core::drawer::service::ManageInvite;
-use big_cabinet_core::drawer::service::MemberChange;
 use big_cabinet_core::drawer::service::MintHostCapability;
 use big_cabinet_core::drawer::service::OpenInvite;
 use big_cabinet_core::drawer::service::OpenedInvite;
 use big_cabinet_core::drawer::service::OwnProfile;
-use big_cabinet_core::drawer::service::PrepareAdmission;
-use big_cabinet_core::drawer::service::PreparedAdmission;
 use big_cabinet_core::drawer::service::PresentProfile;
-use big_cabinet_core::drawer::service::PrincipalKey;
 use big_cabinet_core::drawer::service::RemoveEntry;
+use big_cabinet_core::drawer::service::RemoveMember;
 use big_cabinet_core::drawer::service::Removed;
+use big_cabinet_core::drawer::service::SetRole;
 use big_cabinet_core::drawer::service::ShareDoc;
 use big_cabinet_core::drawer::service::Shared;
 use big_cabinet_core::drawer::service::SubmitInviteBid;
@@ -71,7 +68,6 @@ use big_cabinet_core::drawer::service::SubmittedBids;
 use big_cabinet_core::drawer::service::SubmittedInviteBid;
 use big_cabinet_core::drawer::service::Unshare;
 use big_cabinet_core::drawer::views::Permitted;
-use keyhive_crypto::identifier::Identifier;
 use secret_utils_rs::SecretStore;
 use service_client_core_rs::transport::Client;
 use service_client_core_rs::transport::Transport;
@@ -87,7 +83,9 @@ use sqlite_rs::Database;
 
 use super::host::HostError;
 use super::host::KeylineDrawers;
+use super::host::entries::Command;
 use super::host::entries::Made;
+use super::host::members::change_member;
 use super::invites::InviteHostError;
 use super::invites::InviteNetwork;
 use super::members::DrawerError;
@@ -97,6 +95,7 @@ use super::titles::DrawerText;
 use crate::authority::DomainAuthority;
 use crate::capability::DomainCapabilities;
 use crate::capability::Invocation;
+use crate::doc::commands::Kind;
 use crate::hive::Hive;
 use crate::index::datum_set::DatumSetStore;
 
@@ -208,7 +207,6 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
             DrawerError::Absent | DrawerError::Unreadable | DrawerError::NotADescriptor,
         )
         | HostError::NoRealm(_) => drawer.map_or(DrawersError::Failed, DrawersError::UnknownDrawer),
-        HostError::NoSensitiveRoot(_) => DrawersError::OperationUnavailable,
         HostError::Realm(RealmError::System(_)) => DrawersError::SystemDrawer,
         HostError::NotListed(doc) => DrawersError::NotListed { doc: doc.clone() },
         HostError::UnknownShare(share) => DrawersError::UnknownShare {
@@ -261,10 +259,6 @@ fn host_error(error: HostError, drawer: Option<DrawerId>) -> DrawersError {
         | HostError::Realm(_)
         | HostError::Proxy(_) => DrawersError::Failed,
     }
-}
-
-fn individual_key(key: PrincipalKey) -> Result<Identifier, DrawersError> {
-    Identifier::from_bytes(key.0).map_err(|_| DrawersError::InvalidKey(key))
 }
 
 struct Caller {
@@ -512,7 +506,7 @@ impl DrawersService {
             .group;
         Ok(DrawerMembers {
             drawer: params.drawer,
-            you,
+            you: MemberId(you),
             members,
         })
     }
@@ -646,27 +640,6 @@ impl DrawersService {
         .map_err(|error| host_error(error, Some(from)))
     }
 
-    async fn prepare_admission(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: PrepareAdmission,
-    ) -> Result<PreparedAdmission, DrawersError> {
-        let caller = self.caller(context, metadata, params.capability).await?;
-        caller.names(params.drawer, DrawerAccess::Write)?;
-        let admission = self
-            .drawers
-            .prepare_admission(params.drawer)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))?;
-        let text = |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(bytes).to_lowercase();
-        Ok(PreparedAdmission {
-            group: admission.group,
-            card: text(&admission.card.to_bytes()),
-            proof: admission.proof.iter().map(|event| text(event)).collect(),
-        })
-    }
-
     async fn dismiss(
         &self,
         context: &RequestContext,
@@ -691,61 +664,54 @@ impl DrawersService {
             .map_err(|error| host_error(error.into(), Some(drawer)))
     }
 
-    async fn change_members(
+    async fn set_role(
         &self,
         context: &RequestContext,
         metadata: &HttpMetadata,
-        params: ChangeMembers,
+        params: SetRole,
     ) -> Result<(), DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
+        let caller = self.caller(context, metadata, None).await?;
         caller.names(params.drawer, DrawerAccess::Admin)?;
-        let mut open = self
-            .drawers
-            .open_drawer(params.drawer)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))?;
-        match &params.change {
-            MemberChange::RemoveMember { .. }
-            | MemberChange::RemoveCurator { .. }
-            | MemberChange::RemoveMemberManager { .. }
-            | MemberChange::RemoveRelay { .. } => {}
-            MemberChange::AddMember { .. }
-            | MemberChange::InviteProvisionally { .. }
-            | MemberChange::SetRole { .. }
-            | MemberChange::AddCurator { .. }
-            | MemberChange::AddMemberManager { .. }
-            | MemberChange::AddRelay { .. } => self.require_shareable(params.drawer).await?,
-        }
-        let outcome = match params.change {
-            MemberChange::AddMember { who, level } => {
-                open.add_member(individual_key(who)?, level).await
-            }
-            MemberChange::InviteProvisionally { who, level } => {
-                open.invite_provisionally(individual_key(who)?, level).await
-            }
-            MemberChange::RemoveMember { who } => open.remove_member(individual_key(who)?).await,
-            MemberChange::SetRole { who, role } => open.set_role(individual_key(who)?, role).await,
-            MemberChange::AddCurator { who } => open.add_curator(individual_key(who)?).await,
-            MemberChange::RemoveCurator { who } => open.remove_curator(individual_key(who)?).await,
-            MemberChange::AddMemberManager { who } => {
-                open.add_member_manager(individual_key(who)?).await
-            }
-            MemberChange::RemoveMemberManager { who } => {
-                open.rotate(individual_key(who)?)
-                    .await
-                    .map_err(|error| host_error(error.into(), Some(params.drawer)))?;
-                return self
-                    .drawers
-                    .track(&open)
-                    .await
-                    .map_err(|error| host_error(error, Some(params.drawer)));
-            }
-            MemberChange::AddRelay { who } => open.add_relay(individual_key(who)?).await,
-            MemberChange::RemoveRelay { who } => open.remove_relay(individual_key(who)?).await,
+        self.require_shareable(params.drawer).await?;
+        let SetRole {
+            command,
+            drawer,
+            member,
+            role,
+        } = params;
+        let command = Command {
+            id: command,
+            kind: Kind::SetRole,
+            actor: caller.actor,
+            digest: crate::doc::pipeline::digest(&("setRole", caller.origin, drawer, member, role)),
         };
-        outcome.map_err(|error| host_error(error.into(), Some(params.drawer)))
+        change_member(&self.drawers, command, drawer, member, Some(role))
+            .await
+            .map_err(|error| host_error(error, Some(drawer)))
+    }
+
+    async fn remove_member(
+        &self,
+        context: &RequestContext,
+        metadata: &HttpMetadata,
+        params: RemoveMember,
+    ) -> Result<(), DrawersError> {
+        let caller = self.caller(context, metadata, None).await?;
+        caller.names(params.drawer, DrawerAccess::Admin)?;
+        let RemoveMember {
+            command,
+            drawer,
+            member,
+        } = params;
+        let command = Command {
+            id: command,
+            kind: Kind::RemoveMember,
+            actor: caller.actor,
+            digest: crate::doc::pipeline::digest(&("removeMember", caller.origin, drawer, member)),
+        };
+        change_member(&self.drawers, command, drawer, member, None)
+            .await
+            .map_err(|error| host_error(error, Some(drawer)))
     }
 
     async fn add_inventory(
@@ -772,26 +738,6 @@ impl DrawersService {
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
         Ok(AddedInventory { doc })
-    }
-
-    async fn change_text(
-        &self,
-        context: &RequestContext,
-        metadata: &HttpMetadata,
-        params: ChangeText,
-    ) -> Result<(), DrawersError> {
-        let caller = self
-            .caller(context, metadata, params.capability.into())
-            .await?;
-        caller.names(params.drawer, DrawerAccess::Admin)?;
-        let change = DrawerText {
-            title: params.title,
-            description: params.description,
-        };
-        self.drawers
-            .change_text(params.drawer, change, params.sensitive)
-            .await
-            .map_err(|error| host_error(error, Some(params.drawer)))
     }
 
     async fn issue_invite(
@@ -928,7 +874,7 @@ impl DrawersService {
         caller.names(params.drawer, DrawerAccess::Admin)?;
         let outcome = self
             .drawers
-            .fetch_profile(params.drawer, params.proxy)
+            .fetch_profile(params.drawer, params.member)
             .await
             .map_err(|error| host_error(error, Some(params.drawer)))?;
         Ok(FetchedProfile { outcome })
@@ -979,10 +925,9 @@ handle! {
     RemoveEntry => Removed, remove_entry;
     ShareDoc => Shared, share_doc;
     Unshare => (), unshare;
-    PrepareAdmission => PreparedAdmission, prepare_admission;
     DismissDrawer => (), dismiss;
-    ChangeMembers => (), change_members;
-    ChangeText => (), change_text;
+    SetRole => (), set_role;
+    RemoveMember => (), remove_member;
     AddInventory => AddedInventory, add_inventory;
     IssueInvite => IssuedInvite, issue_invite;
     ListInvites => DrawerInvites, list_invites;
@@ -1011,10 +956,9 @@ service_utils_rs::bind_service_protocol! {
             RemoveEntry(RemoveEntry),
             ShareDoc(ShareDoc),
             Unshare(Unshare),
-            PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
-            ChangeMembers(ChangeMembers),
-            ChangeText(ChangeText),
+            SetRole(SetRole),
+            RemoveMember(RemoveMember),
             AddInventory(AddInventory),
             IssueInvite(IssueInvite),
             ListInvites(ListInvites),

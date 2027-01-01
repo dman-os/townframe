@@ -394,9 +394,9 @@ pub(crate) async fn editor_fixture() -> (Arc<Hive>, Acting, Arc<KeylineDrawers>,
     );
     let admission = drawers.prepare_admission(founded.drawer).await.unwrap();
     owner
-        .add_member(
+        .admit(
             Identifier::from_bytes(admission.group.0).unwrap(),
-            MemberLevel::Edit,
+            big_cabinet_core::invite::KnownInviteGrantRole::MemberEdit,
         )
         .await
         .unwrap();

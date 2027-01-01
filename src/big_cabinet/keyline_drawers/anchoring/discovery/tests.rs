@@ -1,5 +1,5 @@
 use big_cabinet_core::drawer::node::DocKind;
-use big_cabinet_core::drawer::views::MemberLevel;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 
 use super::*;
 use crate::keyline_drawers::descriptor_doc;
@@ -38,7 +38,7 @@ async fn unlisted_supply_is_followed_and_a_role_cut_retires_the_live_reason() {
         .unwrap(),
     );
     let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    let owner = drawers.open_drawer(drawer).await.unwrap();
+    let mut owner = drawers.open_drawer(drawer).await.unwrap();
     let realm = test.people[0].invitee(&hive, drawer).await;
     let proxy = Identifier::from_bytes(realm.group.0).unwrap();
     owner.add_relay(proxy).await.unwrap();
@@ -75,7 +75,7 @@ async fn unlisted_supply_is_followed_and_a_role_cut_retires_the_live_reason() {
         previous = Some(doc);
         last = Some(attempt);
     }
-    owner.remove_relay(proxy).await.unwrap();
+    owner.remove(proxy, None).await.unwrap();
     drawers.anchor_demands.wake.notified().await;
     drawers.anchor_demands.drain(&mut dialer, Timestamp::now());
     let last = last.unwrap();
@@ -108,9 +108,9 @@ async fn participants() -> (OpenDrawer, OpenDrawer, OpenDrawer) {
     let reader = people[1].invitee(&hive, drawer).await;
     let relay = people[2].invitee(&hive, drawer).await;
     owner
-        .add_member(
+        .admit(
             Identifier::from_bytes(reader.group.0).unwrap(),
-            MemberLevel::Read,
+            KnownInviteGrantRole::MemberRead,
         )
         .await
         .unwrap();
@@ -125,8 +125,8 @@ async fn participants() -> (OpenDrawer, OpenDrawer, OpenDrawer) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reader_volunteers_without_meta_disclosure_and_loses_standing() {
-    let (owner, reader, relay) = participants().await;
-    let hive = owner.hive();
+    let (mut owner, reader, relay) = participants().await;
+    let hive = Arc::clone(owner.hive());
     let until = Timestamp::from_second(200).unwrap();
     let now = Timestamp::from_second(100).unwrap();
     let doc = announce(&reader, None, vec!["dnode:iroh:a".into()], until)
@@ -150,13 +150,19 @@ async fn reader_volunteers_without_meta_disclosure_and_loses_standing() {
         doc_id: doc.clone(),
         datum_key: DatumKey::from_text(DrawerAnchor::ID, "main").unwrap(),
     };
-    assert_eq!(scope.resolve(hive, &route, now).await.unwrap().len(), 1);
-    assert!(scope.resolve(hive, &route, until).await.unwrap().is_empty());
+    assert_eq!(scope.resolve(&hive, &route, now).await.unwrap().len(), 1);
+    assert!(
+        scope
+            .resolve(&hive, &route, until)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         Scope::new(&relay)
             .await
             .unwrap()
-            .resolve(hive, &route, now)
+            .resolve(&hive, &route, now)
             .await
             .unwrap()
             .is_empty()
@@ -172,18 +178,20 @@ async fn reader_volunteers_without_meta_disclosure_and_loses_standing() {
         .unwrap(),
         doc
     );
-    let demands = scope.resolve(hive, &route, now).await.unwrap();
+    let demands = scope.resolve(&hive, &route, now).await.unwrap();
     assert_eq!(demands[0].1.contact.addresses[0].target(), "b");
     owner
-        .remove_member(Identifier::from_bytes(reader.acting().group.0).unwrap())
+        .remove(
+            Identifier::from_bytes(reader.acting().group.0).unwrap(),
+            None,
+        )
         .await
         .unwrap();
-    assert!(scope.resolve(hive, &route, now).await.unwrap().is_empty());
+    assert!(scope.resolve(&hive, &route, now).await.unwrap().is_empty());
     assert!(matches!(
         announce(&reader, Some(doc), vec!["dnode:iroh:c".into()], until).await,
         Err(Error::Standing)
     ));
-    let hive = Arc::clone(hive);
     drop((owner, reader, relay));
     hive.shutdown().await;
 }

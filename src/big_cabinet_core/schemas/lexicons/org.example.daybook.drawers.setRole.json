@@ -1,62 +1,40 @@
 {
   "defs": {
-    "DrawerRef": {
-      "properties": {
-        "descriptor": {
-          "type": "string"
-        },
-        "drawer": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
+    "AssignableRole": {
+      "enum": [
+        "memberRead",
+        "memberEdit",
+        "curator",
+        "memberManager"
       ],
-      "type": "object"
+      "type": "string"
     },
-    "PrepareAdmission": {
-      "nullable": [
-        "capability"
-      ],
+    "SetRole": {
       "properties": {
-        "capability": {
+        "command": {
           "type": "string"
         },
         "drawer": {
-          "ref": "#DrawerRef",
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "role": {
+          "ref": "#AssignableRole",
           "type": "ref"
         }
       },
       "required": [
-        "drawer"
-      ],
-      "type": "object"
-    },
-    "PreparedAdmission": {
-      "properties": {
-        "card": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "proof": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "group",
-        "card",
-        "proof"
+        "command",
+        "drawer",
+        "member",
+        "role"
       ],
       "type": "object"
     },
     "main": {
-      "description": "Prepare this node to be admitted to `drawer`: it mints its realm proxy there (ADR 073 section\n7) and answers the realm's group, the principal the inviter admits. The drawer is followed once\nthe admission arrives.",
+      "description": "Move somebody who is in the drawer to another role, in one step: nobody ever sees them with two\nroles or with none. It lets nobody in, which only an invite does. Requires a member manager or an\nowner, and an owner to move a member manager.\n\nWhat a curator listed stays listed. A document that only their own access conveyed is no longer\nreadable to the others.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -88,11 +66,7 @@
           "name": "UnknownDrawer"
         },
         {
-          "description": "A request named a key that is not a valid public key.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "The named key has no membership of the drawer that this change could move.",
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
           "name": "NotAMember"
         },
         {
@@ -143,20 +117,13 @@
       "input": {
         "encoding": "application/json",
         "schema": {
-          "ref": "#PrepareAdmission",
-          "type": "ref"
-        }
-      },
-      "output": {
-        "encoding": "application/json",
-        "schema": {
-          "ref": "#PreparedAdmission",
+          "ref": "#SetRole",
           "type": "ref"
         }
       },
       "type": "procedure"
     }
   },
-  "id": "org.example.daybook.drawers.prepareAdmission",
+  "id": "org.example.daybook.drawers.setRole",
   "lexicon": 1
 }

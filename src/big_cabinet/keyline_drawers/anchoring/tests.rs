@@ -8,6 +8,7 @@ use big_cabinet_core::anchoring::Status;
 use big_cabinet_core::dnode::DnodeAddress;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::invite::KnownInviteGrantRole;
 use jiff::Timestamp;
 use keyhive_crypto::identifier::Identifier;
 
@@ -176,7 +177,7 @@ async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one()
     let drawer = drawers.default_drawer().await.unwrap();
     let (store, id, offered) = offered(&drawers, drawer).await;
     let proxy = Identifier::from_bytes(offered.member.unwrap().0).unwrap();
-    let owner = drawers.open_drawer(drawer).await.unwrap();
+    let mut owner = drawers.open_drawer(drawer).await.unwrap();
     let root = owner.node();
     let place = async |record: &Anchorship| {
         store
@@ -204,7 +205,7 @@ async fn only_a_live_reservation_can_create_a_relay_seat_and_never_restore_one()
         node.hive.agent_access_on(proxy, root).await,
         Some(Power::Relay)
     );
-    owner.remove_relay(proxy).await.unwrap();
+    owner.remove(proxy, None).await.unwrap();
     assert!(matches!(place(&offered).await, Err(Error::Standing)));
     assert_eq!(node.hive.agent_access_on(proxy, root).await, None);
     drop((owner, store, drawers));
@@ -243,7 +244,6 @@ async fn an_incomplete_member_directory_cannot_bootstrap_a_relay_seat() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
-    use big_cabinet_core::drawer::views::MemberLevel;
     use big_cabinet_core::invite::decode_b64url;
     use keyhive_core::contact_card::ContactCard;
 
@@ -259,7 +259,10 @@ async fn requester_rejects_a_relay_device_that_also_gained_plaintext_access() {
     let bytes = decode_b64url(pending.device_card.as_deref().unwrap()).unwrap();
     let device = ContactCard::from_bytes(&bytes).unwrap().id().into();
     let drawer = drawers.open_drawer(drawer).await.unwrap();
-    drawer.add_member(device, MemberLevel::Read).await.unwrap();
+    drawer
+        .admit(device, KnownInviteGrantRole::MemberRead)
+        .await
+        .unwrap();
     assert!(matches!(
         store.place_request(id, &pending, routes).await,
         Err(Error::Standing)

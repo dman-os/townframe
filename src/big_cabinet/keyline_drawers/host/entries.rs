@@ -806,7 +806,6 @@ async fn commit<'a>(
     edits: impl Fn() -> BoxFuture<'a, Result<Vec<RosterEdit>, HostError>> + Send,
     done: Record,
 ) -> Result<(), HostError> {
-    let done = Arc::new(done);
     loop {
         let edits = edits().await?;
         if edits.is_empty() && signed.is_none() {
@@ -822,11 +821,7 @@ async fn commit<'a>(
         for (handle, edit) in edits {
             plan.edit(&handle, device, edit);
         }
-        let row = Arc::clone(&done);
-        plan.with_rows(move |tx| {
-            let row = Arc::clone(&row);
-            Box::pin(async move { commands::record(tx, &row).await })
-        });
+        commands::record_in(&mut plan, done.clone());
         match drawers.hive.write_docs(plan).await {
             Ok(_) | Err(PlanError::Rows(SqlError::NoRows)) => return Ok(()),
             Err(PlanError::Refused {
@@ -839,16 +834,16 @@ async fn commit<'a>(
 }
 
 /// One write command of this service, matched against the ledger.
-struct Command {
-    id: CommandId,
-    kind: Kind,
-    actor: Uuid7,
-    digest: [u8; 32],
+pub(in crate::keyline_drawers) struct Command {
+    pub id: CommandId,
+    pub kind: Kind,
+    pub actor: Uuid7,
+    pub digest: [u8; 32],
 }
 
 impl Command {
     /// The receipt this command already committed, if it did.
-    async fn receipt(&self, drawers: &KeylineDrawers) -> Result<Option<Detail>, HostError> {
+    pub async fn receipt(&self, drawers: &KeylineDrawers) -> Result<Option<Detail>, HostError> {
         let Some(row) = drawers.commands.get(&self.id).await? else {
             return Ok(None);
         };
@@ -863,7 +858,7 @@ impl Command {
         ))
     }
 
-    fn record(&self, document: DocId, detail: Detail) -> Record {
+    pub fn record(&self, document: DocId, detail: Detail) -> Record {
         Record {
             command: self.id.clone(),
             kind: self.kind,
@@ -1092,7 +1087,7 @@ pub(in crate::keyline_drawers) async fn share_doc(
             seat.member_standing(member).await?,
             MemberStanding::None | MemberStanding::Relay
         ) {
-            return Err(DrawerError::NotAMember(member).into());
+            return Err(DrawerError::NotAMember(params.with).into());
         }
         let made = Made {
             from: params.from,

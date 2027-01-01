@@ -3,27 +3,7 @@
     "DrawerId": {
       "type": "string"
     },
-    "DrawerRef": {
-      "properties": {
-        "descriptor": {
-          "ref": "#ObjKey",
-          "type": "ref"
-        },
-        "drawer": {
-          "ref": "#DrawerId",
-          "type": "ref"
-        }
-      },
-      "required": [
-        "drawer",
-        "descriptor"
-      ],
-      "type": "object"
-    },
     "GroupKey": {
-      "type": "string"
-    },
-    "ObjKey": {
       "type": "string"
     },
     "main": {
@@ -45,7 +25,7 @@
           "type": "string"
         },
         "drawer": {
-          "ref": "#DrawerRef",
+          "ref": "#DrawerId",
           "type": "ref"
         },
         "expiresAt": {

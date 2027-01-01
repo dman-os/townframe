@@ -829,8 +829,12 @@ mod tests {
             wanted(&mut BTreeSet::new()).await,
             [waiting.drawer().doc(), waiting_doc]
         );
-        waiting.remove_member(card.id().into()).await.unwrap();
+        let mut waiting = OpenDrawer::open(waiting.hive(), *waiting.acting())
+            .await
+            .unwrap();
+        waiting.remove(card.id().into(), None).await.unwrap();
         assert!(wanted(&mut BTreeSet::new()).await.is_empty());
+        drop(waiting);
         drop((a, b));
         site.shutdown().await;
         mesh.shutdown().await;

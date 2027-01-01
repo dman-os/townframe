@@ -32,7 +32,7 @@
       "type": "object"
     },
     "main": {
-      "description": "List a drawer's entries and watch them in one long poll (ADR cursor-consumption-is-long-poll).\nA current-state read is `after = 0` with `holdMs = 0`, paged until `caughtUp`.",
+      "description": "List a drawer's entries and watch them in one long poll (ADR cursor-consumption-is-long-poll).\nStart with `after = 0`, send each answer's `through` as the next `after`, and there is the whole\nlisting once `caughtUp`. Going on from there with a hold is the watch.\n\nChanges come in the order they happened. An item that changed several times comes once, as it is\nnow, and one that did not change can come again: a put replaces what the caller had of the item.",
       "errors": [
         {
           "description": "The caller or their capability does not permit this operation.",
@@ -64,11 +64,7 @@
           "name": "UnknownDrawer"
         },
         {
-          "description": "A request named a key that is not a valid public key.",
-          "name": "InvalidKey"
-        },
-        {
-          "description": "The named key has no membership of the drawer that this change could move.",
+          "description": "Nobody of that id is in the drawer in a role that can be changed or taken away. An owner's\ncan't.",
           "name": "NotAMember"
         },
         {

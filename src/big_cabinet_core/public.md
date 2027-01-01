@@ -7,13 +7,12 @@ External crates in signatures: `automerge`, `autosurgeon`, `jiff`, `schemars`, `
 ## Methods
 
 ```rust
-// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, InvalidKey, NotAMember, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, UnknownShare, InvalidRequest, Failed
+// Errors: Denied, AuthorityUnavailable, CommandReused, CommandInFlight, NotListed, OperationUnavailable, SystemDrawer, UnknownDrawer, NotAMember, InvalidInviteLink, InviteNotFound, InviteClosed, InviteExpired, DuplicateInviteBid, AmbiguousInviteBid, HostingUnavailable, SharedButNotAdded, UnknownShare, InvalidRequest, Failed
 procedure org.example.daybook.drawers.addEntry(AddEntry) -> Added; // unstable
 procedure org.example.daybook.drawers.addInventory(AddInventory) -> AddedInventory; // unstable
-procedure org.example.daybook.drawers.changeMembers(ChangeMembers) -> (); // unstable
-procedure org.example.daybook.drawers.changeText(ChangeText) -> (); // unstable
 procedure org.example.daybook.drawers.createDrawer(CreateDrawer) -> DrawerHandle; // unstable
 procedure org.example.daybook.drawers.defaultDrawer(DefaultDrawer) -> DrawerHandle; // unstable
+procedure org.example.daybook.drawers.describeAccess(DescribeAccess) -> ItemAccess; // unstable
 query org.example.daybook.drawers.describeDrawer(capability?: String, drawer: String) -> DrawerMetadata; // unstable
 procedure org.example.daybook.drawers.dismissDrawer(DismissDrawer) -> (); // unstable
 procedure org.example.daybook.drawers.invites.issueInvite(IssueInvite) -> IssuedInvite; // unstable
@@ -26,12 +25,13 @@ query org.example.daybook.drawers.listDrawers(capability?: String) -> DrawerView
 query org.example.daybook.drawers.listEntries(after?: u64, drawer: String, holdMs?: u32, limit?: u32, removed?: bool) -> EntryPage; // unstable
 query org.example.daybook.drawers.listMembers(capability?: String, drawer: String) -> DrawerMembers; // unstable
 procedure org.example.daybook.drawers.mintHostCapability(MintHostCapability) -> Capability; // unstable
-procedure org.example.daybook.drawers.prepareAdmission(PrepareAdmission) -> PreparedAdmission; // unstable
 procedure org.example.daybook.drawers.profiles.changeProfile(ChangeProfile) -> OwnProfile; // unstable
 query org.example.daybook.drawers.profiles.describeProfile(capability?: String) -> DescribedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.fetchProfile(FetchProfile) -> FetchedProfile; // unstable
 procedure org.example.daybook.drawers.profiles.presentProfile(PresentProfile) -> (); // unstable
 procedure org.example.daybook.drawers.removeEntry(RemoveEntry) -> Removed; // unstable
+procedure org.example.daybook.drawers.removeMember(RemoveMember) -> (); // unstable
+procedure org.example.daybook.drawers.setRole(SetRole) -> (); // unstable
 procedure org.example.daybook.drawers.shareDoc(ShareDoc) -> Shared; // unstable
 procedure org.example.daybook.drawers.unshare(Unshare) -> (); // unstable
 
@@ -96,6 +96,8 @@ struct AddedInventory {
     doc: String,
 }
 
+type AssignableRole = "memberRead" | "memberEdit" | "curator" | "memberManager";
+
 struct At {
     at: "current" | "heads",
     heads?: Vec<String>,
@@ -128,27 +130,10 @@ struct CapabilityChange {
     status: "live" | "retracted",
 }
 
-struct ChangeMembers {
-    capability: String,
-    change: "addMember" | "inviteProvisionally" | "removeMember" | "setRole" | "addCurator" | "removeCurator" | "addMemberManager" | "removeMemberManager" | "addRelay" | "removeRelay",
-    drawer: String,
-    level?: "read" | "edit",
-    role?: ContentRole,
-    who?: String,
-}
-
 struct ChangeProfile {
     capability?: Option<String>,
     description?: Option<String>,
     displayName?: Option<String>,
-}
-
-struct ChangeText {
-    capability: String,
-    description?: Option<String>,
-    drawer: String,
-    sensitive?: bool,
-    title?: Option<String>,
 }
 
 type Cid = Vec<u8>;
@@ -157,8 +142,6 @@ struct CompleteAnchoring {
     id: [u8; 16],
     wait_ms?: u32,
 }
-
-type ContentRole = "memberRead" | "memberEdit" | "curator";
 
 struct CreateDoc {
     command: String,
@@ -241,6 +224,11 @@ struct DefaultDrawer {
     capability?: Option<String>,
 }
 
+struct DescribeAccess {
+    drawer: String,
+    item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+}
+
 struct DescribedProfile {
     profile?: Option<OwnProfile>,
 }
@@ -289,11 +277,6 @@ struct DrawerMetadata {
     title?: Option<String>,
 }
 
-struct DrawerRef {
-    descriptor: String,
-    drawer: String,
-}
-
 struct DrawerView {
     drawer: String,
     level?: "read" | "edit",
@@ -325,12 +308,14 @@ struct EntryPage {
 struct FetchProfile {
     capability?: Option<String>,
     drawer: String,
-    proxy: String,
+    member: String,
 }
 
 struct FetchedProfile {
     outcome: ProfileFetch,
 }
+
+type GrantedTo = "drawer" | "member" | "elsewhere";
 
 struct HostScope {
     create: bool,
@@ -413,6 +398,20 @@ struct IssuedInvite {
     inviteUrl?: Option<String>,
 }
 
+struct ItemAccess {
+    drawerHas: "none" | "read" | "edit",
+    entry: Entry,
+    grants: Vec<ItemGrant>,
+    listing: Listing,
+}
+
+struct ItemGrant {
+    can: "none" | "read" | "edit",
+    member?: Option<String>,
+    share?: Option<String>,
+    to: GrantedTo,
+}
+
 struct Limits {
     bytes: u64,
     concurrent: u32,
@@ -425,6 +424,8 @@ struct ListDatums {
     docId: String,
     withAuthors?: bool,
 }
+
+type Listing = "listed" | "unlisted" | "removed";
 
 struct ManageInvite {
     action: "admitBid" | "rejectBid" | "close",
@@ -439,8 +440,8 @@ struct MemberEntry {
     displayName?: Option<String>,
     identityDid?: Option<String>,
     identityRef?: Option<String>,
+    member: String,
     profileRef?: Option<String>,
-    proxy: String,
     removedAt?: Option<String>, // format datetime
     role: "memberRead" | "memberEdit" | "curator" | "memberManager" | "owner" | "relay" | String,
     standing: "owner" | "memberManager" | "curator" | "memberEdit" | "memberRead" | "relay" | "none",
@@ -549,17 +550,6 @@ struct Predicate {
     transitive?: bool,
 }
 
-struct PrepareAdmission {
-    capability?: Option<String>,
-    drawer: DrawerRef,
-}
-
-struct PreparedAdmission {
-    card: String,
-    group: String,
-    proof: Vec<String>,
-}
-
 struct PresentProfile {
     capability?: Option<String>,
     drawer: String,
@@ -599,10 +589,22 @@ struct ReadDatums {
     optimistic?: bool,
 }
 
+struct RelayOffer {
+    card: String,
+    group: String,
+    proof: Vec<String>,
+}
+
 struct RemoveEntry {
     command: String,
     drawer: String,
     item: org.example.daybook.drawer.entries.docItem | org.example.daybook.drawer.entries.drawerItem | unknown,
+}
+
+struct RemoveMember {
+    command: String,
+    drawer: String,
+    member: String,
 }
 
 struct Removed {
@@ -610,17 +612,17 @@ struct Removed {
 }
 
 struct RequestAnchoring {
+    drawer: String,
     expiresAtMs: i64,
     introducer: [u8; 32],
     limits: Limits,
-    reference: DrawerRef,
     request: [u8; 16],
 }
 
 struct Reservation {
     deadline: i64,
     id: [u8; 16],
-    offer?: Option<PreparedAdmission>,
+    offer?: Option<RelayOffer>,
     outcome: Outcome,
     terms: RequestAnchoring,
 }
@@ -636,6 +638,13 @@ struct RetractCapability {
 }
 
 type Rights = Vec<String>;
+
+struct SetRole {
+    command: String,
+    drawer: String,
+    member: String,
+    role: AssignableRole,
+}
 
 struct ShareDoc {
     command: String,
@@ -762,7 +771,7 @@ struct Anchorship {
     contact: Option<org.example.daybook.defs#datumRef>,
     counterparty: GroupKey,
     deviceCard?: Option<String>,
-    drawer: DrawerRef,
+    drawer: DrawerId,
     expiresAt: String, // format datetime
     introducer: GroupKey,
     limits: { bytes: u64, concurrent: u32, objects: u32 },
@@ -805,7 +814,6 @@ struct Dmeta {
 // org.example.daybook.docTicket, unstable
 struct DocTicket {
     access: org.example.daybook.docTicket.prekeyBundle | unknown,
-    descriptor?: Option<String>,
     doc: ObjKey,
     drawer: String,
     via: Vec<org.example.daybook.defs#datumRef>,
@@ -823,7 +831,7 @@ struct DpathClaim {
 
 // org.example.daybook.drawer.anchor, unstable
 struct DrawerAnchor {
-    drawer: GroupKey,
+    drawer: DrawerId,
     expiresAt: String, // format datetime
     member: GroupKey,
     nodes: Vec<org.example.daybook.defs#datumRef>,
@@ -957,7 +965,6 @@ struct InviteAdmission {
     displayName?: Option<String>,
     inviteDrawer: String,
     inviteRealm: String,
-    inviteRealmDescriptor: String,
     offeredGroup: String,
     profileDoc?: Option<String>,
     proof: Vec<String>,
@@ -996,7 +1003,6 @@ struct InviteRecord {
     createdBy: String,
     expiresAt?: Option<String>, // format datetime
     grantRole: "memberRead" | "memberEdit" | "curator" | "memberManager" | "relay" | String,
-    inviteDescriptor: String,
     inviteDoc: String,
     inviteDrawer: String,
     kind: "drawerInvite" | "pairingInvite" | String,
@@ -1052,11 +1058,6 @@ struct DatumMetadata {
 }
 
 type DrawerId = String;
-
-struct DrawerRef {
-    descriptor: ObjKey,
-    drawer: DrawerId,
-}
 
 struct Entry {
     addedBy?: Option<MemberId>,
@@ -1154,7 +1155,7 @@ pub struct Anchorship {
     pub contact: Option<DatumReference>,
     pub nodes: Vec<DatumReference>,
     pub counterparty: GroupKey,
-    pub drawer: DrawerRef,
+    pub drawer: DrawerId,
     pub member: Option<GroupKey>,
     pub status: Status,
     pub limits: Limits,
@@ -1196,7 +1197,7 @@ pub struct DiscoverHostedDevices {
 #[macros::datum(authority = Drawer::ID, name = "anchor")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerAnchor {
-    pub drawer: GroupKey,
+    pub drawer: DrawerId,
     pub member: GroupKey,
     pub nodes: Vec<DatumReference>,
     pub expires_at: Timestamp,
@@ -1277,10 +1278,17 @@ pub enum Outcome {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayOffer {
+    pub group: GroupKey,
+    pub card: String,
+    pub proof: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestAnchoring {
     pub request: [u8; 16],
-    pub reference: DrawerRef,
+    pub drawer: DrawerId,
     pub introducer: [u8; 32],
     pub expires_at_ms: i64,
     pub limits: Limits,
@@ -1291,7 +1299,7 @@ pub struct Reservation {
     pub id: [u8; 16],
     pub terms: RequestAnchoring,
     pub deadline: i64,
-    pub offer: Option<crate::drawer::service::PreparedAdmission>,
+    pub offer: Option<RelayOffer>,
     pub outcome: Outcome,
 }
 
@@ -2688,7 +2696,6 @@ pub enum DocAccess {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocTicket {
     pub drawer: DrawerId,
-    pub descriptor: Option<DocId>,
     pub doc: DocId,
     pub access: DocAccess,
     pub via: Vec<DatumReference>,
@@ -2753,6 +2760,11 @@ pub use entries::ShareGrant;
 pub use entries::ShareId;
 pub use entries::Shared;
 pub use entries::Unshare;
+pub use item_access::DescribeAccess;
+pub use item_access::GrantedTo;
+pub use item_access::ItemAccess;
+pub use item_access::ItemGrant;
+pub use item_access::Listing;
 
 #[macros::datum(authority = "org.example.daybook")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3232,6 +3244,57 @@ pub struct Unshare {
 }
 ```
 
+## big_cabinet_core::drawer::item_access
+
+```rust
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DescribeAccess {
+    pub drawer: DrawerId,
+    pub item: Item,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
+pub enum GrantedTo {
+    Drawer,
+    Member,
+    Elsewhere,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemAccess {
+    pub entry: Entry,
+    pub listing: Listing,
+    pub drawer_has: Can,
+    pub grants: Vec<ItemGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemGrant {
+    pub to: GrantedTo,
+    pub member: Option<MemberId>,
+    pub can: Can,
+    pub share: Option<ShareId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Listing {
+    Listed,
+    Removed,
+    Unlisted,
+}
+```
+
 ## big_cabinet_core::drawer::node
 
 ```rust
@@ -3266,7 +3329,6 @@ pub struct DrawerDescriptor {
     pub extra: crate::datum::Extra,
 }
 impl DrawerDescriptor {
-    pub fn drawer_id(&self) -> DrawerId;
     pub fn role(&self, role: &RoleKind) -> Option<GroupKey>;
     pub fn inventory(&self, name: &str) -> Option<&DocId>;
     pub fn accepts(&self, kind: &DocKind) -> bool;
@@ -3275,24 +3337,21 @@ impl DrawerDescriptor {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DrawerId(_);
 impl DrawerId {
-    pub const fn new(node: GroupKey) -> Self;
-    pub fn node(&self) -> GroupKey;
+    pub const fn new(descriptor: [u8; 32]) -> Self;
+    pub fn of(doc: &DocId) -> Option<Self>;
+    pub fn doc(&self) -> DocId;
+    pub const fn to_bytes(&self) -> [u8; 32];
 }
 #[cfg(feature = "schemars")]
 impl schemars::JsonSchema for DrawerId;
-impl From<GroupKey> for DrawerId;
 impl FromStr for DrawerId;
 impl Serialize for DrawerId;
 impl fmt::Debug for DrawerId;
 impl fmt::Display for DrawerId;
 impl<'de> Deserialize<'de> for DrawerId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DrawerRef {
-    pub drawer: DrawerId,
-    pub descriptor: DocId,
-}
-impl crate::datum::DatumShape for DrawerRef;
+#[derive(Debug, thiserror::Error)]
+pub struct InvalidDrawerId(_);
 
 #[macros::datum]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3373,6 +3432,8 @@ pub use super::entries::ShareDoc;
 pub use super::entries::ShareId;
 pub use super::entries::Shared;
 pub use super::entries::Unshare;
+pub use super::item_access::DescribeAccess;
+pub use super::item_access::ItemAccess;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddInventory {
@@ -3386,27 +3447,12 @@ pub struct AddedInventory {
     pub doc: DocId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeMembers {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    pub change: MemberChange,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeText {
-    pub capability: CapId,
-    pub drawer: DrawerId,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub sensitive: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContentRole {
+pub enum AssignableRole {
     MemberRead,
     MemberEdit,
     Curator,
+    MemberManager,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3441,7 +3487,7 @@ pub struct DrawerHandle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawerMembers {
     pub drawer: DrawerId,
-    pub you: PrincipalKey,
+    pub you: MemberId,
     pub members: Vec<MemberEntry>,
 }
 
@@ -3473,8 +3519,7 @@ pub enum DrawersError {
     OperationUnavailable,
     SystemDrawer,
     UnknownDrawer(DrawerId),
-    InvalidKey(PrincipalKey),
-    NotAMember(PrincipalKey),
+    NotAMember(MemberId),
     InvalidInviteLink,
     InviteNotFound,
     InviteClosed,
@@ -3516,22 +3561,8 @@ pub struct ListMembers {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MemberChange {
-    AddMember { who: PrincipalKey, level: MemberLevel },
-    InviteProvisionally { who: PrincipalKey, level: MemberLevel },
-    RemoveMember { who: PrincipalKey },
-    SetRole { who: PrincipalKey, role: ContentRole },
-    AddCurator { who: PrincipalKey },
-    RemoveCurator { who: PrincipalKey },
-    AddMemberManager { who: PrincipalKey },
-    RemoveMemberManager { who: PrincipalKey },
-    AddRelay { who: PrincipalKey },
-    RemoveRelay { who: PrincipalKey },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberEntry {
-    pub proxy: PrincipalKey,
+    pub member: MemberId,
     pub role: crate::anchoring::MemberRole,
     pub standing: MemberStanding,
     pub removed_at: Option<jiff::Timestamp>,
@@ -3562,19 +3593,19 @@ pub struct MintHostCapability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrepareAdmission {
-    pub capability: Option<CapId>,
-    pub drawer: DrawerRef,
+pub struct RemoveMember {
+    pub command: crate::doc::CommandId,
+    pub drawer: DrawerId,
+    pub member: MemberId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreparedAdmission {
-    pub group: GroupKey,
-    pub card: String,
-    pub proof: Vec<String>,
+pub struct SetRole {
+    pub command: crate::doc::CommandId,
+    pub drawer: DrawerId,
+    pub member: MemberId,
+    pub role: AssignableRole,
 }
-
-pub type PrincipalKey = GroupKey;
 ```
 
 ## big_cabinet_core::drawer::service::invites
@@ -3751,7 +3782,7 @@ pub struct DescribedProfile {
 pub struct FetchProfile {
     pub capability: Option<CapId>,
     pub drawer: DrawerId,
-    pub proxy: PrincipalKey,
+    pub member: MemberId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3875,9 +3906,8 @@ pub struct Invite {
 #[macros::datum(authority = Invite::ID, name = "admission")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteAdmission {
-    pub invite_drawer: GroupKey,
-    pub invite_realm: GroupKey,
-    pub invite_realm_descriptor: DocId,
+    pub invite_drawer: DrawerId,
+    pub invite_realm: DrawerId,
     pub bid_doc: DocId,
     pub offered_group: GroupKey,
     pub profile_doc: Option<DocId>,
@@ -3888,9 +3918,6 @@ pub struct InviteAdmission {
     pub decided_by: Option<GroupKey>,
     pub decided_at: Option<Timestamp>,
     pub extra: crate::datum::Extra,
-}
-impl InviteAdmission {
-    pub fn invite_realm_ref(&self) -> DrawerRef;
 }
 
 #[macros::datum(open_string)]
@@ -3991,8 +4018,7 @@ pub struct InviteNotice {
 #[macros::datum(authority = Invite::ID, name = "record")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteRecord {
-    pub invite_drawer: GroupKey,
-    pub invite_descriptor: DocId,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub kind: InviteKind,
     pub grant_role: InviteGrantRole,
@@ -4009,9 +4035,6 @@ pub struct InviteRecord {
     pub reader_id: GroupKey,
     pub bootstrap: Option<InviteBootstrap>,
     pub extra: crate::datum::Extra,
-}
-impl InviteRecord {
-    pub fn invite_drawer_ref(&self) -> DrawerRef;
 }
 
 #[macros::datum(open_string)]
@@ -4087,6 +4110,7 @@ impl KnownInviteGrantRole {
     pub const ALL: [Self; 5] = _;
     pub fn as_str(self) -> &'static str;
 }
+impl From<AssignableRole> for KnownInviteGrantRole;
 
 #[derive(
     Debug,
@@ -4167,7 +4191,7 @@ pub enum InviteLinkError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteLinkV1 {
     pub kind: String,
-    pub invite_drawer: DrawerRef,
+    pub invite_drawer: DrawerId,
     pub invite_doc: DocId,
     pub reader_bundle: SecretBytes,
     pub addresses: Vec<DnodeAddress>,

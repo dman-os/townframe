@@ -2598,6 +2598,7 @@ impl Handle {
         from: SessionId,
         card: &keyhive_core::contact_card::ContactCard,
     ) -> Result<(), MembershipError>;
+    pub fn individuals_changed(&self);
     pub fn evict(&self, doc: DocId);
     pub fn session_opened(
         &self,

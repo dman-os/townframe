@@ -3,7 +3,7 @@
     "DrawerDescriptor": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's ClearMeta node.\n\nCarries what the graph cannot say: which node plays which role, and which kinds of doc the\ndrawer takes. The doc's id travels with the drawer's ([`DrawerRef`]); the doc names the\ndrawer back ([`Self::drawer`]), and a reader accepts a descriptor only if both sides agree\nand the doc is rooted in the ClearMeta node the roles name. A descriptor that does not name the\ndrawer it was found for is somebody else's.",
+      "description": "`org.example.daybook.drawer.descriptor/main`, on the doc rooted in the Drawer's ClearMeta node.\n\nCarries what the graph cannot say: which node plays which role, and which kinds of doc the\ndrawer takes. The doc's id is the drawer's ([`DrawerId`]). The doc names the Drawer node\n([`Self::drawer`]), and a reader accepts it only if an owner of that node names the doc back in a\ncertificate: anybody can write a doc that states somebody else's node.",
       "properties": {
         "accepts": {
           "description": "The kinds of doc the drawer accepts.",

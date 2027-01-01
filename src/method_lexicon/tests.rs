@@ -473,10 +473,6 @@ fn valid_requests() -> Vec<(&'static str, Value)> {
             json!({"command": cmd, "share": "s1"}),
         ),
         (
-            "org.example.daybook.drawers.changeText",
-            json!({"capability": cap, "drawer": doc, "title": "Oak"}),
-        ),
-        (
             "org.example.daybook.drawers.addInventory",
             json!({"capability": cap, "drawer": doc, "name": "main"}),
         ),

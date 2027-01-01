@@ -158,12 +158,19 @@ impl OpenDrawer {
         batch: MembershipBatch,
         who: Identifier,
         change: Change,
+        done: Option<&Record>,
     ) -> Result<(), DrawerError> {
-        let mut plan = Plan::<_, Infallible>::new(&self.hive);
+        let mut plan = Plan::<_, SqlError>::new(&self.hive);
         self.record_change(&mut plan, who, change).await?;
         plan.memberships(self.acting.steward, batch);
-        self.hive.write_docs(plan).await?;
-        Ok(())
+        if let Some(done) = done {
+            commands::record_in(&mut plan, done.clone());
+        }
+        match self.hive.write_docs(plan).await {
+            // The command's id is taken, and whoever took it is who the caller answers from.
+            Ok(_) | Err(PlanError::Rows(SqlError::NoRows)) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// How the member recorded under `proxy` stands now: `None` for a key the drawer's directory
@@ -363,7 +370,7 @@ impl OpenDrawer {
                 _ => None,
             };
             members.push(big_cabinet_core::drawer::service::MemberEntry {
-                proxy,
+                member: MemberId(proxy),
                 role: record.role,
                 standing,
                 removed_at: record.removed_at,
@@ -374,7 +381,7 @@ impl OpenDrawer {
                 identity_did,
             });
         }
-        members.sort_by_key(|entry| entry.proxy.to_string());
+        members.sort_by_key(|entry| entry.member.to_string());
         Ok(members)
     }
 }
