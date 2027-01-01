@@ -1193,3 +1193,247 @@ async fn a_parent_is_included_in_a_child_and_cut_by_the_child_alone() {
     drop((parent_open, child_open, as_parent_owner));
     hive.shutdown().await;
 }
+
+async fn found_test_shard(
+    hive: &Arc<Hive>,
+    owner: Realm,
+    open: &OpenDrawer,
+    extra_editor: Option<Identifier>,
+) -> (big_cabinet_core::DocId, DocumentId) {
+    let owners = open.role_node(RoleKind::Owners).unwrap();
+    let meta = open.role_node(RoleKind::Meta).unwrap();
+    let curators = open.role_node(RoleKind::Curators).unwrap();
+    let reserved = hive.reserve_doc();
+    let doc = reserved.id();
+    let id = crate::hive::doc_id(doc);
+    let mut roots = vec![
+        (Principal::Id(identifier(meta)), Power::Read),
+        (Principal::Id(identifier(owners)), Power::Edit),
+    ];
+    if let Some(extra) = extra_editor {
+        roots.push((Principal::Id(extra), Power::Edit));
+    }
+    let mut plan = Plan::<_, Infallible>::new(hive);
+    plan.found(
+        owner.steward,
+        Founding::new()
+            .rooted(roots)
+            .with_history(crate::hive::seeded_history())
+            .reserved(&reserved)
+            .into_new_doc(),
+    )
+    .expect("a seeded shard is storable");
+    let mut batch = MembershipBatch::new();
+    batch.add(identifier(curators), doc, Power::Edit);
+    plan.memberships(owner.steward, batch);
+    hive.write_docs(plan).await.unwrap();
+    (id, doc)
+}
+
+async fn link_test_shard(
+    hive: &Arc<Hive>,
+    writer: IndividualId,
+    from: DocumentId,
+    target: &big_cabinet_core::DocId,
+) {
+    use automerge::ObjType;
+    use automerge::ROOT;
+    use automerge::ReadDoc;
+    use automerge::transaction::Transactable;
+    use big_cabinet_core::DatumKey;
+    use big_cabinet_core::datum::DatumMember;
+    use big_cabinet_core::drawer::DrawerRosterShard;
+
+    let key = DatumKey::from_text(DrawerRosterShard::ID, target.to_string())
+        .expect("a valid shard link slot")
+        .to_string();
+    let from_id = crate::hive::doc_id(from);
+    crate::keyline_drawers::invites::doc_ops::edit_hydrated(hive, &from_id, writer, move |tx| {
+        let datums = match tx.get(ROOT, "datums").unwrap() {
+            Some((automerge::Value::Object(ObjType::Map), id)) => id,
+            _ => tx.put_object(ROOT, "datums", ObjType::Map).unwrap(),
+        };
+        let entry = tx.put_object(&datums, key.as_str(), ObjType::Map).unwrap();
+        tx.put(&entry, "empty", true).unwrap();
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chained_roster_shards_verify_deduplicate_diamonds_and_rotate_all_shards() {
+    let (hive, who) = people(4).await;
+    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+    let (_manager, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (old_curator, old_curator_group) = invitee(&hive, who[2], reference.drawer).await;
+    let (new_curator, new_curator_group) = invitee(&hive, who[3], reference.drawer).await;
+    open.add_member_manager(manager_group).await.unwrap();
+    open.add_curator(old_curator_group).await.unwrap();
+    open.add_curator(new_curator_group).await.unwrap();
+    let old_curators_node = open.role_node(RoleKind::Curators).unwrap();
+    let root = open.verified_roster_source().await.unwrap();
+
+    // Diamond: root -> a -> c, root -> b -> c
+    let (id_a, doc_a) = found_test_shard(&hive, owner, &open, None).await;
+    let (id_b, doc_b) = found_test_shard(&hive, owner, &open, None).await;
+    let (id_c, doc_c) = found_test_shard(&hive, owner, &open, None).await;
+    link_test_shard(&hive, old_curator.device, root, &id_a).await;
+    link_test_shard(&hive, old_curator.device, root, &id_b).await;
+    link_test_shard(&hive, old_curator.device, doc_a, &id_c).await;
+    link_test_shard(&hive, old_curator.device, doc_b, &id_c).await;
+
+    let chain = open.verified_roster_chain().await.unwrap();
+    assert_eq!(chain.len(), 4, "diamond shard c is deduplicated");
+    assert_eq!(chain[0], root);
+    for doc in [root, doc_a, doc_b, doc_c] {
+        assert!(chain.contains(&doc));
+    }
+
+    open.rotate(manager_group).await.unwrap();
+    let new_curators_node = open.role_node(RoleKind::Curators).unwrap();
+    assert_ne!(new_curators_node, old_curators_node);
+
+    // Every shard in the chain now grants Edit to new Curators and not old Curators.
+    for doc in [root, doc_a, doc_b, doc_c] {
+        assert_eq!(
+            hive.standing(
+                Identifier::from(doc),
+                &[identifier(old_curators_node), identifier(new_curators_node)],
+            )
+            .await,
+            [None, Some(Power::Edit)]
+        );
+        // Curators who stay can still write every shard through the new generation.
+        let id = crate::hive::doc_id(doc);
+        write_note(&hive, &id, old_curator.device, "post-rotation")
+            .await
+            .unwrap();
+        write_note(&hive, &id, new_curator.device, "post-rotation-2")
+            .await
+            .unwrap();
+    }
+    drop(open);
+    hive.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chained_roster_shards_reject_cycles_depth_limits_reserved_docs_and_extra_editors() {
+    // 1. Cycle: root -> a -> root
+    {
+        let (hive, who) = people(2).await;
+        let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+        let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+        open.add_member_manager(manager_group).await.unwrap();
+        let root = open.verified_roster_source().await.unwrap();
+        let root_id = crate::hive::doc_id(root);
+        let (id_a, doc_a) = found_test_shard(&hive, owner, &open, None).await;
+        link_test_shard(&hive, owner.device, root, &id_a).await;
+        link_test_shard(&hive, owner.device, doc_a, &root_id).await;
+        assert!(matches!(
+            open.verified_roster_chain().await,
+            Err(DrawerError::NotADescriptor)
+        ));
+        assert!(matches!(
+            open.rotate(manager_group).await,
+            Err(DrawerError::NotADescriptor)
+        ));
+        drop(open);
+        hive.shutdown().await;
+    }
+
+    // 2. Extra permanent editor root on a linked shard
+    {
+        let (hive, who) = people(2).await;
+        let (reference, owner, open) = drawer(&hive, who[0]).await;
+        let (_, extra) = invitee(&hive, who[1], reference.drawer).await;
+        let root = open.verified_roster_source().await.unwrap();
+        let (bad_id, _) = found_test_shard(&hive, owner, &open, Some(extra)).await;
+        link_test_shard(&hive, owner.device, root, &bad_id).await;
+        assert!(matches!(
+            open.verified_roster_chain().await,
+            Err(DrawerError::NotADescriptor)
+        ));
+        drop(open);
+        hive.shutdown().await;
+    }
+
+    // 3. Reserved doc collision (pointing a shard link at sensitive_meta)
+    {
+        let (hive, who) = people(1).await;
+        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let root = open.verified_roster_source().await.unwrap();
+        let sensitive = open.sensitive_meta_doc().unwrap().clone();
+        link_test_shard(&hive, owner.device, root, &sensitive).await;
+        assert!(matches!(
+            open.verified_roster_chain().await,
+            Err(DrawerError::NotADescriptor)
+        ));
+        drop(open);
+        hive.shutdown().await;
+    }
+
+    // 4. Hop limit exceeded (MAX_ROSTER_SHARD_DEPTH + 1)
+    {
+        let (hive, who) = people(1).await;
+        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let mut prev = open.verified_roster_source().await.unwrap();
+        for _ in 0..=super::directory::MAX_ROSTER_SHARD_DEPTH {
+            let (next_id, next_doc) = found_test_shard(&hive, owner, &open, None).await;
+            link_test_shard(&hive, owner.device, prev, &next_id).await;
+            prev = next_doc;
+        }
+        assert!(matches!(
+            open.verified_roster_chain().await,
+            Err(DrawerError::NotADescriptor)
+        ));
+        drop(open);
+        hive.shutdown().await;
+    }
+
+    // 5. Missing/unfounded linked shard returns Absent
+    {
+        let (hive, who) = people(1).await;
+        let (_, owner, open) = drawer(&hive, who[0]).await;
+        let root = open.verified_roster_source().await.unwrap();
+        let missing = crate::hive::doc_id(hive.reserve_doc().id());
+        link_test_shard(&hive, owner.device, root, &missing).await;
+        assert!(matches!(
+            open.verified_roster_chain().await,
+            Err(DrawerError::Absent)
+        ));
+        drop(open);
+        hive.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rotation_refuses_extra_descriptor_or_inventory_editors() {
+    let (hive, who) = people(3).await;
+    let (reference, owner, mut open) = drawer(&hive, who[0]).await;
+    let (_, manager_group) = invitee(&hive, who[1], reference.drawer).await;
+    let (_, stranger_group) = invitee(&hive, who[2], reference.drawer).await;
+    open.add_member_manager(manager_group).await.unwrap();
+    let main_inv = crate::hive::document_id(
+        open.descriptor()
+            .inventory(big_cabinet_core::drawer::node::MAIN_INVENTORY)
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Extra direct editor on main inventory refuses rotation before submitting a plan.
+    let mut batch = MembershipBatch::new();
+    batch.add(stranger_group, main_inv, Power::Edit);
+    let mut plan = Plan::<_, Infallible>::new(&hive);
+    plan.memberships(owner.steward, batch);
+    hive.write_docs(plan).await.unwrap();
+
+    let version = hive.certificate_version().await;
+    assert!(matches!(
+        open.rotate(manager_group).await,
+        Err(DrawerError::NotADescriptor)
+    ));
+    assert_eq!(hive.certificate_version().await, version);
+    drop(open);
+    hive.shutdown().await;
+}

@@ -309,6 +309,31 @@ impl DrawerRoster {
     }
 }
 
+/// `org.example.daybook.drawer.rosterShard/<docId>`: links another shard document from an
+/// existing roster shard, forming a verifiable shard chain/DAG. Using a keyed slot per target
+/// keeps concurrent shard splits conflict-free in Automerge. The pointer itself is not authority:
+/// readers verify every shard's roots and revocable `Curators` grant against the drawer before
+/// following or rotating it.
+#[macros::datum(authority = Drawer::ID, name = "rosterShard")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerRosterShard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
+    #[serde(flatten)]
+    pub extra: crate::datum::Extra,
+}
+
+impl DrawerRosterShard {
+    pub fn link() -> Self {
+        Self {
+            empty: Some(true),
+            extra: Default::default(),
+        }
+    }
+}
+
 /// `org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer, and the
 /// Keyhive grant the drawer's docs group was asked for on it. The roster is what makes inclusion
 /// official; the grant is what makes it available, and the two can disagree while an operation

@@ -13,6 +13,7 @@ use crate::drawer::DrawerChildEntry;
 use crate::drawer::DrawerDocEntry;
 use crate::drawer::DrawerMetaDoc;
 use crate::drawer::DrawerRoster;
+use crate::drawer::DrawerRosterShard;
 use crate::drawer::DrawerSuccessor;
 use crate::drawer::KnownDrawerEntry;
 use crate::drawer::SelfDocLayout;
@@ -42,6 +43,8 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("single-group layout is a well-formed member declaration"),
         Declaration::of::<DrawerRoster>()
             .expect("drawer roster is a well-formed datum declaration"),
+        Declaration::of::<DrawerRosterShard>()
+            .expect("drawer roster shard is a well-formed datum declaration"),
         Declaration::of::<DrawerDocEntry>()
             .expect("drawer doc entry is a well-formed datum declaration"),
         Declaration::of::<DrawerChildEntry>()

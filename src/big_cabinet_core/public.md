@@ -869,6 +869,11 @@ struct DrawerRoster {
     empty?: Option<bool>,
 }
 
+// org.example.daybook.drawer.rosterShard, unstable
+struct DrawerRosterShard {
+    empty?: Option<bool>,
+}
+
 // org.example.daybook.drawer.selfDoc, unstable
 struct SelfDocLayout {
     empty?: bool,
@@ -2769,6 +2774,16 @@ pub struct DrawerRoster {
 }
 impl DrawerRoster {
     pub fn inline() -> Self;
+}
+
+#[macros::datum(authority = Drawer::ID, name = "rosterShard")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawerRosterShard {
+    pub empty: Option<bool>,
+    pub extra: crate::datum::Extra,
+}
+impl DrawerRosterShard {
+    pub fn link() -> Self;
 }
 
 #[macros::datum(authority = Drawer::ID, name = "successor")]
