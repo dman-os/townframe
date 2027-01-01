@@ -14,6 +14,7 @@ use big_cabinet_core::drawer::Change;
 use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::Entry;
+use big_cabinet_core::drawer::EntryPage;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::Item;
 use big_cabinet_core::drawer::Level;
@@ -37,6 +38,8 @@ use big_cabinet_core::drawer::service::RemoveEntry;
 use big_cabinet_core::drawer::service::Removed;
 use big_cabinet_core::drawer::views::EntryKind;
 use big_cabinet_core::drawer::views::MemberLevel;
+use big_hive::MembershipBatch;
+use big_hive::Plan;
 use keyhive_core::principal::group::id::GroupId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -55,6 +58,7 @@ use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
 use crate::keyline_drawers::invites::doc_ops::write_datum;
 use crate::keyline_drawers::signed;
 use crate::keyline_drawers::test_hive::start_datum_worker;
+use crate::keyline_drawers::test_hive::whole;
 
 /// A node with two drawers it curates, and the worker that projects their rosters running.
 struct Fixture {
@@ -166,28 +170,28 @@ impl Fixture {
             .unwrap()
     }
 
+    async fn poll(
+        &self,
+        auth: &Authorization,
+        params: ListEntries,
+    ) -> Result<EntryPage, ClientError<DrawersError>> {
+        let client = &self.host.service.client;
+        client
+            .call_with(RequestContext::root(), auth.metadata(), params)
+            .await
+    }
+
     async fn page(
         &self,
         auth: &Authorization,
         drawer: DrawerId,
         removed: bool,
     ) -> Result<Vec<Entry>, ClientError<DrawersError>> {
-        let page = self
-            .host
-            .service
-            .client
-            .call_with(
-                RequestContext::root(),
-                auth.metadata(),
-                ListEntries {
-                    drawer,
-                    after: 0,
-                    limit: 0,
-                    hold_ms: 0,
-                    removed,
-                },
-            )
-            .await?;
+        let params = ListEntries {
+            removed,
+            ..whole(drawer)
+        };
+        let page = self.poll(auth, params).await?;
         assert!(page.complete);
         Ok(page
             .changes
@@ -902,6 +906,156 @@ async fn racing_adds_and_removals_all_land() {
         .collect();
     assert_eq!(listed, expected);
     assert_eq!(expected.len(), 4);
+    fx.stop().await;
+}
+
+/// The changes of a page: each item, and what may be done with it if it is there.
+fn changes(page: &EntryPage) -> Vec<(Item, Option<Can>)> {
+    page.changes
+        .iter()
+        .map(|change| match change {
+            Change::Put(put) => (put.entry.item.clone(), Some(put.entry.you_can)),
+            Change::Gone(gone) => (gone.item.clone(), None),
+            Change::Unknown(_) => panic!("an unknown change: {change:?}"),
+        })
+        .collect()
+}
+
+/// Pages of one follow each other without a gap, and what changes behind the cursor meanwhile comes
+/// after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_is_paged_while_it_changes() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let mut items = Vec::new();
+    for _ in 0..3 {
+        items.push(Item::doc(fx.doc_of(fx.drawer).await));
+    }
+    // A document and a child drawer with one id are two items, and a page can end between them.
+    items.push(Item::drawer(fx.other));
+    items.push(Item::doc(fx.other.doc()));
+    for (n, item) in items.iter().enumerate().skip(3) {
+        let id = format!("add-{n}");
+        fx.add(operator, &id, fx.drawer, item, Share::none())
+            .await
+            .unwrap();
+    }
+
+    let next = async |after| {
+        let params = ListEntries {
+            after,
+            limit: 1,
+            ..whole(fx.drawer)
+        };
+        let page = fx.poll(operator, params).await.unwrap();
+        assert!(page.through > after && !page.complete, "{page:?}");
+        page
+    };
+    let first = next(0).await;
+    let [(first_item, Some(_))] = &changes(&first)[..] else {
+        panic!("one entry: {first:?}")
+    };
+    fx.remove(operator, "remove", fx.drawer, first_item)
+        .await
+        .unwrap();
+
+    let mut seen = Vec::new();
+    let mut page = first.clone();
+    while !page.caught_up {
+        page = next(page.through).await;
+        seen.extend(changes(&page));
+    }
+    assert_eq!(seen.pop(), Some((first_item.clone(), None)));
+    let mut names: Vec<_> = seen.iter().map(|(item, _)| item.clone()).collect();
+    names.push(first_item.clone());
+    assert_eq!(names.len(), items.len());
+    assert!(items.iter().all(|item| names.contains(item)));
+    assert!(seen.iter().all(|(_, can)| can.is_some()));
+
+    // The listing itself has no trace of what left it, and the end stays the end.
+    let listed = fx.listed(fx.drawer).await;
+    assert_eq!(listed.len(), items.len() - 1);
+    let after_end = ListEntries {
+        after: page.through,
+        ..whole(fx.drawer)
+    };
+    let end = fx.poll(operator, after_end).await.unwrap();
+    assert_eq!((changes(&end), end.through), (Vec::new(), page.through));
+    assert!(end.caught_up && !end.complete);
+    fx.stop().await;
+}
+
+/// A held poll answers when the drawer changes: an entry added, a child drawer, a removal, and a
+/// document whose readers changed without its entry moving.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_poll_answers_what_changes() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let hold = |after| ListEntries {
+        after,
+        hold_ms: 15_000,
+        ..whole(fx.drawer)
+    };
+    let mut through = fx.poll(operator, whole(fx.drawer)).await.unwrap().through;
+
+    let doc = fx.doc_of(fx.other).await;
+    let (item, child) = (Item::doc(doc.clone()), Item::drawer(fx.other));
+    let hive = &fx.host.hive;
+    let seat = {
+        let open = fx.host.service.drawers.open_drawer(fx.drawer).await;
+        Identifier::from(open.unwrap().acting().device)
+    };
+    let owner = {
+        let open = fx.host.service.drawers.open_drawer(fx.other).await;
+        open.unwrap().acting().device
+    };
+    for step in ["add", "child", "share", "remove"] {
+        let change = async {
+            match step {
+                "add" => drop(
+                    fx.add(operator, step, fx.drawer, &item, Share::none())
+                        .await
+                        .unwrap(),
+                ),
+                "child" => drop(
+                    fx.add(operator, step, fx.drawer, &child, Share::none())
+                        .await
+                        .unwrap(),
+                ),
+                "share" => {
+                    let doc = crate::hive::document_id(&doc).unwrap();
+                    let mut batch = MembershipBatch::new();
+                    batch.add(seat, doc, Power::Read);
+                    let mut plan = Plan::<_, SqlError>::new(hive);
+                    plan.memberships(owner, batch);
+                    hive.write_docs(plan).await.unwrap();
+                }
+                _ => drop(
+                    fx.remove(operator, step, fx.drawer, &item).await.unwrap(),
+                ),
+            }
+        };
+        let expected = match step {
+            "add" => (item.clone(), Some(Can::None)),
+            "child" => (child.clone(), Some(Can::None)),
+            "share" => (item.clone(), Some(Can::Read)),
+            _ => (item.clone(), None),
+        };
+        // The grants the documents were founded with are read behind this, and name an item again
+        // whenever they are.
+        let answered = async {
+            loop {
+                let page = fx.poll(operator, hold(through)).await.unwrap();
+                assert!(page.caught_up && !page.complete, "{page:?}");
+                assert!(page.through > through, "{step} was not told");
+                through = page.through;
+                if changes(&page).contains(&expected) {
+                    break;
+                }
+            }
+        };
+        futures::join!(answered, change);
+    }
     fx.stop().await;
 }
 

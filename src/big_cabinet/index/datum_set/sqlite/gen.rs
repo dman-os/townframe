@@ -88,6 +88,26 @@ pub async fn listed_docs(db: &impl crate::sqlite_rs_alias::QueryExecutor, drawer
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ListingPageRow {
+    pub datum_tag: String,
+    pub target: String,
+    pub position: i64,
+    pub present: i64,
+}
+impl crate::sqlite_rs_alias::FromRow for ListingPageRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(4)?;
+        Ok(ListingPageRow { datum_tag: row.get::<String>("datum_tag")?, target: row.get::<String>("target")?, position: row.get::<i64>("position")?, present: row.get::<i64>("present")? })
+    }
+}
+
+pub const LISTING_PAGE_SQL: &str = include_str!("queries/listing_page.sql");
+pub async fn listing_page(db: &impl crate::sqlite_rs_alias::QueryExecutor, removed: i64, drawer: Vec<u8>, after: i64, limit: i64) -> SqlResult<Vec<ListingPageRow>> {
+    let set = db.query(LISTING_PAGE_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(removed), crate::sqlite_rs_alias::IntoValue::into_value(drawer), crate::sqlite_rs_alias::IntoValue::into_value(after), crate::sqlite_rs_alias::IntoValue::into_value(limit)]).await?;
+    set.all()
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ListingStateRow {
     pub listed: i64,
     pub removed: i64,
@@ -194,8 +214,20 @@ pub async fn roster_shards(db: &impl crate::sqlite_rs_alias::QueryExecutor, sour
     set.all()
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterTargetsRow {
+    pub datum_tag: String,
+    pub target: String,
+}
+impl crate::sqlite_rs_alias::FromRow for RosterTargetsRow {
+    fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
+        row.require_width(2)?;
+        Ok(RosterTargetsRow { datum_tag: row.get::<String>("datum_tag")?, target: row.get::<String>("target")? })
+    }
+}
+
 pub const ROSTER_TARGETS_SQL: &str = include_str!("queries/roster_targets.sql");
-pub async fn roster_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, sources: String) -> SqlResult<Vec<String>> {
+pub async fn roster_targets(db: &impl crate::sqlite_rs_alias::QueryExecutor, sources: String) -> SqlResult<Vec<RosterTargetsRow>> {
     let set = db.query(ROSTER_TARGETS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(sources)]).await?;
     set.all()
 }
@@ -204,6 +236,11 @@ pub const ROSTERED_AMONG_SQL: &str = include_str!("queries/rostered_among.sql");
 pub async fn rostered_among(db: &impl crate::sqlite_rs_alias::QueryExecutor, docs: String) -> SqlResult<Vec<String>> {
     let set = db.query(ROSTERED_AMONG_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(docs)]).await?;
     set.all()
+}
+
+pub const STAMP_ROSTER_ENTRIES_SQL: &str = include_str!("queries/stamp_roster_entries.sql");
+pub async fn stamp_roster_entries(db: &impl crate::sqlite_rs_alias::Executor, targets: String) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(STAMP_ROSTER_ENTRIES_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(targets)]).await
 }
 
 pub const WALK_POSITION_SQL: &str = include_str!("queries/walk_position.sql");

@@ -5,8 +5,8 @@
 //! other: listing grants nothing and removing revokes nothing.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use automerge::Automerge;
 use big_cabinet_core::DatumKey;
@@ -51,7 +51,6 @@ use big_hive::Resource;
 use big_hive::certificates::Delegated;
 use big_hive::coordinator::PlanError;
 use big_hive::document::Rejected;
-use big_sync_core::revisioned_store::RevisionedStore;
 use futures::FutureExt;
 use futures::StreamExt;
 use futures::TryStreamExt;
@@ -67,6 +66,7 @@ use super::HostError;
 use super::KeylineDrawers;
 use super::repository;
 use crate::authority::DomainAuthority;
+use crate::doc::MAX_HOLD;
 use crate::doc::access::Creation;
 use crate::doc::commands;
 use crate::doc::commands::Detail;
@@ -108,66 +108,90 @@ fn can_of_power(power: Option<Power>) -> Can {
 }
 
 impl KeylineDrawers {
-    /// The drawer's current entries: every target its verified roster sources state, as
-    /// [`Change::Put`]s ordered by target and paged by `limit`. A target several shards state is one
-    /// entry, and a removal in any of them takes it out. With `removed`, what was taken out instead,
-    /// which only a curator reviews.
+    /// What changed in the listing of a drawer after `after`, in the order it did, held open for up to
+    /// `hold_ms` while nothing has. From 0 it is the listing itself. A target several rosters state is
+    /// one entry, and a removal in any of them takes it out. With `removed`, what was taken out
+    /// instead, which only a curator reviews.
     ///
-    /// Always a whole snapshot: `after` and `hold_ms` are accepted and not used yet, so any call
-    /// starts at the first target. `through` is the revision the projection stood at.
+    /// An entry comes again when who reads its document changes, because `youCan` may have.
     pub async fn list_entries(
         &self,
         caller: &DomainAuthority<HostScope>,
         params: ListEntries,
     ) -> Result<EntryPage, HostError> {
-        let open = self.open_drawer(params.drawer).await?;
+        let drawer = params.drawer;
+        let mut open = self.open_drawer(drawer).await?;
         if params.removed {
             require_curator(&open).await?;
         }
-        let index = &self.index;
-        let through = index.latest_revision().await.map_err(repository)?;
-
-        // BTreeMap keeps the targets of all the sources ascending.
-        let mut listed: BTreeMap<DocId, Item> = BTreeMap::new();
-        let mut removed: BTreeSet<DocId> = BTreeSet::new();
-        for source in index.roster_docs(params.drawer).await.map_err(repository)? {
-            for (key, state) in index.roster_entries(&source).await.map_err(repository)? {
-                let Some((target, item)) = item_of(&key) else {
-                    continue;
-                };
-                if state.removed {
-                    removed.insert(target.clone());
-                }
-                if state.listed {
-                    listed.insert(target, item);
-                }
-            }
-        }
-        listed.retain(|target, _| removed.contains(target) == params.removed);
-
-        let total = listed.len();
-        let page_size = match params.limit {
+        let limit = match params.limit {
             0 => DEFAULT_ENTRY_PAGE,
             limit => limit,
         };
-        let page: Vec<Item> = listed
+        let limit = usize::try_from(limit).expect("a page size fits usize");
+        let hold = Duration::from_millis(u64::from(params.hold_ms)).min(MAX_HOLD);
+        let deadline = n0_future::time::Instant::now() + hold;
+        // Taken before the first read, so that what commits during one ends the wait after it.
+        let mut moves = self.index.subscribe_changes();
+        let mut through = params.after;
+        let mut waited = false;
+        let (items, more) = loop {
+            moves.borrow_and_update();
+            let (changes, more) = self
+                .index
+                .entries_after(drawer, params.removed, through, limit)
+                .await
+                .map_err(repository)?;
+            if let Some(last) = changes.last() {
+                through = last.position;
+            }
+            // A name in a roster need not be a document's.
+            let items: Vec<(Item, bool)> = changes
+                .into_iter()
+                .filter_map(|change| {
+                    let (target, item) = item_of(&change.key)?;
+                    crate::hive::document_id(&target).ok()?;
+                    Some((item, change.present))
+                })
+                .collect();
+            if more || !items.is_empty() {
+                break (items, more);
+            }
+            let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
+            if left.is_zero()
+                || n0_future::time::timeout(left, moves.changed())
+                    .await
+                    .is_err()
+            {
+                break (items, more);
+            }
+            waited = true;
+        };
+        if waited && !items.is_empty() {
+            // The seat may have been lost or changed since.
+            open = self.open_drawer(drawer).await?;
+            if params.removed {
+                require_curator(&open).await?;
+            }
+        }
+        let here = items.iter().filter(|(_, present)| *present);
+        let here = here.map(|(item, _)| item.clone()).collect();
+        let mut entries = self.entries_of(&open, caller, here).await?.into_iter();
+        let changes = items
             .into_iter()
-            .filter(|(target, _)| crate::hive::document_id(target).is_ok())
-            .map(|(_, item)| item)
-            .take(usize::try_from(page_size).expect("a page size fits usize"))
-            .collect();
-        let complete = page.len() == total;
-        let changes = self
-            .entries_of(&open, caller, page)
-            .await?
-            .into_iter()
-            .map(Change::put)
+            .map(|(item, present)| {
+                if present {
+                    Change::put(entries.next().expect("one item is one entry"))
+                } else {
+                    Change::gone(item)
+                }
+            })
             .collect();
         Ok(EntryPage {
             changes,
             through,
-            caught_up: true,
-            complete,
+            caught_up: !more,
+            complete: params.after == 0 && !more,
         })
     }
 

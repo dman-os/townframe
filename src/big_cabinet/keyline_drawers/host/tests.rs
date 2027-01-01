@@ -1563,64 +1563,6 @@ async fn list_entries_reports_read_only_standing_and_keeps_lost_access_at_none()
     test.hive.shutdown().await;
 }
 
-/// Paging is deterministic: a `limit` smaller than the listing returns the first `limit` targets in
-/// ascending order with `complete = false`, and repeating the call returns the same page.
-#[tokio::test(flavor = "multi_thread")]
-async fn list_entries_pages_deterministically_over_sorted_targets() {
-    let test = node(1).await;
-    let drawers = test.drawers().await;
-    // No worker runs: a founding projects its own entry, and nothing else moves the revision.
-    let drawer = drawers.create(DocKind::everything(), false).await.unwrap();
-    for title in ["a", "b", "c"] {
-        drawers.create_owned(drawer, title).await.unwrap();
-    }
-
-    let full = drawers
-        .list_entries(&DomainAuthority::Operator, whole(drawer))
-        .await
-        .unwrap();
-    assert!(full.complete);
-    assert_eq!(puts(&full).len(), 3);
-
-    // A two-entry page covers the first two sorted targets and is not complete.
-    let page = drawers
-        .list_entries(
-            &DomainAuthority::Operator,
-            ListEntries {
-                limit: 2,
-                ..whole(drawer)
-            },
-        )
-        .await
-        .unwrap();
-    assert!(!page.complete);
-    assert!(page.caught_up);
-    assert_eq!(page.through, full.through);
-    let paged = puts(&page);
-    assert_eq!(paged.len(), 2);
-    let full_entries = puts(&full);
-    assert_eq!(paged[0].item, full_entries[0].item);
-    assert_eq!(paged[1].item, full_entries[1].item);
-
-    // The interim snapshot always starts at the first target, so the same call repeats the page.
-    let again = drawers
-        .list_entries(
-            &DomainAuthority::Operator,
-            ListEntries {
-                limit: 2,
-                ..whole(drawer)
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(again.changes, page.changes);
-    assert_eq!(again.through, page.through);
-    assert!(!again.complete);
-
-    drop(drawers);
-    test.hive.shutdown().await;
-}
-
 /// The snapshot is read from the committed projection, so it survives closing and reopening the
 /// service on the same database without the datum worker running.
 #[tokio::test(flavor = "multi_thread")]

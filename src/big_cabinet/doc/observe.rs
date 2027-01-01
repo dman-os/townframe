@@ -34,7 +34,7 @@ const DEFAULT_PAGE: u32 = 256;
 
 /// The longest a poll holds an otherwise empty page open. ADR 023: the hold is pacing, so a
 /// caller that is revoked does not wait out a hold longer than this before re-authorizing.
-const MAX_HOLD: Duration = Duration::from_secs(15);
+pub(crate) const MAX_HOLD: Duration = Duration::from_secs(15);
 
 impl Handler<PollDatums> for DocsService {
     async fn call(

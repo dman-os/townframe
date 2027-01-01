@@ -48,6 +48,24 @@ impl Default for Signals {
     }
 }
 
+/// What a commit moved in the listing of some drawer.
+#[derive(Default)]
+pub(super) struct Moved {
+    docs: Vec<DocId>,
+    /// A child drawer's entry moved. Only [`DatumSetStore::entries_after`] tells of those: search
+    /// follows documents.
+    children: bool,
+}
+
+/// An item whose place in a drawer changed.
+pub(crate) struct EntryChange {
+    pub key: DatumKey,
+    /// The cursor that is past this change.
+    pub position: u64,
+    /// It is what was asked for now: listed, or removed.
+    pub present: bool,
+}
+
 fn docs(ids: Vec<String>) -> Res<BTreeSet<DocId>> {
     ids.into_iter().map(|id| Ok(id.parse()?)).collect()
 }
@@ -93,6 +111,41 @@ impl DatumSetStore {
             listed: state.listed != 0,
             removed: state.removed != 0,
         }))
+    }
+
+    /// The next `limit` items of `drawer` that changed after the position `after`, in the order they
+    /// did, and whether more follow. An item that changed again is here once, where it changed last.
+    ///
+    /// From 0 it is the listing itself: every item that is `removed`, or listed if not. Later pages
+    /// also name the items that no longer are.
+    pub(crate) async fn entries_after(
+        &self,
+        drawer: DrawerId,
+        removed: bool,
+        after: u64,
+        limit: usize,
+    ) -> Res<(Vec<EntryChange>, bool)> {
+        let Ok(after) = i64::try_from(after) else {
+            return Ok((Vec::new(), false));
+        };
+        let mut rows = queries::listing_page(
+            &self.sql,
+            i64::from(removed),
+            drawer.to_bytes().to_vec(),
+            after,
+            i64::try_from(limit)?.saturating_add(1),
+        )
+        .await?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let changes = rows.into_iter().map(|row| {
+            Ok(EntryChange {
+                key: DatumKey::from_text(row.datum_tag, row.target)?,
+                position: u64::try_from(row.position)?,
+                present: row.present != 0,
+            })
+        });
+        Ok((changes.collect::<Res<_>>()?, more))
     }
 
     /// The drawers that list `doc` now.
@@ -150,6 +203,11 @@ impl DatumSetStore {
         tx: &Tx,
         docs: impl IntoIterator<Item = DocId>,
     ) -> Res<()> {
+        let docs: Vec<DocId> = docs.into_iter().collect();
+        if docs.is_empty() {
+            return Ok(());
+        }
+        queries::stamp_roster_entries(tx, serde_json::to_string(&docs)?).await?;
         let datum_key: DatumKey = LISTING_MOVED
             .parse()
             .expect("the listing key is well formed");
@@ -195,24 +253,53 @@ impl DatumSetStore {
         drop(self.listing.moves.send(docs));
     }
 
-    /// Records that the entries of `source` moved `docs`, if a drawer selects that roster. One that
-    /// none selects lists nothing yet, and its entries move when it is selected
+    /// Records that `source` states something else of the items `keys` name, if a drawer selects that
+    /// roster. One that none selects lists nothing yet, and its entries move when it is selected
     /// ([`Self::replace_roster_docs`]).
     pub(super) async fn roster_moved(
         &self,
         tx: &Tx,
         source: &str,
-        docs: Vec<DocId>,
-    ) -> Res<Vec<DocId>> {
-        if docs.is_empty()
+        keys: Vec<DatumKey>,
+    ) -> Res<Moved> {
+        if keys.is_empty()
             || queries::drawers_with_roster_doc(tx, source.to_owned())
                 .await?
                 .is_empty()
         {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
+        }
+        self.entries_moved(tx, keys).await
+    }
+
+    /// [`Self::listing_moved`] for the items `keys` name, child drawers among them.
+    pub(super) async fn entries_moved(&self, tx: &Tx, keys: Vec<DatumKey>) -> Res<Moved> {
+        let mut docs = Vec::new();
+        let mut children = Vec::new();
+        for key in keys {
+            let target: DocId = std::str::from_utf8(key.slot_bytes())?.parse()?;
+            if key.tag().as_str() == DrawerDocEntry::ID {
+                docs.push(target);
+            } else {
+                children.push(target);
+            }
+        }
+        if !children.is_empty() {
+            queries::stamp_roster_entries(tx, serde_json::to_string(&children)?).await?;
         }
         self.listing_moved(tx, docs.iter().cloned()).await?;
-        Ok(docs)
+        Ok(Moved {
+            docs,
+            children: !children.is_empty(),
+        })
+    }
+
+    /// [`Self::listing_committed`] for what [`Self::entries_moved`] recorded.
+    pub(super) fn entries_committed(&self, moved: Moved) {
+        if moved.docs.is_empty() && moved.children {
+            self.listing.changes.send_modify(|changes| *changes += 1);
+        }
+        self.listing_committed(moved.docs);
     }
 
     /// Project the entry that lists `document` in `roster`, in the transaction that founds the
