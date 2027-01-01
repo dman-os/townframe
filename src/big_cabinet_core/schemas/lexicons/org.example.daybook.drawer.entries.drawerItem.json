@@ -1,0 +1,21 @@
+{
+  "defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "main": {
+      "properties": {
+        "drawer": {
+          "ref": "#DrawerId",
+          "type": "ref"
+        }
+      },
+      "required": [
+        "drawer"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "org.example.daybook.drawer.entries.drawerItem",
+  "lexicon": 1
+}

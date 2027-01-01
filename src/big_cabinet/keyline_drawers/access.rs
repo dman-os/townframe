@@ -72,7 +72,7 @@ fn doc_node(doc: &DocId) -> Result<Identifier, AccessError> {
 }
 
 /// What an individual's standing in a drawer lets it do, in the old access vocabulary.
-fn access_of(standing: Standing) -> Option<DrawerAccess> {
+pub(super) fn access_of(standing: Standing) -> Option<DrawerAccess> {
     match standing {
         Standing::Owner => Some(DrawerAccess::Admin),
         Standing::Member {

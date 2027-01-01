@@ -1,0 +1,697 @@
+//! A drawer's collection: what it lists, and adding, removing and sharing into it.
+//!
+//! Membership is what the drawer's verified roster documents state, read from their projection.
+//! What anyone may do with an item is live Keyline authority. The two are never derived from each
+//! other: listing grants nothing and removing revokes nothing.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::dmeta::Uuid7;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::AddEntry;
+use big_cabinet_core::drawer::Added;
+use big_cabinet_core::drawer::Can;
+use big_cabinet_core::drawer::Change;
+use big_cabinet_core::drawer::DenyAction;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::DrawerChildEntry;
+use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::Entry;
+use big_cabinet_core::drawer::EntryError;
+use big_cabinet_core::drawer::EntryPage;
+use big_cabinet_core::drawer::GroupKey;
+use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::ListEntries;
+use big_cabinet_core::drawer::RemoveEntry;
+use big_cabinet_core::drawer::Removed;
+use big_cabinet_core::drawer::Share;
+use big_cabinet_core::drawer::ShareId;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::node::RoleKind;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::views::EntryKind;
+use big_hive::DocEdit;
+use big_hive::MembershipBatch;
+use big_hive::Plan;
+use big_hive::Resource;
+use big_hive::coordinator::PlanError;
+use big_hive::document::Rejected;
+use big_sync_core::revisioned_store::RevisionedStore;
+use futures::FutureExt;
+use futures::StreamExt;
+use futures::TryStreamExt;
+use futures::future::BoxFuture;
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_core::principal::group::id::GroupId;
+use keyhive_core::principal::individual::id::IndividualId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
+use sqlite_rs::SqlError;
+
+use super::HostError;
+use super::KeylineDrawers;
+use crate::authority::DomainAuthority;
+use crate::doc::commands;
+use crate::doc::commands::Detail;
+use crate::doc::commands::Kind;
+use crate::doc::commands::Record;
+use crate::hive::DocHandle;
+use crate::keyline_drawers::invites::doc_ops::read_hydrated;
+use crate::keyline_drawers::members::OpenDrawer;
+use crate::keyline_drawers::signed;
+
+#[cfg(test)]
+#[path = "entries_tests.rs"]
+mod tests;
+
+/// The default page size of a snapshot listing, as the docs poll uses (`doc/observe.rs`).
+const DEFAULT_ENTRY_PAGE: u32 = 256;
+
+/// The most a grant for `access` on a drawer lets its holder do with an item there.
+fn can_of_access(access: DrawerAccess) -> Can {
+    match access {
+        DrawerAccess::Admin | DrawerAccess::Write => Can::Edit,
+        DrawerAccess::Read => Can::Read,
+        DrawerAccess::Relay => Can::None,
+    }
+}
+
+fn can_of_power(power: Option<Power>) -> Can {
+    match power {
+        Some(Power::Admin | Power::Edit) => Can::Edit,
+        Some(Power::Read) => Can::Read,
+        Some(Power::Relay) | None => Can::None,
+    }
+}
+
+/// A projection/frontier read failure is a repository error, as the discovery follow reports it.
+fn repository(err: impl std::fmt::Display) -> HostError {
+    big_cabinet_core::doc::DocsError::Repository(err.to_string()).into()
+}
+
+fn node_id(drawer: DrawerId) -> Identifier {
+    Identifier::from_bytes(drawer.node().0).expect("a drawer key is a valid key")
+}
+
+impl KeylineDrawers {
+    /// The drawer's current entries: every target its verified roster sources state, as
+    /// [`Change::Put`]s ordered by target and paged by `limit`. A target several shards state is one
+    /// entry, and a removal in any of them takes it out. With `removed`, what was taken out instead,
+    /// which only a curator reviews.
+    ///
+    /// Always a whole snapshot: `after` and `hold_ms` are accepted and not used yet, so any call
+    /// starts at the first target. `through` is the revision the projection stood at.
+    pub async fn list_entries(
+        &self,
+        caller: &DomainAuthority<HostScope>,
+        params: ListEntries,
+    ) -> Result<EntryPage, HostError> {
+        let open = self.open_drawer(params.drawer).await?;
+        if params.removed {
+            require_curator(&open).await?;
+        }
+        let index = self.listing.datum_set();
+        let through = index.latest_revision().await.map_err(repository)?;
+
+        // BTreeMap keeps the targets of all the sources ascending.
+        let mut listed: BTreeMap<DocId, Item> = BTreeMap::new();
+        let mut removed: BTreeSet<DocId> = BTreeSet::new();
+        for source in index.roster_docs(params.drawer).await.map_err(repository)? {
+            for (key, state) in index.roster_entries(&source).await.map_err(repository)? {
+                let Some((target, item)) = item_of(&key) else {
+                    continue;
+                };
+                if state.removed {
+                    removed.insert(target.clone());
+                }
+                if state.listed {
+                    listed.insert(target, item);
+                }
+            }
+        }
+        listed.retain(|target, _| removed.contains(target) == params.removed);
+
+        let total = listed.len();
+        let page_size = match params.limit {
+            0 => DEFAULT_ENTRY_PAGE,
+            limit => limit,
+        };
+        let page: Vec<(Item, Identifier)> = listed
+            .into_iter()
+            .filter_map(|(target, item)| {
+                Some((item, crate::hive::document_id(&target).ok()?.into()))
+            })
+            .take(usize::try_from(page_size).expect("a page size fits usize"))
+            .collect();
+        let complete = page.len() == total;
+        let changes = self
+            .entries_of(&open, caller, page)
+            .await
+            .into_iter()
+            .map(Change::put)
+            .collect();
+        Ok(EntryPage {
+            changes,
+            through,
+            caught_up: true,
+            complete,
+        })
+    }
+
+    /// `items` as entries of the drawer. `youCan` is what this node's own seat in this drawer may do,
+    /// cut to what the caller's grant covers: a stronger seat in another drawer is not used silently.
+    async fn entries_of(
+        &self,
+        open: &OpenDrawer,
+        caller: &DomainAuthority<HostScope>,
+        items: Vec<(Item, Identifier)>,
+    ) -> Vec<Entry> {
+        let drawer = open.reference().drawer;
+        let node = node_id(drawer);
+        let seat = Identifier::from(open.acting().device);
+        let most = match caller {
+            DomainAuthority::Scoped(scope) if !scope.drawer_steward => scope
+                .drawers
+                .get(&drawer)
+                .map_or(Can::None, |access| can_of_access(*access)),
+            _ => Can::Edit,
+        };
+        let targets: Vec<Identifier> = items.iter().map(|(_, target)| *target).collect();
+        let asks: Vec<(Identifier, Identifier)> =
+            targets.iter().map(|target| (seat, *target)).collect();
+        let about = self.hive.delegations_about(&targets).await;
+        let held = self.hive.standing_over(&asks).await;
+        items
+            .into_iter()
+            .zip(held)
+            .map(|((item, target), power)| {
+                // Rooted in this drawer when it was created, so the drawer owns it.
+                let owned = about.get(&target).is_some_and(|edges| {
+                    edges.iter().any(|edge| {
+                        edge.issuer == target
+                            && edge.audience == node
+                            && edge.conveys >= Some(Power::Edit)
+                    })
+                });
+                Entry {
+                    item,
+                    you_can: can_of_power(power).min(most),
+                    origin: if owned {
+                        EntryKind::Owned
+                    } else {
+                        EntryKind::Shared
+                    },
+                    added_by: None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The target and item a roster datum states, or `None` for a slot that names neither.
+fn item_of(key: &DatumKey) -> Option<(DocId, Item)> {
+    let target: DocId = std::str::from_utf8(key.slot_bytes()).ok()?.parse().ok()?;
+    let item = match key.tag().as_str() {
+        DrawerDocEntry::ID => Item::doc(target.clone()),
+        DrawerChildEntry::ID => Item::drawer(DrawerId::new(GroupKey(target.to_bytes32().ok()?))),
+        _ => return None,
+    };
+    Some((target, item))
+}
+
+/// What a write acts on. Refuses unknown members, because a write must understand the item.
+struct Target {
+    key: DatumKey,
+    doc: DocId,
+    id: Identifier,
+}
+
+fn target(item: &Item) -> Result<Target, EntryError> {
+    let (tag, doc) = match item {
+        Item::Doc(item) => (DrawerDocEntry::ID, item.doc.clone()),
+        Item::Drawer(item) => (DrawerChildEntry::ID, DocId::new(item.drawer.node().0)),
+        Item::Unknown(_) => return Err(EntryError::Invalid),
+    };
+    Ok(Target {
+        key: DatumKey::from_text(tag, doc.to_string()).map_err(|_| EntryError::Invalid)?,
+        id: crate::hive::document_id(&doc)
+            .map_err(|_| EntryError::Invalid)?
+            .into(),
+        doc,
+    })
+}
+
+async fn require_curator(open: &OpenDrawer) -> Result<(), HostError> {
+    if open.is_curator().await? {
+        return Ok(());
+    }
+    Err(EntryError::Denied {
+        action: DenyAction::Curate,
+    }
+    .into())
+}
+
+type RosterEdit = (DocHandle, DocEdit<(), SqlError>);
+
+/// The state of an entry, edited as JSON so that fields a newer build wrote beside it survive.
+/// `docEntry` and `childEntry` have the same shape.
+fn is_listed(value: &serde_json::Value) -> bool {
+    value["empty"] == true
+}
+
+fn list(value: Option<serde_json::Value>) -> serde_json::Value {
+    let mut value = value.unwrap_or_else(|| serde_json::json!({}));
+    value["empty"] = true.into();
+    value["removals"] = serde_json::json!({});
+    value
+}
+
+/// Take the removals this edit has seen off `value`, and say whether there were any.
+fn clear_removals(value: &mut serde_json::Value) -> bool {
+    let seen = value["removals"]
+        .as_object()
+        .is_some_and(|removals| !removals.is_empty());
+    if seen {
+        value["removals"] = serde_json::json!({});
+    }
+    seen
+}
+
+fn remove(value: Option<serde_json::Value>, id: &str, at: jiff::Timestamp) -> serde_json::Value {
+    let mut value = value.unwrap_or_else(|| serde_json::json!({ "removals": {} }));
+    value["removals"][id] = serde_json::to_value(at).expect("a timestamp serializes");
+    value
+}
+
+/// The edits that list `key`: state it on the root, and take every removal they see off each shard.
+/// A removal that lands after the sources are read moves their heads and refuses the plan, so none
+/// is ever cleared unseen.
+async fn listing_edits(
+    drawers: &KeylineDrawers,
+    device: IndividualId,
+    sources: &[DocId],
+    key: &DatumKey,
+) -> Result<Vec<RosterEdit>, HostError> {
+    let (root, shards) = sources.split_first().expect("a drawer has a root roster");
+    let mut edits = Vec::new();
+    edits.extend(
+        signed::prepare_update(&drawers.hive, device, root, key.clone(), |value| {
+            Ok(Some(list(value)))
+        })
+        .await
+        .map_err(repository)?,
+    );
+    for shard in shards {
+        edits.extend(
+            signed::prepare_update(&drawers.hive, device, shard, key.clone(), |value| {
+                Ok(value.and_then(|mut value| clear_removals(&mut value).then_some(value)))
+            })
+            .await
+            .map_err(repository)?,
+        );
+    }
+    Ok(edits)
+}
+
+/// A supply of an item into a drawer, signed by this node's seat in the drawer it is shared from.
+struct Grant {
+    by: IndividualId,
+    audience: Identifier,
+    resource: Resource,
+    power: Power,
+}
+
+impl Grant {
+    fn batch(&self) -> MembershipBatch {
+        let mut batch = MembershipBatch::new();
+        batch.add(self.audience, self.resource, self.power);
+        batch
+    }
+}
+
+/// What sharing `target` from `from` into the drawer `into` still has to sign: `None` for the grant
+/// when that seat already made it, so a retry after a crash does not pile up another.
+async fn grant(
+    drawers: &KeylineDrawers,
+    into: &OpenDrawer,
+    item: &Item,
+    target: &Target,
+    level: Level,
+    from: DrawerId,
+) -> Result<(ShareId, Option<Grant>), HostError> {
+    let drawer = into.reference().drawer;
+    let power = match level {
+        Level::Read => Power::Read,
+        Level::Edit => Power::Edit,
+    };
+    let other;
+    let seat = if from == drawer {
+        into
+    } else {
+        other = drawers.open_drawer(from).await?;
+        &other
+    };
+    let by = seat.acting().device;
+    let signer = Identifier::from(by);
+    // Sharing more than the seat holds is refused rather than lowered.
+    if drawers.hive.standing(target.id, &[signer]).await[0] < Some(power) {
+        return Err(EntryError::Denied {
+            action: DenyAction::Share,
+        }
+        .into());
+    }
+    let id = ShareId::try_from(format!(
+        "{from}:{drawer}:{}:{}",
+        target.doc,
+        match level {
+            Level::Read => "read",
+            Level::Edit => "edit",
+        }
+    ))?;
+    let (audience, resource, subject) = match item {
+        Item::Doc(_) => {
+            let shared = into.role_node(RoleKind::Shared)?;
+            let document = crate::hive::document_id(&target.doc).expect("the target was checked");
+            (
+                Identifier::from_bytes(shared.0).expect("a role is a valid key"),
+                Resource::from(document),
+                target.id,
+            )
+        }
+        Item::Drawer(child) => {
+            // A drawer with managed links takes its parents through them, so its managers can cut
+            // one. Without, or without standing there, the grant is on the drawer itself.
+            let links = if child.drawer == from {
+                seat.descriptor().role(&RoleKind::Links)
+            } else {
+                None
+            }
+            .map(|links| Identifier::from_bytes(links.0).expect("a role is a valid key"));
+            let subject = match links {
+                Some(links) if drawers.hive.standing(links, &[signer]).await[0] >= Some(power) => {
+                    links
+                }
+                _ => target.id,
+            };
+            (
+                node_id(drawer),
+                Resource::from(GroupId::from(subject)),
+                subject,
+            )
+        }
+        Item::Unknown(_) => return Err(EntryError::Invalid.into()),
+    };
+    let made = drawers.hive.delegations_about(&[subject]).await[&subject]
+        .iter()
+        .any(|edge| {
+            edge.issuer == signer && edge.audience == audience && edge.conveys >= Some(power)
+        });
+    let grant = (!made).then_some(Grant {
+        by,
+        audience,
+        resource,
+        power,
+    });
+    Ok((id, grant))
+}
+
+/// Why nothing of a plan was written.
+fn refused(error: PlanError<SqlError, SqlError>) -> HostError {
+    match error {
+        PlanError::Denied { .. }
+        | PlanError::Refused {
+            why: Rejected::Denied | Rejected::Unreadable,
+            ..
+        } => EntryError::Denied {
+            action: DenyAction::Curate,
+        }
+        .into(),
+        PlanError::Membership { .. } => EntryError::Denied {
+            action: DenyAction::Share,
+        }
+        .into(),
+        PlanError::KeysUnavailable => EntryError::Unavailable.into(),
+        other => repository(format!("{other:?}")),
+    }
+}
+
+/// Commit the roster edits `edits` prepares, a grant by the same seat, and the command's receipt in
+/// one plan. A roster that moved since it was read is read and signed again: each round means
+/// another edit won. An id that was taken in between writes nothing, and the caller answers from the
+/// row that took it.
+async fn commit<'a>(
+    drawers: &KeylineDrawers,
+    device: IndividualId,
+    grant: Option<&Grant>,
+    edits: impl Fn() -> BoxFuture<'a, Result<Vec<RosterEdit>, HostError>> + Send,
+    done: Record,
+) -> Result<(), HostError> {
+    let done = Arc::new(done);
+    loop {
+        let edits = edits().await?;
+        if edits.is_empty() && grant.is_none() {
+            return match drawers.commands.record(&done).await {
+                Ok(()) | Err(SqlError::NoRows) => Ok(()),
+                Err(error) => Err(error.into()),
+            };
+        }
+        let mut plan = Plan::new(&drawers.hive);
+        if let Some(grant) = grant {
+            plan.memberships(grant.by, grant.batch());
+        }
+        for (handle, edit) in edits {
+            plan.edit(&handle, device, edit);
+        }
+        let row = Arc::clone(&done);
+        plan.with_rows(move |tx| {
+            let row = Arc::clone(&row);
+            Box::pin(async move { commands::record(tx, &row).await })
+        });
+        match drawers.hive.write_docs(plan).await {
+            Ok(_) | Err(PlanError::Rows(SqlError::NoRows)) => return Ok(()),
+            Err(PlanError::Refused {
+                why: Rejected::HeadsMoved { .. },
+                ..
+            }) => {}
+            Err(error) => return Err(refused(error)),
+        }
+    }
+}
+
+/// One write command of this service, matched against the ledger.
+struct Command {
+    id: CommandId,
+    kind: Kind,
+    actor: Uuid7,
+    digest: [u8; 32],
+}
+
+impl Command {
+    /// The receipt this command already committed, if it did.
+    async fn receipt(&self, drawers: &KeylineDrawers) -> Result<Option<Detail>, HostError> {
+        let Some(row) = drawers.commands.get(&self.id).await? else {
+            return Ok(None);
+        };
+        if row.kind != self.kind || row.actor != self.actor || row.digest != self.digest {
+            return Err(EntryError::CommandReused {
+                command: self.id.clone(),
+            }
+            .into());
+        }
+        Ok(Some(
+            row.detail.expect("an entry command stores its receipt"),
+        ))
+    }
+
+    fn record(&self, target: &Target, detail: Detail) -> Record {
+        Record {
+            command: self.id.clone(),
+            kind: self.kind,
+            digest: self.digest,
+            actor: self.actor,
+            document: target.doc.clone(),
+            detail,
+            heads: Vec::new(),
+        }
+    }
+}
+
+/// The drawer's verified roster documents, the root first.
+async fn roster_sources(open: &OpenDrawer) -> Result<Vec<DocId>, HostError> {
+    let chain: Vec<DocumentId> = open.verified_roster_chain().await?;
+    Ok(chain.into_iter().map(crate::hive::doc_id).collect())
+}
+
+/// Wait for the projection to cover the rosters as they are now, so that the listing a caller asks
+/// for next shows what it was just told.
+async fn projected(drawers: &KeylineDrawers, open: &OpenDrawer) -> Result<(), HostError> {
+    let index = drawers.listing.datum_set();
+    for source in roster_sources(open).await? {
+        let heads = read_hydrated(&drawers.hive, &source, |doc| Ok(doc.get_heads()))
+            .await
+            .map_err(repository)?
+            .ok_or_else(|| repository(format!("roster {source} is not readable")))?;
+        index
+            .settled_through(&drawers.hive, &source, &heads)
+            .await
+            .map_err(repository)?;
+    }
+    Ok(())
+}
+
+/// Add an item to a drawer, first sharing it when asked.
+///
+/// A grant signed by the seat of this same drawer commits with the entry. One signed by the seat of
+/// another drawer is its own plan, because a membership batch has one signer: the entry follows, and
+/// if it can't be written the caller learns that the item was shared but not added.
+pub(in crate::keyline_drawers) async fn add_entry(
+    drawers: &KeylineDrawers,
+    actor: Uuid7,
+    origin: Option<Uuid7>,
+    caller: &DomainAuthority<HostScope>,
+    params: AddEntry,
+) -> Result<Added, HostError> {
+    let command = Command {
+        id: params.command,
+        kind: Kind::AddEntry,
+        actor,
+        digest: crate::doc::pipeline::digest(&(
+            "addEntry",
+            origin,
+            params.drawer,
+            &params.item,
+            &params.share,
+        )),
+    };
+    let target = target(&params.item)?;
+    let mut receipt = command.receipt(drawers).await?;
+    let open = drawers.open_drawer(params.drawer).await?;
+    if receipt.is_none() {
+        require_curator(&open).await?;
+        let device = open.acting().device;
+        let (share, grant) = match &params.share {
+            Share::None(_) => (None, None),
+            Share::Grant(share) => {
+                let (id, grant) = grant(
+                    drawers,
+                    &open,
+                    &params.item,
+                    &target,
+                    share.level,
+                    share.from,
+                )
+                .await?;
+                (Some(id), grant)
+            }
+            Share::Unknown(_) => return Err(EntryError::Invalid.into()),
+        };
+        let sources = roster_sources(&open).await?;
+        let edits = || listing_edits(drawers, device, &sources, &target.key).boxed();
+        let done = command.record(
+            &target,
+            Detail::AddEntry {
+                share: share.clone(),
+            },
+        );
+        let (elsewhere, grant) = match grant {
+            Some(grant) if grant.by != device => (Some(grant), None),
+            grant => (None, grant),
+        };
+        if let Some(grant) = elsewhere {
+            let mut plan = Plan::<_, SqlError>::new(&drawers.hive);
+            plan.memberships(grant.by, grant.batch());
+            drawers.hive.write_docs(plan).await.map_err(refused)?;
+        }
+        let shared = share.filter(|_| grant.is_none());
+        if let Err(error) = commit(drawers, device, grant.as_ref(), edits, done).await {
+            // The grant stands, from this call or from an earlier attempt.
+            let Some(share) = shared else {
+                return Err(error);
+            };
+            tracing::warn!(%error, %share, "an item is shared but was not added");
+            return Err(EntryError::SharedButNotAdded { share }.into());
+        }
+        receipt = command.receipt(drawers).await?;
+    }
+    let Some(Detail::AddEntry { share }) = receipt else {
+        unreachable!("a committed add left its receipt");
+    };
+    projected(drawers, &open).await?;
+    let entry = drawers
+        .entries_of(&open, caller, vec![(params.item, target.id)])
+        .await
+        .pop()
+        .expect("one item is one entry");
+    Ok(Added { entry, share })
+}
+
+/// Remove an item from a drawer by writing a fresh removal on its root roster. An add that has not
+/// seen the removal can't undo it. Nobody's access changes.
+pub(in crate::keyline_drawers) async fn remove_entry(
+    drawers: &KeylineDrawers,
+    actor: Uuid7,
+    origin: Option<Uuid7>,
+    params: RemoveEntry,
+) -> Result<Removed, HostError> {
+    let command = Command {
+        id: params.command,
+        kind: Kind::RemoveEntry,
+        actor,
+        digest: crate::doc::pipeline::digest(&("removeEntry", origin, params.drawer, &params.item)),
+    };
+    let target = target(&params.item)?;
+    let mut receipt = command.receipt(drawers).await?;
+    let open = drawers.open_drawer(params.drawer).await?;
+    if receipt.is_none() {
+        require_curator(&open).await?;
+        let device = open.acting().device;
+        let sources = roster_sources(&open).await?;
+        let listed = futures::stream::iter(&sources)
+            .then(|source| signed::read_value(&drawers.hive, source, target.key.clone()))
+            .try_any(|value| futures::future::ready(value.as_ref().is_some_and(is_listed)))
+            .await
+            .map_err(repository)?;
+        if !listed {
+            return Err(HostError::NotListed(target.doc));
+        }
+        // Everyone in the drawer reads through its own node, so this is the access the drawer
+        // leaves its members, whoever is asking.
+        let power = drawers
+            .hive
+            .standing(target.id, &[node_id(params.drawer)])
+            .await[0];
+        let id = uuid::Uuid::now_v7().to_string();
+        let at = jiff::Timestamp::now();
+        let edits = || {
+            let id = id.clone();
+            signed::prepare_update(
+                &drawers.hive,
+                device,
+                &sources[0],
+                target.key.clone(),
+                move |value| Ok(Some(remove(value, &id, at))),
+            )
+            .map(|edit| Ok(edit.map_err(repository)?.into_iter().collect()))
+            .boxed()
+        };
+        let done = command.record(
+            &target,
+            Detail::RemoveEntry {
+                drawer_still_has: can_of_power(power),
+            },
+        );
+        commit(drawers, device, None, edits, done).await?;
+        receipt = command.receipt(drawers).await?;
+    }
+    let Some(Detail::RemoveEntry { drawer_still_has }) = receipt else {
+        unreachable!("a committed removal left its receipt");
+    };
+    projected(drawers, &open).await?;
+    Ok(Removed { drawer_still_has })
+}

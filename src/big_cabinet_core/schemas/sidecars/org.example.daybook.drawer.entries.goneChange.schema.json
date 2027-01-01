@@ -1,0 +1,83 @@
+{
+  "$defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "GoneChange": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The item a [`Change::Gone`] reports as no longer listed, tagged by its member NSID. A service-union\nmember published as a member declaration, not a stored datum.",
+      "properties": {
+        "item": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The document an [`Item::Doc`] lists, tagged by its member NSID. The id is the document's own, the\nsame across every drawer that lists it. A service-union member published as a member declaration,\nnot a stored datum.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.drawer.entries.docItem"
+                },
+                "doc": {
+                  "$ref": "#/$defs/ObjKey"
+                }
+              },
+              "required": [
+                "$type",
+                "doc"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.drawer.entries.docItem"
+            },
+            {
+              "additionalProperties": true,
+              "description": "The child drawer an [`Item::Drawer`] lists, tagged by its member NSID, by its drawer id. A\nservice-union member published as a member declaration, not a stored datum.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.drawer.entries.drawerItem"
+                },
+                "drawer": {
+                  "$ref": "#/$defs/DrawerId"
+                }
+              },
+              "required": [
+                "$type",
+                "drawer"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.drawer.entries.drawerItem"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daybook.drawer.entries.docItem",
+                      "org.example.daybook.drawer.entries.drawerItem"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "GoneChange",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.goneChange"
+    },
+    "ObjKey": {
+      "type": "string"
+    }
+  },
+  "$ref": "#/$defs/GoneChange",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -60,6 +60,7 @@ use crate::index::datum_set::DatumSetStore;
 
 mod allocation;
 pub(super) use allocation::create_local;
+pub(super) mod entries;
 #[cfg(test)]
 mod tests;
 
@@ -84,6 +85,8 @@ pub enum HostError {
     Realm(#[from] RealmError),
     #[error(transparent)]
     Found(#[from] FoundError<String>),
+    #[error(transparent)]
+    Entry(#[from] big_cabinet_core::drawer::EntryError),
     #[error(transparent)]
     Invite(#[from] InviteHostError),
     #[error("the hive could not found the doc: {0}")]
@@ -755,6 +758,11 @@ impl KeylineDrawers {
             && entry.lapsed_at.is_some()
         {
             entry.realm.retire(self).await?;
+            self.listing
+                .datum_set()
+                .replace_roster_docs(drawer, &[])
+                .await
+                .map_err(|err| big_cabinet_core::doc::DocsError::Repository(err.to_string()))?;
             self.texts.forget(&entry.descriptor);
             self.pending
                 .lock()

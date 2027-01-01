@@ -6,8 +6,11 @@
           "type": "string"
         },
         "kind": {
-          "ref": "#EntryKind",
-          "type": "ref"
+          "enum": [
+            "owned",
+            "shared"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -15,13 +18,6 @@
         "kind"
       ],
       "type": "object"
-    },
-    "EntryKind": {
-      "enum": [
-        "owned",
-        "shared"
-      ],
-      "type": "string"
     },
     "PutDoc": {
       "properties": {
@@ -113,6 +109,14 @@
         {
           "description": "Hosting could not be confirmed in time. The caller can try again.",
           "name": "HostingUnavailable"
+        },
+        {
+          "description": "The grant was made but the entry was not added.",
+          "name": "SharedButNotAdded"
+        },
+        {
+          "description": "A request named a value that is not valid or unsupported by this build.",
+          "name": "InvalidRequest"
         },
         {
           "description": "The service could not complete the operation.",

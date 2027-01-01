@@ -731,10 +731,18 @@ impl DatumSetStore {
     pub async fn roster_entries(
         &self,
         source: &DocId,
-    ) -> Res<BTreeMap<DatumKey, DrawerAccess>>;
+    ) -> Res<BTreeMap<DatumKey, RosterEntry>>;
     pub async fn roster_shards(&self, source: &DocId) -> Res<BTreeSet<DocId>>;
+    pub async fn roster_docs(&self, drawer: DrawerId) -> Res<Vec<DocId>>;
+    pub async fn drawers_with_roster_doc(&self, source: &DocId) -> Res<Vec<DrawerId>>;
 }
 impl RevisionedStore for DatumSetStore;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub listed: bool,
+    pub removed: bool,
+}
 ```
 
 ## big_cabinet::keyline_drawers::access
@@ -1025,6 +1033,7 @@ pub enum HostError {
     Drawer(DrawerError),
     Realm(RealmError),
     Found(FoundError<String>),
+    Entry(big_cabinet_core::drawer::EntryError),
     Invite(InviteHostError),
     Doc(big_hive::CreateError),
     Proxy(
@@ -1099,6 +1108,11 @@ impl KeylineDrawers {
         doc: &DocId,
     ) -> Result<(), HostError>;
     pub async fn add_doc(&self, request: AddDoc) -> Result<AddedDoc, HostError>;
+    pub async fn list_entries(
+        &self,
+        caller: &DomainAuthority<HostScope>,
+        params: ListEntries,
+    ) -> Result<EntryPage, HostError>;
     pub async fn issue_invite(
         self: &Arc<Self>,
         params: IssueInvite,

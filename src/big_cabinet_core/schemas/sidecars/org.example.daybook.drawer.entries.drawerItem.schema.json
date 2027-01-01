@@ -1,0 +1,25 @@
+{
+  "$defs": {
+    "DrawerId": {
+      "type": "string"
+    },
+    "DrawerItem": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The child drawer an [`Item::Drawer`] lists, tagged by its member NSID, by its drawer id. A\nservice-union member published as a member declaration, not a stored datum.",
+      "properties": {
+        "drawer": {
+          "$ref": "#/$defs/DrawerId"
+        }
+      },
+      "required": [
+        "drawer"
+      ],
+      "title": "DrawerItem",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.drawerItem"
+    }
+  },
+  "$ref": "#/$defs/DrawerItem",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

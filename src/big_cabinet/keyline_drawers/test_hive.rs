@@ -266,3 +266,30 @@ pub(super) async fn index(db: &Database) -> Arc<crate::index::datum_set::DatumSe
         .expect("the index opens on the node's database"),
     )
 }
+
+/// The datum-set worker over the node's hive, running until the returned token stops it. The
+/// roster projection is written by this worker, so a `listEntries` test drives it while it reads.
+pub(super) async fn start_datum_worker(
+    index: &Arc<crate::index::datum_set::DatumSetStore>,
+    hive: &Arc<Hive>,
+) -> (service_utils_rs::StopToken, service_utils_rs::Spawner) {
+    let (stop, tasks) = service_utils_rs::StopToken::new();
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let owner = tasks.clone();
+    let (index, hive) = (Arc::clone(index), Arc::clone(hive));
+    tasks
+        .spawn(async move {
+            index
+                .run_until(
+                    hive,
+                    std::num::NonZeroUsize::MIN,
+                    owner.cancelled(),
+                    &mut Some(ready),
+                )
+                .await
+                .unwrap();
+        })
+        .unwrap();
+    started.await.unwrap().unwrap();
+    (stop, tasks)
+}

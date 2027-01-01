@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Can": {
+      "description": "What the caller can do with an item right now, computed from live authority. Closed, as\n[`Level`]; `None` means the entry is listed but grants the caller nothing.",
+      "enum": [
+        "none",
+        "read",
+        "edit"
+      ],
+      "type": "string"
+    },
+    "DrawerId": {
+      "type": "string"
+    },
+    "Entry": {
+      "description": "One entry of a drawer's listing. `youCan` is computed from live authority, never stored; losing\naccess leaves the entry listed at `Can::None` until a curator removes it.\n\n`you_can` is what this node's identity in this drawer may do, within the caller's grant. A stronger\none through another drawer is not counted, because using it would sign as somebody else.",
+      "properties": {
+        "addedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemberId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The member who added it, once the signing device maps to its member; absent until then."
+        },
+        "item": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "description": "The document an [`Item::Doc`] lists, tagged by its member NSID. The id is the document's own, the\nsame across every drawer that lists it. A service-union member published as a member declaration,\nnot a stored datum.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.drawer.entries.docItem"
+                },
+                "doc": {
+                  "$ref": "#/$defs/ObjKey"
+                }
+              },
+              "required": [
+                "$type",
+                "doc"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.drawer.entries.docItem"
+            },
+            {
+              "additionalProperties": true,
+              "description": "The child drawer an [`Item::Drawer`] lists, tagged by its member NSID, by its drawer id. A\nservice-union member published as a member declaration, not a stored datum.",
+              "properties": {
+                "$type": {
+                  "const": "org.example.daybook.drawer.entries.drawerItem"
+                },
+                "drawer": {
+                  "$ref": "#/$defs/DrawerId"
+                }
+              },
+              "required": [
+                "$type",
+                "drawer"
+              ],
+              "type": "object",
+              "x-lexicon-id": "org.example.daybook.drawer.entries.drawerItem"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "$type": {
+                  "not": {
+                    "enum": [
+                      "org.example.daybook.drawer.entries.docItem",
+                      "org.example.daybook.drawer.entries.drawerItem"
+                    ]
+                  },
+                  "type": "string"
+                }
+              },
+              "required": [
+                "$type"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "youCan": {
+          "$ref": "#/$defs/Can"
+        }
+      },
+      "required": [
+        "item",
+        "youCan",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "EntryKind": {
+      "description": "How a listed item belongs to the drawer: `Owned` belongs to the drawer even when its creator\nleaves; `Shared` belongs elsewhere and is shared with the drawer.",
+      "enum": [
+        "owned",
+        "shared"
+      ],
+      "type": "string"
+    },
+    "MemberId": {
+      "type": "string"
+    },
+    "ObjKey": {
+      "type": "string"
+    },
+    "PutChange": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "description": "The entry a [`Change::Put`] delivers, tagged by its member NSID. A service-union member published\nas a member declaration, not a stored datum.",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Entry"
+        }
+      },
+      "required": [
+        "entry"
+      ],
+      "title": "PutChange",
+      "type": "object",
+      "x-lexicon-id": "org.example.daybook.drawer.entries.putChange"
+    }
+  },
+  "$ref": "#/$defs/PutChange",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

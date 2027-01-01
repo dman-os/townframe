@@ -16,6 +16,7 @@ use big_cabinet_core::DatumKey;
 use big_cabinet_core::DatumTag;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::CompiledSchema;
+use big_cabinet_core::datum::DatumMember;
 use big_cabinet_core::datum::declared_references;
 use big_cabinet_core::datum::hydrate_value;
 use big_cabinet_core::query::Predicate;
@@ -51,6 +52,8 @@ mod queries {
 }
 
 mod roster;
+pub use roster::RosterEntry;
+pub(crate) use roster::put_roster_doc;
 mod worker;
 
 const DATUM_SET_ID: &str = "big-cabinet-datum-set-v2";
@@ -223,8 +226,12 @@ impl Backfill {
                         return Ok(None);
                     }
                 }
+                let mut shards_moved = false;
                 if let Some(rows) = rows {
                     for (key, access) in rows.roster {
+                        if key.tag().as_str() == big_cabinet_core::drawer::DrawerRosterShard::ID {
+                            shards_moved = true;
+                        }
                         roster::write(&tx, &source, &key, access).await?;
                     }
                     write_edges(&tx, rows.edges).await?;
@@ -236,6 +243,9 @@ impl Backfill {
                 tx.commit().await?;
                 if !pending {
                     store.settled.send_modify(|settles| *settles += 1);
+                }
+                if shards_moved {
+                    store.roster_shards_moved.send_modify(|n| *n += 1);
                 }
                 Ok(pending.then_some(id))
             })
@@ -287,6 +297,9 @@ pub struct DatumSetStore {
     /// Settlement counter: bumped after every committed settle, which tests wait on instead of
     /// polling the index.
     settled: Arc<tokio::sync::watch::Sender<u64>>,
+    /// Bumped when any `drawer.rosterShard/<docId>` slot is written or retracted, so the single
+    /// drawer follower refreshes `big_cabinet_drawer_roster_docs` without waking on every datum.
+    roster_shards_moved: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl DatumSetStore {
@@ -301,13 +314,20 @@ impl DatumSetStore {
         )
         .await?;
         let (settled, _) = tokio::sync::watch::channel(0);
+        let (roster_shards_moved, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             references: super::datum_ref::DatumRefStore::new(sql.clone()).await?,
             sql,
             frontier,
             schemas,
             settled: Arc::new(settled),
+            roster_shards_moved: Arc::new(roster_shards_moved),
         })
+    }
+
+    /// Watch `drawer.rosterShard/<docId>` updates (writes or retractions).
+    pub(crate) fn subscribe_roster_shards(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.roster_shards_moved.subscribe()
     }
 
     /// Watch the number of settled projections. A test that has driven a change
@@ -690,9 +710,13 @@ impl DatumSetStore {
                 .apply_in_context(&mut transaction, mutations)
                 .await?;
         }
+        let mut shards_moved = false;
         for (key, value) in slots {
             let tag = key.tag().as_str();
             if roster::TAGS.contains(&tag) {
+                if tag == big_cabinet_core::drawer::DrawerRosterShard::ID {
+                    shards_moved = true;
+                }
                 roster::write(
                     &transaction,
                     &doc_id,
@@ -743,6 +767,9 @@ impl DatumSetStore {
         .await?;
         transaction.commit().await?;
         self.settled.send_modify(|settles| *settles += 1);
+        if shards_moved {
+            self.roster_shards_moved.send_modify(|n| *n += 1);
+        }
         self.frontier.notify_changed();
         Ok(())
     }

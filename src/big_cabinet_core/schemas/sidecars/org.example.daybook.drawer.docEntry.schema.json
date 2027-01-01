@@ -3,21 +3,23 @@
     "DrawerDocEntry": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer, and the\nKeyhive grant the drawer's docs group was asked for on it. The roster is what makes inclusion\nofficial; the grant is what makes it available, and the two can disagree while an operation\nis in flight.",
+      "description": "`org.example.daybook.drawer.docEntry/<docId>`: a doc's roster record in a drawer. Inclusion and\neditorial removals share one slot so one datum's `dmeta` history tells the whole story (added,\nremoved, re-added, removed again). What anyone may do with the doc is Keyline authority over it,\nevaluated live, so an entry states no access level.\n\nEach removal writes a fresh key into `removals` with the writer's timestamp for display and audit\nonly — never as a conflict winner. Adding the doc back deletes only the removal keys the add\nobserved; a concurrent removal with an unseen key survives the Automerge map merge and still\nremoves the entry. Keeping `empty` optional lets a curator write a removal-only stub on another\nshard and keeps decoding intact if an author's writes are later masked. `removals` serializes\neven when empty so re-adding clears keys inside the existing map object rather than deleting\nthe parent key out from under a concurrent removal.",
       "properties": {
-        "access": {
-          "knownValues": [
-            "Relay",
-            "Read",
-            "Write",
-            "Admin"
-          ],
-          "type": "string"
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "removals": {
+          "additionalProperties": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         }
       },
-      "required": [
-        "access"
-      ],
       "title": "DrawerDocEntry",
       "type": "object",
       "x-lexicon-id": "org.example.daybook.drawer.docEntry"

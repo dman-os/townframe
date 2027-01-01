@@ -6,6 +6,7 @@
 //! id of the thing they list (`docEntry/<docId>`, `childEntry/<drawerId>`), the same pattern the
 //! branch datum uses: the key slot is the target, so an entry needs no reference field.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -14,6 +15,33 @@ use serde::Serialize;
 
 use crate::datum::DatumMember;
 use crate::dmeta::DocId;
+
+pub mod entries;
+pub use entries::AddEntry;
+pub use entries::Added;
+pub use entries::Can;
+pub use entries::Change;
+pub use entries::DenyAction;
+pub use entries::DocItem;
+pub use entries::DrawerItem;
+pub use entries::Entry;
+pub use entries::EntryError;
+pub use entries::EntryPage;
+pub use entries::GoneChange;
+pub use entries::Item;
+pub use entries::Level;
+pub use entries::ListEntries;
+pub use entries::MemberId;
+pub use entries::NoShare;
+pub use entries::PutChange;
+pub use entries::RemoveEntry;
+pub use entries::Removed;
+pub use entries::Share;
+pub use entries::ShareDoc;
+pub use entries::ShareGrant;
+pub use entries::ShareId;
+pub use entries::Shared;
+pub use entries::Unshare;
 
 pub mod node;
 pub mod service;
@@ -334,48 +362,105 @@ impl DrawerRosterShard {
     }
 }
 
-/// `org.example.daybook.drawer.docEntry/<docId>`: the doc is officially in the drawer, and the
-/// Keyhive grant the drawer's docs group was asked for on it. The roster is what makes inclusion
-/// official; the grant is what makes it available, and the two can disagree while an operation
-/// is in flight.
+/// `org.example.daybook.drawer.docEntry/<docId>`: a doc's roster record in a drawer. Inclusion and
+/// editorial removals share one slot so one datum's `dmeta` history tells the whole story (added,
+/// removed, re-added, removed again). What anyone may do with the doc is Keyline authority over it,
+/// evaluated live, so an entry states no access level.
+///
+/// Each removal writes a fresh key into `removals` with the writer's timestamp for display and audit
+/// only — never as a conflict winner. Adding the doc back deletes only the removal keys the add
+/// observed; a concurrent removal with an unseen key survives the Automerge map merge and still
+/// removes the entry. Keeping `empty` optional lets a curator write a removal-only stub on another
+/// shard and keeps decoding intact if an author's writes are later masked. `removals` serializes
+/// even when empty so re-adding clears keys inside the existing map object rather than deleting
+/// the parent key out from under a concurrent removal.
 #[macros::datum(authority = Drawer::ID, name = "docEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerDocEntry {
-    pub access: EntryAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
+    #[serde(default)]
+    pub removals: BTreeMap<String, jiff::Timestamp>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
 
 impl DrawerDocEntry {
-    pub fn new(access: DrawerAccess) -> Self {
+    /// The doc stated as listed.
+    pub fn listed() -> Self {
         Self {
-            access: access.into(),
+            empty: Some(true),
+            removals: BTreeMap::new(),
             extra: Default::default(),
         }
     }
+
+    /// A removal-only stub (for example, removing an item listed on another roster shard).
+    pub fn removed(id: impl Into<String>, at: jiff::Timestamp) -> Self {
+        Self {
+            empty: None,
+            removals: BTreeMap::from([(id.into(), at)]),
+            extra: Default::default(),
+        }
+    }
+
+    /// Whether this record states inclusion.
+    pub fn is_listed(&self) -> bool {
+        self.empty == Some(true)
+    }
+
+    /// Whether this record carries at least one unreversed removal.
+    pub fn is_removed(&self) -> bool {
+        !self.removals.is_empty()
+    }
 }
 
-/// `org.example.daybook.drawer.childEntry/<drawerId>`: the child drawer is officially part of
-/// this one, and the access the parent's groups were delegated on the child's groups. Recorded
-/// in the parent only; a child does not list its parents.
+/// `org.example.daybook.drawer.childEntry/<drawerId>`: a child drawer's roster record in this
+/// parent drawer. Recorded in the parent only; a child does not list its parents. As with
+/// [`DrawerDocEntry`], the datum states inclusion and editorial removals in one slot and never an
+/// access level.
 #[macros::datum(authority = Drawer::ID, name = "childEntry")]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawerChildEntry {
-    pub access: EntryAccess,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<bool>,
+    #[serde(default)]
+    pub removals: BTreeMap<String, jiff::Timestamp>,
     #[serde(flatten)]
     pub extra: crate::datum::Extra,
 }
 
 impl DrawerChildEntry {
-    pub fn new(access: DrawerAccess) -> Self {
+    /// The child drawer stated as listed.
+    pub fn listed() -> Self {
         Self {
-            access: access.into(),
+            empty: Some(true),
+            removals: BTreeMap::new(),
             extra: Default::default(),
         }
+    }
+
+    /// A removal-only stub (for example, removing a child listed on another roster shard).
+    pub fn removed(id: impl Into<String>, at: jiff::Timestamp) -> Self {
+        Self {
+            empty: None,
+            removals: BTreeMap::from([(id.into(), at)]),
+            extra: Default::default(),
+        }
+    }
+
+    /// Whether this record states inclusion.
+    pub fn is_listed(&self) -> bool {
+        self.empty == Some(true)
+    }
+
+    /// Whether this record carries at least one unreversed removal.
+    pub fn is_removed(&self) -> bool {
+        !self.removals.is_empty()
     }
 }
 
@@ -438,10 +523,12 @@ pub struct DrawerSuccessor {
     pub extra: crate::datum::Extra,
 }
 
-/// An access level as a roster entry datum spells it: open (`knownValues`), so an entry written by
+/// An access level as a grant datum spells it: open (`knownValues`), so a grant written by
 /// a peer that knows a future access level is carried untouched on the document rather than
-/// rejected by the schema or making the roster unreadable. Only [`Self::known`] turns it into a
+/// rejected by the schema or making it unreadable. Only [`Self::known`] turns it into a
 /// [`DrawerAccess`] that this build orders and grants; an unknown value never grants or orders.
+/// Roster entries no longer carry one: inclusion and access are separate facts, and a listing
+/// reports access from live standing.
 #[macros::datum(open_string)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntryAccess {

@@ -8,15 +8,21 @@ use crate::dmeta::Dmeta;
 use crate::doc_ticket::DocTicket;
 use crate::doc_ticket::PrekeyBundleAccess;
 use crate::dpath::DpathClaim;
+use crate::drawer::DocItem;
 use crate::drawer::Drawer;
 use crate::drawer::DrawerChildEntry;
 use crate::drawer::DrawerDocEntry;
+use crate::drawer::DrawerItem;
 use crate::drawer::DrawerMetaDoc;
 use crate::drawer::DrawerRoster;
 use crate::drawer::DrawerRosterShard;
 use crate::drawer::DrawerSuccessor;
+use crate::drawer::GoneChange;
 use crate::drawer::KnownDrawerEntry;
+use crate::drawer::NoShare;
+use crate::drawer::PutChange;
 use crate::drawer::SelfDocLayout;
+use crate::drawer::ShareGrant;
 use crate::drawer::SingleGroupLayout;
 use crate::drawer::node::DrawerDescriptor;
 use crate::invite::Invite;
@@ -57,6 +63,15 @@ pub static UNIVERSE: LazyLock<Universe> = LazyLock::new(|| {
             .expect("drawer descriptor is a well-formed datum declaration"),
         Declaration::of::<DrawerSuccessor>()
             .expect("drawer successor is a well-formed datum declaration"),
+        // The collection API's service-union members. The unions themselves are service types, not
+        // stored datums, but a published union's refs must be NSIDs, so each member publishes its
+        // own lexicon under the entries authority (see `drawer::entries::MEMBER_AUTHORITY`).
+        Declaration::of::<DocItem>().expect("doc item is a well-formed member declaration"),
+        Declaration::of::<DrawerItem>().expect("drawer item is a well-formed member declaration"),
+        Declaration::of::<NoShare>().expect("no share is a well-formed member declaration"),
+        Declaration::of::<ShareGrant>().expect("share grant is a well-formed member declaration"),
+        Declaration::of::<PutChange>().expect("put change is a well-formed member declaration"),
+        Declaration::of::<GoneChange>().expect("gone change is a well-formed member declaration"),
         Declaration::of::<Invite>().expect("invite is a well-formed datum declaration"),
         Declaration::of::<InviteBid>().expect("invite bid is a well-formed datum declaration"),
         Declaration::of::<InviteRecord>()

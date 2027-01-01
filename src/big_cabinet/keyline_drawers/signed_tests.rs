@@ -151,9 +151,10 @@ async fn a_steward_authored_edit_carries_the_devices_signature() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service() {
-    use big_cabinet_core::drawer::DrawerAccess;
     use big_cabinet_core::drawer::DrawerChildEntry;
     use big_cabinet_core::drawer::DrawerDocEntry;
+
+    use crate::index::datum_set::RosterEntry;
 
     let (hive, db, people) = test_hive::hive_with_db(&[11]).await;
     let device = people[0];
@@ -162,7 +163,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
     let target = DocId::new([42; 32]);
     let key = DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap();
     let child = DatumKey::from_text(DrawerChildEntry::ID, target.to_string()).unwrap();
-    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
     let history = stage(
         &hive,
         device,
@@ -175,7 +176,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
             ),
             (
                 child.clone(),
-                serde_json::to_value(DrawerChildEntry::new(DrawerAccess::Write)).unwrap(),
+                serde_json::to_value(DrawerChildEntry::listed()).unwrap(),
             ),
         ],
     )
@@ -195,22 +196,25 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
             .await
             .unwrap();
         let rows = || index.roster_entries(&source);
+        let listed = RosterEntry {
+            listed: true,
+            removed: false,
+        };
         assert_eq!(
             rows().await.unwrap(),
-            BTreeMap::from([
-                (key.clone(), DrawerAccess::Read),
-                (child.clone(), DrawerAccess::Write),
-            ])
+            BTreeMap::from([(key.clone(), listed), (child.clone(), listed)])
         );
-        // Unknown access remains a signed, portable value, not an actionable
-        // entry. Replacing the same slot with known access reinstates the row.
-        for (value, expected) in [("Future", None), ("Admin", Some(DrawerAccess::Admin))] {
+        // Neither listed nor removed retracts the row; restoring `empty: true` reinstates it.
+        for (value, expected) in [
+            (serde_json::json!({"empty": false, "removals": {}}), false),
+            (serde_json::json!({"empty": true, "removals": {}}), true),
+        ] {
             let (handle, edit) = prepare_as::<Infallible>(
                 &hive,
                 device,
                 device,
                 &source,
-                vec![(key.clone(), serde_json::json!({"access": value}))],
+                vec![(key.clone(), value)],
                 BTreeSet::new(),
             )
             .await
@@ -219,8 +223,57 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
             handle.edit(device, edit).await.unwrap();
             let heads = handle.read(Automerge::get_heads).await.unwrap();
             index.settled_through(&hive, &source, &heads).await.unwrap();
-            assert_eq!(rows().await.unwrap().get(&key).copied(), expected);
+            assert_eq!(rows().await.unwrap().contains_key(&key), expected);
         }
+        // An editorial removal lives in `removals` inside the same entry slot: both flags show
+        // up in the single row, leaving the difference to the reader.
+        let at: jiff::Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+        let mut with_removal = DrawerDocEntry::listed();
+        with_removal.removals.insert("first-occurrence".into(), at);
+        let (handle, edit) = prepare_as::<Infallible>(
+            &hive,
+            device,
+            device,
+            &source,
+            vec![(key.clone(), serde_json::to_value(&with_removal).unwrap())],
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handle.edit(device, edit).await.unwrap();
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert_eq!(
+            rows().await.unwrap().get(&key).copied(),
+            Some(RosterEntry {
+                listed: true,
+                removed: true,
+            })
+        );
+        // A removal-only stub (no `empty`) projects `listed: false, removed: true`.
+        let stub = DrawerDocEntry::removed("cross-shard", at);
+        let (handle, edit) = prepare_as::<Infallible>(
+            &hive,
+            device,
+            device,
+            &source,
+            vec![(key.clone(), serde_json::to_value(&stub).unwrap())],
+            BTreeSet::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        handle.edit(device, edit).await.unwrap();
+        let heads = handle.read(Automerge::get_heads).await.unwrap();
+        index.settled_through(&hive, &source, &heads).await.unwrap();
+        assert_eq!(
+            rows().await.unwrap().get(&key).copied(),
+            Some(RosterEntry {
+                listed: false,
+                removed: true,
+            })
+        );
         // Removing one slot must not touch a child entry for the same target.
         let (handle, removal) = prepare_as::<Infallible>(
             &hive,
@@ -236,10 +289,7 @@ async fn a_signed_roster_projects_through_the_worker_without_the_drawer_service(
         handle.edit(device, removal).await.unwrap();
         let heads = handle.read(Automerge::get_heads).await.unwrap();
         index.settled_through(&hive, &source, &heads).await.unwrap();
-        assert_eq!(
-            rows().await.unwrap(),
-            BTreeMap::from([(child, DrawerAccess::Write)])
-        );
+        assert_eq!(rows().await.unwrap(), BTreeMap::from([(child, listed)]));
         // A raw change can remove every signature without touching a single
         // content slot. The child must no longer be counted as verified.
         handle
@@ -307,7 +357,6 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
     use std::num::NonZeroUsize;
 
     use big_automata::rev::RevSource;
-    use big_cabinet_core::drawer::DrawerAccess;
     use big_cabinet_core::drawer::DrawerDocEntry;
 
     let (hive, db, people) = test_hive::hive_with_db(&[19]).await;
@@ -315,7 +364,7 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
     let reservation = hive.reserve_doc();
     let source = doc_id(reservation.id());
     let key = DatumKey::from_text(DrawerDocEntry::ID, DocId::new([7; 32]).to_string()).unwrap();
-    let entry = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let entry = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
     let history = stage(&hive, device, &source, vec![(key.clone(), entry)])
         .await
         .unwrap();
@@ -372,7 +421,13 @@ async fn a_roster_missed_at_upgrade_backfills_when_a_reader_returns_without_new_
             .unwrap();
         assert_eq!(
             index.roster_entries(&source).await.unwrap(),
-            BTreeMap::from([(key, DrawerAccess::Read)])
+            BTreeMap::from([(
+                key,
+                crate::index::datum_set::RosterEntry {
+                    listed: true,
+                    removed: false,
+                },
+            )])
         );
         assert_eq!(RevSource::latest_rev(&parts).await.unwrap(), position);
     };
@@ -559,4 +614,141 @@ async fn roster_shard_links_project_retract_and_backfill_through_the_worker() {
         .unwrap();
     drop(handle);
     hive.shutdown().await;
+}
+
+/// Concurrent edits to one `docEntry/<id>` slot merge inside `Gate` by Automerge's map rules:
+/// independent removal keys both survive, re-adding deletes only the keys its base observed
+/// (keeping an unseen concurrent removal), and a fresh removal key while already removed is never
+/// skipped as a no-op by `Draft::against`.
+#[test]
+fn concurrent_entry_removals_merge_and_preserve_unseen_keys_in_gate() {
+    use big_cabinet_core::drawer::DrawerDocEntry;
+    use ed25519_dalek::Signer;
+    use ed25519_dalek::SigningKey;
+
+    let source = DocId::new([91; 32]);
+    let target = DocId::new([92; 32]);
+    let key = DatumKey::from_text(DrawerDocEntry::ID, target.to_string()).unwrap();
+    let t1: jiff::Timestamp = "2026-12-31T10:00:00Z".parse().unwrap();
+    let t2: jiff::Timestamp = "2026-12-31T11:00:00Z".parse().unwrap();
+    let t3: jiff::Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+
+    let apply = |doc: &mut Automerge, by: u8, entry: &DrawerDocEntry| -> bool {
+        let device = SigningKey::from_bytes(&[by; 32]);
+        let id = IndividualId::try_from(device.verifying_key()).unwrap();
+        let sign = |bytes: &[u8]| {
+            SignatureBytes::try_from(device.sign(bytes).to_bytes().as_slice()).unwrap()
+        };
+        doc.set_actor(doc_actor(&id.to_bytes(), &source));
+        let draft = Draft::new(
+            id,
+            id,
+            vec![(key.clone(), serde_json::to_value(entry).unwrap())],
+            BTreeSet::new(),
+        )
+        .unwrap()
+        .against(doc)
+        .unwrap();
+        if draft.set.is_empty() && draft.remove.is_empty() {
+            return false;
+        }
+        let attribution = Attribution {
+            issuer: draft.issuer,
+            actor_uuid: draft.actor.unwrap_or_default(),
+            pubkey: draft.public_key,
+            actor_url: draft.url,
+        };
+        let certificate = attribution
+            .certificate(sign(&attribution.signing_bytes().unwrap()))
+            .unwrap();
+        let actor = Actor {
+            certificate,
+            actor_id: attribution.actor_uuid,
+            public_key: attribution.pubkey,
+            url: attribution.actor_url,
+            parent_actor_id: None,
+        };
+        let mut plan = Plan::change_datums(
+            source.clone(),
+            id,
+            actor,
+            draft.set,
+            draft.remove,
+            draft.predecessors,
+        );
+        let mut tx = doc.transaction();
+        let claims = CODEC.stage(&mut tx, &mut plan, None).unwrap();
+        tx.rollback();
+        let signed = claims
+            .iter()
+            .map(|(k, c)| (k.clone(), sign(&c.signing_bytes().unwrap())))
+            .collect();
+        let mut tx = doc.transaction();
+        CODEC
+            .stage(&mut tx, &mut plan, Some((&claims, &signed)))
+            .unwrap();
+        tx.commit();
+        true
+    };
+
+    let read_entry = |doc: &Automerge| -> DrawerDocEntry {
+        let heads = doc.get_heads();
+        match Gate::new(doc, &heads).verify(&key) {
+            Verdict::Accepted {
+                native: Some(_), ..
+            } => {}
+            other => panic!("expected Gate to accept merged entry, got {other:?}"),
+        }
+        let (_, datums) = doc.get(automerge::ROOT, "datums").unwrap().unwrap();
+        let raw = hydrate_value(
+            doc,
+            &datums,
+            key.to_string().as_str().into(),
+            SchemaRepo::open([])
+                .unwrap()
+                .resolve_for_read(DrawerDocEntry::ID)
+                .unwrap()
+                .compiled(),
+        )
+        .unwrap();
+        serde_json::from_value(raw).unwrap()
+    };
+
+    // Start from a listed entry carrying an empty `removals` map object.
+    let mut alice = Automerge::new();
+    assert!(apply(&mut alice, 1, &DrawerDocEntry::listed()));
+    let mut bob = alice.fork();
+
+    // Two concurrent removals write distinct keys; both survive after merge.
+    let mut alice_rem = DrawerDocEntry::listed();
+    alice_rem.removals.insert("rem-a".into(), t1);
+    assert!(apply(&mut alice, 1, &alice_rem));
+
+    let mut bob_rem = DrawerDocEntry::listed();
+    bob_rem.removals.insert("rem-b".into(), t2);
+    assert!(apply(&mut bob, 2, &bob_rem));
+
+    alice.merge(&mut bob).unwrap();
+    let merged = read_entry(&alice);
+    assert!(merged.is_listed());
+    assert_eq!(
+        merged.removals,
+        BTreeMap::from([("rem-a".into(), t1), ("rem-b".into(), t2)])
+    );
+
+    // Fork at the merged state carrying `rem-a` and `rem-b`. Re-adding from `stale` deletes
+    // those two keys inside the existing map; `rem-c`, added concurrently with a fresh key on
+    // `fresh` (not skipped as a no-op by `Draft::against`), survives the merge.
+    let mut stale = alice.fork();
+    let mut fresh = alice.fork();
+    assert!(apply(&mut stale, 3, &DrawerDocEntry::listed()));
+
+    let mut again = read_entry(&fresh);
+    again.removals.insert("rem-c".into(), t3);
+    assert!(apply(&mut fresh, 4, &again));
+
+    fresh.merge(&mut stale).unwrap();
+    let after = read_entry(&fresh);
+    assert!(after.is_listed());
+    assert_eq!(after.removals, BTreeMap::from([("rem-c".into(), t3)]));
 }

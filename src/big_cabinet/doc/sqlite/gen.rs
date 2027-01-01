@@ -7,6 +7,7 @@ pub const MIGRATION_TABLE: &str = "_big_cabinet_doc_migrations";
 pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 1, name: "001_commands.sql", sql: include_str!("migrations/001_commands.sql") },
     Migration { version: 2, name: "002_drawer_commands.sql", sql: include_str!("migrations/002_drawer_commands.sql") },
+    Migration { version: 3, name: "003_entry_commands.sql", sql: include_str!("migrations/003_entry_commands.sql") },
 ];
 
 pub const ADVANCE_COMMAND_SQL: &str = include_str!("queries/advance_command.sql");
@@ -59,6 +60,12 @@ pub async fn get_command(db: &impl crate::sqlite_rs_alias::QueryExecutor, comman
 pub const PURGE_DONE_COMMANDS_SQL: &str = include_str!("queries/purge_done_commands.sql");
 pub async fn purge_done_commands(db: &impl crate::sqlite_rs_alias::Executor, cutoff: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
     db.execute(PURGE_DONE_COMMANDS_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(cutoff)]).await
+}
+
+pub const RECORD_COMMAND_SQL: &str = include_str!("queries/record_command.sql");
+#[allow(clippy::too_many_arguments)]
+pub async fn record_command(db: &impl crate::sqlite_rs_alias::Executor, command_id: String, kind: String, request_digest: Vec<u8>, actor_uuid: String, doc_id: String, detail_json: String, heads_json: String, done_at: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(RECORD_COMMAND_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(command_id), crate::sqlite_rs_alias::IntoValue::into_value(kind), crate::sqlite_rs_alias::IntoValue::into_value(request_digest), crate::sqlite_rs_alias::IntoValue::into_value(actor_uuid), crate::sqlite_rs_alias::IntoValue::into_value(doc_id), crate::sqlite_rs_alias::IntoValue::into_value(detail_json), crate::sqlite_rs_alias::IntoValue::into_value(heads_json), crate::sqlite_rs_alias::IntoValue::into_value(done_at)]).await
 }
 
 pub const SET_COMMAND_CREATED_AT_SQL: &str = include_str!("queries/set_command_created_at.sql");

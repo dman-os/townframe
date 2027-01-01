@@ -1,0 +1,587 @@
+//! A drawer's collection through the service: `listEntries`, `addEntry` and `removeEntry`.
+
+use std::collections::BTreeSet;
+
+use big_cabinet_core::DatumKey;
+use big_cabinet_core::DocId;
+use big_cabinet_core::authority::Authorization;
+use big_cabinet_core::authority::Rights;
+use big_cabinet_core::datum::DatumMember;
+use big_cabinet_core::doc::CommandId;
+use big_cabinet_core::drawer::Can;
+use big_cabinet_core::drawer::Change;
+use big_cabinet_core::drawer::DrawerAccess;
+use big_cabinet_core::drawer::DrawerDocEntry;
+use big_cabinet_core::drawer::Entry;
+use big_cabinet_core::drawer::Item;
+use big_cabinet_core::drawer::Level;
+use big_cabinet_core::drawer::Share;
+use big_cabinet_core::drawer::node::DrawerId;
+use big_cabinet_core::drawer::service::AddEntry;
+use big_cabinet_core::drawer::service::Added;
+use big_cabinet_core::drawer::service::CreateDrawer;
+use big_cabinet_core::drawer::service::DefaultDrawer;
+use big_cabinet_core::drawer::service::DrawersError;
+use big_cabinet_core::drawer::service::HostScope;
+use big_cabinet_core::drawer::service::ListEntries;
+use big_cabinet_core::drawer::service::MintHostCapability;
+use big_cabinet_core::drawer::service::RemoveEntry;
+use big_cabinet_core::drawer::service::Removed;
+use big_cabinet_core::drawer::views::EntryKind;
+use service_utils_rs::ClientError;
+use service_utils_rs::RequestContext;
+
+use crate::keyline_drawers::host_service::tests::TestHost;
+use crate::keyline_drawers::host_service::tests::boot_test_host;
+use crate::keyline_drawers::invites::doc_ops::edit_hydrated;
+use crate::keyline_drawers::invites::doc_ops::write_datum;
+use crate::keyline_drawers::signed;
+use crate::keyline_drawers::test_hive::start_datum_worker;
+
+/// A node with two drawers it curates, and the worker that projects their rosters running.
+struct Fixture {
+    host: TestHost,
+    worker: service_utils_rs::StopToken,
+    operator: Authorization,
+    drawer: DrawerId,
+    other: DrawerId,
+}
+
+fn command(id: &str) -> CommandId {
+    CommandId::try_from(id.to_owned()).unwrap()
+}
+
+/// The error a refused call answers with.
+fn refusal<T: std::fmt::Debug>(reply: Result<T, ClientError<DrawersError>>) -> DrawersError {
+    match reply {
+        Err(ClientError::Method(error)) => error,
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
+impl Fixture {
+    async fn boot() -> Self {
+        let host = boot_test_host().await;
+        let (worker, _) =
+            start_datum_worker(host.service.drawers.listing().datum_set(), &host.hive).await;
+        let operator = Authorization::identity(host.authority.root);
+        let drawer = host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                DefaultDrawer { capability: None },
+            )
+            .await
+            .unwrap()
+            .drawer;
+        let other = host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                operator.metadata(),
+                CreateDrawer {
+                    capability: None,
+                    command: command("create-other"),
+                    accepts: None,
+                },
+            )
+            .await
+            .unwrap()
+            .drawer;
+        Self {
+            host,
+            worker,
+            operator,
+            drawer,
+            other,
+        }
+    }
+
+    async fn stop(self) {
+        self.worker.stop().await;
+        drop(self.host.service);
+        self.host.stop.stop().await;
+        self.host.authority_stop.stop().await;
+        self.host.hive.shutdown().await;
+    }
+
+    /// A handle that reaches only `drawers`.
+    async fn scoped<const N: usize>(
+        &self,
+        drawers: [(DrawerId, DrawerAccess); N],
+    ) -> Authorization {
+        let minted = self
+            .host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                self.operator.metadata(),
+                MintHostCapability {
+                    capability: None,
+                    scope: HostScope {
+                        drawers: drawers.into(),
+                        ..Default::default()
+                    },
+                    rights: Rights::USE,
+                    subject: None,
+                },
+            )
+            .await
+            .unwrap();
+        Authorization::identity(minted.capability_id)
+    }
+
+    /// A document owned by `drawer`.
+    async fn doc_of(&self, drawer: DrawerId) -> DocId {
+        self.host
+            .service
+            .drawers
+            .create_owned(drawer, "a document")
+            .await
+            .unwrap()
+    }
+
+    async fn page(
+        &self,
+        auth: &Authorization,
+        drawer: DrawerId,
+        removed: bool,
+    ) -> Result<Vec<Entry>, ClientError<DrawersError>> {
+        let page = self
+            .host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                auth.metadata(),
+                ListEntries {
+                    drawer,
+                    after: 0,
+                    limit: 0,
+                    hold_ms: 0,
+                    removed,
+                },
+            )
+            .await?;
+        assert!(page.complete);
+        Ok(page
+            .changes
+            .into_iter()
+            .map(|change| match change {
+                Change::Put(put) => put.entry,
+                other => panic!("a snapshot is all puts: {other:?}"),
+            })
+            .collect())
+    }
+
+    async fn listed(&self, drawer: DrawerId) -> Vec<Entry> {
+        self.page(&self.operator, drawer, false).await.unwrap()
+    }
+
+    async fn removed(&self, drawer: DrawerId) -> Vec<Entry> {
+        self.page(&self.operator, drawer, true).await.unwrap()
+    }
+
+    async fn add(
+        &self,
+        auth: &Authorization,
+        id: &str,
+        drawer: DrawerId,
+        item: &Item,
+        share: Share,
+    ) -> Result<Added, ClientError<DrawersError>> {
+        self.host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                auth.metadata(),
+                AddEntry {
+                    command: command(id),
+                    drawer,
+                    item: item.clone(),
+                    share,
+                },
+            )
+            .await
+    }
+
+    async fn remove(
+        &self,
+        auth: &Authorization,
+        id: &str,
+        drawer: DrawerId,
+        item: &Item,
+    ) -> Result<Removed, ClientError<DrawersError>> {
+        self.host
+            .service
+            .client
+            .call_with(
+                RequestContext::root(),
+                auth.metadata(),
+                RemoveEntry {
+                    command: command(id),
+                    drawer,
+                    item: item.clone(),
+                },
+            )
+            .await
+    }
+
+    async fn root_roster(&self, drawer: DrawerId) -> DocId {
+        let open = self.host.service.drawers.open_drawer(drawer).await.unwrap();
+        crate::hive::doc_id(open.verified_roster_source().await.unwrap())
+    }
+
+    /// How many grants this node holds on `doc`, which says whether a retry made another.
+    async fn grants_on(&self, doc: &DocId) -> usize {
+        let target = crate::hive::document_id(doc).unwrap().into();
+        self.host.hive.delegations_about(&[target]).await[&target].len()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_write_shows_in_the_next_listing_and_replays_its_receipt() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let item = Item::doc(fx.doc_of(fx.drawer).await);
+    assert_eq!(fx.listed(fx.drawer).await, []);
+
+    let added = fx
+        .add(operator, "add", fx.drawer, &item, Share::none())
+        .await
+        .unwrap();
+    assert_eq!(added.share, None);
+    assert_eq!(
+        (added.entry.origin, added.entry.you_can),
+        (EntryKind::Owned, Can::Edit)
+    );
+    assert_eq!(
+        fx.listed(fx.drawer).await,
+        std::slice::from_ref(&added.entry)
+    );
+
+    let removed = fx
+        .remove(operator, "remove", fx.drawer, &item)
+        .await
+        .unwrap();
+    assert_eq!(
+        removed.drawer_still_has,
+        Can::Edit,
+        "removing revokes nothing"
+    );
+    assert_eq!(fx.listed(fx.drawer).await, []);
+    assert_eq!(
+        fx.removed(fx.drawer).await,
+        std::slice::from_ref(&added.entry)
+    );
+
+    // A replay answers from the ledger: the first add doesn't undo the removal that came after it.
+    let replayed = fx
+        .add(operator, "add", fx.drawer, &item, Share::none())
+        .await
+        .unwrap();
+    assert_eq!(replayed, added);
+    assert_eq!(fx.listed(fx.drawer).await, []);
+
+    let back = fx
+        .add(operator, "add-back", fx.drawer, &item, Share::none())
+        .await
+        .unwrap();
+    assert_eq!(back.entry, added.entry);
+    assert_eq!(fx.listed(fx.drawer).await, [added.entry]);
+    assert_eq!(fx.removed(fx.drawer).await, []);
+    assert_eq!(
+        fx.remove(operator, "remove", fx.drawer, &item)
+            .await
+            .unwrap(),
+        removed
+    );
+    assert_eq!(fx.listed(fx.drawer).await.len(), 1);
+
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_write_leaves_the_listing_alone() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let item = Item::doc(fx.doc_of(fx.drawer).await);
+
+    // An id that made a drawer, and an id that added to another drawer.
+    fx.add(operator, "add-to-other", fx.other, &item, Share::none())
+        .await
+        .unwrap();
+    for id in ["create-other", "add-to-other"] {
+        let reused = fx.add(operator, id, fx.drawer, &item, Share::none()).await;
+        assert!(
+            matches!(refusal(reused), DrawersError::CommandReused { .. }),
+            "{id}"
+        );
+    }
+    assert!(matches!(
+        refusal(fx.remove(operator, "remove", fx.drawer, &item).await),
+        DrawersError::NotListed { .. }
+    ));
+    let unknown: Item =
+        serde_json::from_value(serde_json::json!({ "$type": "org.example.future.item" })).unwrap();
+    assert!(matches!(
+        refusal(
+            fx.add(operator, "unknown", fx.drawer, &unknown, Share::none())
+                .await
+        ),
+        DrawersError::InvalidRequest
+    ));
+
+    let reader = fx.scoped([(fx.drawer, DrawerAccess::Read)]).await;
+    for denied in [
+        fx.add(&reader, "reader-add", fx.drawer, &item, Share::none())
+            .await
+            .map(drop),
+        fx.remove(&reader, "reader-remove", fx.drawer, &item)
+            .await
+            .map(drop),
+        fx.page(&reader, fx.drawer, true).await.map(drop),
+    ] {
+        assert_eq!(refusal(denied), DrawersError::Denied);
+    }
+    assert_eq!(fx.page(&reader, fx.drawer, false).await.unwrap(), []);
+
+    fx.stop().await;
+}
+
+/// The seat a grant is signed by is the one the caller names, and nothing falls back to another.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_is_shared_from_the_drawer_the_caller_names() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let doc = fx.doc_of(fx.other).await;
+    let item = Item::doc(doc.clone());
+
+    // Listed without a grant: a visible entry nobody in this drawer can open.
+    let added = fx
+        .add(operator, "list", fx.drawer, &item, Share::none())
+        .await
+        .unwrap();
+    assert_eq!(
+        (added.entry.origin, added.entry.you_can),
+        (EntryKind::Shared, Can::None)
+    );
+    let removed = fx
+        .remove(operator, "unlist", fx.drawer, &item)
+        .await
+        .unwrap();
+    assert_eq!(removed.drawer_still_has, Can::None);
+
+    let grants = fx.grants_on(&doc).await;
+    let here = Share::grant(Level::Read, fx.drawer);
+    assert_eq!(
+        refusal(fx.add(operator, "here", fx.drawer, &item, here).await),
+        DrawersError::Denied
+    );
+    assert_eq!(fx.listed(fx.drawer).await, []);
+    assert_eq!(fx.grants_on(&doc).await, grants);
+
+    let there = Share::grant(Level::Edit, fx.other);
+    let shared = fx
+        .add(operator, "there", fx.drawer, &item, there.clone())
+        .await
+        .unwrap();
+    assert!(shared.share.is_some());
+    assert_eq!(
+        (shared.entry.origin, shared.entry.you_can),
+        (EntryKind::Shared, Can::Edit)
+    );
+    assert_eq!(
+        fx.listed(fx.drawer).await,
+        std::slice::from_ref(&shared.entry)
+    );
+    assert_eq!(fx.grants_on(&doc).await, grants + 1);
+
+    // The same share again is the same grant, not another.
+    let again = fx
+        .add(operator, "again", fx.drawer, &item, there)
+        .await
+        .unwrap();
+    assert_eq!(again, shared);
+    assert_eq!(fx.grants_on(&doc).await, grants + 1);
+    let removed = fx
+        .remove(operator, "remove", fx.drawer, &item)
+        .await
+        .unwrap();
+    assert_eq!(removed.drawer_still_has, Can::Edit);
+
+    fx.stop().await;
+}
+
+/// A drawer shared into another is listed there as a child, reached at the granted level.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawer_is_added_with_access_from_itself() {
+    let fx = Fixture::boot().await;
+    let item = Item::drawer(fx.other);
+    let added = fx
+        .add(
+            &fx.operator,
+            "child",
+            fx.drawer,
+            &item,
+            Share::grant(Level::Read, fx.other),
+        )
+        .await
+        .unwrap();
+    assert_eq!(added.entry.you_can, Can::Read);
+    assert_eq!(fx.listed(fx.drawer).await, [added.entry]);
+    fx.stop().await;
+}
+
+/// The node's identity in `from` may reach more than the caller's handle does, so the handle has to
+/// cover that drawer too, at the level it gives away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_handle_cannot_share_out_of_a_drawer_it_does_not_reach() {
+    let fx = Fixture::boot().await;
+    let doc = fx.doc_of(fx.other).await;
+    let item = Item::doc(doc.clone());
+    let grants = fx.grants_on(&doc).await;
+
+    let one = fx.scoped([(fx.drawer, DrawerAccess::Write)]).await;
+    let both = fx
+        .scoped([
+            (fx.drawer, DrawerAccess::Write),
+            (fx.other, DrawerAccess::Read),
+        ])
+        .await;
+    for (auth, id, level) in [(&one, "one", Level::Read), (&both, "both", Level::Edit)] {
+        let denied = fx
+            .add(auth, id, fx.drawer, &item, Share::grant(level, fx.other))
+            .await;
+        assert_eq!(refusal(denied), DrawersError::Denied, "{id}");
+    }
+    assert_eq!(fx.grants_on(&doc).await, grants);
+    assert_eq!(fx.listed(fx.drawer).await, []);
+
+    let read = fx
+        .add(
+            &both,
+            "read",
+            fx.drawer,
+            &item,
+            Share::grant(Level::Read, fx.other),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.entry.you_can, Can::Read);
+    fx.stop().await;
+}
+
+/// A grant from another drawer is written before the entry. When the entry can't be written, the
+/// caller learns that the drawer now has access, and a retry doesn't grant it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_entry_after_a_cross_drawer_grant_says_so() {
+    let fx = Fixture::boot().await;
+    let doc = fx.doc_of(fx.other).await;
+    let item = Item::doc(doc.clone());
+    let grants = fx.grants_on(&doc).await;
+
+    // An unsigned value sits in the item's slot, which a signed edit refuses to build on.
+    let device = fx
+        .host
+        .service
+        .drawers
+        .realm(fx.drawer)
+        .await
+        .unwrap()
+        .device;
+    let slot = doc.to_string();
+    edit_hydrated(
+        &fx.host.hive,
+        &fx.root_roster(fx.drawer).await,
+        device,
+        move |tx| write_datum(tx, &slot, &DrawerDocEntry::listed()),
+    )
+    .await
+    .unwrap();
+
+    for attempt in 0..2 {
+        let reply = fx
+            .add(
+                &fx.operator,
+                "share",
+                fx.drawer,
+                &item,
+                Share::grant(Level::Read, fx.other),
+            )
+            .await;
+        assert!(
+            matches!(refusal(reply), DrawersError::SharedButNotAdded { .. }),
+            "attempt {attempt}"
+        );
+        assert_eq!(fx.grants_on(&doc).await, grants + 1);
+    }
+    assert_eq!(fx.listed(fx.drawer).await, []);
+    fx.stop().await;
+}
+
+/// Writes that race on one roster all land: each reads what won before it. The last word is the
+/// listing's, and an add never takes back a removal it did not see.
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_adds_and_removals_all_land() {
+    let fx = Fixture::boot().await;
+    let operator = &fx.operator;
+    let contested = Item::doc(fx.doc_of(fx.drawer).await);
+    fx.add(operator, "first", fx.drawer, &contested, Share::none())
+        .await
+        .unwrap();
+    let mut others = Vec::new();
+    for _ in 0..4 {
+        others.push(Item::doc(fx.doc_of(fx.drawer).await));
+    }
+
+    let adds = futures::future::join_all(others.iter().enumerate().map(|(n, item)| {
+        let id = format!("add-{n}");
+        let fx = &fx;
+        async move {
+            fx.add(operator, &id, fx.drawer, item, Share::none())
+                .await
+                .unwrap()
+        }
+    }));
+    let removals = futures::future::join_all((0..4).map(|n| {
+        let id = format!("remove-{n}");
+        let (fx, contested) = (&fx, &contested);
+        async move { fx.remove(operator, &id, fx.drawer, contested).await }
+    }));
+    let (added, removed) = futures::join!(adds, removals);
+    for reply in removed {
+        assert_eq!(reply.unwrap().drawer_still_has, Can::Edit);
+    }
+
+    // Every removal is its own key, so an add has to have seen all four to undo them.
+    let Item::Doc(doc) = &contested else {
+        unreachable!()
+    };
+    let key = DatumKey::from_text(DrawerDocEntry::ID, doc.doc.to_string()).unwrap();
+    let root = fx.root_roster(fx.drawer).await;
+    let state = signed::read_value(&fx.host.hive, &root, key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state["removals"].as_object().unwrap().len(), 4, "{state}");
+
+    let listed: BTreeSet<_> = fx
+        .listed(fx.drawer)
+        .await
+        .iter()
+        .map(|entry| serde_json::to_string(&entry.item).unwrap())
+        .collect();
+    let expected: BTreeSet<_> = added
+        .iter()
+        .map(|added| serde_json::to_string(&added.entry.item).unwrap())
+        .collect();
+    assert_eq!(listed, expected);
+    assert_eq!(expected.len(), 4);
+    fx.stop().await;
+}

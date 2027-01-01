@@ -7,6 +7,10 @@
 //! written for, so a command id reused for a different request is refused rather than answered
 //! with an unrelated receipt.
 //!
+//! A command whose whole effect is one hive plan needs none of that: its row is inserted already
+//! `done` by [`record`], in the plan's own transaction. It is never in flight, and a crash leaves
+//! either everything or nothing. Adding and removing drawer entries work this way.
+//!
 //! The boot pass resolves what a crash left behind using facts that already live elsewhere, never
 //! a second copy of them:
 //! - a create's BigRepo reservation and Keyhive document say which side of `commit_id` the crash
@@ -35,8 +39,10 @@ use super::sqlite;
 pub(super) const DONE_TTL_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     CreateDrawer,
+    AddEntry,
+    RemoveEntry,
     Create,
     Write,
     Branch,
@@ -47,6 +53,8 @@ impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Self::CreateDrawer => "createDrawer",
+            Self::AddEntry => "addEntry",
+            Self::RemoveEntry => "removeEntry",
             Self::Create => "create",
             Self::Write => "write",
             Self::Branch => "branch",
@@ -58,9 +66,15 @@ impl Kind {
 /// What a branch or a merge needs to be settled after a crash, beyond the document the row names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub(super) enum Detail {
+pub(crate) enum Detail {
     CreateDrawer {
         drawer: big_cabinet_core::drawer::node::DrawerId,
+    },
+    AddEntry {
+        share: Option<big_cabinet_core::drawer::ShareId>,
+    },
+    RemoveEntry {
+        drawer_still_has: big_cabinet_core::drawer::Can,
     },
     Create {
         owner_id: Option<Uuid7>,
@@ -79,7 +93,7 @@ pub(super) enum Detail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum State {
+pub(crate) enum State {
     Pending,
     Committed,
     Done,
@@ -96,7 +110,7 @@ impl State {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Row {
+pub(crate) struct Row {
     pub command: CommandId,
     pub kind: Kind,
     pub digest: [u8; 32],
@@ -140,7 +154,45 @@ fn now_micros() -> i64 {
         .as_micros() as i64
 }
 
+/// A command whose effects and receipt commit in one transaction ([`record`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Record {
+    pub command: CommandId,
+    pub kind: Kind,
+    pub digest: [u8; 32],
+    pub actor: Uuid7,
+    pub document: DocId,
+    pub detail: Detail,
+    pub heads: Vec<ChangeHash>,
+}
+
+/// Insert `done` on the transaction that carries its effects. `NoRows` when the id is already
+/// taken, which must abort that transaction: the caller then answers from the row that won.
+pub(crate) async fn record(db: &impl sqlite_rs::Executor, done: &Record) -> Result<(), SqlError> {
+    let inserted = sqlite::record_command(
+        db,
+        done.command.as_str().to_owned(),
+        done.kind.as_str().to_owned(),
+        done.digest.to_vec(),
+        done.actor.to_string(),
+        done.document.to_string(),
+        serde_json::to_string(&done.detail).expect("a detail serializes"),
+        serde_json::to_string(&done.heads).expect("heads serialize"),
+        now_micros(),
+    )
+    .await?;
+    if inserted.rows_affected == 0 {
+        return Err(SqlError::NoRows);
+    }
+    Ok(())
+}
+
 impl Commands {
+    /// Record a command that turned out to have nothing to write, so its retry is answered the same.
+    pub(crate) async fn record(&self, done: &Record) -> Result<(), SqlError> {
+        record(&self.sql, done).await
+    }
+
     pub(crate) async fn open(sql: Database) -> Result<Self, DocsError> {
         sql.apply_migrations(sqlite::MIGRATION_TABLE, sqlite::MIGRATIONS)
             .await
@@ -148,7 +200,7 @@ impl Commands {
         Ok(Self { sql })
     }
 
-    pub(super) async fn get(&self, command: &CommandId) -> Result<Option<Row>, DocsError> {
+    pub(crate) async fn get(&self, command: &CommandId) -> Result<Option<Row>, DocsError> {
         let row = sqlite::get_command(&self.sql, command.as_str().to_owned())
             .await
             .map_err(storage)?;
@@ -161,7 +213,7 @@ impl Commands {
         clippy::too_many_arguments,
         reason = "one per column of the row it inserts"
     )]
-    pub(super) async fn begin(
+    pub(crate) async fn begin(
         &self,
         command: &CommandId,
         kind: Kind,
@@ -217,7 +269,7 @@ impl Commands {
         Ok(())
     }
 
-    pub(super) async fn advance(
+    pub(crate) async fn advance(
         &self,
         command: &CommandId,
         to: State,
@@ -334,6 +386,8 @@ fn decode(row: sqlite::GetCommandRow) -> Row {
         command: CommandId::try_from(row.command_id).expect("stored command ids are valid"),
         kind: match row.kind.as_str() {
             "createDrawer" => Kind::CreateDrawer,
+            "addEntry" => Kind::AddEntry,
+            "removeEntry" => Kind::RemoveEntry,
             "create" => Kind::Create,
             "write" => Kind::Write,
             "branch" => Kind::Branch,

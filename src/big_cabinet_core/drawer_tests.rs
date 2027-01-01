@@ -111,24 +111,44 @@ fn an_unknown_layout_is_carried_not_refused() {
 }
 
 #[test]
-fn entries_spell_access_as_keyhive_does_and_carry_unknown_values() {
-    for access in DrawerAccess::ALL {
-        let entry = DrawerDocEntry::new(access);
-        let value = serde_json::to_value(&entry).unwrap();
-        assert_eq!(value, json!({ "access": access.as_str() }));
-        let decoded: DrawerDocEntry = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded, entry);
-        assert_eq!(decoded.access.known(), Some(access));
-        assert_eq!(access.as_str().parse::<DrawerAccess>().unwrap(), access);
-    }
+fn an_entry_states_inclusion_and_removals_and_carries_what_it_does_not_know() {
+    let value = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
+    assert_eq!(value, json!({ "empty": true, "removals": {} }));
+    let decoded: DrawerDocEntry = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, DrawerDocEntry::listed());
+    assert!(decoded.is_listed());
+    assert!(!decoded.is_removed());
+
+    // A minimal entry omitting `removals` still decodes with an empty map.
+    let minimal: DrawerDocEntry = serde_json::from_value(json!({ "empty": true })).unwrap();
+    assert_eq!(minimal, DrawerDocEntry::listed());
+
+    // A removal-only stub omits `empty` so cross-shard removals and masked authors stay valid.
+    let at: jiff::Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+    let stub = DrawerDocEntry::removed("rem-1", at);
+    let stub_json = serde_json::to_value(&stub).unwrap();
+    assert_eq!(
+        stub_json,
+        json!({ "removals": { "rem-1": "2026-12-31T12:00:00Z" } })
+    );
+    assert!(!stub.is_listed());
+    assert!(stub.is_removed());
+    assert_eq!(
+        serde_json::from_value::<DrawerDocEntry>(stub_json).unwrap(),
+        stub
+    );
+
+    // The access vocabulary stays what grants spell, ordered and closed as Keyhive's is; an
+    // unknown spelling is carried and never grants or orders.
     assert!(DrawerAccess::Relay < DrawerAccess::Read);
     assert!(DrawerAccess::Write < DrawerAccess::Admin);
     assert!("read".parse::<DrawerAccess>().is_err());
-    let foreign = json!({ "access": "Pull", "future": 1 });
+    assert_eq!(EntryAccess::from(DrawerAccess::Read), EntryAccess::Read);
+    assert_eq!(EntryAccess::Unknown("Pull".into()).known(), None);
+
+    // Fields this build does not know survive a round trip beside the known fields.
+    let foreign = json!({ "empty": true, "removals": {}, "future": 1 });
     let entry: DrawerChildEntry = serde_json::from_value(foreign.clone()).unwrap();
-    assert_eq!(entry.access, EntryAccess::Unknown("Pull".into()));
-    assert_eq!(entry.access.known(), None);
-    assert_eq!(entry.access.as_str(), "Pull");
     assert_eq!(serde_json::to_value(&entry).unwrap(), foreign);
 }
 
@@ -206,17 +226,21 @@ mod declaration {
             json!([SelfDocLayout::ID, SingleGroupLayout::ID]),
             "{drawer}"
         );
+        // An entry publishes inclusion and its removals map, and no access level.
         for entry_id in [DrawerDocEntry::ID, DrawerChildEntry::ID] {
             let entry_lex = lexicons.iter().find(|lex| lex.id == entry_id).unwrap();
-            let access = &entry_lex.file["defs"]["main"]["properties"]["access"];
-            assert_eq!(access["type"], "string", "{}", entry_lex.file);
+            let main = &entry_lex.file["defs"]["main"];
+            assert_eq!(main["type"], "object", "{}", entry_lex.file);
             assert_eq!(
-                access["knownValues"],
-                json!(["Relay", "Read", "Write", "Admin"]),
+                main["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .collect::<Vec<_>>(),
+                vec!["empty", "removals"],
                 "{}",
                 entry_lex.file
             );
-            assert_eq!(access.get("enum"), None, "{}", entry_lex.file);
         }
         let meta = lexicons
             .iter()

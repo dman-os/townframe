@@ -3,21 +3,23 @@
     "DrawerChildEntry": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
-      "description": "`org.example.daybook.drawer.childEntry/<drawerId>`: the child drawer is officially part of\nthis one, and the access the parent's groups were delegated on the child's groups. Recorded\nin the parent only; a child does not list its parents.",
+      "description": "`org.example.daybook.drawer.childEntry/<drawerId>`: a child drawer's roster record in this\nparent drawer. Recorded in the parent only; a child does not list its parents. As with\n[`DrawerDocEntry`], the datum states inclusion and editorial removals in one slot and never an\naccess level.",
       "properties": {
-        "access": {
-          "knownValues": [
-            "Relay",
-            "Read",
-            "Write",
-            "Admin"
-          ],
-          "type": "string"
+        "empty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "removals": {
+          "additionalProperties": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         }
       },
-      "required": [
-        "access"
-      ],
       "title": "DrawerChildEntry",
       "type": "object",
       "x-lexicon-id": "org.example.daybook.drawer.childEntry"

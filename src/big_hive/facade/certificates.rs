@@ -60,8 +60,16 @@ impl<D: SqliteDb> BigHive<D> {
     /// route. `subject` itself stands as Admin over itself.
     pub async fn standing(&self, subject: Identifier, keys: &[Identifier]) -> Vec<Option<Power>> {
         let asks: Vec<(Identifier, Identifier)> = keys.iter().map(|key| (*key, subject)).collect();
+        self.standing_over(&asks).await
+    }
+
+    /// The power each `(key, subject)` pair holds now, in the order given, through any live route
+    /// (groups of groups included), all from one snapshot: `None` for a pair with no live route.
+    /// The batched form of [`standing`](Self::standing) for a caller asking one key's standing
+    /// over many subjects at once, so a listing answers every entry from a single read.
+    pub async fn standing_over(&self, asks: &[(Identifier, Identifier)]) -> Vec<Option<Power>> {
         self.keyline
-            .effective_powers(&asks)
+            .effective_powers(asks)
             .await
             .expect("Keyline answers standing")
     }

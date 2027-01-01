@@ -13,6 +13,16 @@ use service_core_rs::declare_service_protocol;
 
 use super::DrawerAccess;
 use super::GroupKey;
+// The collection API's read and write operations. Their types live in `entries`; the service
+// re-exports them as it does the invite and profile requests.
+pub use super::entries::AddEntry;
+pub use super::entries::Added;
+pub use super::entries::EntryError;
+pub use super::entries::EntryPage;
+pub use super::entries::ListEntries;
+pub use super::entries::RemoveEntry;
+pub use super::entries::Removed;
+pub use super::entries::ShareId;
 use super::node::DocKind;
 use super::node::DrawerId;
 use super::node::DrawerRef;
@@ -148,6 +158,12 @@ pub enum DrawersError {
     /// Hosting could not be confirmed in time. The caller can try again.
     #[error("hosting is unavailable; try again later")]
     HostingUnavailable,
+    /// The grant was made but the entry was not added.
+    #[error("shared but not added: {share}")]
+    SharedButNotAdded { share: ShareId },
+    /// A request named a value that is not valid or unsupported by this build.
+    #[error("invalid drawer request")]
+    InvalidRequest,
     /// The service could not complete the operation.
     #[error("the drawer operation failed")]
     Failed,
@@ -569,6 +585,9 @@ method_core::methods! {
     ListDrawers => DrawerViews, query, "listDrawers";
     DescribeDrawer => DrawerMetadata, query, "describeDrawer";
     ListMembers => DrawerMembers, query, "listMembers";
+    ListEntries => EntryPage, query, "listEntries";
+    AddEntry => Added, procedure, "addEntry";
+    RemoveEntry => Removed, procedure, "removeEntry";
     PrepareAdmission => PreparedAdmission, procedure, "prepareAdmission";
     DismissDrawer => (), procedure, "dismissDrawer";
     PutDoc => AddedDoc, procedure, "putDoc";
@@ -588,6 +607,9 @@ declare_service_protocol! {
             ListDrawers(ListDrawers),
             DescribeDrawer(DescribeDrawer),
             ListMembers(ListMembers),
+            ListEntries(ListEntries),
+            AddEntry(AddEntry),
+            RemoveEntry(RemoveEntry),
             PrepareAdmission(PrepareAdmission),
             DismissDrawer(DismissDrawer),
             PutDoc(PutDoc),

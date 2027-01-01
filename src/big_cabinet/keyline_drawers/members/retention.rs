@@ -8,7 +8,6 @@ use automerge::Automerge;
 use big_cabinet_core::DatumKey;
 use big_cabinet_core::DocId;
 use big_cabinet_core::datum::DatumMember;
-use big_cabinet_core::drawer::DrawerAccess;
 use big_cabinet_core::drawer::DrawerDocEntry;
 use big_cabinet_core::drawer::GroupKey;
 use big_cabinet_core::drawer::node::DocKind;
@@ -36,7 +35,7 @@ use crate::keyline_drawers::signed;
 fn entry(target: u8) -> (DatumKey, serde_json::Value) {
     let key =
         DatumKey::from_text(DrawerDocEntry::ID, DocId::new([target; 32]).to_string()).unwrap();
-    let value = serde_json::to_value(DrawerDocEntry::new(DrawerAccess::Read)).unwrap();
+    let value = serde_json::to_value(DrawerDocEntry::listed()).unwrap();
     (key, value)
 }
 
@@ -218,7 +217,13 @@ async fn removing_a_remote_curator_withholds_the_offline_commit_only_until_regra
     // retract it and later reapply it without a fresh roster write in either direction.
     let index = bob.drawers.listing().datum_set();
     let projected = async |target: u8| {
-        let expected = std::collections::BTreeMap::from([(entry(target).0, DrawerAccess::Read)]);
+        let expected = std::collections::BTreeMap::from([(
+            entry(target).0,
+            crate::index::datum_set::RosterEntry {
+                listed: true,
+                removed: false,
+            },
+        )]);
         let mut settled = index.subscribe_settled();
         let observe = async {
             while index.roster_entries(&source).await.unwrap() != expected {

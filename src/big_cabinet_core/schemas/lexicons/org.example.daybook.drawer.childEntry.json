@@ -1,20 +1,17 @@
 {
   "defs": {
     "main": {
+      "nullable": [
+        "empty"
+      ],
       "properties": {
-        "access": {
-          "knownValues": [
-            "Relay",
-            "Read",
-            "Write",
-            "Admin"
-          ],
-          "type": "string"
+        "empty": {
+          "type": "boolean"
+        },
+        "removals": {
+          "type": "unknown"
         }
       },
-      "required": [
-        "access"
-      ],
       "type": "object"
     }
   },

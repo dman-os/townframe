@@ -38,6 +38,7 @@ use crate::hive::Hive;
 use crate::hive::document_id;
 use crate::schema::SchemaHandle;
 use crate::schema::SchemaRepo;
+use crate::schema::core_schema;
 
 #[cfg(test)]
 #[path = "signed_tests.rs"]
@@ -295,22 +296,93 @@ pub(super) async fn prepare_as<E: Send + 'static>(
     if values.is_empty() && remove.is_empty() {
         return Ok(None);
     }
-    let document = document_id(doc_id).map_err(error)?;
     let draft = Draft::new(device, writer, values, remove)?;
+    prepare_draft(hive, device, doc_id, move |doc| {
+        draft.against(doc).map(Some)
+    })
+    .await
+}
+
+/// Edit one datum as a function of its accepted value (`None` when it has none), or leave it as it
+/// is by answering `None`. The value is read at the same heads the edit is signed over, so a change
+/// `update` did not see refuses the plan instead of being overwritten.
+pub(super) async fn prepare_update<E: Send + 'static>(
+    hive: &Arc<Hive>,
+    by: IndividualId,
+    doc_id: &DocId,
+    key: DatumKey,
+    update: impl FnOnce(Option<Value>) -> Result<Option<Value>, String> + Send + 'static,
+) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
+    prepare_draft(hive, by, doc_id, move |doc| {
+        let Some(value) = update(accepted_value(doc, &key)?)? else {
+            return Ok(None);
+        };
+        Draft::new(by, by, vec![(key, value)], BTreeSet::new())?
+            .against(doc)
+            .map(Some)
+    })
+    .await
+}
+
+/// The accepted value of one datum of a document this node holds.
+pub(super) async fn read_value(
+    hive: &Arc<Hive>,
+    doc_id: &DocId,
+    key: DatumKey,
+) -> Result<Option<Value>, String> {
+    let handle = held(hive, doc_id).await?;
+    handle
+        .read(move |doc| accepted_value(doc, &key))
+        .await
+        .map_err(|e| format!("{e:?}"))?
+}
+
+async fn held(hive: &Arc<Hive>, doc_id: &DocId) -> Result<DocHandle, String> {
     let handle = hive
-        .get_doc(&document, OpenOptions::default())
+        .get_doc(&document_id(doc_id).map_err(error)?, OpenOptions::default())
         .await
         .map_err(|e| format!("{e:?}"))?;
     if !handle.is_held().await {
         return Err(format!("document {doc_id} is not held"));
     }
-    let draft = handle
-        .read(move |doc| draft.against(doc))
-        .await
-        .map_err(|e| format!("{e:?}"))??;
-    if draft.set.is_empty() && draft.remove.is_empty() {
-        return Ok(None);
+    Ok(handle)
+}
+
+/// The value of `key` as the gate accepts it at the document's current heads.
+fn accepted_value(doc: &Automerge, key: &DatumKey) -> Result<Option<Value>, String> {
+    match Gate::new(doc, &doc.get_heads()).verify(key) {
+        Verdict::Accepted { native: None, .. } => return Ok(None),
+        Verdict::Accepted { .. } => {}
+        Verdict::Pending { reason, .. } | Verdict::Rejected { reason } => {
+            return Err(format!("unaccepted {key}: {reason}"));
+        }
     }
+    let (_, map) = doc
+        .get(automerge::ROOT, "datums")
+        .map_err(error)?
+        .expect("an accepted value has a datums map");
+    hydrate_value(
+        doc,
+        &map,
+        key.to_string().as_str().into(),
+        core_schema(key.tag().as_str()).compiled(),
+    )
+    .map(Some)
+    .map_err(error)
+}
+
+async fn prepare_draft<E: Send + 'static>(
+    hive: &Arc<Hive>,
+    device: IndividualId,
+    doc_id: &DocId,
+    draft: impl FnOnce(&Automerge) -> Result<Option<Draft>, String> + Send + 'static,
+) -> Result<Option<(DocHandle, DocEdit<(), E>)>, String> {
+    let handle = held(hive, doc_id).await?;
+    let draft = handle.read(draft).await.map_err(|e| format!("{e:?}"))??;
+    let Some(draft) = draft.filter(|draft| !draft.set.is_empty() || !draft.remove.is_empty())
+    else {
+        return Ok(None);
+    };
     let heads = draft.base.clone();
     let mut plan = draft.plan(hive, doc_id).await?;
     let (mut plan, claims) = handle
