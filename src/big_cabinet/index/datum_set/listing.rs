@@ -64,6 +64,8 @@ pub(crate) struct EntryChange {
     pub position: u64,
     /// It is what was asked for now: listed, or removed.
     pub present: bool,
+    /// The device public key that signed the listing entry, if known.
+    pub added_by: Option<String>,
 }
 
 fn docs(ids: Vec<String>) -> Res<BTreeSet<DocId>> {
@@ -99,6 +101,19 @@ impl DatumSetStore {
         drawer: DrawerId,
         key: &DatumKey,
     ) -> Res<Option<super::RosterEntry>> {
+        Ok(self
+            .listing_detail(drawer, key)
+            .await?
+            .map(|(entry, _)| entry))
+    }
+
+    /// What `drawer` states of `key`, together with the signing device key recorded when it was
+    /// listed.
+    pub(crate) async fn listing_detail(
+        &self,
+        drawer: DrawerId,
+        key: &DatumKey,
+    ) -> Res<Option<(super::RosterEntry, Option<String>)>> {
         let target = std::str::from_utf8(key.slot_bytes())?.to_owned();
         let state = queries::listing_state(
             &self.sql,
@@ -107,9 +122,14 @@ impl DatumSetStore {
             target,
         )
         .await?;
-        Ok(state.map(|state| super::RosterEntry {
-            listed: state.listed != 0,
-            removed: state.removed != 0,
+        Ok(state.map(|state| {
+            (
+                super::RosterEntry {
+                    listed: state.listed != 0,
+                    removed: state.removed != 0,
+                },
+                state.added_by,
+            )
         }))
     }
 
@@ -143,6 +163,7 @@ impl DatumSetStore {
                 key: DatumKey::from_text(row.datum_tag, row.target)?,
                 position: u64::try_from(row.position)?,
                 present: row.present != 0,
+                added_by: row.added_by,
             })
         });
         Ok((changes.collect::<Res<_>>()?, more))
@@ -310,6 +331,7 @@ impl DatumSetStore {
         tx: &Tx,
         roster: &DocId,
         document: &DocId,
+        added_by: Option<String>,
     ) -> Result<(), SqlError> {
         queries::put_roster_entry(
             tx,
@@ -318,6 +340,7 @@ impl DatumSetStore {
             document.to_string(),
             1,
             0,
+            added_by,
         )
         .await?;
         self.listing_moved(tx, [document.clone()])
@@ -346,6 +369,7 @@ impl DatumSetStore {
             document.to_string(),
             i64::from(entry.listed),
             i64::from(entry.removed),
+            None,
         )
         .await
         .unwrap();

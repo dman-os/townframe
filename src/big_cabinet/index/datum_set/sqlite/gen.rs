@@ -12,6 +12,7 @@ pub const MIGRATIONS: &[Migration<'static>] = &[
     Migration { version: 5, name: "005_roster_shards.sql", sql: include_str!("migrations/005_roster_shards.sql") },
     Migration { version: 6, name: "006_drawer_roster_docs.sql", sql: include_str!("migrations/006_drawer_roster_docs.sql") },
     Migration { version: 7, name: "007_listing.sql", sql: include_str!("migrations/007_listing.sql") },
+    Migration { version: 8, name: "008_roster_added_by.sql", sql: include_str!("migrations/008_roster_added_by.sql") },
 ];
 
 pub const ACCESS_POSITION_SQL: &str = include_str!("queries/access_position.sql");
@@ -93,11 +94,12 @@ pub struct ListingPageRow {
     pub target: String,
     pub position: i64,
     pub present: i64,
+    pub added_by: Option<String>,
 }
 impl crate::sqlite_rs_alias::FromRow for ListingPageRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(4)?;
-        Ok(ListingPageRow { datum_tag: row.get::<String>("datum_tag")?, target: row.get::<String>("target")?, position: row.get::<i64>("position")?, present: row.get::<i64>("present")? })
+        row.require_width(5)?;
+        Ok(ListingPageRow { datum_tag: row.get::<String>("datum_tag")?, target: row.get::<String>("target")?, position: row.get::<i64>("position")?, present: row.get::<i64>("present")?, added_by: row.get::<Option<String>>("added_by")? })
     }
 }
 
@@ -111,11 +113,12 @@ pub async fn listing_page(db: &impl crate::sqlite_rs_alias::QueryExecutor, remov
 pub struct ListingStateRow {
     pub listed: i64,
     pub removed: i64,
+    pub added_by: Option<String>,
 }
 impl crate::sqlite_rs_alias::FromRow for ListingStateRow {
     fn from_row(row: &crate::sqlite_rs_alias::Row) -> SqlResult<Self> {
-        row.require_width(2)?;
-        Ok(ListingStateRow { listed: row.get::<i64>("listed")?, removed: row.get::<i64>("removed")? })
+        row.require_width(3)?;
+        Ok(ListingStateRow { listed: row.get::<i64>("listed")?, removed: row.get::<i64>("removed")?, added_by: row.get::<Option<String>>("added_by")? })
     }
 }
 
@@ -151,8 +154,8 @@ pub async fn put_ref_tag(db: &impl crate::sqlite_rs_alias::Executor, tag: String
 }
 
 pub const PUT_ROSTER_ENTRY_SQL: &str = include_str!("queries/put_roster_entry.sql");
-pub async fn put_roster_entry(db: &impl crate::sqlite_rs_alias::Executor, source: String, datum_tag: String, target: String, listed: i64, removed: i64) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
-    db.execute(PUT_ROSTER_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source), crate::sqlite_rs_alias::IntoValue::into_value(datum_tag), crate::sqlite_rs_alias::IntoValue::into_value(target), crate::sqlite_rs_alias::IntoValue::into_value(listed), crate::sqlite_rs_alias::IntoValue::into_value(removed)]).await
+pub async fn put_roster_entry(db: &impl crate::sqlite_rs_alias::Executor, source: String, datum_tag: String, target: String, listed: i64, removed: i64, added_by: Option<String>) -> SqlResult<crate::sqlite_rs_alias::ExecuteResult> {
+    db.execute(PUT_ROSTER_ENTRY_SQL, &[crate::sqlite_rs_alias::IntoValue::into_value(source), crate::sqlite_rs_alias::IntoValue::into_value(datum_tag), crate::sqlite_rs_alias::IntoValue::into_value(target), crate::sqlite_rs_alias::IntoValue::into_value(listed), crate::sqlite_rs_alias::IntoValue::into_value(removed), crate::sqlite_rs_alias::IntoValue::into_value(added_by)]).await
 }
 
 pub const PUT_ROSTER_SHARD_SQL: &str = include_str!("queries/put_roster_shard.sql");

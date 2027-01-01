@@ -42,7 +42,10 @@ pub(crate) async fn found(
     if let Some(creation) = creation {
         founding = founding.rooted(vec![(Principal::Id(creation.root), Power::Edit)]);
         plan.edit(&creation.handle, creation.individual, creation.listing);
-        listed = Some((creation.index, creation.roster));
+        let added_by = MultibaseKey::try_from(creation.individual.to_bytes().as_slice())
+            .expect("a device id is a valid ed25519 key")
+            .to_string();
+        listed = Some((creation.index, creation.roster, added_by));
     }
     plan.found(individual, founding.into_new_doc())
         .map_err(|error| match error {
@@ -60,8 +63,10 @@ pub(crate) async fn found(
             if let Some(done) = done {
                 commands::record(tx, done).await?;
             }
-            if let Some((index, roster)) = listed {
-                index.created(tx, roster, document).await?;
+            if let Some((index, roster, added_by)) = listed {
+                index
+                    .created(tx, roster, document, Some(added_by.clone()))
+                    .await?;
             }
             Ok(())
         })
@@ -80,7 +85,7 @@ pub(crate) async fn found(
         ) => return Err(DocsError::Denied),
         Err(error) => return Err(repository(format!("{error:?}"))),
     }
-    if let Some((index, _)) = listed {
+    if let Some((index, _, _)) = listed {
         index.listing_committed(vec![document]);
     }
     Ok(true)
